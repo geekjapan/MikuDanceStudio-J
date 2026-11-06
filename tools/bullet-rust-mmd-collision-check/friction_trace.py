@@ -41,8 +41,9 @@ def _base_types(row):
             unsigned(value)
     elif tag == 'B':
         require(len(row) == 66, 'exact B width')
-        for index in (2, 3, 5, 8, *range(60, 66)):
+        for index in (2, 5, 8, *range(60, 66)):
             unsigned(row[index])
+        _signed(row[3])
         unsigned(row[4], 0, 5)
         for value in row[6:8]:
             _signed(value, -32768, 32767)

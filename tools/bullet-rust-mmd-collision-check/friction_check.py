@@ -453,7 +453,8 @@ def capture(out, authority_path):
                            runtime_controls(observed_streams[role], captures[role], inputs, role))
         # Hosted suites use initialized metadata; no write is removed behind a hook.
         suites = ('test_friction_parser.py', 'test_friction_stream.py', 'test_friction_comparison.py',
-                  'test_friction_native.py', 'test_friction_check.py', 'test_friction_dependencies.py')
+                  'test_friction_native.py', 'test_friction_check.py', 'test_friction_dependencies.py',
+                  'test_friction_flags.py')
         python = recorder.bind_tool(sys.executable)['path']
         for suite in suites:
             schedule.run('controls-' + suite.removeprefix('test_').removesuffix('.py').replace('_', '-'),

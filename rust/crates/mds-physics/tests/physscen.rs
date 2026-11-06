@@ -216,10 +216,8 @@ fn replay(dir: &Path, name: &str) -> String {
 fn gate(name: &str, blocks: usize) {
     let dir = fixtures();
     let path = dir.join(format!("physscen/expected/{name}/{name}.trace"));
-    let Ok(expected) = std::fs::read_to_string(&path) else {
-        println!("SKIP {name}: {} is missing", path.display());
-        return;
-    };
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("required trace {}: {error}", path.display()));
     // 25 rigid bodies per block.
     assert_eq!(expected.lines().count(), 1 + blocks * 25, "{name}");
     let actual = replay(&dir, name);

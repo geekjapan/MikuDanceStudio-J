@@ -94,7 +94,8 @@ def instrument(root, here):
     }''')
     old = '    fn refresh(&mut self, a: Transform, b: Transform) {\n        for point in self.points[..self.count].iter_mut().rev() {'
     edit(CONTACT, old, '    fn refresh(&mut self, a: Transform, b: Transform) {\n'
-         '        crate::friction_rust::refresh_begin(self.count);\n        for point in self.points[..self.count].iter_mut().rev() {')
+         '        if !crate::friction_rust::refresh_begin(self.count) { return; }\n'
+         '        for point in self.points[..self.count].iter_mut().rev() {')
     old = '''                self.remove(i);
             } else {
                 let projected = point.world_a.sub(point.normal_on_b.scale(point.distance));

@@ -126,11 +126,15 @@ pub fn release(key: u32) { state(|s| {
     s.event("FM", format_args!("RELEASE {} {} {}", m.mid, m.bodies[0], m.bodies[1]));
     s.live[i] = Manifold::default();
 }); }
-pub fn refresh_begin(count: usize) { state(|s| {
+pub fn refresh_begin(count: usize) -> bool { state(|s| {
     assert!(s.refresh.is_none() && s.tx.is_none()); let m = s.live[s.index(s.owner.expect("refresh owner"))];
-    assert_eq!(m.count, count); s.refresh = Some((m.mid, count as isize - 1));
+    assert_eq!(m.count, count);
+    // Bullet's btManifoldResult skips the refresh loop for an empty manifold.
+    if count == 0 { return false; }
+    s.refresh = Some((m.mid, count as isize - 1));
     s.event("FR", format_args!("REFRESH_BEGIN {} 0 0 false false", m.mid));
-}); }
+    true
+}) }
 pub fn refresh_point(slot: usize, distance_remove: bool, lateral_remove: bool) { state(|s| {
     let (mid, cursor) = s.refresh.expect("actual refresh loop"); assert_eq!(cursor, slot as isize);
     assert!(!(distance_remove && lateral_remove)); let p = s.binding(mid, slot);

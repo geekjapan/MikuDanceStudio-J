@@ -86,6 +86,8 @@ class Hosted(unittest.TestCase):
             self.assertEqual(rows[0], ['FH', '3', 'rust-observed', 'ordinary', '0' * 64, '3'])
             self.assertEqual([row[3] for row in rows if row[0] == 'FW'], ['PLANE_BOTH', 'VELOCITY_DIR1', 'FIXTURE_W'])
             self.assertEqual(len([row for row in rows if row[0] == 'FP']), 4)
+            self.assertEqual([row[3] for row in rows if row[0] == 'FR'],
+                             ['REFRESH_BEGIN', 'REFRESH_POINT', 'REFRESH_POINT', 'REFRESH_END'])
             self.assertEqual([row[8] for row in rows if row[0] == 'FD'], ['3', '3', '0', '0'])
             self.assertEqual(rows[-1][0], 'FZ')
             self.assertEqual(int(rows[-1][1]), len(rows) - 2)
@@ -99,13 +101,14 @@ use friction_rust as f;
 fn main() {
     f::begin("rust-observed", "ordinary", &"0".repeat(64), 3); f::command(0, "D");
     f::allocate(7, [0, 1]); f::enter(7);
+    assert!(!f::refresh_begin(0));
     f::incoming(); f::insert(0, 0, false); f::incoming(); f::insert(1, 1, false); f::leave(7);
     f::solver_map([7].into_iter());
     f::solver_begin(0, 0, false); f::choice(false); f::solver_write(false); f::solver_end(true);
     f::solver_begin(0, 0, true); f::choice(true); f::solver_write(true); f::solver_end(true);
     f::snapshot(0, 7, 2); let mask = f::point(0, 0, 7, false);
     assert_eq!(mask, 3); f::directions(0, 0, mask, [[1,2,3],[4,5,6]]);
-    f::enter(7); f::refresh_begin(2); f::refresh_point(1, false, false);
+    f::enter(7); assert!(f::refresh_begin(2)); f::refresh_point(1, false, false);
     f::refresh_point(0, true, false); f::remove(0, 2); f::refresh_end();
     f::incoming(); f::insert(0, 1, true); f::leave(7);
     let mask = f::point(0, 0, 7, false); assert_eq!(mask, 0);

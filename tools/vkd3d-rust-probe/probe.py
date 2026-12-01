@@ -325,12 +325,24 @@ def compilation_entries(source, original, clang, sources=None):
     return entries
 
 
-def check_paired_baseline(baseline, original, entries, inputs, headers):
+def translation_command(transpiler, output, database, product_flags=()):
+    return [str(transpiler), "--fail-on-error", "--disable-rustfmt", "--edition", "2024",
+            "--emit-build-files", "--emit-variadic-inventory", *product_flags,
+            "--output-dir", str(output), str(database)]
+
+
+def check_paired_baseline(baseline, original, entries, inputs, headers, transpiler):
     receipt = json.loads((baseline / "result.json").read_bytes())
     if (receipt.get("source") != str(original) or receipt.get("complete_translation") is not True
             or receipt.get("translation_only") is not True or receipt.get("status") != "translation_only_success"
             or receipt.get("input_sha256") != inputs or receipt.get("header_sha256") != headers):
         raise ValueError("paired baseline source or translation receipt differs")
+    step = receipt.get("transpile", {})
+    expected = translation_command(transpiler, baseline / "rust", baseline / "compile_commands.json")
+    if (step.get("command") != expected or step.get("timed_out") is not False
+            or type(step.get("process_exit_code")) is not int or step["process_exit_code"] != 0
+            or type(step.get("exit_code")) is not int or step["exit_code"] != 0):
+        raise ValueError("paired baseline requires an ordinary successful compiler command")
     database = (baseline / "compile_commands.json").read_bytes()
     if database != (json.dumps(entries, indent=2) + "\n").encode():
         raise ValueError("paired baseline compilation database differs")
@@ -407,7 +419,7 @@ def main():
                                                        for p in sorted(directory.rglob("*.h"))})
     if args.paired_baseline:
         database.write_bytes(check_paired_baseline(baseline, original, entries,
-                                                  result["input_sha256"], result["header_sha256"]))
+                                                  result["input_sha256"], result["header_sha256"], transpiler))
         result["paired_source_root"] = str(source)
     else:
         database.write_text(json.dumps(entries, indent=2) + "\n")
@@ -433,9 +445,7 @@ def main():
         return
     output = artifacts / "rust"
     product_flags = ["--lower-member-name-cb"] if args.lower_member_name_cb else []
-    result["transpile"] = run([str(transpiler), "--fail-on-error", "--disable-rustfmt", "--edition", "2024",
-                               "--emit-build-files", "--emit-variadic-inventory", *product_flags,
-                               "--output-dir", str(output), str(database)],
+    result["transpile"] = run(translation_command(transpiler, output, database, product_flags),
                               artifacts / "transpile.log", cwd=source, timeout=args.timeout)
     checkpoint()
     if output.exists():

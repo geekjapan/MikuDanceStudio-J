@@ -390,6 +390,7 @@ def tooling_sources():
 
 def prepare_product(paths):
     from compare_member_name_output import SPIRV, compare
+    from probe import translation_command
     from full_compiler import UNITS, verify_cursor_tool, verify_native_cursor_inputs
 
     baseline, product, cursor = (paths[k].resolve() for k in ('baseline_raw', 'product_raw', 'cursor_witness'))
@@ -427,10 +428,9 @@ def prepare_product(paths):
         command = result['transpile']['command']
         need(result['complete_translation'] is True and result['transpile']['exit_code'] == 0
              and sorted(result['translated_sources']) == list(UNITS)
-             and command[0] == receipt['tool']
-             and ('--lower-member-name-cb' in command) == lowered
-             and Path(command[command.index('--output-dir')+1]) == raw.parent/'rust'
-             and Path(command[-1]) == raw.parent/'compile_commands.json',
+             and command == translation_command(tool, raw.parent/'rust', raw.parent/'compile_commands.json',
+                                                ['--lower-member-name-cb'] if lowered else [])
+             and result['transpile']['timed_out'] is False and result['transpile']['process_exit_code'] == 0,
              'live all24 generation receipt '+label)
         if lowered:
             need(result.get('paired_source_root') == str(source)
@@ -441,9 +441,9 @@ def prepare_product(paths):
              and result['raw_sha256'][str(memory_path)] == sha(memory)
              and result['input_sha256']['libs/vkd3d-shader/spirv.c'] == sha(c), 'generation source hashes '+label)
         if baseline_inputs is None:
-            baseline_inputs = result['input_sha256']
+            baseline_inputs = (result['input_sha256'], result['header_sha256'])
         else:
-            need(result['input_sha256'] == baseline_inputs, 'same all24 baseline and product source hashes')
+            need((result['input_sha256'], result['header_sha256']) == baseline_inputs, 'same all24 source and header hashes')
         proof[label+'_result_sha256'] = sha(data)
     pairs = [pair for pair in receipt['pairs'] if pair['unit'] == str(unit)]
     need(len(pairs) == 1, 'unique SPIR-V cursor witness')

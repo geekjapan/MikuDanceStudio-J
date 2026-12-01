@@ -412,19 +412,29 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
 
     let dev = device(&egui);
     let st = state(&egui);
-    let tracking = dev.with(|d| {
-        let Some(live) = d.as_mut().filter(|_| !frame_step) else {
-            return false;
+    let (tracking, stage) = dev.with(|d| {
+        let Some(live) = d else {
+            return (false, st.stage);
         };
+        let mut stage = st.stage;
+        if live.world != ctx.editor.physics_opens {
+            live.world = ctx.editor.physics_opens;
+            live.captures.clear();
+            live.last_sample = None;
+            stage = 0;
+        }
+        if frame_step {
+            return (false, stage);
+        }
         let tracking = live.sensor.is_tracking();
-        let gate = record_gate(&live.session, st.stage, tracking, model);
+        let gate = record_gate(&live.session, stage, tracking, model);
         live.sensor.draw_depth_map(gate.draw_depth_map);
         if !gate.record_menu_enabled {
-            update(&egui, |s| s.stage = 0);
+            stage = 0;
         }
-        tracking
+        (tracking, stage)
     });
-    update(&egui, |s| s.tracking = tracking);
+    update(&egui, |s| (s.tracking, s.stage) = (tracking, stage));
     let tracked = ctx
         .editor
         .doc
@@ -515,10 +525,6 @@ fn pump_skeleton(
     };
     let finished = device.with(|d| {
         let live = d.as_mut()?;
-        if live.world != editor.physics_opens {
-            live.world = editor.physics_opens;
-            live.captures.clear();
-        }
         let mut bones: Vec<_> = source
             .bone_names
             .iter()

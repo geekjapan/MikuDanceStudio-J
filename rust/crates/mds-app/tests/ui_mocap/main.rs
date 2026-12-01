@@ -531,6 +531,40 @@ fn stopping_after_selection_changes_restores_each_sampled_model() {
         .all(|m| { !m.history.undo_dirty && !m.history.redo_dirty }));
 }
 
+#[test]
+fn replacing_the_scene_cancels_an_armed_capture() {
+    let mut rig = Rig::model_mode();
+    let fake = rig.start(Version::V140);
+    fake.state().joints[0] = [900.0, 1800.0, 2700.0];
+    rig.pass(0);
+    rig.run("menu:292").unwrap();
+    for now in [1500, 3000, 4500] {
+        rig.pass(now);
+    }
+    assert_eq!(rig.state().stage, STAGE_RECORDING);
+    assert_eq!(rig.editor.doc.selected_model().unwrap().slot, 0);
+
+    rig.editor.adopt(Rig::model_mode().editor).unwrap();
+    assert_eq!(rig.editor.doc.selected_model().unwrap().slot, 0);
+    let saved = rig.editor.doc.save().unwrap();
+    fake.state().joints[0] = [-900.0, 1800.0, 2700.0];
+    rig.pass(4501);
+    assert!(rig.state().kinect && rig.state().tracking && !fake.state().stopped);
+    assert_eq!(rig.state().stage, 0);
+    assert_eq!(fake.state().depth_map, Some(false));
+    assert_eq!(
+        rig.editor.physics.scene.models[0].bones[1].trans,
+        [-10.0, 20.0, 30.0]
+    );
+    rig.pass(6100);
+
+    assert_eq!(rig.state().stage, 0);
+    assert_eq!(rig.editor.doc.save().unwrap(), saved);
+    let history = &rig.editor.doc.edit.models[0].history;
+    assert!(!history.undo_dirty && !history.redo_dirty);
+    assert!(!rig.editor.modified);
+}
+
 /// A whole recording through the fake: 292, the timer to stage 4 (`wndproc.cpp:206`), three
 /// recorded passes, 292 again, and the pass that sees the stage drop ends the session
 /// (`DisableKinect`, `:512`) and registers the trace (`RegisterKinectPoseCapture`, `:318`): one run

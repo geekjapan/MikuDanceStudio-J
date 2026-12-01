@@ -104,7 +104,7 @@ jobs:
         env:
           PYTHONPATH: tools/vkd3d-rust-probe
         run: |
-          python3 -B -m unittest test_apply_c2rust_patch test_full_compiler test_compare_member_name_output
+          python3 -B -m unittest test_apply_c2rust_patch test_full_compiler test_compare_member_name_output test_probe
       - name: Prepare pinned patched vkd3d source and generated headers
         id: source
         timeout-minutes: 8
@@ -182,6 +182,8 @@ jobs:
           if [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
             cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
               -p c2rust-transpile --lib member_name
+            cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
+              -p c2rust-transpile --lib switch_fallthrough_label_ignores_statement_ids
           fi
           cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
             -p c2rust-transpile --lib win64_foreign_block_names_and_reexports

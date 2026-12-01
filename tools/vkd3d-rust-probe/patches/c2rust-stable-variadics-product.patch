@@ -1,0 +1,1497 @@
+diff --git a/c2rust-transpile/src/build_files/lib.rs.hbs b/c2rust-transpile/src/build_files/lib.rs.hbs
+--- a/c2rust-transpile/src/build_files/lib.rs.hbs
++++ b/c2rust-transpile/src/build_files/lib.rs.hbs
+@@ -19,6 +19,9 @@
+ static C2RUST_ALLOC: ::std::alloc::System = ::std::alloc::System;
+ {{~/if}}
+ 
++{{#if stable_variadics~}}
++mod c2rust_stable_varargs;
++{{/if}}
+ {{#each modules~}}
+ {{~#if this.path~}}
+ #[path = "{{this.path}}"]
+diff --git a/c2rust-transpile/src/build_files/mod.rs b/c2rust-transpile/src/build_files/mod.rs
+--- a/c2rust-transpile/src/build_files/mod.rs
++++ b/c2rust-transpile/src/build_files/mod.rs
+@@ -92,7 +92,12 @@
+     }
+ 
+     emit_cargo_toml(tcfg, &reg, build_dir, &crate_cfg, workspace_members);
+-    if tcfg.translate_valist {
++    if tcfg.lower_stable_variadics {
++        fs::write(build_dir.join("c2rust_stable_varargs.rs"), include_str!("stable_varargs.rs"))
++            .expect("write stable native cursor backend");
++        fs::write(build_dir.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.95.0\"\n")
++            .expect("write stable Rust toolchain pin");
++    } else if tcfg.translate_valist {
+         emit_rust_toolchain(tcfg, build_dir);
+     }
+     crate_cfg.and_then(|ccfg| {
+@@ -411,12 +416,16 @@
+         .collect::<Vec<String>>()
+         .join(", ");
+ 
++    if tcfg.lower_stable_variadics {
++        assert!(!pragmas.iter().any(|(attribute, _)| *attribute == "feature"), "stable vkd3d still requires an unstable Rust feature");
++    }
+     let modules = convert_module_list(tcfg, build_dir, modules, ModuleSubset::Libraries);
+     let crates = convert_dependencies_list(crates.clone(), tcfg.c2rust_dir.as_deref());
+     let file_name = get_lib_rs_file_name(tcfg);
+     let rs_xcheck_backend = tcfg.cross_check_backend.replace('-', "_");
+     let json = json!({
+         "lib_rs_file": file_name,
++        "stable_variadics": tcfg.lower_stable_variadics,
+         "cross_checks": tcfg.cross_checks,
+         "cross_check_backend": rs_xcheck_backend,
+         "plugin_args": plugin_args,
+diff --git a/c2rust-transpile/src/build_files/stable_varargs.rs b/c2rust-transpile/src/build_files/stable_varargs.rs
+new file mode 100644
+--- /dev/null
++++ b/c2rust-transpile/src/build_files/stable_varargs.rs
+@@ -0,0 +1,37 @@
++// SysV AMD64 va_list, with all register banks marked exhausted.
++#[cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu")))]
++compile_error!("this generated vkd3d variadic backend requires x86_64 Linux GNU");
++
++#[repr(C)]
++pub(crate) union Slot {
++    pub(crate) integer: u64,
++    pub(crate) double: f64,
++    pub(crate) pointer: *const core::ffi::c_void,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub(crate) struct Cursor {
++    gp_offset: u32,
++    fp_offset: u32,
++    overflow_arg_area: *const Slot,
++    reg_save_area: *mut core::ffi::c_void,
++}
++
++impl Cursor {
++    pub(crate) fn start(slots: *const Slot) -> Self {
++        Self {
++            gp_offset: 48,
++            fp_offset: 176,
++            overflow_arg_area: slots,
++            reg_save_area: core::ptr::null_mut(),
++        }
++    }
++}
++
++const _: () = {
++    assert!(core::mem::size_of::<Slot>() == 8);
++    assert!(core::mem::align_of::<Slot>() == 8);
++    assert!(core::mem::size_of::<Cursor>() == 24);
++    assert!(core::mem::align_of::<Cursor>() == 8);
++};
+diff --git a/c2rust-transpile/src/c_ast/block_name.rs b/c2rust-transpile/src/c_ast/block_name.rs
+--- a/c2rust-transpile/src/c_ast/block_name.rs
++++ b/c2rust-transpile/src/c_ast/block_name.rs
+@@ -244,7 +244,7 @@
+         selected.ok_or_else(invalid)
+     }
+ 
+-    fn private_block_name_symbol(
++    pub(super) fn private_block_name_symbol(
+         &self,
+         expected: &UnitFacts,
+         symbol: &str,
+@@ -285,7 +285,7 @@
+     }
+ }
+ 
+-fn original(ast: &TypedAstContext, q: CQualTypeId) -> Option<(CQualTypeId, &CTypeKind)> {
++pub(super) fn original(ast: &TypedAstContext, q: CQualTypeId) -> Option<(CQualTypeId, &CTypeKind)> {
+     let q = original_type(ast, q).ok()?.typ;
+     Some((q, &ast.c_types.get(&q.ctype)?.kind))
+ }
+@@ -903,7 +903,7 @@
+     path_is(ast, offset, "buffer.content_size")
+ }
+ 
+-fn libc_vsnprintf(ast: &TypedAstContext, id: CDeclId, cursor: CQualTypeId) -> Option<()> {
++pub(super) fn libc_vsnprintf(ast: &TypedAstContext, id: CDeclId, cursor: CQualTypeId) -> Option<()> {
+     let CDeclKind::Function {
+         typ,
+         is_global: true,
+diff --git a/c2rust-transpile/src/c_ast/closed_plan.rs b/c2rust-transpile/src/c_ast/closed_plan.rs
+--- a/c2rust-transpile/src/c_ast/closed_plan.rs
++++ b/c2rust-transpile/src/c_ast/closed_plan.rs
+@@ -229,6 +229,7 @@
+     sources: BTreeMap<PathBuf, Vec<u8>>,
+     declarations: BTreeMap<CDeclId, DeclFact>,
+     calls: BTreeMap<CExprId, CallFact>,
++    stable: Option<stable_variadics::StableUnit>,
+ }
+ 
+ pub(crate) struct ClosedVariadicPlan { units: BTreeMap<UnitKey, UnitFacts> }
+@@ -337,7 +338,7 @@
+                 }
+             }
+             let key = identity.key.clone();
+-            if units.insert(key, UnitFacts { identity: identity.clone(), sources, declarations, calls }).is_some() {
++            if units.insert(key, UnitFacts { identity: identity.clone(), sources, declarations, calls, stable: None }).is_some() {
+                 return Err("duplicate effective command in complete universe".into());
+             }
+         }
+@@ -822,3 +823,7 @@
+ #[path = "block_name.rs"]
+ pub(crate) mod block_name;
+ pub(crate) use block_name::{BlockNameCall, BlockNamePermit, BlockNameResize, FORMATS as BLOCK_NAME_FORMATS, RESIZE as BLOCK_NAME_RESIZE};
++
++#[path = "stable_variadics.rs"]
++mod stable_variadics;
++pub(crate) use stable_variadics::{StableTail, StableValue};
+diff --git a/c2rust-transpile/src/c_ast/preproc_error.rs b/c2rust-transpile/src/c_ast/preproc_error.rs
+--- a/c2rust-transpile/src/c_ast/preproc_error.rs
++++ b/c2rust-transpile/src/c_ast/preproc_error.rs
+@@ -1,6 +1,6 @@
+ use super::*;
+ 
+-const CALLBACK_TYPES: &str = "include/vkd3d_types.h";
++pub(in crate::c_ast::closed_plan) const CALLBACK_TYPES: &str = "include/vkd3d_types.h";
+ const CALLBACK_TYPES_HASH: &str =
+     "c3e55c06f6fbfe9523d3a35b0ecad474fcdc20fd8dfb077decf951e4659128d2";
+ 
+@@ -43,6 +43,12 @@
+ 
+ impl ClosedVariadicPlan {
+     pub(crate) fn verify_preproc_universe(&self) -> Result<(), String> {
++        self.verify_vkd3d_source_units(
++            "40e4197b59b01dd7aea14caf7724f73e9d7d50954f035f571fcb57b149b94993",
++        )
++    }
++
++    pub(crate) fn verify_vkd3d_source_units(&self, expected: &str) -> Result<(), String> {
+         let invalid = || {
+             "preprocessor error lowering requires the sealed x86_64 Linux 24-unit source"
+                 .to_string()
+@@ -71,10 +77,7 @@
+             canonical.push_str(&digest);
+             canonical.push('\n');
+         }
+-        if self.units.len() != 24
+-            || c2rust_ast_exporter::sha256(canonical.as_bytes())
+-                != "40e4197b59b01dd7aea14caf7724f73e9d7d50954f035f571fcb57b149b94993"
+-        {
++        if self.units.len() != 24 || c2rust_ast_exporter::sha256(canonical.as_bytes()) != expected {
+             return Err(invalid());
+         }
+         Ok(())
+@@ -320,7 +323,7 @@
+     }
+ }
+ 
+-fn match_debug_callback(
++pub(in crate::c_ast::closed_plan) fn match_debug_callback(
+     ast: &TypedAstContext,
+     facts: &UnitFacts,
+     definition: CDeclId,
+@@ -461,7 +464,10 @@
+         .then_some(())
+ }
+ 
+-fn sysv_cursor_record(ast: &TypedAstContext, cursor: CQualTypeId) -> Option<CDeclId> {
++pub(in crate::c_ast::closed_plan) fn sysv_cursor_record(
++    ast: &TypedAstContext,
++    cursor: CQualTypeId,
++) -> Option<CDeclId> {
+     let record = struct_ptr(ast, cursor, "__va_list_tag")?;
+     if ast.record_evidence.get(&record)?.10 != Some((false, None, None, 24, 8)) {
+         return None;
+diff --git a/c2rust-transpile/src/c_ast/stable_variadics.rs b/c2rust-transpile/src/c_ast/stable_variadics.rs
+new file mode 100644
+--- /dev/null
++++ b/c2rust-transpile/src/c_ast/stable_variadics.rs
+@@ -0,0 +1,493 @@
++use super::block_name::preproc_error::{
++    CALLBACK_TYPES, DEBUG_VOUTPUT, match_debug_callback, sysv_cursor_record,
++};
++use super::block_name::{libc_vsnprintf, original};
++use super::*;
++use std::cell::RefCell;
++
++#[derive(Clone, Copy)]
++pub(crate) enum StableValue {
++    Int,
++    Wide,
++    Double,
++    Pointer,
++    EnumInt,
++}
++
++pub(crate) struct StableTail {
++    pub(crate) fixed: usize,
++    pub(crate) callee: CExprId,
++    pub(crate) arguments: Vec<CExprId>,
++    pub(crate) values: Vec<StableValue>,
++}
++
++pub(super) struct StableUnit {
++    declarations: BTreeMap<CDeclId, Option<String>>,
++    calls: BTreeMap<CExprId, StableTail>,
++    pending_definitions: RefCell<BTreeSet<CDeclId>>,
++    pending_calls: RefCell<BTreeSet<CExprId>>,
++}
++
++impl UnitPlan<'_> {
++    pub(crate) fn stable_declaration(&self, id: CDeclId) -> Option<Option<&str>> {
++        self.facts
++            .stable
++            .as_ref()?
++            .declarations
++            .get(&id)
++            .map(|name| name.as_deref())
++    }
++
++    pub(crate) fn consume_stable_definition(&self, id: CDeclId) {
++        self.facts
++            .stable
++            .as_ref()
++            .unwrap()
++            .pending_definitions
++            .borrow_mut()
++            .remove(&id);
++    }
++
++    pub(crate) fn stable_tail(&self, id: CExprId) -> Option<&StableTail> {
++        self.facts.stable.as_ref()?.calls.get(&id)
++    }
++
++    pub(crate) fn consume_stable_tail(&self, id: CExprId) {
++        self.facts
++            .stable
++            .as_ref()
++            .unwrap()
++            .pending_calls
++            .borrow_mut()
++            .remove(&id);
++    }
++}
++
++impl ClosedVariadicPlan {
++    pub(crate) fn admit_stable_variadics<'a>(
++        &mut self,
++        units: impl IntoIterator<Item = (&'a UnitIdentity, &'a TypedAstContext)>,
++        export_map: &Path,
++        exports: &[u8],
++        normalized: bool,
++    ) -> Result<(), String> {
++        if normalized {
++            self.verify_vkd3d_source_units(crate::stable_cmp_receipt::NORMALIZED_UNIT_DIGEST)?;
++        } else {
++            self.verify_preproc_universe()?;
++        }
++        if c2rust_ast_exporter::sha256(exports)
++            != "cfd8cecb7e42556f203549cc60f5a3947c74c9db19db31d4fc6b717c20de3d3d"
++        {
++            return Err("stable variadics requires the sealed vkd3d public export map".into());
++        }
++        let root = export_map
++            .ancestors()
++            .nth(3)
++            .ok_or("missing vkd3d source root")?;
++        check_project_headers(root, self.units.values())?;
++        let public = std::str::from_utf8(exports)
++            .map_err(|e| e.to_string())?
++            .lines()
++            .filter_map(|line| line.trim().strip_suffix(';'))
++            .collect::<BTreeSet<_>>();
++        let mut definitions = BTreeMap::new();
++        let mut forwarders = BTreeSet::new();
++        for facts in self.units.values() {
++            for decl in facts.declarations.values().filter(|decl| decl.definition) {
++                if decl.cursor_parameters {
++                    forwarders.insert(decl.symbol.clone());
++                }
++                if matches!(
++                    decl.signature.shape,
++                    TypeShape::Function { variadic: true, .. }
++                ) {
++                    if public.contains(decl.name.as_str())
++                        || definitions.insert(decl.symbol.clone(), decl).is_some()
++                    {
++                        return Err(format!("unclosed stable variadic definition {}", decl.name));
++                    }
++                }
++            }
++        }
++        if definitions.len() != 33 || forwarders.len() != 7 {
++            return Err(format!(
++                "stable variadic census differs: {} definitions, {} cursor forwarders",
++                definitions.len(),
++                forwarders.len()
++            ));
++        }
++        let mut pending = Vec::new();
++        let mut signatures = BTreeMap::new();
++        for (identity, ast) in units {
++            let facts = self.bind(identity, ast)?.facts;
++            let invalid = |message: &str| format!("{}: {message}", identity.source.display());
++            if ast.va_list_kind as u64 != 5 {
++                return Err(invalid("unknown SysV cursor kind"));
++            }
++            let debug = if identity.source.ends_with("vkd3d-common/debug.c") {
++                let decl = self.private_block_name_symbol(facts, DEBUG_VOUTPUT, &[])?;
++                match_debug_callback(ast, facts, decl, &root.join(CALLBACK_TYPES))
++                    .ok_or_else(|| invalid("native callback ABI differs"))?;
++                Some(decl)
++            } else {
++                None
++            };
++            let mut stable = StableUnit {
++                declarations: BTreeMap::new(),
++                calls: BTreeMap::new(),
++                pending_definitions: RefCell::default(),
++                pending_calls: RefCell::default(),
++            };
++            for (&id, decl) in &facts.declarations {
++                if !definitions.contains_key(&decl.symbol) && !forwarders.contains(&decl.symbol) {
++                    continue;
++                }
++                if !decl.aliases.is_empty()
++                    || decl.blockers.contains(&Blocker::AddressEscape)
++                    || decl.blockers.contains(&Blocker::MultipleDefinitions)
++                    || decl.native_attributes.iter().any(|attr| {
++                        !matches!(
++                            attr.as_str(),
++                            "format"
++                                | "visibility"
++                                | "nonnull"
++                                | "noinline"
++                                | "cold"
++                                | "always_inline"
++                        )
++                    })
++                    || declaration_name(&decl.symbol) != decl.name
++                {
++                    return Err(invalid(&format!("unclosed symbol {}", decl.name)));
++                }
++                let CDeclKind::Function { typ, .. } = ast[id].kind else {
++                    unreachable!();
++                };
++                let abi = abi_shape(ast, CQualTypeId::new(typ))
++                    .ok_or_else(|| invalid(&format!("unproved direct ABI for {}", decl.name)))?;
++                let original = ast
++                    .source_function_types
++                    .get(&id)
++                    .ok_or_else(|| invalid("missing native redeclaration types"))?;
++                if original.is_empty()
++                    || original
++                        .iter()
++                        .any(|ty| ty.and_then(|q| abi_shape(ast, q)).as_ref() != Some(&abi))
++                    || signatures
++                        .insert(decl.symbol.clone(), abi.clone())
++                        .is_some_and(|previous| previous != abi)
++                {
++                    return Err(invalid(&format!("redeclarations differ for {}", decl.name)));
++                }
++                if !definitions.contains_key(&decl.symbol) {
++                    continue;
++                }
++                let renamed = matches!(decl.symbol, SymbolKey::External { .. })
++                    .then(|| format!("c2rust_internal_varargs_{}", decl.name));
++                stable.declarations.insert(id, renamed);
++                if decl.definition {
++                    stable.pending_definitions.get_mut().insert(id);
++                }
++            }
++
++            let mut cursor_refs = BTreeSet::new();
++            for (&id, call) in &facts.calls {
++                let ast_call = &ast.c_exprs[&id].kind;
++                let CExprKind::Call(_, callee, args) = ast_call else {
++                    return Err(invalid("call AST differs"));
++                };
++                let target = call
++                    .direct
++                    .and_then(|id| facts.declarations.get(&CDeclId(id)));
++                if let Some(decl) = target.filter(|decl| definitions.contains_key(&decl.symbol)) {
++                    let TypeShape::Function { parameters, .. } = &decl.signature.shape else {
++                        return Err(invalid("missing variadic signature"));
++                    };
++                    let fixed = parameters.len();
++                    let tail = args
++                        .get(fixed..)
++                        .ok_or_else(|| invalid("short variadic call"))?;
++                    let Some(owner) = &call.owner else {
++                        return Err(invalid("call owner not known"));
++                    };
++                    if tail.len() > 11 || !facts.declarations[&owner.declaration].definition {
++                        return Err(invalid("variadic call outside bounded source"));
++                    }
++                    let values = tail
++                        .iter()
++                        .map(|arg| {
++                            promoted(ast, *arg).ok_or_else(|| {
++                                invalid(&format!(
++                                    "unsupported promoted tail to {} expression {:?}: {:?}",
++                                    decl.name, arg, ast[*arg].kind
++                                ))
++                            })
++                        })
++                        .collect::<Result<Vec<_>, _>>()?;
++                    stable.calls.insert(
++                        id,
++                        StableTail {
++                            fixed,
++                            callee: *callee,
++                            arguments: args.clone(),
++                            values,
++                        },
++                    );
++                    stable.pending_calls.get_mut().insert(id);
++                }
++                for &arg in args {
++                    if !ast[arg]
++                        .kind
++                        .get_qual_type()
++                        .is_some_and(|q| ast.is_va_list(q.ctype))
++                    {
++                        continue;
++                    }
++                    let owner = call
++                        .owner
++                        .as_ref()
++                        .ok_or_else(|| invalid("cursor call without native owner"))?
++                        .declaration;
++                    if let Some(decl) = target {
++                        match decl.name.as_str() {
++                            "__builtin_va_start" | "__builtin_va_copy" | "__builtin_va_end" => {
++                                let (_, semantic) = ast
++                                    .cursor_builtin_identity
++                                    .get(&CDeclId(decl.id))
++                                    .ok_or_else(|| invalid("missing cursor builtin identity"))?;
++                                if decl.name.strip_prefix("__builtin_") != Some(semantic.as_str()) {
++                                    return Err(invalid("cursor builtin identity differs"));
++                                }
++                            }
++                            "vsnprintf" | "vfprintf"
++                                if !decl.definition
++                                    && decl.aliases.is_empty()
++                                    && declaration_name(&decl.symbol) == decl.name =>
++                            {
++                                let qty = ast[arg].kind.get_qual_type().unwrap();
++                                sysv_cursor_record(ast, qty)
++                                    .ok_or_else(|| invalid("native formatter cursor differs"))?;
++                                if decl.name == "vsnprintf" {
++                                    libc_vsnprintf(ast, CDeclId(decl.id), qty).ok_or_else(
++                                        || invalid("native vsnprintf signature differs"),
++                                    )?;
++                                } else if Some(owner) != debug {
++                                    return Err(invalid(
++                                        "native vfprintf outside the checked callback path",
++                                    ));
++                                }
++                            }
++                            _ if forwarders.contains(&decl.symbol) => {}
++                            _ => {
++                                return Err(invalid(&format!(
++                                    "unclosed cursor endpoint {}",
++                                    decl.name
++                                )));
++                            }
++                        }
++                    } else if Some(owner) != debug {
++                        return Err(invalid("unclosed indirect cursor call"));
++                    }
++                    let node = cursor_reference(ast, arg)
++                        .ok_or_else(|| invalid("unproved cursor argument operand"))?;
++                    cursor_refs.insert(node);
++                }
++            }
++
++            if ast.c_decls.values().any(|decl| {
++                matches!(decl.kind,
++                CDeclKind::Field { typ, .. }
++                | CDeclKind::Variable { typ, has_static_duration: true, .. }
++                | CDeclKind::Variable { typ, initializer: Some(_), .. }
++                if ast.is_va_list(typ.ctype))
++            }) {
++                return Err(invalid("unsupported native cursor storage"));
++            }
++            for (&id, expr) in &ast.c_exprs {
++                if matches!(expr.kind, CExprKind::VAArg(..)) {
++                    return Err(invalid("native va_arg is unsupported"));
++                }
++                if matches!(expr.kind, CExprKind::DeclRef(q, _, _) if ast.is_va_list(q.ctype))
++                    && !cursor_refs.contains(&id)
++                {
++                    return Err(invalid(&format!(
++                        "cursor reference escapes validated call operands: {id:?}"
++                    )));
++                }
++            }
++            pending.push((identity.key.clone(), stable));
++        }
++        for (key, stable) in pending {
++            self.units.get_mut(&key).unwrap().stable = Some(stable);
++        }
++        self.units
++            .values_mut()
++            .next()
++            .unwrap()
++            .sources
++            .insert(export_map.to_owned(), exports.to_vec());
++        Ok(())
++    }
++
++    pub(crate) fn verify_stable_consumed(&self) -> Result<(), String> {
++        for unit in self.units.values() {
++            let stable = unit.stable.as_ref().ok_or("missing stable variadic unit")?;
++            let definitions = stable.pending_definitions.borrow();
++            let calls = stable.pending_calls.borrow();
++            if !definitions.is_empty() || !calls.is_empty() {
++                return Err(format!(
++                    "{}: {} unconsumed definitions and {} calls",
++                    unit.identity.source.display(),
++                    definitions.len(),
++                    calls.len()
++                ));
++            }
++        }
++        Ok(())
++    }
++}
++
++fn check_project_headers<'a>(
++    root: &Path,
++    units: impl IntoIterator<Item = &'a UnitFacts>,
++) -> Result<(), String> {
++    // Measured with Clang 18 -MM on each of the admitted Linux x64 compile rows.
++    let expected = "4b60de08de477444698feee2f5fdc1d1103637bd8aa1406998c04804ba308217";
++    let mut ordered = BTreeMap::new();
++    for unit in units {
++        let path = unit
++            .identity
++            .source
++            .strip_prefix(root)
++            .map_err(|_| "vkd3d translation unit is outside the sealed source root")?;
++        let headers = unit
++            .sources
++            .iter()
++            .filter_map(|(path, bytes)| {
++                let relative = path.strip_prefix(root).ok()?;
++                (relative.extension().is_some_and(|ext| ext == "h")).then_some((relative, bytes))
++            })
++            .collect::<BTreeMap<_, _>>();
++        ordered.insert(path, headers);
++    }
++    let mut manifest = String::new();
++    for (unit, headers) in ordered {
++        manifest.push_str(unit.to_str().ok_or("vkd3d source path is not UTF-8")?);
++        manifest.push('\n');
++        for (header, bytes) in headers {
++            manifest.push_str(header.to_str().ok_or("vkd3d header path is not UTF-8")?);
++            manifest.push('\0');
++            manifest.push_str(&c2rust_ast_exporter::sha256(bytes));
++            manifest.push('\n');
++        }
++    }
++    let observed = c2rust_ast_exporter::sha256(manifest.as_bytes());
++    if observed != expected {
++        return Err(format!(
++            "compiler-observed vkd3d project header closure differs ({observed})"
++        ));
++    }
++    Ok(())
++}
++
++fn declaration_name(symbol: &SymbolKey) -> &str {
++    match symbol {
++        SymbolKey::External { linker, .. } => linker,
++        SymbolKey::Internal { name, .. } => name,
++    }
++}
++
++#[derive(Clone, Debug, Eq, PartialEq)]
++enum DirectAbi {
++    Void,
++    Pointer,
++    Int,
++    UInt,
++    Long,
++    ULong,
++    Double,
++}
++
++fn abi_shape(
++    ast: &TypedAstContext,
++    signature: CQualTypeId,
++) -> Option<(DirectAbi, Vec<DirectAbi>, bool)> {
++    let (_, CTypeKind::Function(result, parameters, variadic, false, true, CCallingConvention::C)) =
++        original(ast, signature)?
++    else {
++        return None;
++    };
++    let abi_type = |ty| {
++        let (_, kind) = original(ast, ty)?;
++        let kind = if let CTypeKind::Enum(id) = kind {
++            let CDeclKind::Enum {
++                underlying_type_id: Some(q),
++                ..
++            } = ast[*id].kind
++            else {
++                return None;
++            };
++            original(ast, q)?.1
++        } else {
++            kind
++        };
++        Some(match kind {
++            CTypeKind::Void => DirectAbi::Void,
++            CTypeKind::Pointer(_) => DirectAbi::Pointer,
++            CTypeKind::Int => DirectAbi::Int,
++            CTypeKind::UInt => DirectAbi::UInt,
++            CTypeKind::Long => DirectAbi::Long,
++            CTypeKind::ULong => DirectAbi::ULong,
++            CTypeKind::Double => DirectAbi::Double,
++            _ => return None,
++        })
++    };
++    Some((
++        abi_type(*result)?,
++        parameters
++            .iter()
++            .copied()
++            .map(abi_type)
++            .collect::<Option<_>>()?,
++        *variadic,
++    ))
++}
++
++fn promoted(ast: &TypedAstContext, arg: CExprId) -> Option<StableValue> {
++    let (_, kind) = original(ast, ast[arg].kind.get_qual_type()?)?;
++    match kind {
++        CTypeKind::Int | CTypeKind::UInt => Some(StableValue::Int),
++        CTypeKind::Long | CTypeKind::ULong => Some(StableValue::Wide),
++        CTypeKind::Double => Some(StableValue::Double),
++        CTypeKind::Pointer(ty) if !matches!(original(ast, *ty)?.1, CTypeKind::Function(..)) => {
++            Some(StableValue::Pointer)
++        }
++        CTypeKind::Enum(id)
++            if matches!(ast[*id].kind,
++            CDeclKind::Enum { underlying_type_id: Some(q), .. }
++            if matches!(original(ast, q).map(|(_, k)| k), Some(CTypeKind::Int | CTypeKind::UInt))) =>
++        {
++            Some(StableValue::EnumInt)
++        }
++        _ => None,
++    }
++}
++
++fn cursor_reference(ast: &TypedAstContext, arg: CExprId) -> Option<CExprId> {
++    let mut id = arg;
++    loop {
++        id = match ast[id].kind {
++            CExprKind::Paren(_, inner)
++            | CExprKind::ImplicitCast(
++                _,
++                inner,
++                CastKind::ArrayToPointerDecay | CastKind::LValueToRValue | CastKind::NoOp,
++                _,
++                _,
++            ) => inner,
++            CExprKind::DeclRef(q, _, _) if ast.is_va_list(q.ctype) => return Some(id),
++            _ => return None,
++        };
++    }
++}
+diff --git a/c2rust-transpile/src/convert_type.rs b/c2rust-transpile/src/convert_type.rs
+--- a/c2rust-transpile/src/convert_type.rs
++++ b/c2rust-transpile/src/convert_type.rs
+@@ -24,6 +24,7 @@
+ pub struct TypeConverter {
+     pub edition: RustEdition,
+     pub translate_valist: bool,
++    lower_stable_variadics: bool,
+     renamer: Rc<RefCell<Renamer<CDeclId>>>,
+     fields: HashMap<CDeclId, Renamer<FieldKey>>,
+     suffix_names: HashMap<(CDeclId, &'static str), String>,
+@@ -36,6 +37,7 @@
+         TypeConverter {
+             edition: tcfg.edition,
+             translate_valist: tcfg.translate_valist,
++            lower_stable_variadics: tcfg.lower_stable_variadics,
+             renamer,
+             fields: HashMap::new(),
+             suffix_names: HashMap::new(),
+@@ -201,6 +203,13 @@
+         ctype: CTypeId,
+     ) -> TranslationResult<Box<Type>> {
+         if self.translate_valist && ctxt.is_va_list(ctype) {
++            if self.lower_stable_variadics {
++                return if matches!(ctxt.resolve_type(ctype).kind, CTypeKind::Pointer(_)) {
++                    Ok(syn::parse_quote!(*mut crate::c2rust_stable_varargs::Cursor))
++                } else {
++                    Ok(syn::parse_quote!([crate::c2rust_stable_varargs::Cursor; 1]))
++                };
++            }
+             return Ok(mk_va_list_ty(self.edition, None));
+         }
+ 
+@@ -334,6 +343,9 @@
+         ctype: CTypeId,
+     ) -> TranslationResult<Box<Type>> {
+         if ctxt.is_va_list(ctype) {
++            if self.lower_stable_variadics {
++                return Ok(syn::parse_quote!(*mut crate::c2rust_stable_varargs::Cursor));
++            }
+             // va_list parameters are translated as VaList rather than VaListImpl
+             let ty = mk().abs_path_ty(vec!["core", "ffi", "VaList"]);
+             return Ok(ty);
+diff --git a/c2rust-transpile/src/lib.rs b/c2rust-transpile/src/lib.rs
+--- a/c2rust-transpile/src/lib.rs
++++ b/c2rust-transpile/src/lib.rs
+@@ -12,6 +12,7 @@
+ pub mod cfg;
+ mod compile_cmds;
+ mod program;
++mod stable_cmp_receipt;
+ mod native_intake;
+ pub mod convert_type;
+ pub mod renamer;
+@@ -91,6 +92,8 @@
+     pub lower_member_name_cb: bool,
+     pub lower_block_name: bool,
+     pub lower_preproc_error: bool,
++    pub lower_stable_variadics: bool,
++    pub stable_variadics_cmp_receipt: Option<PathBuf>,
+     pub incremental_relooper: bool,
+     pub fail_on_multiple: bool,
+     pub filter: Option<Regex>,
+@@ -139,11 +142,11 @@
+ 
+ impl TranspilerConfig {
+     fn uses_prepared_program(&self) -> bool {
+-        self.diagnostic_common_plan || self.uses_product_lowering()
++        self.diagnostic_common_plan || self.uses_product_lowering() || self.stable_variadics_cmp_receipt.is_some()
+     }
+ 
+     fn uses_product_lowering(&self) -> bool {
+-        self.lower_member_name_cb || self.lower_block_name || self.lower_preproc_error
++        self.lower_member_name_cb || self.lower_block_name || self.lower_preproc_error || self.lower_stable_variadics
+     }
+ 
+     fn binary_name_from_path(file: &Path) -> String {
+diff --git a/c2rust-transpile/src/program.rs b/c2rust-transpile/src/program.rs
+--- a/c2rust-transpile/src/program.rs
++++ b/c2rust-transpile/src/program.rs
+@@ -274,6 +274,7 @@
+     block_name: Option<(UnitKey, UnitKey, BlockNameEmission)>,
+     preproc_error: BTreeMap<UnitKey, PreprocEmission>,
+     product_database: Option<(PathBuf, Vec<u8>)>,
++    cmp_receipt: Option<crate::stable_cmp_receipt::CmpReceipt>,
+     transaction: OutputTransaction,
+ }
+ 
+@@ -315,9 +316,11 @@
+         if tcfg.uses_product_lowering() {
+             check_member_name_database(&rows)?;
+         }
+-        if tcfg.lower_preproc_error {
++        if tcfg.lower_preproc_error || tcfg.lower_stable_variadics {
+             check_preproc_commands(&rows, extra)?;
+         }
++        let cmp_receipt = tcfg.stable_variadics_cmp_receipt.as_ref()
++            .map(|path| crate::stable_cmp_receipt::CmpReceipt::bind(path, &rows)).transpose()?;
+         if rows.is_empty() || rows.iter().any(|r| r["file"].as_str().is_none_or(|s|
+             s.starts_with("/c2rust/link/") || s.ends_with(".s") || s.ends_with(".S"))) {
+             return Err(format_err!("common plan requires an explicit C-only compilation universe; encoded link and assembly rows are unsupported"));
+@@ -377,10 +380,18 @@
+         }
+         if admitted.len() != rows.len() { return Err(format_err!("incomplete semantic command intake")); }
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::PlanCapture, c2rust_ast_exporter::retention_diagnostics::Edge::Begin, Default::default());
+-        let plan = ClosedVariadicPlan::capture(units.iter().map(|(key,u)|
++        let mut plan = ClosedVariadicPlan::capture(units.iter().map(|(key,u)|
+             (&u.identity, &u.ast, snapshots.remove(key).expect("prepared source snapshot"))))
+             .map_err(|e| format_err!("common plan: {e}"))?;
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::PlanCapture, c2rust_ast_exporter::retention_diagnostics::Edge::End, Default::default());
++        if tcfg.lower_stable_variadics {
++            let main = units.values().find(|unit| unit.identity.source.ends_with("vkd3d-shader/vkd3d_shader_main.c"))
++                .ok_or_else(|| format_err!("missing vkd3d shader main unit"))?;
++            let map = main.identity.source.with_file_name("vkd3d_shader.map");
++            let bytes = fs::read(&map)?;
++            plan.admit_stable_variadics(units.values().map(|unit| (&unit.identity, &unit.ast)), &map, &bytes, cmp_receipt.is_some())
++                .map_err(|error| format_err!("stable variadic lowering: {error}"))?;
++        }
+         let mut member_name = None;
+         for (key, unit) in &units {
+             c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::PerUnitBind, c2rust_ast_exporter::retention_diagnostics::Edge::Begin, Default::default());
+@@ -443,7 +454,7 @@
+             println!("COMMON_PLAN_CLOSED {}", units.len());
+         }
+         let product_database = tcfg.uses_product_lowering().then(|| (cc_db.to_owned(), database_bytes));
+-        Ok(Self { units, emission, plan, member_name, block_name, preproc_error, product_database, transaction })
++        Ok(Self { units, emission, plan, member_name, block_name, preproc_error, product_database, cmp_receipt, transaction })
+     }
+ 
+     fn commit(self) -> Result<(), Error> {
+@@ -468,12 +479,21 @@
+                 return Err(format_err!("{mode} compilation database changed after intake: {}", path.display()));
+             }
+         }
++        if let Some(profile) = &self.cmp_receipt {
++            profile.verify_live()?;
++        }
+         self.plan.verify_sources().map_err(|e| format_err!("common plan source consistency before publication: {e}"))?;
+         self.transaction.publish()
+     }
+ 
+     fn emit_and_publish(mut self, tcfg: &TranspilerConfig, cc_db: &Path, links: &[LinkCmd], extra: &[&str]) -> Result<(), Error> {
+         crate::transpile_impl(tcfg, cc_db, links, extra, Some(&mut self));
++        if tcfg.lower_stable_variadics {
++            if !self.units.is_empty() {
++                return Err(format_err!("stable variadic publication requires all 24 units"));
++            }
++            self.plan.verify_stable_consumed().map_err(|e| format_err!("stable variadic publication: {e}"))?;
++        }
+         self.commit()
+     }
+ 
+@@ -492,6 +512,18 @@
+             || tcfg.deny_unsafe_op_in_unsafe_fn || tcfg.reduce_type_annotations || tcfg.cross_checks)
+         {
+             return Err(format_err!("preprocessor error lowering requires the complete vkd3d Edition 2024 library build without diagnostics, filters, binaries, or function renaming"));
++        }
++        if tcfg.stable_variadics_cmp_receipt.is_some() && !tcfg.lower_stable_variadics {
++            return Err(format_err!("the CMP receipt requires stable variadic lowering"));
++        }
++        if tcfg.lower_stable_variadics && (tcfg.diagnostic_common_plan || tcfg.filter.is_some()
++            || tcfg.lower_member_name_cb || tcfg.lower_block_name || tcfg.lower_preproc_error
++            || !tcfg.translate_valist || tcfg.emit_no_std
++            || tcfg.prefix_function_names.is_some() || !tcfg.emit_build_files || !tcfg.binaries.is_empty()
++            || tcfg.edition != c2rust_rust_tools::RustEdition::Edition2024
++            || tcfg.deny_unsafe_op_in_unsafe_fn || tcfg.reduce_type_annotations || tcfg.cross_checks)
++        {
++            return Err(format_err!("stable variadic lowering requires the complete vkd3d Edition 2024 library build"));
+         }
+         let transaction = OutputTransaction::new(&mut tcfg)?;
+         let (links, clang_args) = crate::transpile_inputs(&tcfg, cc_db, extra);
+@@ -540,6 +572,24 @@
+         c.disable_rustfmt = true;
+         c.emit_c_decl_map = false;
+         c
++    }
++
++    #[test]
++    #[should_panic(expected = "the CMP receipt requires stable variadic lowering")]
++    fn public_transpile_rejects_cmp_receipt_without_stable_mode() {
++        let mut config = crate::test_config::config(c2rust_rust_tools::RustEdition::Edition2024);
++        config.stable_variadics_cmp_receipt = Some(PathBuf::from("unused-receipt.json"));
++        crate::transpile(config, Path::new("unused-database.json"), &[]);
++    }
++
++    #[test]
++    #[should_panic(expected = "stable variadic lowering requires the complete vkd3d Edition 2024 library build")]
++    fn public_transpile_rejects_stable_mode_without_valist() {
++        let mut config = crate::test_config::config(c2rust_rust_tools::RustEdition::Edition2024);
++        config.lower_stable_variadics = true;
++        config.emit_build_files = true;
++        config.translate_valist = false;
++        crate::transpile(config, Path::new("unused-database.json"), &[]);
+     }
+ 
+     #[test]
+diff --git a/c2rust-transpile/src/stable_cmp_receipt.rs b/c2rust-transpile/src/stable_cmp_receipt.rs
+new file mode 100644
+--- /dev/null
++++ b/c2rust-transpile/src/stable_cmp_receipt.rs
+@@ -0,0 +1,264 @@
++use crate::*;
++use serde::{Deserialize, Serialize};
++
++pub(super) const NORMALIZED_UNIT_DIGEST: &str =
++    "3fcca14d3114d30ef20639363f26e4420ce35ac4764d7802fe356b947aa8e7f1";
++const ORIGINAL_SOURCE: &str = "d93962727d28221156a5c47b3017a69d6daa7a4d0226ae4587007045a9e7634a";
++const NORMALIZED_SOURCE: &str = "1b0a992be3038dd855c1aeeac90e702ba224136bcaaf326a1a091b769772088f";
++const HDR: &str = "f757e3408ae87d9c5d1514a8cddd2f1cd317b4d608d7e95a47e7ca5b7758342c";
++const SPV: &str = "a24637260d7df7a8e19af1ce9c895ed35987594c0fddb6f8924e078ad40aeda7";
++
++#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
++struct Identity {
++    mode: u32,
++    sha256: String,
++    size: u64,
++}
++
++#[derive(Deserialize)]
++struct ManifestDigests {
++    source: String,
++    hdr: String,
++    spv: String,
++}
++
++#[derive(Deserialize)]
++pub(super) struct CmpReceipt {
++    schema: u32,
++    state: String,
++    contract_id: String,
++    target: String,
++    order: String,
++    original_source: PathBuf,
++    translation_source: PathBuf,
++    database_source: PathBuf,
++    native_library: PathBuf,
++    native_identity: Identity,
++    original_manifests: ManifestDigests,
++    normalized_manifests: ManifestDigests,
++    normalized_units_sha256: String,
++    clang: PathBuf,
++    clang_identity: Identity,
++    transpiler: PathBuf,
++    transpiler_identity: Identity,
++}
++
++impl CmpReceipt {
++    fn check_profile(&self) -> Result<(), Error> {
++        if self.schema != 1
++            || self.state != "ready"
++            || self.contract_id != "linux-x64-5ab-3ef0-finite-cmp"
++            || self.target != "x86_64-unknown-linux-gnu"
++            || self.order != "zero-first"
++            || self.normalized_units_sha256 != NORMALIZED_UNIT_DIGEST
++        {
++            return Err(format_err!("unrecognized stable variadic CMP profile"));
++        }
++        if self.native_identity
++            != (Identity {
++                mode: 493,
++                sha256: "3ef0f20c3b64503e9ba2fa851fadbb52013365e3630d619c4516dcb56e201ab6".into(),
++                size: 7485832,
++            })
++        {
++            return Err(format_err!(
++                "stable variadic CMP native oracle identity differs"
++            ));
++        }
++        for (manifest, source) in [
++            (&self.original_manifests, ORIGINAL_SOURCE),
++            (&self.normalized_manifests, NORMALIZED_SOURCE),
++        ] {
++            if manifest.source != source || manifest.hdr != HDR || manifest.spv != SPV {
++                return Err(format_err!("stable variadic CMP manifest digests differ"));
++            }
++        }
++        Ok(())
++    }
++
++    pub(super) fn bind(path: &Path, rows: &[serde_json::Value]) -> Result<Self, Error> {
++        let canonical = path.canonicalize()?;
++        let receipt: Self = serde_json::from_slice(&fs::read(&canonical)?)?;
++        receipt.check_profile()?;
++        let owner = canonical
++            .parent()
++            .and_then(Path::parent)
++            .ok_or_else(|| format_err!("missing stable variadic CMP owner directory"))?;
++        if canonical != owner.join("correct-input/receipt.json")
++            || receipt.translation_source != owner.join("correct-input/source")
++            || receipt.database_source != owner.join("baseline/source")
++            || !receipt.original_source.starts_with(owner)
++            || !receipt.native_library.starts_with(owner)
++        {
++            return Err(format_err!(
++                "stable variadic CMP receipt does not bind owned source paths"
++            ));
++        }
++        receipt.verify_live()?;
++        let deps = receipt.translation_source.parent().unwrap();
++        for row in rows {
++            let directory = Path::new(
++                row["directory"]
++                    .as_str()
++                    .ok_or_else(|| format_err!("missing compile directory"))?,
++            );
++            let args = row["arguments"]
++                .as_array()
++                .ok_or_else(|| format_err!("missing compile arguments"))?;
++            let arg = |index: usize| {
++                args.get(index)
++                    .and_then(serde_json::Value::as_str)
++                    .ok_or_else(|| format_err!("missing stable variadic CMP compiler argument"))
++            };
++            if directory.canonicalize()? != receipt.database_source
++                || Path::new(arg(0)?).canonicalize()? != receipt.clang
++                || ![(8, deps.join("hdr/include")), (9, deps.join("spv/include"))]
++                    .into_iter()
++                    .all(|(index, path)| {
++                        arg(index)
++                            .ok()
++                            .and_then(|arg| arg.strip_prefix("-I"))
++                            .and_then(|path| directory.join(path).canonicalize().ok())
++                            == Some(path)
++                    })
++            {
++                return Err(format_err!(
++                    "stable variadic CMP compile database is outside its bound compiler and source"
++                ));
++            }
++        }
++        Ok(receipt)
++    }
++
++    pub(super) fn verify_live(&self) -> Result<(), Error> {
++        if std::env::current_exe()?.canonicalize()? != self.transpiler
++            || file_identity(&self.transpiler)? != self.transpiler_identity
++            || file_identity(&self.clang)? != self.clang_identity
++            || file_identity(&self.native_library)? != self.native_identity
++        {
++            return Err(format_err!(
++                "stable variadic CMP compiler or oracle changed"
++            ));
++        }
++        for (root, digest) in [
++            (&self.original_source, ORIGINAL_SOURCE),
++            (&self.translation_source, NORMALIZED_SOURCE),
++            (&self.database_source, NORMALIZED_SOURCE),
++        ] {
++            verify_tree(root, digest)?;
++        }
++        for root in [&self.original_source, &self.translation_source] {
++            let parent = root.parent().unwrap();
++            verify_tree(&parent.join("hdr"), HDR)?;
++            verify_tree(&parent.join("spv"), SPV)?;
++        }
++        Ok(())
++    }
++}
++
++fn verify_tree(root: &Path, digest: &str) -> Result<(), Error> {
++    use std::collections::BTreeMap;
++    if !root.is_dir() || root.canonicalize()? != root {
++        return Err(format_err!(
++            "invalid stable variadic CMP manifest root {}",
++            root.display()
++        ));
++    }
++    let mut files = BTreeMap::new();
++    let mut pending = vec![root.to_owned()];
++    while let Some(directory) = pending.pop() {
++        for item in fs::read_dir(directory)? {
++            let item = item?;
++            let path = item.path();
++            if item.file_type()?.is_dir() {
++                pending.push(path);
++            } else {
++                let relative = path
++                    .strip_prefix(root)?
++                    .to_str()
++                    .ok_or_else(|| format_err!("non-UTF-8 stable variadic CMP path"))?;
++                files.insert(relative.to_owned(), file_identity(&path)?);
++            }
++        }
++    }
++    let observed = c2rust_ast_exporter::sha256(&serde_json::to_vec(&files)?);
++    if observed != digest {
++        return Err(format_err!(
++            "stable variadic CMP whole-file manifest differs for {}",
++            root.display()
++        ));
++    }
++    Ok(())
++}
++
++fn file_identity(path: &Path) -> Result<Identity, Error> {
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt;
++        let metadata = path.symlink_metadata()?;
++        if !metadata.is_file() || path.canonicalize()? != path {
++            return Err(format_err!(
++                "invalid stable variadic CMP file {}",
++                path.display()
++            ));
++        }
++        let bytes = fs::read(path)?;
++        Ok(Identity {
++            mode: metadata.permissions().mode() & 0o7777,
++            sha256: c2rust_ast_exporter::sha256(&bytes),
++            size: bytes.len() as u64,
++        })
++    }
++    #[cfg(not(unix))]
++    Err(format_err!(
++        "stable variadic CMP validation requires Unix file identities: {}",
++        path.display()
++    ))
++}
++
++#[cfg(test)]
++#[test]
++fn stable_cmp_receipt_rejects_wrong_profile_digest_and_path() {
++    let tmp = tempfile::tempdir().unwrap();
++    let owner = tmp.path().canonicalize().unwrap();
++    let mut receipt = serde_json::json!({
++        "schema": 1, "state": "ready", "contract_id": "linux-x64-5ab-3ef0-finite-cmp",
++        "target": "x86_64-unknown-linux-gnu", "order": "zero-first",
++        "original_source": owner.join("original/source"),
++        "translation_source": owner.join("correct-input/source"),
++        "database_source": owner.join("baseline/source"),
++        "native_library": owner.join("original/libvkd3d-shader.so"),
++        "native_identity": {
++            "mode": 493, "sha256": "3ef0f20c3b64503e9ba2fa851fadbb52013365e3630d619c4516dcb56e201ab6",
++            "size": 7485832,
++        },
++        "original_manifests": {"source": ORIGINAL_SOURCE, "hdr": HDR, "spv": SPV},
++        "normalized_manifests": {"source": NORMALIZED_SOURCE, "hdr": HDR, "spv": SPV},
++        "normalized_units_sha256": NORMALIZED_UNIT_DIGEST,
++        "clang": owner.join("clang"), "clang_identity": {"mode": 493, "sha256": "", "size": 0},
++        "transpiler": owner.join("c2rust"), "transpiler_identity": {"mode": 493, "sha256": "", "size": 0},
++    });
++    let valid = serde_json::from_value::<CmpReceipt>(receipt.clone()).unwrap();
++    assert!(valid.check_profile().is_ok());
++    for (key, wrong) in [
++        ("contract_id", "unmeasured-profile"),
++        ("normalized_units_sha256", ORIGINAL_SOURCE),
++        ("order", "type-first"),
++    ] {
++        let mut changed = receipt.clone();
++        changed[key] = serde_json::json!(wrong);
++        let candidate = serde_json::from_value::<CmpReceipt>(changed).unwrap();
++        assert!(candidate.check_profile().is_err(), "{key}");
++    }
++    receipt["database_source"] = serde_json::json!(owner.join("other/source"));
++    let path = owner.join("correct-input/receipt.json");
++    fs::create_dir_all(path.parent().unwrap()).unwrap();
++    fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
++    assert!(
++        CmpReceipt::bind(&path, &[])
++            .err()
++            .unwrap()
++            .to_string()
++            .contains("owned source paths")
++    );
++}
+diff --git a/c2rust-transpile/src/translator/builtins.rs b/c2rust-transpile/src/translator/builtins.rs
+--- a/c2rust-transpile/src/translator/builtins.rs
++++ b/c2rust-transpile/src/translator/builtins.rs
+@@ -334,6 +334,17 @@
+                 if !ctx.is_used() && args.len() == 2 {
+                     if let Some(va_id) = self.match_vastart(args[0]) {
+                         if self.ast_context.get_decl(&va_id).is_some() {
++                            if self.tcfg.lower_stable_variadics {
++                                let fn_ctx = self.function_context.borrow();
++                                let dst = self.renamer.borrow().get(&va_id)
++                                    .ok_or_else(|| format_err!("stable va_start does not reference a local cursor"))?;
++                                let dst = Ident::new(&dst, Span::call_site());
++                                let src = Ident::new(fn_ctx.get_va_list_arg_name(), Span::call_site());
++                                return Ok(WithStmts::new(
++                                    vec![syn::parse_quote!(#dst = crate::c2rust_stable_varargs::Cursor::start(#src);)],
++                                    self.panic_or_err("va_start stub"),
++                                ));
++                            }
+                             let dst = self.convert_expr(ctx.used(), args[0], None)?;
+                             let fn_ctx = self.function_context.borrow();
+                             let src = fn_ctx.get_va_list_arg_name();
+@@ -354,7 +365,17 @@
+             }
+             "__builtin_va_copy" => {
+                 if !ctx.is_used() && args.len() == 2 {
+-                    if let Some((_dst_va_id, _src_va_id)) = self.match_vacopy(args[0], args[1]) {
++                    if let Some((dst_va_id, _src_va_id)) = self.match_vacopy(args[0], args[1]) {
++                        if self.tcfg.lower_stable_variadics {
++                            let dst = self.renamer.borrow().get(&dst_va_id)
++                                .ok_or_else(|| format_err!("stable va_copy does not reference a local cursor"))?;
++                            let dst = Ident::new(&dst, Span::call_site());
++                            let src = self.convert_expr(ctx.used(), args[1], None)?;
++                            return Ok(src.and_then(|src| WithStmts::new(
++                                vec![syn::parse_quote!(#dst = *#src;)],
++                                self.panic_or_err("va_copy stub"),
++                            )));
++                        }
+                         let dst = self.convert_expr(ctx.used(), args[0], None)?;
+                         let src = self.convert_expr(ctx.used(), args[1], None)?;
+ 
+diff --git a/c2rust-transpile/src/translator/functions.rs b/c2rust-transpile/src/translator/functions.rs
+--- a/c2rust-transpile/src/translator/functions.rs
++++ b/c2rust-transpile/src/translator/functions.rs
+@@ -76,6 +76,11 @@
+             }
+         }
+ 
++        let stable_declaration = self.plan.as_ref().and_then(|plan| plan.stable_declaration(decl_id));
++        if self.tcfg.lower_stable_variadics && is_variadic && body.is_some() && stable_declaration.is_none() {
++            return Err(TranslationError::generic("variadic definition outside the verified stable plan"));
++        }
++        let linkage_name = stable_declaration.flatten().unwrap_or(name);
+         let converted_function = self.convert_function_inner(
+             ctx,
+             span,
+@@ -83,15 +88,21 @@
+             is_inline,
+             is_main,
+             is_variadic,
++            stable_declaration.is_some(),
+             abi,
+             is_extern,
+             new_name,
+             name,
++            linkage_name,
+             &args,
+             ret,
+             body,
+             attrs,
+         );
++
++        if stable_declaration.is_some() && body.is_some() && converted_function.is_ok() {
++            self.plan.as_ref().unwrap().consume_stable_definition(decl_id);
++        }
+ 
+         if let Some(BlockNameUnit::ShaderMain(emission)) = self.block_name {
+             if emission.resize.definition == decl_id {
+@@ -134,10 +145,12 @@
+                 false,
+                 is_main,
+                 is_variadic,
++                stable_declaration.is_some(),
+                 abi,
+                 is_extern,
+                 new_name,
+                 name,
++                linkage_name,
+                 &args,
+                 ret,
+                 None,
+@@ -228,10 +241,12 @@
+         is_inline: bool,
+         is_main: bool,
+         is_variadic: bool,
++        lower_variadic: bool,
+         abi: CCallingConvention,
+         is_extern: bool,
+         new_name: &str,
+         name: &str,
++        linkage_name: &str,
+         arguments: &[(CDeclId, String, CQualTypeId)],
+         return_type: Option<CQualTypeId>,
+         body: Option<CStmtId>,
+@@ -277,7 +292,12 @@
+                 args.push(mk().arg(ty, pat))
+             }
+ 
+-            let variadic = if is_variadic {
++            let variadic = if lower_variadic {
++                let pat = body.map(|body| mk().ident_pat(self.register_va_decls(body)))
++                    .unwrap_or_else(|| mk().wild_pat());
++                args.push(mk().arg(syn::parse_quote!(*const crate::c2rust_stable_varargs::Slot), pat));
++                None
++            } else if is_variadic {
+                 // function definitions
+                 let mut builder = mk();
+                 let arg_va_list_name = if let Some(body_id) = body {
+@@ -387,7 +407,7 @@
+                     // but strings have to do for now
+                     self.mk_cross_check(mk(), vec!["entry(djb2=\"main\")", "exit(djb2=\"main\")"])
+                 } else if (is_global && !is_inline) || is_extern_inline {
+-                    mk_linkage(false, new_name, name, self.tcfg.edition)
++                    mk_linkage(false, new_name, linkage_name, self.tcfg.edition)
+                         .extern_(abi.as_str())
+                         .pub_()
+                 } else if self.cur_file.get().is_some() {
+@@ -442,7 +462,7 @@
+                 ))
+             } else {
+                 // Translating an extern function declaration
+-                let mut mk_ = mk_linkage(true, new_name, name, self.tcfg.edition).span(span);
++                let mut mk_ = mk_linkage(true, new_name, linkage_name, self.tcfg.edition).span(span);
+ 
+                 // When putting extern fns into submodules, they need to be public to be accessible
+                 if self.tcfg.reorganize_definitions {
+@@ -478,6 +498,12 @@
+     ) -> TranslationResult<ConvertedFunctionParam> {
+         if self.ast_context.is_va_list(typ.ctype) {
+             let mutbl = typ.mutability();
++            if self.tcfg.lower_stable_variadics {
++                return Ok(ConvertedFunctionParam {
++                    mutbl,
++                    ty: syn::parse_quote!(*mut crate::c2rust_stable_varargs::Cursor),
++                });
++            }
+             let ty = mk().abs_path_ty(vec!["core", "ffi", "VaList"]);
+             return Ok(ConvertedFunctionParam { mutbl, ty });
+         }
+@@ -518,6 +544,12 @@
+         if let Some(site) = preproc_site {
+             if func != site.callee || args != site.arguments {
+                 return Err(TranslationError::generic("preprocessor error call changed after AST binding"));
++            }
++        }
++        let stable_tail = self.plan.as_ref().and_then(|plan| plan.stable_tail(call));
++        if let Some(site) = stable_tail {
++            if func != site.callee || args != site.arguments {
++                return Err(TranslationError::generic("stable variadic call changed after AST binding"));
+             }
+         }
+         let fn_ty = self
+@@ -614,6 +646,8 @@
+             let call_expr = args.map(|args| {
+                 let args = if let Some(site) = preproc_site {
+                     super::preproc_error::pack_preproc_call(args, &site.promoted)
++                } else if let Some(site) = stable_tail {
++                    super::variadic::pack_stable_tail(args, site)
+                 } else {
+                     args
+                 };
+@@ -629,6 +663,9 @@
+ 
+         if preproc_site.is_some() {
+             self.preproc_error.unwrap().consume_call(call_id)?;
++        }
++        if stable_tail.is_some() {
++            self.plan.as_ref().unwrap().consume_stable_tail(call_id);
+         }
+         Ok(self.convert_side_effects_expr(
+             ctx,
+@@ -719,7 +756,7 @@
+     ) -> TranslationResult<WithStmts<Box<Expr>>> {
+         let mut val;
+ 
+-        if (self
++        if !self.tcfg.lower_stable_variadics && (self
+             .ast_context
+             .index_unwrap_parens(expr_id)
+             .kind
+diff --git a/c2rust-transpile/src/translator/mod.rs b/c2rust-transpile/src/translator/mod.rs
+--- a/c2rust-transpile/src/translator/mod.rs
++++ b/c2rust-transpile/src/translator/mod.rs
+@@ -2982,7 +2982,11 @@
+                 if self.ast_context.is_va_list(typ.ctype) {
+                     // Translate `va_list` variables to the current Rust `va_list` type and omit the initializer.
+                     let pat_mut = mk().mutbl().ident_pat(rust_name);
+-                    let ty = mk_va_list_ty(self.tcfg.edition, None);
++                    let ty = if self.tcfg.lower_stable_variadics {
++                        syn::parse_quote!(crate::c2rust_stable_varargs::Cursor)
++                    } else {
++                        mk_va_list_ty(self.tcfg.edition, None)
++                    };
+                     let local_mut = mk().local(pat_mut, Some(ty), None);
+ 
+                     return Ok(cfg::DeclStmtInfo::new(
+diff --git a/c2rust-transpile/src/translator/pointers.rs b/c2rust-transpile/src/translator/pointers.rs
+--- a/c2rust-transpile/src/translator/pointers.rs
++++ b/c2rust-transpile/src/translator/pointers.rs
+@@ -76,6 +76,9 @@
+         // spurious casts when trying to treat it like a VaList which
+         // has reference semantics.
+         if self.ast_context.is_va_list(target_cty.ctype) {
++            if self.tcfg.lower_stable_variadics {
++                return Ok(val.map(|cursor| Box::new(syn::parse_quote!(&raw mut #cursor))));
++            }
+             return Ok(val);
+         }
+ 
+diff --git a/c2rust-transpile/src/translator/variadic.rs b/c2rust-transpile/src/translator/variadic.rs
+--- a/c2rust-transpile/src/translator/variadic.rs
++++ b/c2rust-transpile/src/translator/variadic.rs
+@@ -175,6 +175,9 @@
+         ty: CQualTypeId,
+         val_id: CExprId,
+     ) -> TranslationResult<WithStmts<Box<Expr>>> {
++        if self.tcfg.lower_stable_variadics {
++            return Err(TranslationError::generic("native va_arg is outside the stable vkd3d lowering"));
++        }
+         if !self.tcfg.translate_valist {
+             return Err(format_err!("Variable argument list translation is not enabled.").into());
+         }
+@@ -277,7 +280,9 @@
+     ///
+     /// Returns the name of the `VaList` function argument for convenience.
+     pub fn register_va_decls(&self, body: CStmtId) -> String {
+-        self.use_feature("c_variadic");
++        if !self.tcfg.lower_stable_variadics {
++            self.use_feature("c_variadic");
++        }
+ 
+         let va_list_arg_name = self
+             .renamer
+@@ -307,3 +312,28 @@
+         va_list_arg_name
+     }
+ }
++
++pub(super) fn pack_stable_tail(
++    mut args: Vec<Box<Expr>>,
++    site: &crate::c_ast::closed_plan::StableTail,
++) -> Vec<Box<Expr>> {
++    use crate::c_ast::closed_plan::StableValue;
++    let tail = args.split_off(site.fixed);
++    assert_eq!(tail.len(), site.values.len());
++    let slots = tail.into_iter().zip(&site.values).map(|(value, kind)| {
++        let slot: syn::FieldValue = match kind {
++            StableValue::Int => syn::parse_quote!(integer: #value as u32 as u64),
++            StableValue::Wide => syn::parse_quote!(integer: #value as u64),
++            StableValue::Double => syn::parse_quote!(double: #value),
++            StableValue::Pointer => syn::parse_quote!(pointer: #value as *const ::core::ffi::c_void),
++            StableValue::EnumInt => syn::parse_quote!(integer: (#value).0 as u32 as u64),
++        };
++        syn::parse_quote!(crate::c2rust_stable_varargs::Slot { #slot })
++    }).collect::<Vec<Expr>>();
++    if slots.is_empty() {
++        args.push(syn::parse_quote!(::core::ptr::null::<crate::c2rust_stable_varargs::Slot>()));
++    } else {
++        args.push(syn::parse_quote!([#(#slots),*].as_ptr()));
++    }
++    args
++}
+diff --git a/c2rust-transpile/tests/common/mod.rs b/c2rust-transpile/tests/common/mod.rs
+--- a/c2rust-transpile/tests/common/mod.rs
++++ b/c2rust-transpile/tests/common/mod.rs
+@@ -22,6 +22,8 @@
+         lower_member_name_cb: false,
+         lower_block_name: false,
+         lower_preproc_error: false,
++        lower_stable_variadics: false,
++        stable_variadics_cmp_receipt: None,
+         incremental_relooper: true,
+         fail_on_multiple: false,
+         filter: None,
+diff --git a/c2rust-transpile/tests/module_paths.rs b/c2rust-transpile/tests/module_paths.rs
+--- a/c2rust-transpile/tests/module_paths.rs
++++ b/c2rust-transpile/tests/module_paths.rs
+@@ -25,6 +25,8 @@
+         lower_member_name_cb: false,
+         lower_block_name: false,
+         lower_preproc_error: false,
++        lower_stable_variadics: false,
++        stable_variadics_cmp_receipt: None,
+         incremental_relooper: true,
+         fail_on_multiple: false,
+         filter: None,
+diff --git a/c2rust/src/bin/c2rust-transpile.rs b/c2rust/src/bin/c2rust-transpile.rs
+--- a/c2rust/src/bin/c2rust-transpile.rs
++++ b/c2rust/src/bin/c2rust-transpile.rs
+@@ -69,6 +69,14 @@
+     /// Lower the verified vkd3d preprocessor error function and four direct calls.
+     #[clap(long, conflicts_with_all = &["diagnostic-common-plan", "filter"])]
+     lower_preproc_error: bool,
++
++    /// Lower the complete verified Linux x86-64 vkd3d variadic source to stable Rust.
++    #[clap(long, conflicts_with_all = &["diagnostic-common-plan", "filter", "lower-member-name-cb", "lower-block-name", "lower-preproc-error"])]
++    lower_stable_variadics: bool,
++
++    /// Admit the measured normalized Linux CMP source with its owned profile receipt.
++    #[clap(long, requires = "lower-stable-variadics")]
++    stable_variadics_cmp_receipt: Option<PathBuf>,
+ 
+     /// Verbose mode
+     #[clap(short = 'v', long)]
+@@ -309,6 +317,8 @@
+         lower_member_name_cb: args.lower_member_name_cb,
+         lower_block_name: args.lower_block_name,
+         lower_preproc_error: args.lower_preproc_error,
++        lower_stable_variadics: args.lower_stable_variadics,
++        stable_variadics_cmp_receipt: args.stable_variadics_cmp_receipt,
+         verbose: args.verbose,
+ 
+         incremental_relooper: !args.no_incremental_relooper,
+@@ -401,6 +411,7 @@
+             !tcfg.lower_preproc_error,
+             "preprocessor error lowering requires an explicit compilation database"
+         );
++        assert!(!tcfg.lower_stable_variadics, "stable variadic lowering requires an explicit compilation database");
+         // Handle as a list of source files
+         let (temp_dir, temp_path) =
+             c2rust_transpile::create_temp_compile_commands(&args.compile_commands);

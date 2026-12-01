@@ -12,7 +12,7 @@ import sys
 from block_name_state import PROBE_FLAGS, require_syntax, translation_receipt
 from check_shader_inputs import require
 from full_compiler import UNITS, digest, source_manifest, stable_env, verify_cursor_tool
-from member_name_lowering import loads
+from member_name_lowering import loads, sha
 from probe import check_paired_baseline, compilation_entries, run
 from shader_matrix import compare, run_case
 from stable_scan_acceptance import SCAN_SYMBOLS, compare_scan
@@ -22,6 +22,7 @@ DRIVER = HERE / 'fixtures/stable-full/driver.c'
 LOWERING_FLAG = '--lower-stable-variadics'
 REVIEWED_PATCH = HERE / 'patches/c2rust-stable-variadics-product.patch'
 TOOLCHAIN = '1.95.0'
+TARGET = 'x86_64-unknown-linux-gnu'
 REQUIRED_SYMBOLS = {
     'vkd3d_shader_compile', 'vkd3d_shader_preprocess', 'vkd3d_shader_set_log_callback',
     'vkd3d_shader_free_shader_code', 'vkd3d_shader_free_messages',
@@ -54,9 +55,14 @@ def bind_cmp_receipt(receipt, original, source, tool, clang):
     require(path.is_absolute() and path.resolve() == path and digest(path) == expected,
             'CMP receipt path or bytes differ from translation receipt')
     from cmp_input import verify_cmp_binding
-    verify_cmp_binding(path, original=original, source=source, transpiler=tool, clang=clang)
+    fixed = verify_cmp_binding(path, original=original, source=source, transpiler=tool, clang=clang)
     require(digest(path) == expected, 'CMP receipt changed during verification')
-    return {key: receipt[key] for key in keys}
+    return {**{key: receipt[key] for key in keys}, 'fixed_cmp_reference': {
+        'contract_id': fixed['contract_id'],
+        'native_library': fixed['native_library'],
+        'native_identity': fixed['native_identity'],
+        'replay_status': 'not_run',
+    }}
 
 
 def translations(product, tool, cc):
@@ -296,6 +302,22 @@ def compare_preprocessor(native, rust, artifacts, run_case_step):
     return rows
 
 
+def acceptance_scope(product, cmp_binding):
+    if cmp_binding:
+        status, profile = 'normalized_runtime_success', 'cmp_normalized'
+    elif product:
+        status, profile = 'canonical_parity_success', 'canonical'
+    else:
+        status, profile = 'native_only_success', 'native_only'
+    return status, {
+        'target': TARGET,
+        'source_profile': profile,
+        'native_reference': 'fresh_c_archive',
+        'fixed_cmp_replay': 'not_run',
+        'production_ready': False,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
@@ -316,6 +338,7 @@ def main():
     result = {'status': 'incomplete', 'commands': commands, 'scan_reflection': 'not_run',
               'application_integration': 'not_run', 'four_host_abi': 'separate_gate'}
     try:
+        cmp_binding = {}
         if args.product:
             product = args.product.resolve()
             tool = args.tool.resolve()
@@ -329,6 +352,7 @@ def main():
             result['raw_sha256'] = manifest
         else:
             source = original = args.native_only.resolve()
+        success_status, result['scope'] = acceptance_scope(args.product, cmp_binding)
         c_inputs, headers = source_inputs(source, original)
         result['native_sources'] = {'c': c_inputs, 'headers': headers}
         result['driver_source_sha256'] = digest(DRIVER)
@@ -337,6 +361,20 @@ def main():
         native_driver = compile_driver(native, native, source, args.clang, output, commands, 'native')
         result['native_archive_sha256'] = digest(native)
         result['native_driver_sha256'] = digest(native_driver)
+        database_bytes = (json.dumps(compilation_entries(source, original, args.clang), indent=2) + '\n').encode()
+        result['native_fingerprint'] = {
+            'reference': result['scope']['native_reference'],
+            'target': TARGET,
+            'source_profile': result['scope']['source_profile'],
+            'source': str(source),
+            'original': str(original),
+            'source_manifest_sha256': sha(json.dumps(result['native_sources'], sort_keys=True).encode()),
+            'compile_commands_sha256': sha(database_bytes),
+            'c_compiler': str(args.clang),
+            'c_compiler_sha256': result['c_compiler_sha256'],
+            'archive_sha256': result['native_archive_sha256'],
+            'driver_sha256': result['native_driver_sha256'],
+        }
         rust = rust_driver = None
         if args.product:
             rust, lock = build_rust(raw, manifest, args, output, commands)
@@ -372,7 +410,7 @@ def main():
                 'public shader corpus differs; see case logs')
         expected_status = 'success' if args.product else 'native_only_success'
         require(scan['status'] == expected_status, 'public shader scan corpus differs; see scan logs')
-        result['status'] = expected_status
+        result['status'] = success_status
         return 0
     except (RuntimeError, ValueError, OSError, KeyError) as error:
         result['failure'] = str(error)

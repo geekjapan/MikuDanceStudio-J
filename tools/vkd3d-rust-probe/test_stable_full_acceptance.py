@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from shader_matrix import run_case
-from stable_full_acceptance import (REQUIRED_SYMBOLS, SCAN_SYMBOLS, bind_cmp_receipt, digest,
+from stable_full_acceptance import (REQUIRED_SYMBOLS, SCAN_SYMBOLS, acceptance_scope, bind_cmp_receipt, digest,
                                     offline_registry, validate_archive_symbols, validate_dynamic)
 
 
@@ -46,9 +46,13 @@ class InputAdapterTests(unittest.TestCase):
                 bind_cmp_receipt({path_key: str(receipt_path)}, *arguments)
 
             receipt = {path_key: str(receipt_path), hash_key: digest(receipt_path)}
-            verify = Mock()
+            fixed = {'contract_id': 'bounded-cmp', 'native_library': '/fixed.so',
+                     'native_identity': {'sha256': 'fixed-by-shared-verifier'}}
+            verify = Mock(return_value=fixed)
             with patch.dict('sys.modules', {'cmp_input': SimpleNamespace(verify_cmp_binding=verify)}):
-                self.assertEqual(bind_cmp_receipt(receipt, *arguments), receipt)
+                self.assertEqual(bind_cmp_receipt(receipt, *arguments), {
+                    **receipt, 'fixed_cmp_reference': {**fixed, 'replay_status': 'not_run'},
+                })
                 verify.assert_called_once_with(receipt_path, original=arguments[0], source=arguments[1],
                                                transpiler=arguments[2], clang=arguments[3])
                 verify.side_effect = lambda *args, **kwargs: receipt_path.write_text('changed')
@@ -56,6 +60,21 @@ class InputAdapterTests(unittest.TestCase):
                     bind_cmp_receipt(receipt, *arguments)
                 with self.assertRaisesRegex(RuntimeError, 'bytes differ'):
                     bind_cmp_receipt(receipt, *arguments)
+
+    def test_runtime_success_does_not_attest_immutable_replay_or_production_readiness(self):
+        for product, binding, status, profile in (
+            (None, {}, 'native_only_success', 'native_only'),
+            ('/product', {}, 'canonical_parity_success', 'canonical'),
+            ('/product', {'fixed_cmp_reference': {}}, 'normalized_runtime_success', 'cmp_normalized'),
+        ):
+            with self.subTest(profile=profile):
+                self.assertEqual(acceptance_scope(product, binding), (status, {
+                    'target': 'x86_64-unknown-linux-gnu',
+                    'source_profile': profile,
+                    'native_reference': 'fresh_c_archive',
+                    'fixed_cmp_replay': 'not_run',
+                    'production_ready': False,
+                }))
 
     def test_offline_registry_link_cleanup_on_success_and_failure(self):
         with TemporaryDirectory() as directory:

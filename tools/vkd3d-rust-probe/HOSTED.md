@@ -145,7 +145,15 @@ order in the 48 compile cases and two expected rejections. Public preprocessing
 cases cover macro expansion, an error directive with raw C string bytes, syntax
 error, and nested include callbacks. A native baseline can run on its own with
 `--native-only /path/to/configured-source` in place of `--product` and
-`--tool`. Its successful status is `native_only_success`.
+`--tool`. Its successful status is `native_only_success`. The result identifies
+the freshly built C archive and its compiler and source closure.
+
+`canonical_parity_success` covers the canonical C/Rust comparison.
+`normalized_runtime_success` covers the fresh C/Rust comparison with a verified
+CMP-normalized input. The latter records the fixed-library identity admitted by
+the CMP receipt. The separate immutable CMP replay compares the normalized Rust
+archive with that fixed library. Both runtime statuses leave production readiness
+to the combined acceptance gate.
 
 The scan cases exercise the application's HLSL-to-SPIR-V scan interface,
 including vertex and pixel signatures, descriptor reflection, invalid and

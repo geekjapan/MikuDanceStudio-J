@@ -149,3 +149,27 @@ and stand-ins, without builds, GPUs, containers, or Windows host access.
 - The Linux run-time library list comes from the smoke container, not from
   an audit of every `dlopen` (Wayland, X11, and xdg-desktop-portal for the
   file dialogs).
+
+## Rust shader package verification
+
+On Linux x64, use the accepted all-unit `librust.a` and `result.json` from
+the same `stable_full_acceptance.py` run. Supply the receipt hash from the
+reviewed result. Run the proof on a host that can link the admitted archive
+and build the pinned Rust workspace.
+
+```sh
+python3 -B tools/vkd3d-rust-probe/app_package.py \
+  --admission /path/to/accepted/result.json \
+  --admission-sha256 "$REVIEWED_ADMISSION_SHA256" \
+  --archive /path/to/accepted/librust.a \
+  --artifacts /path/to/new/package-proof
+```
+
+The proof links the admitted Rust objects into `app/libvkd3d-shader.so.1`
+beside `app/mds-shader` and captures their hashes, ELF dependencies, loader
+output, and the shader contracts. It exercises the loader with the library
+absent and then present, with `MDS_VKD3D_LIB` unset in both runs. The fixture
+requires successful pixel and vertex compilation, scan, and reflection.
+The platform release packagers continue to use the native library described
+above. Windows, macOS, Linux arm64, and the `mds-app` GUI require their own
+Rust package verification.

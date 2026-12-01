@@ -415,10 +415,6 @@ def main():
     artifacts = args.artifacts.resolve()
     if artifacts == original or original in artifacts.parents:
         parser.error("artifacts must be outside the source tree")
-    try:
-        args.artifacts.mkdir(parents=True, exist_ok=False)
-    except FileExistsError:
-        parser.error("artifacts directory must be new; refusing to reuse existing output")
     if args.paired_baseline:
         baseline = args.paired_baseline.resolve()
         if baseline.parent != artifacts.parent or baseline == artifacts:
@@ -426,6 +422,21 @@ def main():
         source = baseline / "source"
     else:
         source = artifacts / "source"
+    cmp_receipt = None
+    if args.stable_variadics_cmp_receipt:
+        from cmp_input import verify_cmp_binding
+        cmp_receipt = args.stable_variadics_cmp_receipt.absolute()
+        bound_hash = digest(cmp_receipt)
+        verify_cmp_binding(cmp_receipt, original=args.source.absolute(),
+                           source=args.paired_baseline.absolute() / "source",
+                           transpiler=transpiler, clang=args.clang.resolve())
+        if digest(cmp_receipt) != bound_hash:
+            raise ValueError("CMP receipt changed during verification")
+    try:
+        args.artifacts.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        parser.error("artifacts directory must be new; refusing to reuse existing output")
+    if not args.paired_baseline:
         shutil.copytree(original, source)
     sources = sorted((source / "libs/vkd3d-shader").glob("*.c"))
     sources += sorted((source / "libs/vkd3d-common").glob("*.c"))
@@ -455,6 +466,9 @@ def main():
         result["paired_source_root"] = str(source)
     else:
         database.write_text(json.dumps(entries, indent=2) + "\n")
+    if cmp_receipt is not None:
+        result["stable_variadics_cmp_receipt"] = str(cmp_receipt)
+        result["stable_variadics_cmp_receipt_sha256"] = bound_hash
     def checkpoint():
         (artifacts / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     checkpoint()
@@ -482,17 +496,9 @@ def main():
         ("--lower-preproc-error", args.lower_preproc_error),
         ("--lower-stable-variadics", args.lower_stable_variadics),
     ) if enabled]
-    cmp_receipt = None
-    if args.stable_variadics_cmp_receipt:
-        from cmp_input import verify_cmp_binding
-        cmp_receipt = args.stable_variadics_cmp_receipt.resolve()
-        bound_hash = digest(cmp_receipt)
-        verify_cmp_binding(cmp_receipt, original=original, source=source,
-                           transpiler=transpiler, clang=args.clang.resolve())
+    if cmp_receipt is not None:
         if digest(cmp_receipt) != bound_hash:
-            raise ValueError("CMP receipt changed during verification")
-        result["stable_variadics_cmp_receipt"] = str(cmp_receipt)
-        result["stable_variadics_cmp_receipt_sha256"] = bound_hash
+            raise ValueError("verified CMP receipt changed before translation")
         product_flags.extend(("--stable-variadics-cmp-receipt", str(cmp_receipt)))
     bind_tool_execution = args.lower_block_name or (args.all_unit_prototype and args.translation_only)
     if bind_tool_execution:

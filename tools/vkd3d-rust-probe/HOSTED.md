@@ -147,10 +147,11 @@ error, and nested include callbacks. A native baseline can run on its own with
 `--native-only /path/to/configured-source` in place of `--product` and
 `--tool`. Its successful status is `native_only_success`.
 
-Application integration and scan/reflection remain unrun. The current
-`mds-shader` application loads the version, compiler, scanner, and matching
-free functions. Four-host native `va_list` probe receipts describe their
-separate ABI prerequisite.
+The scan cases exercise the application's HLSL-to-SPIR-V scan interface,
+including vertex and pixel signatures, descriptor reflection, invalid and
+missing-entry diagnostics, and cleanup of returned allocations. The evidence
+records the native and Rust results separately. Application execution remains
+unrun. Four-host native `va_list` receipts cover the separate ABI prerequisite.
 
 ## Pinned C2Rust Win64 repair
 

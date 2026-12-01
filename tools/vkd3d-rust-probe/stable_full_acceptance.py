@@ -14,6 +14,7 @@ from full_compiler import UNITS, digest, source_manifest, stable_env, verify_cur
 from member_name_lowering import loads
 from probe import compilation_entries, run
 from shader_matrix import compare, run_case
+from stable_scan_acceptance import SCAN_SYMBOLS, compare_scan
 
 HERE = Path(__file__).resolve().parent
 DRIVER = HERE / 'fixtures/stable-full/driver.c'
@@ -100,11 +101,12 @@ def native_archive(source, original, cc, artifacts, commands):
     return archive
 
 
-def compile_driver(archive, native_archive_path, source, cc, artifacts, commands, name):
+def compile_driver(archive, native_archive_path, source, cc, artifacts, commands, name, *,
+                   driver=DRIVER, link_flags=()):
     binary = artifacts / (name + '-driver')
     link_map = artifacts / (name + '.map')
-    run_checked([cc, '-std=c11', '-I', source / 'include', DRIVER, archive, '-lm', '-pthread', '-ldl',
-                 f'-Wl,-Map={link_map}', '-o', binary], artifacts / (name + '-link.log'), commands, timeout=120)
+    run_checked([cc, '-std=c11', '-I', source / 'include', driver, archive, '-lm', '-pthread', '-ldl',
+                 f'-Wl,-Map={link_map}', *link_flags, '-o', binary], artifacts / (name + '-link.log'), commands, timeout=120)
     linked = link_map.read_text()
     require(str(archive) + '(' in linked, f'{name} link map did not consume the requested archive')
     if name == 'rust':
@@ -115,7 +117,10 @@ def compile_driver(archive, native_archive_path, source, cc, artifacts, commands
     validate_dynamic(dynamic)
     defined = run_checked([tool_path('nm'), '-g', '--defined-only', binary], artifacts / (name + '-symbols.log'),
                           commands, timeout=60)
-    require(REQUIRED_SYMBOLS <= global_definitions(defined), f'{name} driver is missing public shader definitions')
+    endpoints = (REQUIRED_SYMBOLS if driver == DRIVER else SCAN_SYMBOLS | {
+        'vkd3d_shader_free_messages',
+    })
+    require(endpoints <= global_definitions(defined), f'{name} driver is missing public shader definitions')
     return binary
 
 
@@ -145,9 +150,10 @@ def audit_archive(archive, artifacts, commands):
 
 
 def validate_archive_symbols(defined, undefined):
-    require(REQUIRED_SYMBOLS <= global_definitions(defined), 'Rust archive is missing public shader definitions')
+    endpoints = REQUIRED_SYMBOLS | SCAN_SYMBOLS
+    require(endpoints <= global_definitions(defined), 'Rust archive is missing public shader definitions')
     definitions = re.findall(r'^.+?:(\S+):[\da-f]+ T (vkd3d_\w+)$', defined, re.M)
-    for symbol in {name for _, name in definitions} | REQUIRED_SYMBOLS:
+    for symbol in {name for _, name in definitions} | endpoints:
         owners = [obj for obj, name in definitions if name == symbol]
         require(len(owners) == 1 and owners[0].startswith('rust-') and owners[0].endswith('.rcgu.o'),
                 f'{symbol} must be defined in exactly one emitted Rust codegen object')
@@ -299,7 +305,7 @@ def main():
         native_driver = compile_driver(native, native, source, args.clang, output, commands, 'native')
         result['native_archive_sha256'] = digest(native)
         result['native_driver_sha256'] = digest(native_driver)
-        rust_driver = None
+        rust = rust_driver = None
         if args.product:
             rust, lock = build_rust(raw, manifest, args, output, commands)
             audit_archive(rust, output, commands)
@@ -320,14 +326,18 @@ def main():
         result['matrix'] = matrix
         pp = compare_preprocessor(native_driver, rust_driver, output, runtime)
         result['preprocessing'] = pp
-        result['corpus_sha256'] = {kind: source_manifest(output / kind) for kind in ('matrix', 'preprocess')}
+        scan = compare_scan(native, rust, source, args.clang, output, commands, compile_driver, runtime)
+        result['scan_reflection'] = scan
+        result['corpus_sha256'] = {kind: source_manifest(output / kind) for kind in ('matrix', 'preprocess', 'scan')}
         require(source_inputs(source, original) == (c_inputs, headers),
                 'native compiler inputs changed while running the comparison')
         require(matrix['status'] == ('success' if args.product else 'native_only_success')
                 and len(matrix['cases']) == 48 and len(matrix['negative_controls']) == 2
                 and [row['status'] for row in pp] == ['success'] + ['expected_rejection'] * 3,
                 'public shader corpus differs; see case logs')
-        result['status'] = 'success' if args.product else 'native_only_success'
+        expected_status = 'success' if args.product else 'native_only_success'
+        require(scan['status'] == expected_status, 'public shader scan corpus differs; see scan logs')
+        result['status'] = expected_status
         return 0
     except (RuntimeError, ValueError, OSError, KeyError) as error:
         result['failure'] = str(error)

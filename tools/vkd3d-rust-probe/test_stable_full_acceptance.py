@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from shader_matrix import run_case
-from stable_full_acceptance import REQUIRED_SYMBOLS, validate_archive_symbols, validate_dynamic
+from stable_full_acceptance import REQUIRED_SYMBOLS, SCAN_SYMBOLS, validate_archive_symbols, validate_dynamic
 
 
 class LinkAcceptanceTests(unittest.TestCase):
@@ -17,11 +17,13 @@ class LinkAcceptanceTests(unittest.TestCase):
                 validate_dynamic(system + addition)
 
     def test_requires_rust_object_ownership_and_closed_vkd3d_symbols(self):
-        rust = ''.join(f'/librust.a:rust-123.rcgu.o:000001 T {name}\n' for name in REQUIRED_SYMBOLS)
+        rust = ''.join(f'/librust.a:rust-123.rcgu.o:000001 T {name}\n' for name in REQUIRED_SYMBOLS | SCAN_SYMBOLS)
         validate_archive_symbols(rust, '                 U vkd3d_shader_compile')
         for definitions, imports, error in (
             (rust.replace('rust-123.rcgu.o', 'shader.c.o'), '', 'emitted Rust codegen object'),
             (rust, '                 U vkd3d_external', 'requires external vkd3d'),
+            ('\n'.join(line for line in rust.splitlines() if not line.endswith(' vkd3d_shader_scan')),
+             '', 'missing public shader definitions'),
         ):
             with self.subTest(error=error), self.assertRaisesRegex(RuntimeError, error):
                 validate_archive_symbols(definitions, imports)

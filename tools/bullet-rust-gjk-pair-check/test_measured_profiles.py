@@ -879,6 +879,34 @@ class FiniteMeasurementTests(unittest.TestCase):
                 measured_profiles.select_measurement(self.manifest, 'linux-x64', unknown.replace(*change))
             self.assertNotIsInstance(error.exception, measured_profiles.UnmeasuredLinuxKernel)
 
+    def test_unmeasured_kernel_mutations_have_separate_results_and_source_integrity(self):
+        baseline = {'source': 'original'}
+        changed = {'source': 'different'}
+        cases = [(baseline, None, 'passed'), (changed, None, 'failed'),
+                 (baseline, subprocess.CalledProcessError(17, 'mutations'), 'failed'),
+                 (baseline, OSError('launch failed'), 'failed')]
+        for after, error, status in cases:
+            with self.subTest(after=after, error=error), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp)
+                check.write_json(directory / 'source-before.json', baseline)
+                with patch.object(check, 'source_hashes', side_effect=[baseline, after]), \
+                        patch.object(check, 'run_mutations', side_effect=error) as runner:
+                    check.record_kernel_diagnostic(directory, {})
+                runner.assert_called_once_with(directory, directory / 'unmeasured-kernel-mutations', {})
+                result = json.loads((directory / 'unmeasured-kernel-diagnostic.json').read_text())
+                self.assertEqual(result['status'], status)
+                if isinstance(error, subprocess.CalledProcessError):
+                    self.assertEqual(result['returncode'], 17)
+                self.assertFalse((directory / 'mutation-gate.json').exists())
+                self.assertFalse((directory / 'measured-profile.json').exists())
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            check.write_json(directory / 'source-before.json', baseline)
+            with patch.object(check, 'source_hashes', return_value=changed), \
+                    patch.object(check, 'run_mutations') as runner, self.assertRaisesRegex(ValueError, 'Source changed'):
+                check.record_kernel_diagnostic(directory, {})
+            runner.assert_not_called()
+
     def test_five_actual_measurements_select_exact_history_in_any_order(self):
         for host, profile in self.manifest['profiles'].items():
             self.assertEqual(len(profile['measurements']), 2 if host == 'linux-x64' else 1)

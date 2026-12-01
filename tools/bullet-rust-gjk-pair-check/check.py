@@ -177,18 +177,28 @@ def capture(output, environment):
         receipt = validate(output, host=host, inventory=inventory, source_hashes=source_hashes,
                            stream=stream, transport=transport)
     except UnmeasuredLinuxKernel:
-        diagnostic = output / 'unmeasured-kernel-mutations'
-        try:
-            run_mutations(output, diagnostic, environment)
-        except subprocess.CalledProcessError as error:
-            result = {'status': 'failed', 'returncode': error.returncode}
-        else:
-            result = {'status': 'passed', 'required': 13}
-        write_json(output / 'unmeasured-kernel-diagnostic.json', result)
+        record_kernel_diagnostic(output, environment)
         raise
     write_json(output / 'measured-profile.json', receipt)
     run_mutations(output, output / 'mutations', environment)
     write_json(output / 'mutation-gate.json', {'status': 'passed', 'required': 13})
+
+
+def record_kernel_diagnostic(output, environment):
+    before = json.loads((output / 'source-before.json').read_bytes())
+    if before != source_hashes():
+        raise ValueError('Source changed before unmeasured kernel diagnostic')
+    try:
+        run_mutations(output, output / 'unmeasured-kernel-mutations', environment)
+    except subprocess.CalledProcessError as error:
+        result = {'status': 'failed', 'returncode': error.returncode}
+    except OSError as error:
+        result = {'status': 'failed', 'error': str(error)}
+    else:
+        result = {'status': 'passed', 'required': 13}
+    if before != source_hashes():
+        result = {'status': 'failed', 'error': 'Source changed during unmeasured kernel diagnostic'}
+    write_json(output / 'unmeasured-kernel-diagnostic.json', result)
 
 
 def run_mutations(output, destination, environment):

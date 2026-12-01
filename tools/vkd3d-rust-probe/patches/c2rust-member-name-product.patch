@@ -1,0 +1,2179 @@
+diff --git a/c2rust-transpile/src/c_ast/closed_plan.rs b/c2rust-transpile/src/c_ast/closed_plan.rs
+--- a/c2rust-transpile/src/c_ast/closed_plan.rs
++++ b/c2rust-transpile/src/c_ast/closed_plan.rs
+@@ -814,3 +814,7 @@
+ #[cfg(test)]
+ #[path = "closed_plan_tests.rs"]
+ mod tests;
++
++#[path = "member_name.rs"]
++mod member_name;
++pub(crate) use member_name::MemberNamePermit;
+diff --git a/c2rust-transpile/src/c_ast/closed_plan_tests.rs b/c2rust-transpile/src/c_ast/closed_plan_tests.rs
+--- a/c2rust-transpile/src/c_ast/closed_plan_tests.rs
++++ b/c2rust-transpile/src/c_ast/closed_plan_tests.rs
+@@ -43,7 +43,7 @@
+     config.preserve_unused_functions = true;
+     config.diagnostic_common_plan = true;
+     let view = plan.bind(&unit.identity, &unit.ast).unwrap();
+-    crate::translator::translate_bound(unit.ast, &config, &unit.identity.source, &IndexMap::new(), Some(view)).0
++    crate::translator::translate_bound(unit.ast, &config, &unit.identity.source, &IndexMap::new(), Some(view), None).0
+ }
+ 
+ fn reasons(plan: &ClosedVariadicPlan, name: &str) -> BTreeSet<Blocker> {
+diff --git a/c2rust-transpile/src/c_ast/member_name.rs b/c2rust-transpile/src/c_ast/member_name.rs
+new file mode 100644
+--- /dev/null
++++ b/c2rust-transpile/src/c_ast/member_name.rs
+@@ -0,0 +1,1174 @@
++use super::*;
++
++const TARGET: &str = "vkd3d_spirv_build_op_member_name";
++
++pub(crate) struct MemberNamePermit {
++    pub(crate) definition: CDeclId,
++    pub(crate) body: CStmtId,
++    pub(crate) parameters: [CDeclId; 4],
++    pub(crate) locals: [CDeclId; 4],
++    pub(crate) call: CExprId,
++    pub(crate) owner: CDeclId,
++    pub(crate) callee: CExprId,
++    pub(crate) arguments: [CExprId; 5],
++    pub(crate) retained_arguments: [CExprId; 4],
++    pub(crate) uint_type: CQualTypeId,
++    pub(crate) char_type: CQualTypeId,
++    pub(crate) retained_statements: [CExprId; 6],
++    pub(crate) debug_stream: CDeclId,
++    pub(crate) opcode: CDeclId,
++    pub(crate) helpers: [CDeclId; 4],
++    identity: UnitIdentity,
++}
++
++impl MemberNamePermit {
++    pub(crate) fn matches_ast(&self, ast: &TypedAstContext) -> bool {
++        ast.plan_instance.as_deref() == Some(self.identity.ast_instance.as_str())
++            && ast.target == self.identity.target
++            && ast.target_c_widths == self.identity.widths
++            && [self.owner, self.debug_stream, self.opcode]
++                .into_iter()
++                .chain(self.helpers)
++                .all(|id| ast.get_decl(&id).is_some())
++    }
++}
++
++impl ClosedVariadicPlan {
++    pub(crate) fn bind_member_name(
++        &self,
++        identity: &UnitIdentity,
++        ast: &TypedAstContext,
++    ) -> Result<Option<MemberNamePermit>, String> {
++        let unit = self.bind(identity, ast)?;
++        let mut selected = None;
++        for facts in self.units.values() {
++            for (&id, decl) in &facts.declarations {
++                let linker = match &decl.symbol {
++                    SymbolKey::Internal { name, .. } => name,
++                    SymbolKey::External { linker, .. } => linker,
++                };
++                if decl.aliases.iter().any(|alias| alias == TARGET) {
++                    return Err("MemberName has a linker alias".into());
++                }
++                if decl.name == TARGET || linker == TARGET {
++                    if decl.name != TARGET
++                        || linker != TARGET
++                        || !decl.definition
++                        || !decl.aliases.is_empty()
++                        || !decl.native_attributes.is_empty()
++                        || !matches!(&decl.symbol, SymbolKey::Internal { .. })
++                        || decl.blockers.contains(&Blocker::AddressEscape)
++                        || selected.replace((&facts.identity, id)).is_some()
++                    {
++                        return Err("MemberName requires one private, unaliased definition".into());
++                    }
++                }
++            }
++        }
++        let (selected_unit, definition) = selected.ok_or("MemberName definition missing")?;
++        if selected_unit != identity {
++            return Ok(None);
++        }
++        if identity.source.file_name().and_then(|name| name.to_str()) != Some("spirv.c")
++            || ast.target != "x86_64-pc-linux-gnu"
++            || ast.target_c_widths != [8, 16, 32, 64, 64, 64, 32, 64]
++        {
++            return Err("MemberName source or target differs from the supported shape".into());
++        }
++        if !ast.source_function_types.contains_key(&definition)
++            || !ast.source_function_attrs.contains_key(&definition)
++            || !ast.source_function_visibility.contains_key(&definition)
++            || !ast
++                .source_function_attribute_names
++                .contains_key(&definition)
++        {
++            return Err(
++                "MemberName original declaration metadata is missing from the native AST".into(),
++            );
++        }
++        Matcher {
++            ast,
++            seen: HashSet::new(),
++        }
++        .prove(unit.facts, definition)
++        .map(Some)
++    }
++}
++
++#[derive(Clone, Copy)]
++enum Value {
++    Void,
++    UInt,
++    ULong,
++    Int,
++    Char,
++    ConstChar,
++    Struct(CDeclId),
++    Enum(CDeclId),
++    BuiltinFn,
++}
++
++#[derive(Clone, Copy)]
++enum Ty {
++    Value(Value),
++    Pointer(Value),
++    Array(Value, usize),
++    Function(CTypeId),
++    FunctionPointer(CTypeId),
++}
++
++use Ty::{Array, FunctionPointer, Pointer};
++use Value::{BuiltinFn, Char, ConstChar, Enum, Int, Struct, UInt, ULong, Void};
++
++#[derive(Clone)]
++enum Shape {
++    Ref(CDeclId),
++    Cast(CastKind, Box<Expr>),
++    Paren(Box<Expr>),
++    Addr(Box<Expr>),
++    Deref(Box<Expr>),
++    Member(CDeclId, Box<Expr>),
++    SizeOf(Ty, Box<Expr>),
++    Binary(CBinOp, Box<Expr>, Box<Expr>),
++    Subscript(Box<Expr>, Box<Expr>),
++    Integer(u64),
++    Character(u64),
++    Format,
++    Call(Box<Expr>, Vec<Expr>),
++}
++
++#[derive(Clone)]
++struct Expr(Ty, Shape);
++
++fn reference(id: CDeclId, typ: Ty) -> Expr {
++    Expr(typ, Shape::Ref(id))
++}
++
++fn cast(kind: CastKind, typ: Ty, child: Expr) -> Expr {
++    Expr(typ, Shape::Cast(kind, Box::new(child)))
++}
++
++fn value(id: CDeclId, typ: Ty) -> Expr {
++    cast(CastKind::LValueToRValue, typ, reference(id, typ))
++}
++
++fn binary(op: CBinOp, typ: Value, left: Expr, right: Expr) -> Expr {
++    Expr(
++        Ty::Value(typ),
++        Shape::Binary(op, Box::new(left), Box::new(right)),
++    )
++}
++
++fn integer(n: u64) -> Expr {
++    Expr(Ty::Value(Int), Shape::Integer(n))
++}
++
++fn paren(typ: Ty, child: Expr) -> Expr {
++    Expr(typ, Shape::Paren(Box::new(child)))
++}
++
++#[derive(Clone, Copy)]
++struct Function {
++    id: CDeclId,
++    typ: CTypeId,
++    result: Value,
++    builtin_endpoint: bool,
++}
++
++impl Function {
++    fn call(self, args: Vec<Expr>) -> Expr {
++        let (kind, typ) = if self.builtin_endpoint {
++            (CastKind::BuiltinFnToFnPtr, Ty::Value(BuiltinFn))
++        } else {
++            (CastKind::FunctionToPointerDecay, Ty::Function(self.typ))
++        };
++        let callee = cast(kind, FunctionPointer(self.typ), reference(self.id, typ));
++        Expr(Ty::Value(self.result), Shape::Call(Box::new(callee), args))
++    }
++}
++
++struct Matcher<'a> {
++    ast: &'a TypedAstContext,
++    seen: HashSet<CExprId>,
++}
++
++impl Matcher<'_> {
++    fn original(&self, typ: CQualTypeId) -> Option<(CQualTypeId, &CTypeKind)> {
++        let original = original_type(self.ast, typ).ok()?;
++        if original.path.iter().any(|id| {
++            matches!(
++                self.ast.c_types.get(id).map(|ty| &ty.kind),
++                Some(CTypeKind::TypeOf(_) | CTypeKind::Auto(_))
++            )
++        }) {
++            return None;
++        }
++        let typ = original.typ;
++        Some((typ, &self.ast.c_types.get(&typ.ctype)?.kind))
++    }
++
++    fn value_type(&self, typ: CQualTypeId, expected: Value) -> bool {
++        let Some((original, kind)) = self.original(typ) else {
++            return false;
++        };
++        let qualifiers = Qualifiers {
++            is_const: matches!(expected, ConstChar),
++            ..Default::default()
++        };
++        original.qualifiers == qualifiers
++            && match (expected, kind) {
++                (Void, CTypeKind::Void)
++                | (UInt, CTypeKind::UInt)
++                | (ULong, CTypeKind::ULong)
++                | (Int, CTypeKind::Int)
++                | (BuiltinFn, CTypeKind::BuiltinFn) => true,
++                (Char | ConstChar, CTypeKind::Char) => {
++                    self.ast.source_char_signedness.get(&original.ctype) == Some(&true)
++                }
++                (Struct(expected), CTypeKind::Struct(actual))
++                | (Enum(expected), CTypeKind::Enum(actual)) => expected == *actual,
++                _ => false,
++            }
++    }
++
++    fn type_matches(&self, typ: CQualTypeId, expected: Ty) -> bool {
++        let Some((original, kind)) = self.original(typ) else {
++            return false;
++        };
++        if let Ty::Value(value) = expected {
++            return self.value_type(typ, value);
++        }
++        match (expected, kind) {
++            (Array(value, length), CTypeKind::ConstantArray(actual_element, actual_length)) => {
++                original.qualifiers
++                    == (Qualifiers {
++                        is_const: matches!(value, ConstChar),
++                        ..Default::default()
++                    })
++                    && length == *actual_length
++                    && self
++                        .ast
++                        .source_array_elements
++                        .get(&original.ctype)
++                        .is_some_and(|element| {
++                            element.ctype == *actual_element && self.value_type(*element, value)
++                        })
++            }
++            (Pointer(value), CTypeKind::Pointer(inner)) => {
++                original.qualifiers == Qualifiers::default() && self.value_type(*inner, value)
++            }
++            (FunctionPointer(expected), CTypeKind::Pointer(inner)) => {
++                original.qualifiers == Qualifiers::default()
++                    && self.type_matches(*inner, Ty::Function(expected))
++            }
++            (Ty::Function(expected), CTypeKind::Function(..)) => {
++                original.qualifiers == Qualifiers::default()
++                    && self
++                        .original(CQualTypeId::new(expected))
++                        .is_some_and(|(q, _)| q == original)
++            }
++            _ => false,
++        }
++    }
++
++    fn matches(&mut self, id: CExprId, recipe: &Expr) -> bool {
++        if !self.seen.insert(id) {
++            return false;
++        }
++        let Some(expr) = self.ast.c_exprs.get(&id).map(|entry| &entry.kind) else {
++            return false;
++        };
++        if !expr
++            .get_qual_type()
++            .is_some_and(|typ| self.type_matches(typ, recipe.0))
++        {
++            return false;
++        }
++        match (expr, &recipe.1) {
++            (CExprKind::DeclRef(q, actual, _), Shape::Ref(expected)) => {
++                actual == expected
++                    && match self.ast.c_decls.get(actual).map(|decl| &decl.kind) {
++                        Some(CDeclKind::Variable { typ, .. }) => *typ == *q,
++                        Some(CDeclKind::Function { .. } | CDeclKind::EnumConstant { .. }) => true,
++                        _ => false,
++                    }
++            }
++            (
++                CExprKind::ImplicitCast(_, inner, actual, None, LRValue::RValue),
++                Shape::Cast(expected, child),
++            ) => actual == expected && self.matches(*inner, child),
++            (CExprKind::Paren(_, inner), Shape::Paren(child))
++            | (CExprKind::Unary(_, CUnOp::AddressOf, inner, LRValue::RValue), Shape::Addr(child))
++            | (CExprKind::Unary(_, CUnOp::Deref, inner, LRValue::LValue), Shape::Deref(child)) => {
++                self.matches(*inner, child)
++            }
++            (
++                CExprKind::Member(_, base, actual, MemberKind::Arrow, LRValue::LValue),
++                Shape::Member(expected, child),
++            ) => actual == expected && self.matches(*base, child),
++            (
++                CExprKind::UnaryType(_, CUnTypeOp::SizeOf, Some(inner), argument_type),
++                Shape::SizeOf(expected, child),
++            ) => self.type_matches(*argument_type, *expected) && self.matches(*inner, child),
++            (
++                CExprKind::Binary(_, actual, lhs, rhs, None, None),
++                Shape::Binary(expected, left, right),
++            ) => actual == expected && self.matches(*lhs, left) && self.matches(*rhs, right),
++            (
++                CExprKind::ArraySubscript(_, lhs, rhs, LRValue::LValue),
++                Shape::Subscript(left, right),
++            ) => self.matches(*lhs, left) && self.matches(*rhs, right),
++            (CExprKind::Literal(_, CLiteral::Integer(actual, _)), Shape::Integer(expected))
++            | (CExprKind::Literal(_, CLiteral::Character(actual)), Shape::Character(expected)) => {
++                actual == expected
++            }
++            (CExprKind::Literal(_, CLiteral::String(bytes, 1)), Shape::Format) => bytes == b"cb%u",
++            (CExprKind::Call(_, callee, args), Shape::Call(expected_callee, expected_args)) => {
++                args.len() == expected_args.len()
++                    && self.matches(*callee, expected_callee)
++                    && args
++                        .iter()
++                        .zip(expected_args)
++                        .all(|(&arg, expected)| self.matches(arg, expected))
++            }
++            _ => false,
++        }
++    }
++
++    fn function_type(
++        &self,
++        typ: CQualTypeId,
++        result: Value,
++        params: &[Ty],
++        variadic: bool,
++    ) -> bool {
++        let Some((q, CTypeKind::Function(ret, args, var, false, true, CCallingConvention::C))) =
++            self.original(typ)
++        else {
++            return false;
++        };
++        q.qualifiers == Qualifiers::default()
++            && *var == variadic
++            && self.value_type(*ret, result)
++            && args.len() == params.len()
++            && args
++                .iter()
++                .zip(params)
++                .all(|(&actual, &expected)| self.type_matches(actual, expected))
++    }
++
++    fn function(
++        &self,
++        facts: &UnitFacts,
++        name: &str,
++        result: Value,
++        params: &[Ty],
++        variadic: bool,
++        builtin: Option<(u64, &str)>,
++    ) -> Option<Function> {
++        let mut candidates = facts.declarations.iter().filter(|(_, decl)| {
++            decl.name == name
++                || match &decl.symbol {
++                    SymbolKey::Internal { name: linker, .. }
++                    | SymbolKey::External { linker, .. } => linker == name,
++                }
++        });
++        let (&id, fact) = candidates.next()?;
++        let CDeclKind::Function {
++            typ, body, attrs, ..
++        } = &self.ast.c_decls.get(&id)?.kind
++        else {
++            return None;
++        };
++        let native_builtin = self.ast.cursor_builtin_identity.get(&id)?;
++        let expected_builtin = builtin.unwrap_or((0, "unknown"));
++        let is_external = matches!(&fact.symbol, SymbolKey::External { .. });
++        let source_types = self.ast.source_function_types.get(&id)?;
++        if candidates.next().is_some()
++            || fact.name != name
++            || self.ast.linker_names.get(&id)?.as_str() != name
++            || !fact.aliases.is_empty()
++            || (native_builtin.0, native_builtin.1.as_str()) != expected_builtin
++            || is_external != builtin.is_some()
++            || body.is_some() == builtin.is_some()
++            || !self.function_type(CQualTypeId::new(*typ), result, params, variadic)
++            || source_types.is_empty()
++            || !source_types
++                .iter()
++                .all(|q| q.is_some_and(|q| self.function_type(q, result, params, variadic)))
++            || (name == TARGET
++                && (source_types.len() != 1
++                    || !attrs.is_empty()
++                    || !self.ast.source_function_attrs.get(&id)?.is_empty()
++                    || self.ast.source_function_visibility.get(&id)?.as_slice()
++                        != [(false, String::from("default"))]))
++        {
++            return None;
++        }
++        Some(Function {
++            id,
++            typ: *typ,
++            result,
++            builtin_endpoint: matches!(expected_builtin.1, "va_start" | "va_end"),
++        })
++    }
++
++    fn var(
++        &self,
++        id: CDeclId,
++        name: Option<&str>,
++        expected: Ty,
++    ) -> Option<(CQualTypeId, Option<CExprId>)> {
++        let CDeclKind::Variable {
++            has_static_duration: false,
++            has_thread_duration: false,
++            is_externally_visible: false,
++            typ,
++            ident,
++            initializer,
++            attrs,
++            ..
++        } = &self.ast.c_decls.get(&id)?.kind
++        else {
++            return None;
++        };
++        if !attrs.is_empty()
++            || name.is_some_and(|name| name != ident)
++            || !self.type_matches(*typ, expected)
++        {
++            return None;
++        }
++        Some((*typ, *initializer))
++    }
++
++    fn complete_record(&self, id: CDeclId, expected_layout: Option<(u64, u64)>) -> bool {
++        let Some(CDeclKind::Struct {
++            fields: Some(_),
++            is_packed,
++            manual_alignment,
++            max_field_alignment,
++            platform_byte_size,
++            platform_alignment,
++            ..
++        }) = self.ast.c_decls.get(&id).map(|decl| &decl.kind)
++        else {
++            return false;
++        };
++        let Some(evidence) = self.ast.record_evidence.get(&id) else {
++            return false;
++        };
++        evidence.0 == 2
++            && evidence.1 == "struct"
++            && evidence.9
++            && evidence.10
++                == Some((
++                    *is_packed,
++                    *manual_alignment,
++                    *max_field_alignment,
++                    *platform_byte_size,
++                    *platform_alignment,
++                ))
++            && expected_layout
++                .is_none_or(|layout| layout == (*platform_byte_size, *platform_alignment))
++    }
++
++    fn named_struct(&self, name: &str) -> Option<CDeclId> {
++        let mut candidates = self
++            .ast
++            .c_decls
++            .iter()
++            .filter_map(|(&id, decl)| match &decl.kind {
++                CDeclKind::Struct {
++                    name: Some(tag), ..
++                } if tag == name => Some(id),
++                _ => None,
++            });
++        let id = candidates.next()?;
++        let evidence = record_identity(self.ast.record_evidence.get(&id)?, 0).ok()?;
++        (candidates.next().is_none()
++            && evidence.tag.as_deref() == Some(name)
++            && evidence.owner.is_none()
++            && self.complete_record(id, None))
++        .then_some(id)
++    }
++
++    fn opcode(&self) -> Option<(CDeclId, CDeclId)> {
++        let mut candidates = self
++            .ast
++            .c_decls
++            .iter()
++            .filter_map(|(&id, decl)| match &decl.kind {
++                CDeclKind::EnumConstant { name, value } if name == "SpvOpMemberName" => {
++                    Some((id, *value))
++                }
++                _ => None,
++            });
++        let (id, value) = candidates.next()?;
++        let owner = *self.ast.parents.get(&id)?;
++        let CDeclKind::Enum { variants, .. } = &self.ast.c_decls.get(&owner)?.kind else {
++            return None;
++        };
++        let evidence = self.ast.record_evidence.get(&owner)?;
++        let identity = record_identity(evidence, 0).ok()?;
++        (candidates.next().is_none()
++            && value == ConstIntExpr::I(6)
++            && variants.iter().filter(|&&variant| variant == id).count() == 1
++            && identity.kind == "enum"
++            && matches!(identity.tag.as_deref(), Some("SpvOp" | "SpvOp_"))
++            && identity.owner.is_none()
++            && evidence.9)
++            .then_some((id, owner))
++    }
++
++    fn prove(
++        &mut self,
++        facts: &UnitFacts,
++        definition: CDeclId,
++    ) -> Result<MemberNamePermit, String> {
++        self.match_member_name(facts, definition).ok_or_else(|| {
++            "MemberName native definition, body, incoming call, or use closure differs".into()
++        })
++    }
++
++    fn match_member_name(
++        &mut self,
++        facts: &UnitFacts,
++        definition: CDeclId,
++    ) -> Option<MemberNamePermit> {
++        use CBinOp::{Add, Assign, Divide, Subtract};
++        use CastKind::{ArrayToPointerDecay, IntegralCast, NoOp};
++        use Ty::Value as Scalar;
++
++        let builder_record = self.named_struct("vkd3d_spirv_builder")?;
++        let stream_record = self.named_struct("vkd3d_spirv_stream")?;
++        let builder_ptr = Pointer(Struct(builder_record));
++        let stream_ptr = Pointer(Struct(stream_record));
++        let uint = Scalar(UInt);
++        let format_ptr = Pointer(ConstChar);
++        let char_ptr = Pointer(Char);
++        let chars = Array(Char, 1024);
++        let param_types = [builder_ptr, uint, uint, format_ptr];
++        let target = self.function(facts, TARGET, Void, &param_types, true, None)?;
++        let selected = self.ast.c_decls.get(&definition)?;
++        if self.ast.get_source_path(selected) != Some(facts.identity.source.as_path()) {
++            return None;
++        }
++        let CDeclKind::Function {
++            body: Some(body),
++            parameters,
++            is_global: false,
++            is_implicit: false,
++            is_extern: false,
++            is_inline: false,
++            is_inline_externally_visible: false,
++            ..
++        } = &selected.kind
++        else {
++            return None;
++        };
++        let body = *body;
++        let parameters: [CDeclId; 4] = parameters.as_slice().try_into().ok()?;
++        let [builder, type_id, member, fmt] = parameters;
++        for ((id, name), typ) in parameters
++            .into_iter()
++            .zip(["builder", "type_id", "member", "fmt"])
++            .zip(param_types)
++        {
++            let (_, initializer) = self.var(id, Some(name), typ)?;
++            if initializer.is_some()
++                || self.ast.native_local_variables.contains(&id)
++                || self.ast.native_cursor_types.contains_key(&id)
++            {
++                return None;
++            }
++        }
++
++        let CStmtKind::Compound(statements) = &self.ast.c_stmts.get(&body)?.kind else {
++            return None;
++        };
++        let statements: &[CStmtId; 13] = statements.as_slice().try_into().ok()?;
++        let mut locals = Vec::with_capacity(4);
++        for statement in &statements[..4] {
++            let CStmtKind::Decls(ids) = &self.ast.c_stmts.get(statement)?.kind else {
++                return None;
++            };
++            let [id] = ids.as_slice() else { return None };
++            locals.push(*id);
++        }
++        let locals: [CDeclId; 4] = locals.try_into().ok()?;
++        let [stream, size, name, cursor] = locals;
++        let mut roots = Vec::with_capacity(9);
++        for statement in &statements[4..] {
++            let CStmtKind::Expr(expr) = self.ast.c_stmts.get(statement)?.kind else {
++                return None;
++            };
++            roots.push(expr);
++        }
++        let roots: [CExprId; 9] = roots.try_into().ok()?;
++        let (cursor_declared, cursor_builtin, kind) = *self.ast.native_cursor_types.get(&cursor)?;
++        let (cursor_array, CTypeKind::ConstantArray(_, 1)) = self.original(cursor_builtin)? else {
++            return None;
++        };
++        let (_, CTypeKind::Struct(native_record)) =
++            self.original(*self.ast.source_array_elements.get(&cursor_array.ctype)?)?
++        else {
++            return None;
++        };
++        let native_record = *native_record;
++        let native = Struct(native_record);
++        let cursor_type = Array(native, 1);
++        if kind != 5
++            || self.ast.va_list_kind as u64 != kind
++            || !self.ast.native_va_list_records.contains(&native_record)
++            || !self.complete_record(native_record, Some((24, 8)))
++            || !self.type_matches(cursor_declared, cursor_type)
++            || !self.type_matches(cursor_builtin, cursor_type)
++            || self.original(cursor_declared)?.0 != self.original(cursor_builtin)?.0
++        {
++            return None;
++        }
++        let mut stream_init = None;
++        for ((id, label), typ) in locals
++            .into_iter()
++            .zip(["stream", "name_size", "name", "args"])
++            .zip([stream_ptr, uint, chars, cursor_type])
++        {
++            let (_, initializer) = self.var(id, Some(label), typ)?;
++            if !self.ast.native_local_variables.contains(&id)
++                || self.ast.native_cursor_types.contains_key(&id) != (id == cursor)
++                || initializer.is_some() != (id == stream)
++            {
++                return None;
++            }
++            if id == stream {
++                stream_init = initializer;
++            }
++        }
++        let stream_init = stream_init?;
++        let CDeclKind::Struct {
++            fields: Some(fields),
++            ..
++        } = &self.ast.c_decls.get(&builder_record)?.kind
++        else {
++            return None;
++        };
++        let stream_type = Scalar(Struct(stream_record));
++        let mut fields = fields.iter().copied().filter(|id| {
++            matches!(self.ast.c_decls.get(id).map(|decl| &decl.kind), Some(CDeclKind::Field {
++                name, typ, bitfield_width: None, ..
++            }) if name == "debug_stream" && self.type_matches(*typ, stream_type))
++        });
++        let field = fields.next()?;
++        if fields.next().is_some() || self.ast.parents.get(&field) != Some(&builder_record) {
++            return None;
++        }
++        let (opcode, opcode_enum) = self.opcode()?;
++        let opcode_type = Scalar(Enum(opcode_enum));
++        let cursor_ptr = Pointer(native);
++        let ulong = Scalar(ULong);
++        let char = Scalar(Char);
++        let va_start = self.function(
++            facts,
++            "__builtin_va_start",
++            Void,
++            &[cursor_ptr],
++            true,
++            Some((415, "va_start")),
++        )?;
++        let va_end = self.function(
++            facts,
++            "__builtin_va_end",
++            Void,
++            &[cursor_ptr],
++            false,
++            Some((416, "va_end")),
++        )?;
++        let format = self.function(
++            facts,
++            "vsnprintf",
++            Int,
++            &[char_ptr, ulong, format_ptr, cursor_ptr],
++            false,
++            Some((907, "vsnprintf")),
++        )?;
++        let string_word_count = self.function(
++            facts,
++            "vkd3d_spirv_string_word_count",
++            UInt,
++            &[format_ptr],
++            false,
++            None,
++        )?;
++        let opcode_word = self.function(
++            facts,
++            "vkd3d_spirv_opcode_word",
++            UInt,
++            &[opcode_type, uint],
++            false,
++            None,
++        )?;
++        let build_word = self.function(
++            facts,
++            "vkd3d_spirv_build_word",
++            Void,
++            &[stream_ptr, uint],
++            false,
++            None,
++        )?;
++        let build_string = self.function(
++            facts,
++            "vkd3d_spirv_build_string",
++            Void,
++            &[stream_ptr, format_ptr, uint],
++            false,
++            None,
++        )?;
++
++        let initializer = Expr(
++            stream_ptr,
++            Shape::Addr(Box::new(Expr(
++                stream_type,
++                Shape::Member(field, Box::new(value(builder, builder_ptr))),
++            ))),
++        );
++        let name_ref = reference(name, chars);
++        let name_ptr = cast(ArrayToPointerDecay, char_ptr, name_ref.clone());
++        let const_name = cast(NoOp, format_ptr, name_ptr.clone());
++        let args_ptr = cast(
++            ArrayToPointerDecay,
++            cursor_ptr,
++            reference(cursor, cursor_type),
++        );
++        let array_size = || {
++            let array = paren(chars, name_ref.clone());
++            let numerator = Expr(ulong, Shape::SizeOf(chars, Box::new(array.clone())));
++            let ptr = cast(ArrayToPointerDecay, char_ptr, array);
++            let deref = Expr(char, Shape::Deref(Box::new(ptr)));
++            let denominator = Expr(ulong, Shape::SizeOf(char, Box::new(paren(char, deref))));
++            paren(ulong, binary(Divide, ULong, numerator, denominator))
++        };
++        let last_index = binary(
++            Subtract,
++            ULong,
++            array_size(),
++            cast(IntegralCast, ulong, integer(1)),
++        );
++        let last_char = Expr(
++            char,
++            Shape::Subscript(Box::new(name_ptr.clone()), Box::new(last_index)),
++        );
++        let nul = cast(IntegralCast, char, Expr(Scalar(Int), Shape::Character(0)));
++        let word_count = binary(
++            Add,
++            UInt,
++            cast(IntegralCast, uint, integer(3)),
++            value(size, uint),
++        );
++        let opcode_expr = opcode_word.call(vec![
++            cast(IntegralCast, opcode_type, reference(opcode, Scalar(Int))),
++            word_count,
++        ]);
++        let write_word = |word| build_word.call(vec![value(stream, stream_ptr), word]);
++        let recipes = [
++            va_start.call(vec![args_ptr.clone(), reference(fmt, format_ptr)]),
++            format.call(vec![
++                name_ptr,
++                array_size(),
++                value(fmt, format_ptr),
++                args_ptr.clone(),
++            ]),
++            binary(Assign, Char, last_char, nul),
++            va_end.call(vec![args_ptr]),
++            binary(
++                Assign,
++                UInt,
++                reference(size, uint),
++                string_word_count.call(vec![const_name.clone()]),
++            ),
++            write_word(opcode_expr),
++            write_word(value(type_id, uint)),
++            write_word(value(member, uint)),
++            build_string.call(vec![
++                value(stream, stream_ptr),
++                const_name,
++                value(size, uint),
++            ]),
++        ];
++        if !self.matches(stream_init, &initializer)
++            || !roots
++                .into_iter()
++                .zip(recipes)
++                .all(|(id, recipe)| self.matches(id, &recipe))
++            || self.seen.len() != 102
++            || facts
++                .calls
++                .values()
++                .filter(|call| {
++                    call.owner
++                        .as_ref()
++                        .is_some_and(|owner| owner.declaration == definition)
++                })
++                .count()
++                != 9
++        {
++            return None;
++        }
++        if !facts
++            .calls
++            .iter()
++            .filter(|(id, _)| self.seen.contains(id))
++            .all(|(_, call)| {
++                call.owner
++                    .as_ref()
++                    .is_some_and(|owner| owner.declaration == definition)
++            })
++        {
++            return None;
++        }
++
++        let body_exprs = std::mem::take(&mut self.seen);
++        let mut incoming = facts
++            .calls
++            .iter()
++            .filter(|(_, call)| call.direct.map(CDeclId) == Some(definition));
++        let (&call, incoming_fact) = incoming.next()?;
++        let owner = incoming_fact.owner.as_ref()?.declaration;
++        if incoming.next().is_some() || owner == definition {
++            return None;
++        }
++        let CDeclKind::Function {
++            body: Some(owner_body),
++            parameters: owner_parameters,
++            ..
++        } = &self.ast.c_decls.get(&owner)?.kind
++        else {
++            return None;
++        };
++        let CExprKind::Call(_, callee, actual_args) = &self.ast.c_exprs.get(&call)?.kind else {
++            return None;
++        };
++        let arguments: [CExprId; 5] = actual_args.as_slice().try_into().ok()?;
++        let [arg0, arg1, arg2, _, arg4] = arguments;
++        let owner_locals = self.owner_locals(*owner_body)?;
++        let mut actual_recipe = Vec::with_capacity(5);
++        for (arg, typ) in [arg0, arg1, arg2]
++            .into_iter()
++            .zip([builder_ptr, uint, uint])
++        {
++            let decl = self.supplier(arg)?;
++            self.var(decl, None, typ)?;
++            if !owner_locals.contains(&decl) && !owner_parameters.contains(&decl) {
++                return None;
++            }
++            actual_recipe.push(value(decl, typ));
++        }
++        actual_recipe.push(cast(
++            ArrayToPointerDecay,
++            format_ptr,
++            Expr(Array(ConstChar, 5), Shape::Format),
++        ));
++        let register = self.supplier(arg4)?;
++        let (uint_type, _) = self.var(register, Some("reg_idx"), uint)?;
++        if !owner_locals.contains(&register)
++            || !self.ast.native_local_variables.contains(&register)
++            || self.ast.native_cursor_types.contains_key(&register)
++        {
++            return None;
++        }
++        actual_recipe.push(value(register, uint));
++        if !self.matches(call, &target.call(actual_recipe)) {
++            return None;
++        }
++        let CExprKind::ImplicitCast(_, target_ref, ..) = self.ast.c_exprs.get(callee)?.kind else {
++            return None;
++        };
++        if !self.closed_uses(
++            definition,
++            body,
++            statements,
++            parameters,
++            locals,
++            &body_exprs,
++            target_ref,
++        ) {
++            return None;
++        }
++
++        let (_, CExprKind::ImplicitCast(char_type, ..)) = self
++            .ast
++            .c_exprs
++            .get(&roots[2])
++            .and_then(|node| match node.kind {
++                CExprKind::Binary(_, _, _, rhs, _, _) => self
++                    .ast
++                    .c_exprs
++                    .get(&rhs)
++                    .map(|rhs_node| (rhs, &rhs_node.kind)),
++                _ => None,
++            })?
++        else {
++            return None;
++        };
++        Some(MemberNamePermit {
++            definition,
++            body,
++            parameters,
++            locals,
++            call,
++            owner,
++            callee: *callee,
++            arguments,
++            retained_arguments: [arg0, arg1, arg2, arg4],
++            uint_type,
++            char_type: *char_type,
++            retained_statements: roots[2..3]
++                .iter()
++                .chain(&roots[4..])
++                .copied()
++                .collect::<Vec<_>>()
++                .try_into()
++                .ok()?,
++            debug_stream: field,
++            opcode,
++            helpers: [
++                string_word_count.id,
++                opcode_word.id,
++                build_word.id,
++                build_string.id,
++            ],
++            identity: facts.identity.clone(),
++        })
++    }
++
++    fn supplier(&self, id: CExprId) -> Option<CDeclId> {
++        let CExprKind::ImplicitCast(_, reference, CastKind::LValueToRValue, None, _) =
++            self.ast.c_exprs.get(&id)?.kind
++        else {
++            return None;
++        };
++        let CExprKind::DeclRef(_, declaration, LRValue::LValue) =
++            self.ast.c_exprs.get(&reference)?.kind
++        else {
++            return None;
++        };
++        Some(declaration)
++    }
++
++    fn owner_locals(&self, body: CStmtId) -> Option<HashSet<CDeclId>> {
++        let mut locals = HashSet::new();
++        let mut pending = vec![SomeId::from(body)];
++        let mut seen = HashSet::new();
++        while let Some(node) = pending.pop() {
++            if node.type_().is_some() || !seen.insert(node) {
++                continue;
++            }
++            if !self.ast.contains_node(node) {
++                return None;
++            }
++            if let Some(id) = node.decl() {
++                if !matches!(self.ast.c_decls.get(&id)?.kind, CDeclKind::Variable { .. }) {
++                    continue;
++                }
++                locals.insert(id);
++            }
++            pending.extend(iterators::report_children(self.ast, node).1);
++        }
++        Some(locals)
++    }
++
++    fn closed_uses(
++        &self,
++        definition: CDeclId,
++        body: CStmtId,
++        statements: &[CStmtId; 13],
++        params: [CDeclId; 4],
++        locals: [CDeclId; 4],
++        body_exprs: &HashSet<CExprId>,
++        target_ref: CExprId,
++    ) -> bool {
++        let ast = self.ast;
++        let body_decls: HashSet<_> = params.into_iter().chain(locals).collect();
++        let body_stmts: HashSet<_> = statements.iter().copied().chain([body]).collect();
++        if body_decls.len() != 8 || body_stmts.len() != 14 || !body_exprs.is_disjoint(&self.seen) {
++            return false;
++        }
++        let confined: HashSet<SomeId> = body_decls
++            .iter()
++            .copied()
++            .map(SomeId::from)
++            .chain(body_stmts.iter().copied().map(SomeId::from))
++            .chain(body_exprs.iter().copied().map(SomeId::from))
++            .collect();
++
++        let mut target_references = 0;
++        for (&id, entry) in &ast.c_exprs {
++            if let CExprKind::DeclRef(_, decl, lrvalue) = entry.kind {
++                if decl == definition {
++                    if id != target_ref {
++                        return false;
++                    }
++                    target_references += 1;
++                }
++                if body_decls.contains(&decl)
++                    && (!body_exprs.contains(&id) || lrvalue != LRValue::LValue)
++                {
++                    return false;
++                }
++            }
++        }
++        if target_references != 1 || ast.c_decls_top.iter().any(|id| body_decls.contains(id)) {
++            return false;
++        }
++
++        let all = ast
++            .c_exprs
++            .keys()
++            .copied()
++            .map(SomeId::from)
++            .chain(ast.c_stmts.keys().copied().map(SomeId::from))
++            .chain(ast.c_decls.keys().copied().map(SomeId::from))
++            .chain(ast.c_types.keys().copied().map(SomeId::from));
++        let incoming_roots: HashSet<_> = self.seen.iter().copied().map(SomeId::from).collect();
++        let mut incoming_edges = 0;
++        for node in all {
++            let mut children = iterators::report_children(ast, node).1;
++            if let Some(id) = node.expr() {
++                match &ast.c_exprs[&id].kind {
++                    CExprKind::InitList(_, _, _, Some(syntax))
++                    | CExprKind::DesignatedInitExpr(_, _, syntax) => {
++                        children.push((*syntax).into());
++                    }
++                    _ => {}
++                }
++            }
++            if let Some(id) = node.decl() {
++                match &ast.c_decls[&id].kind {
++                    CDeclKind::NonCanonicalDecl { canonical_decl }
++                        if *canonical_decl == definition =>
++                    {
++                        return false
++                    }
++                    CDeclKind::Function { attrs, .. } | CDeclKind::Variable { attrs, .. } => {
++                        for attr in attrs {
++                            match attr {
++                                Attribute::Alias(name) if name == TARGET => return false,
++                                Attribute::Cleanup(decl)
++                                    if *decl == definition || body_decls.contains(decl) =>
++                                {
++                                    return false
++                                }
++                                Attribute::CountedBy(_, Some(expr)) => {
++                                    children.push((*expr).into())
++                                }
++                                _ => {}
++                            }
++                        }
++                    }
++                    _ => {}
++                }
++            }
++            if node.decl() != Some(definition)
++                && !confined.contains(&node)
++                && children.iter().any(|child| confined.contains(child))
++            {
++                return false;
++            }
++            if !incoming_roots.contains(&node) {
++                incoming_edges += children
++                    .iter()
++                    .filter(|child| incoming_roots.contains(child))
++                    .count();
++                if incoming_edges > 1 {
++                    return false;
++                }
++            }
++        }
++        incoming_edges == 1
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn matches_only_the_proven_format_argument() {
++        let mut ast = TypedAstContext::default();
++        let character = CTypeId(1);
++        let array = CTypeId(2);
++        let pointer = CTypeId(3);
++        let const_char = CQualTypeId {
++            ctype: character,
++            qualifiers: Qualifiers {
++                is_const: true,
++                ..Default::default()
++            },
++        };
++        let const_array = const_char.with_ctype(array);
++        let fmt_type = CQualTypeId::new(pointer);
++        for (id, kind) in [
++            (character, CTypeKind::Char),
++            (array, CTypeKind::ConstantArray(character, 5)),
++            (pointer, CTypeKind::Pointer(const_char)),
++        ] {
++            ast.c_types.insert(id, Located { loc: None, kind });
++        }
++        ast.source_array_elements.insert(array, const_char);
++        ast.source_char_signedness.insert(character, true);
++
++        let literal = CExprId(1);
++        let arg = CExprId(2);
++        ast.c_exprs.insert(
++            literal,
++            Located {
++                loc: None,
++                kind: CExprKind::Literal(const_array, CLiteral::String(b"cb%u".to_vec(), 1)),
++            },
++        );
++        ast.c_exprs.insert(
++            arg,
++            Located {
++                loc: None,
++                kind: CExprKind::ImplicitCast(
++                    fmt_type,
++                    literal,
++                    CastKind::ArrayToPointerDecay,
++                    None,
++                    LRValue::RValue,
++                ),
++            },
++        );
++        let expected = cast(
++            CastKind::ArrayToPointerDecay,
++            Pointer(ConstChar),
++            Expr(Array(ConstChar, 5), Shape::Format),
++        );
++        let matches = |ast: &TypedAstContext| {
++            Matcher {
++                ast,
++                seen: HashSet::new(),
++            }
++            .matches(arg, &expected)
++        };
++        assert!(matches(&ast));
++
++        let original = ast.c_exprs[&arg].kind.clone();
++        ast.c_exprs.get_mut(&arg).unwrap().kind =
++            CExprKind::ImplicitCast(fmt_type, literal, CastKind::NoOp, None, LRValue::RValue);
++        assert!(!matches(&ast));
++
++        ast.c_exprs.get_mut(&arg).unwrap().kind = original;
++        ast.c_exprs.get_mut(&literal).unwrap().kind =
++            CExprKind::Literal(const_array, CLiteral::String(b"cb%d".to_vec(), 1));
++        assert!(!matches(&ast));
++
++        ast.c_exprs.get_mut(&literal).unwrap().kind =
++            CExprKind::Literal(const_array, CLiteral::String(b"cb%u".to_vec(), 1));
++        ast.source_array_elements
++            .get_mut(&array)
++            .unwrap()
++            .qualifiers
++            .is_volatile = true;
++        assert!(!matches(&ast));
++    }
++}
+diff --git a/c2rust-transpile/src/c_ast/mod.rs b/c2rust-transpile/src/c_ast/mod.rs
+--- a/c2rust-transpile/src/c_ast/mod.rs
++++ b/c2rust-transpile/src/c_ast/mod.rs
+@@ -3560,6 +3560,140 @@
+     use std::cmp::Ordering;
+ 
+     use super::*;
++
++    #[test]
++    fn switch_fallthrough_label_ignores_statement_ids() {
++        fn unlocated<T>(kind: T) -> Located<T> {
++            Located { loc: None, kind }
++        }
++
++        fn emit(offset: u64) -> String {
++            let source = Path::new("fallthrough.c");
++            let mut ast = TypedAstContext::new(source, &[]);
++            let stmt = |id| CStmtId(offset + id);
++            let int = CQualTypeId::new(CTypeId(1));
++            let function = CTypeId(2);
++            let parameter = CDeclId(3);
++            ast.c_types.insert(int.ctype, unlocated(CTypeKind::Int));
++            ast.c_types.insert(
++                function,
++                unlocated(CTypeKind::Function(
++                    int,
++                    vec![int],
++                    false,
++                    false,
++                    true,
++                    CCallingConvention::C,
++                )),
++            );
++            ast.c_decls.insert(
++                parameter,
++                unlocated(CDeclKind::Variable {
++                    has_static_duration: false,
++                    has_thread_duration: false,
++                    is_externally_visible: false,
++                    is_defn: true,
++                    ident: "x".into(),
++                    initializer: None,
++                    typ: int,
++                    attrs: IndexSet::new(),
++                }),
++            );
++            let declaration = CDeclId(4);
++            ast.c_decls_top.push(declaration);
++            ast.c_decls.insert(
++                declaration,
++                unlocated(CDeclKind::Function {
++                    is_global: true,
++                    is_inline: false,
++                    is_implicit: false,
++                    is_extern: false,
++                    is_inline_externally_visible: false,
++                    typ: function,
++                    name: "fallthrough".into(),
++                    parameters: vec![parameter],
++                    body: Some(stmt(1)),
++                    attrs: IndexSet::new(),
++                }),
++            );
++
++            let x = CExprId(5);
++            let literal = |value| CExprId(6 + value);
++            let assign = |value| CExprId(12 + value);
++            ast.c_exprs.insert(
++                x,
++                unlocated(CExprKind::DeclRef(int, parameter, LRValue::LValue)),
++            );
++            for value in 0..6 {
++                ast.c_exprs.insert(
++                    literal(value),
++                    unlocated(CExprKind::Literal(
++                        int,
++                        CLiteral::Integer(value, IntBase::Dec),
++                    )),
++                );
++                ast.c_exprs.insert(
++                    assign(value),
++                    unlocated(CExprKind::Binary(
++                        int,
++                        CBinOp::Assign,
++                        x,
++                        literal(value),
++                        None,
++                        None,
++                    )),
++                );
++            }
++            for (id, kind) in [
++                (1, CStmtKind::Compound(vec![stmt(2), stmt(18)])),
++                (
++                    2,
++                    CStmtKind::Switch {
++                        scrutinee: x,
++                        body: stmt(3),
++                    },
++                ),
++                (
++                    3,
++                    CStmtKind::Compound([4, 6, 7, 9, 11, 12, 14, 16, 17].map(stmt).to_vec()),
++                ),
++                (4, CStmtKind::Case(literal(0), stmt(5), ConstIntExpr::I(0))),
++                (5, CStmtKind::Expr(assign(1))),
++                (6, CStmtKind::Break),
++                (7, CStmtKind::Case(literal(1), stmt(8), ConstIntExpr::I(1))),
++                (8, CStmtKind::Expr(assign(2))),
++                (9, CStmtKind::Case(literal(2), stmt(10), ConstIntExpr::I(2))),
++                (10, CStmtKind::Expr(assign(3))),
++                (11, CStmtKind::Break),
++                (
++                    12,
++                    CStmtKind::Case(literal(3), stmt(13), ConstIntExpr::I(3)),
++                ),
++                (13, CStmtKind::Expr(assign(4))),
++                (
++                    14,
++                    CStmtKind::Case(literal(4), stmt(15), ConstIntExpr::I(4)),
++                ),
++                (15, CStmtKind::Expr(assign(5))),
++                (16, CStmtKind::Break),
++                (17, CStmtKind::Default(stmt(19))),
++                (18, CStmtKind::Return(Some(x))),
++                (19, CStmtKind::Expr(assign(0))),
++            ] {
++                ast.c_stmts.insert(stmt(id), unlocated(kind));
++            }
++
++            let mut config =
++                crate::test_config::config(c2rust_rust_tools::RustEdition::Edition2024);
++            config.emit_c_decl_map = false;
++            config.disable_rustfmt = true;
++            crate::translator::translate(ast, &config, source, &IndexMap::new()).0
++        }
++
++        let output = emit(100);
++        assert!(output.contains("break 'c_"), "{output}");
++        assert_eq!(output, emit(200));
++    }
+ 
+     #[track_caller]
+     fn check_transitivity<T, F, G>(elements: &[T], mut compare: F, fmt: G)
+diff --git a/c2rust-transpile/src/cfg/mod.rs b/c2rust-transpile/src/cfg/mod.rs
+--- a/c2rust-transpile/src/cfg/mod.rs
++++ b/c2rust-transpile/src/cfg/mod.rs
+@@ -60,9 +60,11 @@
+ /// These labels identify basic blocks in a regular CFG.
+ #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ pub enum Label {
+-    /// Some labels come directly from the C side (namely those created from labels, cases, and
+-    /// defaults). For those, we just re-use the `CLabelId` of the C AST node.
+-    FromC(CLabelId, Option<Rc<str>>),
++    /// A named label from the C AST.
++    FromC(CLabelId, Rc<str>),
++
++    /// An anonymous switch target numbered in CFG traversal order.
++    SwitchCase(u64),
+ 
+     /// Most labels are synthetically created while unwrapping control-flow constructs (like loops)
+     /// into basic blocks.
+@@ -72,8 +74,8 @@
+ impl Display for Label {
+     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+         match self {
+-            Self::FromC(_, Some(name)) => write!(f, "_{name}"),
+-            Self::FromC(id, None) => write!(f, "c_{}", id.0),
++            Self::FromC(_, name) => write!(f, "_{name}"),
++            Self::SwitchCase(id) => write!(f, "c_{id}"),
+             Self::Synthetic(id) => write!(f, "s_{id}"),
+         }
+     }
+@@ -96,8 +98,8 @@
+ 
+     pub(crate) fn to_variant_ident(&self) -> Ident {
+         mk().ident(match self {
+-            Label::FromC(_, Some(s)) => format!("{}", s.as_ref()),
+-            Label::FromC(CStmtId(label_id), None) => format!("C_{}", label_id),
++            Label::FromC(_, name) => format!("_{name}"),
++            Label::SwitchCase(id) => format!("C_{id}"),
+             Label::Synthetic(syn_id) => format!("S_{}", syn_id),
+         })
+     }
+@@ -811,6 +813,8 @@
+     // Fresh ID sources
+     /// Source for generating fresh synthetic labels
+     prev_label: u64,
++    /// Source for generating fresh switch case labels
++    prev_case_label: u64,
+     /// Source for generating fresh loop IDs
+     prev_loop_id: u64,
+ 
+@@ -1338,6 +1342,11 @@
+         Label::Synthetic(self.prev_label)
+     }
+ 
++    fn fresh_case_label(&mut self) -> Label {
++        self.prev_case_label += 1;
++        Label::SwitchCase(self.prev_case_label)
++    }
++
+     /// Generate a fresh (synthetic) label.
+     fn fresh_loop_id(&mut self) -> LoopId {
+         self.prev_loop_id += 1;
+@@ -1354,6 +1363,7 @@
+             per_stmt_stack: vec![],
+ 
+             prev_label: 0,
++            prev_case_label: 0,
+             prev_loop_id: 0,
+ 
+             c_label_to_goto,
+@@ -1767,7 +1777,7 @@
+                     .get(&stmt_id)
+                     .cloned()
+                     .expect("missing name for a label defined in C source");
+-                let this_label = Label::FromC(stmt_id, Some(label_name));
++                let this_label = Label::FromC(stmt_id, label_name);
+                 self.add_wip_block(wip, Jump(this_label.clone()));
+                 self.last_per_stmt_mut().c_labels_defined.insert(stmt_id);
+ 
+@@ -1799,7 +1809,7 @@
+                     .get(&label_id)
+                     .cloned()
+                     .expect("missing label name for a Goto label");
+-                let tgt_label = Label::FromC(label_id, Some(label_name));
++                let tgt_label = Label::FromC(label_id, label_name);
+                 self.add_wip_block(wip, Jump(tgt_label));
+                 self.last_per_stmt_mut()
+                     .c_labels_used
+@@ -1913,7 +1923,7 @@
+ 
+             CStmtKind::Case(case_expr, sub_stmt, cie) => {
+                 self.last_per_stmt_mut().saw_unmatched_case = true;
+-                let this_label = Label::FromC(stmt_id, None);
++                let this_label = self.fresh_case_label();
+                 self.add_wip_block(wip, Jump(this_label.clone()));
+ 
+                 // Case
+@@ -1980,7 +1990,7 @@
+ 
+             CStmtKind::Default(sub_stmt) => {
+                 self.last_per_stmt_mut().saw_unmatched_default = true;
+-                let this_label = Label::FromC(stmt_id, None);
++                let this_label = self.fresh_case_label();
+                 self.add_wip_block(wip, Jump(this_label.clone()));
+ 
+                 // Default case
+diff --git a/c2rust-transpile/src/cfg/structures.rs b/c2rust-transpile/src/cfg/structures.rs
+--- a/c2rust-transpile/src/cfg/structures.rs
++++ b/c2rust-transpile/src/cfg/structures.rs
+@@ -509,7 +509,7 @@
+         let (named, mut rest) = branches
+             .keys()
+             .cloned()
+-            .partition::<Vec<_>, _>(|lbl| matches!(lbl, Label::FromC(_, Some(_))));
++            .partition::<Vec<_>, _>(|lbl| matches!(lbl, Label::FromC(..)));
+         rest.extend(named);
+         rest
+     }
+diff --git a/c2rust-transpile/src/lib.rs b/c2rust-transpile/src/lib.rs
+--- a/c2rust-transpile/src/lib.rs
++++ b/c2rust-transpile/src/lib.rs
+@@ -88,6 +88,7 @@
+     pub diagnostic_common_plan: bool,
+ 
+     // Options that control translation
++    pub lower_member_name_cb: bool,
+     pub incremental_relooper: bool,
+     pub fail_on_multiple: bool,
+     pub filter: Option<Regex>,
+@@ -135,6 +136,10 @@
+ }
+ 
+ impl TranspilerConfig {
++    fn uses_prepared_program(&self) -> bool {
++        self.diagnostic_common_plan || self.lower_member_name_cb
++    }
++
+     fn binary_name_from_path(file: &Path) -> String {
+         let file = Path::new(file.file_stem().unwrap());
+         get_module_name(file, false, false, false).unwrap()
+@@ -340,7 +345,7 @@
+ /// Main entry point to transpiler. Called from CLI tools with the result of
+ /// clap::App::get_matches().
+ pub fn transpile(tcfg: TranspilerConfig, cc_db: &Path, extra_clang_args: &[&str]) {
+-    if tcfg.diagnostic_common_plan {
++    if tcfg.uses_prepared_program() {
+         program::PreparedProgram::run(tcfg, cc_db, extra_clang_args).expect("complete common plan publication");
+     } else {
+         let (links, clang_args) = transpile_inputs(&tcfg, cc_db, extra_clang_args);
+@@ -351,7 +356,7 @@
+ 
+ fn transpile_inputs(tcfg: &TranspilerConfig, cc_db: &Path, extra: &[&str]) -> (Vec<compile_cmds::LinkCmd>, Vec<String>) {
+     diagnostics::init(tcfg.enabled_warnings.clone(), tcfg.log_level);
+-    let links = if tcfg.diagnostic_common_plan {
++    let links = if tcfg.uses_prepared_program() {
+         compile_cmds::get_complete_compile_commands(cc_db)
+     } else { get_compile_commands(cc_db, &tcfg.filter) }.unwrap_or_else(|_| {
+         panic!("Could not parse compile commands from {}", cc_db.to_string_lossy())
+@@ -687,7 +692,7 @@
+         .then(|| output_path.with_extension("cursor.cbor"));
+     let (typed_context, preprocessed_source, _) = prepare_single(tcfg, input_path, cc_db, extra_clang_args, retained.as_deref())?;
+ 
+-    emit_prepared_unit(tcfg, input_path, output_path, typed_context, preprocessed_source, None)
++    emit_prepared_unit(tcfg, input_path, output_path, typed_context, preprocessed_source, None, None)
+ }
+ 
+ fn prepare_single(
+@@ -708,7 +713,7 @@
+ 
+     // Extract the untyped AST from the CBOR file
+     if tcfg.diagnostic_common_plan { println!("COMMON_PLAN_NATIVE_EXPORT {}", input_path.display()); }
+-    let exported = if tcfg.diagnostic_common_plan {
++    let exported = if tcfg.uses_prepared_program() {
+         ast_exporter::get_prepared_untyped_ast(input_path, cc_db, extra_clang_args,
+             tcfg.debug_ast_exporter, tcfg.emit_c_decl_map).map(|(ast, pp, instance)| (ast, pp, Some(instance)))
+     } else {
+@@ -738,7 +743,7 @@
+     c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::TypedImport, c2rust_ast_exporter::retention_diagnostics::Edge::Begin, Default::default());
+     let typed_context = {
+         let conv = ConversionContext::new(input_path, &untyped_context);
+-        if conv.invalid_clang_ast && tcfg.diagnostic_common_plan { return Err(()); }
++        if conv.invalid_clang_ast && tcfg.uses_prepared_program() { return Err(()); }
+         if conv.invalid_clang_ast && tcfg.fail_on_error {
+             panic!("Clang AST was invalid");
+         }
+@@ -754,6 +759,7 @@
+     tcfg: &TranspilerConfig, input_path: &Path, output_path: PathBuf,
+     typed_context: TypedAstContext, preprocessed_source: Option<String>,
+     plan: Option<c_ast::closed_plan::UnitPlan<'_>>,
++    member_name: Option<&program::MemberNameEmission>,
+ ) -> TranspileResult {
+     if tcfg.dump_typed_context {
+         println!("Clang AST");
+@@ -808,7 +814,7 @@
+ 
+     // Perform the translation
+     let (translated_string, maybe_decl_map, pragmas, crates) =
+-        translator::translate_bound(typed_context, tcfg, input_path, &preprocessed_definitions, plan);
++        translator::translate_bound(typed_context, tcfg, input_path, &preprocessed_definitions, plan, member_name);
+ 
+     if let Some(decl_map) = maybe_decl_map {
+         let decl_map_path = output_path.with_extension("c_decls.json");
+diff --git a/c2rust-transpile/src/program.rs b/c2rust-transpile/src/program.rs
+--- a/c2rust-transpile/src/program.rs
++++ b/c2rust-transpile/src/program.rs
+@@ -1,6 +1,9 @@
+ use crate::*;
+-use crate::c_ast::closed_plan::{ClosedVariadicPlan, UnitIdentity, UnitKey};
++use crate::c_ast::closed_plan::{ClosedVariadicPlan, MemberNamePermit, UnitIdentity, UnitKey};
++use crate::c_ast::{CDeclId, CExprId};
+ use crate::compile_cmds::LinkCmd;
++use crate::diagnostics::TranslationError;
++use std::cell::Cell;
+ use std::collections::{BTreeMap, BTreeSet};
+ #[cfg(all(test, target_os = "linux"))]
+ use std::io::BufWriter;
+@@ -56,10 +59,89 @@
+     preprocessed: Option<String>,
+ }
+ 
++const MEMBER_NAME_UNITS: &[(&str, &[&str])] = &[
++    ("vkd3d-shader", &[
++        "checksum", "d3d_asm", "d3dbc", "dxbc", "dxil", "fx", "glsl", "hlsl",
++        "hlsl.tab", "hlsl.yy", "hlsl_codegen", "hlsl_constant_ops", "ir", "msl",
++        "preproc.tab", "preproc.yy", "spirv", "tpf", "vkd3d_shader_main",
++    ]),
++    ("vkd3d-common", &["blob", "debug", "error", "memory", "utf8"]),
++];
++
++fn check_member_name_database(rows: &[serde_json::Value]) -> Result<(), Error> {
++    let expected_count: usize = MEMBER_NAME_UNITS.iter().map(|(_, units)| units.len()).sum();
++    let invalid = || format_err!("MemberName requires the canonical 24-unit vkd3d compilation database");
++    if rows.len() != expected_count {
++        return Err(invalid());
++    }
++    let sources = rows.iter().map(|row| {
++        let directory = row["directory"].as_str().ok_or_else(invalid)?;
++        let file = row["file"].as_str().ok_or_else(invalid)?;
++        Path::new(directory).join(file).canonicalize().map_err(Error::from)
++    }).collect::<Result<BTreeSet<_>, _>>()?;
++    let lib_root = sources.first().and_then(|source| source.parent())
++        .and_then(Path::parent).ok_or_else(invalid)?;
++    if lib_root.file_name().and_then(|name| name.to_str()) != Some("libs") {
++        return Err(invalid());
++    }
++    let expected = MEMBER_NAME_UNITS.iter().flat_map(|(directory, units)| {
++        units.iter().map(move |unit| lib_root.join(directory).join(format!("{unit}.c")))
++    }).collect::<BTreeSet<_>>();
++    if sources != expected {
++        return Err(invalid());
++    }
++    Ok(())
++}
++
++#[derive(Clone, Copy, Eq, PartialEq)]
++enum SiteConsumption {
++    Pending,
++    Consumed,
++    Rejected,
++}
++
++impl SiteConsumption {
++    fn record(site: &Cell<Self>, matching: bool) -> bool {
++        let previous = site.replace(Self::Rejected);
++        if matching && previous == Self::Pending {
++            site.set(Self::Consumed);
++            true
++        } else {
++            false
++        }
++    }
++}
++
++pub(crate) struct MemberNameEmission {
++    pub(crate) permit: MemberNamePermit,
++    definition: Cell<SiteConsumption>,
++    call: Cell<SiteConsumption>,
++}
++
++impl MemberNameEmission {
++    pub(crate) fn consume_definition(&self, id: CDeclId) -> Result<(), TranslationError> {
++        SiteConsumption::record(&self.definition, self.permit.definition == id)
++            .then_some(())
++            .ok_or_else(|| TranslationError::generic("unexpected or duplicate MemberName definition emission"))
++    }
++
++    pub(crate) fn consume_call(&self, id: CExprId) -> Result<(), TranslationError> {
++        SiteConsumption::record(&self.call, self.permit.call == id)
++            .then_some(())
++            .ok_or_else(|| TranslationError::generic("unexpected or duplicate MemberName call emission"))
++    }
++
++    fn is_complete(&self) -> bool {
++        self.definition.get() == SiteConsumption::Consumed && self.call.get() == SiteConsumption::Consumed
++    }
++}
++
+ pub(crate) struct PreparedProgram {
+     units: BTreeMap<UnitKey, PreparedUnit>,
+     emission: BTreeMap<(PathBuf, Option<String>, Vec<String>), UnitKey>,
+     plan: ClosedVariadicPlan,
++    member_name: Option<(UnitKey, MemberNameEmission)>,
++    product_database: Option<(PathBuf, Vec<u8>)>,
+     transaction: OutputTransaction,
+ }
+ 
+@@ -96,7 +178,11 @@
+         if tcfg.emit_closed_format_facts || tcfg.emit_cursor_witness {
+             return Err(format_err!("common plan does not retain per-unit raw debug reports; use a separate report-only run"));
+         }
+-        let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(cc_db)?)?;
++        let database_bytes = fs::read(cc_db)?;
++        let rows: Vec<serde_json::Value> = serde_json::from_slice(&database_bytes)?;
++        if tcfg.lower_member_name_cb {
++            check_member_name_database(&rows)?;
++        }
+         if rows.is_empty() || rows.iter().any(|r| r["file"].as_str().is_none_or(|s|
+             s.starts_with("/c2rust/link/") || s.ends_with(".s") || s.ends_with(".S"))) {
+             return Err(format_err!("common plan requires an explicit C-only compilation universe; encoded link and assembly rows are unsupported"));
+@@ -120,6 +206,8 @@
+                     let file = row["file"].as_str().map(Path::new);
+                     match (directory, file) {
+                         (Some(d), Some(f)) => d.join(f).canonicalize().ok().as_ref() == Some(&source)
++                            && (!tcfg.lower_member_name_cb
++                                || d.canonicalize().ok() == cmd.directory.canonicalize().ok())
+                             && row["output"].as_str() == cmd.output.as_deref()
+                             && row["arguments"] == serde_json::json!(cmd.arguments),
+                         _ => false,
+@@ -158,25 +246,54 @@
+             (&u.identity, &u.ast, snapshots.remove(key).expect("prepared source snapshot"))))
+             .map_err(|e| format_err!("common plan: {e}"))?;
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::PlanCapture, c2rust_ast_exporter::retention_diagnostics::Edge::End, Default::default());
+-        for unit in units.values() {
++        let mut member_name = None;
++        for (key, unit) in &units {
+             c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::PerUnitBind, c2rust_ast_exporter::retention_diagnostics::Edge::Begin, Default::default());
+-            plan.bind(&unit.identity, &unit.ast).map_err(|e| format_err!("common plan: {e}"))?;
++            if tcfg.lower_member_name_cb {
++                if let Some(permit) = plan.bind_member_name(&unit.identity, &unit.ast)
++                    .map_err(|e| format_err!("MemberName lowering: {e}"))? {
++                    if member_name.is_some() {
++                        return Err(format_err!("MemberName lowering requires exactly one permit"));
++                    }
++                    member_name = Some((key.clone(), MemberNameEmission {
++                        permit,
++                        definition: Cell::new(SiteConsumption::Pending),
++                        call: Cell::new(SiteConsumption::Pending),
++                    }));
++                }
++            } else {
++                plan.bind(&unit.identity, &unit.ast).map_err(|e| format_err!("common plan: {e}"))?;
++            }
+             c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::PerUnitBind, c2rust_ast_exporter::retention_diagnostics::Edge::End, Default::default());
++        }
++        if tcfg.lower_member_name_cb && member_name.is_none() {
++            return Err(format_err!("MemberName lowering requires exactly one permit"));
+         }
+         let root = tcfg.output_dir.as_ref().unwrap();
+         fs::create_dir_all(root)?;
+-        {
++        if tcfg.diagnostic_common_plan {
+             c2rust_ast_exporter::retention_diagnostics::observe(c2rust_ast_exporter::retention_diagnostics::Stage::Serialization,
+                 &plan, |plan| -> Result<(), Error> {
+                     plan.write_report(root)?;
+                     Ok(())
+                 })?;
+-        }
+-        println!("COMMON_PLAN_CLOSED {}", units.len());
+-        Ok(Self { units, emission, plan, transaction })
++            println!("COMMON_PLAN_CLOSED {}", units.len());
++        }
++        let product_database = tcfg.lower_member_name_cb.then(|| (cc_db.to_owned(), database_bytes));
++        Ok(Self { units, emission, plan, member_name, product_database, transaction })
+     }
+ 
+     fn commit(self) -> Result<(), Error> {
++        if let Some((_, emission)) = &self.member_name {
++            if !self.units.is_empty() || !emission.is_complete() {
++                return Err(format_err!("MemberName publication requires all prepared units and exactly one emitted definition and call"));
++            }
++        }
++        if let Some((path, bytes)) = &self.product_database {
++            if fs::read(path)? != *bytes {
++                return Err(format_err!("MemberName compilation database changed after intake: {}", path.display()));
++            }
++        }
+         self.plan.verify_sources().map_err(|e| format_err!("common plan source consistency before publication: {e}"))?;
+         self.transaction.publish()
+     }
+@@ -187,6 +304,9 @@
+     }
+ 
+     pub(crate) fn run(mut tcfg: TranspilerConfig, cc_db: &Path, extra: &[&str]) -> Result<(), Error> {
++        if tcfg.lower_member_name_cb && (tcfg.diagnostic_common_plan || tcfg.filter.is_some()) {
++            return Err(format_err!("MemberName lowering requires a complete compilation database and excludes diagnostic common plan mode and filters"));
++        }
+         let transaction = OutputTransaction::new(&mut tcfg)?;
+         let (links, clang_args) = crate::transpile_inputs(&tcfg, cc_db, extra);
+         let clang_args = clang_args.iter().map(String::as_str).collect::<Vec<_>>();
+@@ -201,11 +321,14 @@
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::PerUnitBind, c2rust_ast_exporter::retention_diagnostics::Edge::Begin, c2rust_ast_exporter::retention_diagnostics::Counts { retained_units: Some(self.units.len() + 1), ..Default::default() });
+         let bound = self.plan.bind(&unit.identity, &unit.ast).expect("common plan binding before transformations");
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::PerUnitBind, c2rust_ast_exporter::retention_diagnostics::Edge::End, c2rust_ast_exporter::retention_diagnostics::Counts { retained_units: Some(self.units.len() + 1), ..Default::default() });
+-        println!("COMMON_PLAN_EMIT {}", source.display());
++        let member_name = self.member_name.as_ref()
++            .filter(|(unit_key, _)| unit_key == key)
++            .map(|(_, emission)| emission);
++        if tcfg.diagnostic_common_plan { println!("COMMON_PLAN_EMIT {}", source.display()); }
+         let output = get_output_path(tcfg, &source, ancestor, build);
+         if output.exists() { panic!("common plan refuses colliding output paths"); }
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::Emit, c2rust_ast_exporter::retention_diagnostics::Edge::Begin, c2rust_ast_exporter::retention_diagnostics::Counts { retained_units: Some(self.units.len() + 1), ..Default::default() });
+-        let result = emit_prepared_unit(tcfg, &source, output, unit.ast, unit.preprocessed, Some(bound));
++        let result = emit_prepared_unit(tcfg, &source, output, unit.ast, unit.preprocessed, Some(bound), member_name);
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::Emit, c2rust_ast_exporter::retention_diagnostics::Edge::End, c2rust_ast_exporter::retention_diagnostics::Counts { retained_units: Some(self.units.len()), ..Default::default() });
+         if result.is_err() { panic!("common plan conversion failed"); }
+         result
+@@ -225,6 +348,59 @@
+     }
+ 
+     #[test]
++    fn member_name_consumption_is_single_use() {
++        let site = Cell::new(SiteConsumption::Pending);
++        assert!(SiteConsumption::record(&site, true));
++        assert!(site.get() == SiteConsumption::Consumed);
++        assert!(!SiteConsumption::record(&site, true));
++        assert!(site.get() == SiteConsumption::Rejected);
++
++        let wrong_site = Cell::new(SiteConsumption::Pending);
++        assert!(!SiteConsumption::record(&wrong_site, false));
++        assert!(!SiteConsumption::record(&wrong_site, true));
++        assert!(wrong_site.get() == SiteConsumption::Rejected);
++    }
++
++    #[test]
++    fn member_name_mode_rejects_diagnostic_and_filtered_runs() {
++        let directory = tempfile::tempdir().unwrap();
++        let destination = directory.path().join("new");
++        let database = directory.path().join("compile_commands.json");
++        let mut c = config(destination.clone());
++        c.lower_member_name_cb = true;
++        let err = PreparedProgram::run(c, &database, &[]).unwrap_err();
++        assert!(err.to_string().contains("excludes diagnostic common plan mode and filters"));
++
++        let mut c = config(destination.clone());
++        c.lower_member_name_cb = true;
++        c.diagnostic_common_plan = false;
++        c.filter = Some(regex::Regex::new("spirv").unwrap());
++        let err = PreparedProgram::run(c, &database, &[]).unwrap_err();
++        assert!(err.to_string().contains("excludes diagnostic common plan mode and filters"));
++        assert!(!destination.exists());
++    }
++
++    #[test]
++    fn member_name_database_requires_the_complete_unit_set() {
++        let temp = tempfile::tempdir().unwrap();
++        let root = temp.path();
++        let mut rows = Vec::new();
++        for (directory, units) in MEMBER_NAME_UNITS {
++            let path = root.join("libs").join(directory);
++            fs::create_dir_all(&path).unwrap();
++            for unit in *units {
++                let file = path.join(format!("{unit}.c"));
++                fs::write(&file, b"").unwrap();
++                rows.push(serde_json::json!({"directory": root, "file": file}));
++            }
++        }
++        check_member_name_database(&rows).unwrap();
++        assert!(check_member_name_database(&rows[..1]).is_err());
++        rows[0] = rows[1].clone();
++        assert!(check_member_name_database(&rows).is_err());
++    }
++
++    #[test]
+     fn closed_variadic_plan_existing_and_unsupported_output_roots_refuse() {
+         let directory=tempfile::tempdir().unwrap();
+         assert!(OutputTransaction::new(&mut config(directory.path().into())).is_err());
+@@ -253,18 +429,22 @@
+ 
+     #[test]
+     #[cfg(target_os="linux")]
+-    fn closed_variadic_plan_publication_race_never_overwrites_user_directory() {
+-        let directory=tempfile::tempdir().unwrap();
+-        let destination=directory.path().join("new");
+-        let mut c=config(destination.clone());
+-        let t=OutputTransaction::new(&mut c).unwrap();
+-        std::fs::create_dir(&t.staged).unwrap();
+-        std::fs::write(t.staged.join("generated.rs"),"generated").unwrap();
+-        std::fs::create_dir(&destination).unwrap();
+-        std::fs::write(destination.join("user.txt"),"user").unwrap();
+-        assert!(t.publish().is_err());
+-        assert_eq!(std::fs::read(destination.join("user.txt")).unwrap(),b"user");
+-        assert!(!destination.join("generated.rs").exists());
++    fn prepared_publication_race_never_overwrites_user_directory() {
++        let directory = tempfile::tempdir().unwrap();
++        for (name, product) in [("diagnostic", false), ("product", true)] {
++            let destination = directory.path().join(name);
++            let mut c = config(destination.clone());
++            c.diagnostic_common_plan = !product;
++            c.lower_member_name_cb = product;
++            let t = OutputTransaction::new(&mut c).unwrap();
++            fs::create_dir(&t.staged).unwrap();
++            fs::write(t.staged.join("generated.rs"), "generated").unwrap();
++            fs::create_dir(&destination).unwrap();
++            fs::write(destination.join("user.txt"), "user").unwrap();
++            assert!(t.publish().is_err());
++            assert_eq!(fs::read(destination.join("user.txt")).unwrap(), b"user");
++            assert!(!destination.join("generated.rs").exists());
++        }
+     }
+ 
+     #[test]
+@@ -289,6 +469,20 @@
+             "arguments":["clang","-x","c","-std=gnu11","-c",source]});
+         fs::write(&database,serde_json::to_vec(&vec![&effective]).unwrap()).unwrap();
+         (source,database,effective)
++    }
++
++    #[test]
++    #[cfg(target_os = "linux")]
++    fn member_name_missing_permit_publishes_nothing() {
++        let directory = tempfile::tempdir().unwrap();
++        let (_, database, _) = native_fixture(directory.path(), "int legal(void){return 1;}");
++        let destination = directory.path().join("new");
++        let mut c = config(destination.clone());
++        c.diagnostic_common_plan = false;
++        c.lower_member_name_cb = true;
++        let err = PreparedProgram::run(c, &database, &[]).unwrap_err();
++        assert!(err.to_string().contains("MemberName"));
++        assert!(!destination.exists());
+     }
+ 
+     #[test]
+diff --git a/c2rust-transpile/src/translator/functions.rs b/c2rust-transpile/src/translator/functions.rs
+--- a/c2rust-transpile/src/translator/functions.rs
++++ b/c2rust-transpile/src/translator/functions.rs
+@@ -61,6 +61,12 @@
+ 
+         let is_main = self.ast_context.c_main == Some(decl_id);
+ 
++        if let Some(permit) = self.member_name_permit().filter(|permit| permit.definition == decl_id) {
++            let item = self.convert_member_name_definition(ctx, span, abi, new_name, name, &args, permit)?;
++            self.consume_member_name_definition(decl_id)?;
++            return Ok(item);
++        }
++
+         let converted_function = self.convert_function_inner(
+             ctx,
+             span,
+@@ -96,6 +102,79 @@
+                 attrs,
+             ),
+             _ => Err(e),
++        })
++    }
++
++    fn convert_member_name_definition(
++        &self,
++        ctx: ExprContext,
++        span: Span,
++        abi: CCallingConvention,
++        new_name: &str,
++        name: &str,
++        arguments: &[(CDeclId, String, CQualTypeId)],
++        permit: &c_ast::closed_plan::MemberNamePermit,
++    ) -> TranslationResult<ConvertedDecl> {
++        self.function_context.borrow_mut().enter_new(name);
++        self.with_scope(|| {
++            let mut args = Vec::with_capacity(4);
++            for &(decl_id, ref var, typ) in &arguments[..3] {
++                let ConvertedFunctionParam { ty, mutbl } = self.convert_function_param(ctx, typ)?;
++                let renamed = self.renamer.borrow_mut().insert(decl_id, var, Namespaces::values())
++                    .ok_or_else(|| format_err!("Unable to rename MemberName parameter"))?;
++                args.push(mk().arg(ty, mk().set_mutbl(mutbl).ident_pat(renamed)));
++            }
++            let local = |base| Ident::new(
++                &self.renamer.borrow_mut().pick_name(base, Namespaces::values()), Span::call_site(),
++            );
++            let value = local("c2rust_member_name_value");
++            let divisor = local("c2rust_member_name_divisor");
++            let position = local("c2rust_member_name_position");
++            let uint = self.convert_type(permit.uint_type.ctype)?;
++            let char_type = self.convert_type(permit.char_type.ctype)?;
++            args.push(mk().arg(uint.clone(), mk().ident_pat(value.clone())));
++            let decl = mk().fn_decl(new_name, args, None, ReturnType::Default);
++
++            let mut statements = Vec::new();
++            for &local in &permit.locals[..3] {
++                let converted = self.convert_decl_stmt_info(ctx, local)?;
++                statements.extend(converted.decl_and_assign
++                    .ok_or_else(|| format_err!("MemberName requires a complete local declaration"))?);
++            }
++            let buffer = self.renamer.borrow().get(&permit.locals[2])
++                .ok_or_else(|| format_err!("MemberName buffer was not renamed"))?;
++            let buffer = mk().ident_expr(buffer);
++            let format: Block = syn::parse_quote! {{
++                #buffer[0] = b'c' as #char_type;
++                #buffer[1] = b'b' as #char_type;
++                let mut #divisor: #uint = 1;
++                while #value / #divisor >= 10 {
++                    #divisor *= 10;
++                }
++                let mut #position: usize = 2;
++                while #divisor != 0 {
++                    #buffer[#position] = (48 + (#value / #divisor) % 10) as #char_type;
++                    #position += 1;
++                    #divisor /= 10;
++                }
++                #buffer[#position] = 0;
++            }};
++            statements.extend(format.stmts);
++            for expr in permit.retained_statements {
++                statements.extend(self.convert_expr(ctx.unused(), expr, None)?.into_stmts());
++            }
++            let mut block = stmts_block(statements);
++            if let Some(span) = self.get_span(SomeId::Stmt(permit.body)) {
++                block.set_span(span);
++            }
++            let mut builder = mk().extern_(abi.as_str());
++            if self.cur_file.get().is_some() {
++                builder = builder.pub_();
++            }
++            if self.tcfg.deny_unsafe_op_in_unsafe_fn {
++                builder = builder.deny_unsafe_op_in_unsafe_fn();
++            }
++            Ok(ConvertedDecl::Item(builder.span(span).unsafe_().fn_item(decl, block)))
+         })
+     }
+ 
+@@ -375,6 +454,14 @@
+         override_ty: Option<CQualTypeId>,
+     ) -> TranslationResult<WithStmts<Box<Expr>>> {
+         if let Some(plan) = &self.plan { plan.call(call, func, args); }
++        if let Some(permit) = self.member_name_permit().filter(|permit| permit.call == call) {
++            if func != permit.callee || args != permit.arguments {
++                return Err(TranslationError::generic("MemberName call changed after AST binding"));
++            }
++            let result = self.convert_member_name_call(ctx, permit, call_expr_ty, override_ty)?;
++            self.consume_member_name_call(call)?;
++            return Ok(result);
++        }
+         let fn_ty = self
+             .ast_context
+             .get_pointee_qual_type(
+@@ -478,6 +565,51 @@
+             ctx,
+             call,
+             "Function call expression is not supposed to be used",
++        ))
++    }
++
++    fn convert_member_name_call(
++        &self,
++        mut ctx: ExprContext,
++        permit: &c_ast::closed_plan::MemberNamePermit,
++        call_expr_ty: CQualTypeId,
++        override_ty: Option<CQualTypeId>,
++    ) -> TranslationResult<WithStmts<Box<Expr>>> {
++        let CExprKind::ImplicitCast(_, direct, CastKind::FunctionToPointerDecay, _, _) =
++            self.ast_context.index_unwrap_parens(permit.callee).kind else {
++                return Err(TranslationError::generic("MemberName requires a direct call"));
++            };
++        let callee = self.convert_expr(ctx.used(), direct, None)?;
++        let mut types = self.ast_context.tys_of_params(&permit.parameters[..3])
++            .ok_or_else(|| format_err!("Missing MemberName parameter types"))?;
++        types.push(permit.uint_type);
++        ctx.decay_ref = DecayRef::from(false);
++        let call = callee.and_then_try(|callee| -> TranslationResult<_> {
++            let mut arguments = WithStmts::new_val(Vec::with_capacity(4));
++            for (arg, typ) in permit.retained_arguments.into_iter().zip(types) {
++                let value = self.convert_call_arg(ctx.used(), arg, Some(typ))?;
++                let ty = self.convert_type(typ.ctype)?;
++                let local = self.renamer.borrow_mut()
++                    .pick_name("c2rust_member_name_arg", Namespaces::values());
++                arguments = arguments.and_then(|mut arguments| {
++                    value.and_then(|value| {
++                        let stmt = mk().local_stmt(Box::new(mk().local(
++                            mk().ident_pat(&local), Some(ty), Some(value),
++                        )));
++                        arguments.push(mk().ident_expr(&local));
++                        WithStmts::new(vec![stmt], arguments)
++                    })
++                });
++            }
++            self.make_cast(
++                ctx,
++                call_expr_ty,
++                override_ty.unwrap_or(call_expr_ty),
++                arguments.map(|args| mk().call_expr(callee, args)),
++            )
++        })?;
++        Ok(self.convert_side_effects_expr(
++            ctx, call, "Function call expression is not supposed to be used",
+         ))
+     }
+ 
+diff --git a/c2rust-transpile/src/translator/mod.rs b/c2rust-transpile/src/translator/mod.rs
+--- a/c2rust-transpile/src/translator/mod.rs
++++ b/c2rust-transpile/src/translator/mod.rs
+@@ -306,11 +306,30 @@
+ 
+ type ZeroInits = IndexMap<CDeclId, (WithStmts<Box<Expr>>, IndexSet<Import>)>;
+ 
++impl Translation<'_> {
++    fn member_name_permit(&self) -> Option<&c_ast::closed_plan::MemberNamePermit> {
++        self.member_name.map(|emission| &emission.permit)
++    }
++
++    fn consume_member_name_definition(&self, id: CDeclId) -> Result<(), TranslationError> {
++        self.member_name
++            .ok_or_else(|| TranslationError::generic("missing MemberName permit"))?
++            .consume_definition(id)
++    }
++
++    fn consume_member_name_call(&self, id: CExprId) -> Result<(), TranslationError> {
++        self.member_name
++            .ok_or_else(|| TranslationError::generic("missing MemberName permit"))?
++            .consume_call(id)
++    }
++}
++
+ pub struct Translation<'c> {
+     // Translation environment
+     pub ast_context: TypedAstContext,
+     pub tcfg: &'c TranspilerConfig,
+     plan: Option<c_ast::closed_plan::UnitPlan<'c>>,
++    member_name: Option<&'c crate::program::MemberNameEmission>,
+ 
+     // Accumulated outputs
+     pub features: RefCell<IndexSet<&'static str>>,
+@@ -736,7 +755,7 @@
+ 
+ pub fn translate_failure(tcfg: &TranspilerConfig, msg: &str) {
+     error!("{}", msg);
+-    if tcfg.diagnostic_common_plan { panic!("common plan conversion failed: {}", msg); }
++    if tcfg.uses_prepared_program() { panic!("common plan conversion failed: {}", msg); }
+     if tcfg.fail_on_error {
+         error!("Translation failed, exiting");
+         std::process::exit(1);
+@@ -904,17 +923,21 @@
+     main_file: &Path,
+     preprocessed_definitions: &IndexMap<CDeclId, String>,
+ ) -> (String, Option<DeclMap>, PragmaVec, CrateSet) {
+-    translate_bound(ast_context, tcfg, main_file, preprocessed_definitions, None)
++    translate_bound(ast_context, tcfg, main_file, preprocessed_definitions, None, None)
+ }
+ 
+ pub(crate) fn translate_bound<'a>(
+     ast_context: TypedAstContext, tcfg: &'a TranspilerConfig, main_file: &Path,
+     preprocessed_definitions: &IndexMap<CDeclId, String>,
+     plan: Option<c_ast::closed_plan::UnitPlan<'a>>,
++    member_name: Option<&'a crate::program::MemberNameEmission>,
+ ) -> (String, Option<DeclMap>, PragmaVec, CrateSet) {
+-    assert!(!tcfg.diagnostic_common_plan || plan.is_some(), "missing common plan binding");
++    assert!(!tcfg.uses_prepared_program() || plan.is_some(), "missing common plan binding");
++    assert!(member_name.is_none_or(|emission| emission.permit.matches_ast(&ast_context)),
++        "MemberName permit belongs to a different typed AST");
+     let mut t = Translation::new(ast_context, tcfg, main_file);
+     t.plan = plan;
++    t.member_name = member_name;
+     let ctx = ExprContext {
+         is_used: false,
+         is_const: false,
+@@ -1782,6 +1805,7 @@
+ 
+         Translation {
+             plan: None,
++            member_name: None,
+             features: RefCell::new(IndexSet::new()),
+             type_converter: RefCell::new(type_converter),
+             ast_context,
+@@ -4161,7 +4185,7 @@
+                     .renamer
+                     .borrow_mut()
+                     .pick_name("c2rust_label", Namespaces::values());
+-                let lbl = cfg::Label::FromC(compound_stmt_id, Some(Rc::from(lbl_ident)));
++                let lbl = cfg::Label::FromC(compound_stmt_id, Rc::from(lbl_ident));
+ 
+                 let mut stmts = match self.ast_context[result_id].kind {
+                     CStmtKind::Expr(expr_id) => {
+diff --git a/c2rust-transpile/tests/common/mod.rs b/c2rust-transpile/tests/common/mod.rs
+--- a/c2rust-transpile/tests/common/mod.rs
++++ b/c2rust-transpile/tests/common/mod.rs
+@@ -19,6 +19,7 @@
+         emit_cursor_witness: false,
+         emit_closed_format_facts: false,
+         diagnostic_common_plan: false,
++        lower_member_name_cb: false,
+         incremental_relooper: true,
+         fail_on_multiple: false,
+         filter: None,
+diff --git a/c2rust-transpile/tests/module_paths.rs b/c2rust-transpile/tests/module_paths.rs
+--- a/c2rust-transpile/tests/module_paths.rs
++++ b/c2rust-transpile/tests/module_paths.rs
+@@ -22,6 +22,7 @@
+         emit_cursor_witness: false,
+         emit_closed_format_facts: false,
+         diagnostic_common_plan: false,
++        lower_member_name_cb: false,
+         incremental_relooper: true,
+         fail_on_multiple: false,
+         filter: None,
+diff --git a/c2rust/src/bin/c2rust-transpile.rs b/c2rust/src/bin/c2rust-transpile.rs
+--- a/c2rust/src/bin/c2rust-transpile.rs
++++ b/c2rust/src/bin/c2rust-transpile.rs
+@@ -57,6 +57,10 @@
+     /// Prepare and bind a complete compiler-owned diagnostic plan without lowering.
+     #[clap(long)]
+     diagnostic_common_plan: bool,
++
++    /// Lower the verified vkd3d SPIR-V MemberName cb%u function and call.
++    #[clap(long, conflicts_with_all = &["diagnostic_common_plan", "filter"])]
++    lower_member_name_cb: bool,
+ 
+     /// Verbose mode
+     #[clap(short = 'v', long)]
+@@ -294,6 +298,7 @@
+         emit_cursor_witness: args.emit_cursor_witness,
+         emit_closed_format_facts: args.emit_closed_format_facts,
+         diagnostic_common_plan: args.diagnostic_common_plan,
++        lower_member_name_cb: args.lower_member_name_cb,
+         verbose: args.verbose,
+ 
+         incremental_relooper: !args.no_incremental_relooper,
+@@ -374,6 +379,10 @@
+             ),
+         }
+     } else {
++        assert!(
++            !tcfg.lower_member_name_cb,
++            "MemberName lowering requires an explicit compilation database"
++        );
+         // Handle as a list of source files
+         let (temp_dir, temp_path) =
+             c2rust_transpile::create_temp_compile_commands(&args.compile_commands);

@@ -1,0 +1,1823 @@
+diff --git a/c2rust-transpile/Cargo.toml b/c2rust-transpile/Cargo.toml
+--- a/c2rust-transpile/Cargo.toml
++++ b/c2rust-transpile/Cargo.toml
+@@ -38,7 +38,7 @@
+ smallvec = "1.0"
+ strum = "0.24"
+ strum_macros = "0.24"
+-syn = { version = "2.0", features = ["full", "extra-traits", "parsing", "printing"]}
++syn = { version = "2.0", features = ["full", "extra-traits", "parsing", "printing", "visit-mut"]}
+ tempfile = "3.5.0"
+ which = "4.4.0"
+ 
+diff --git a/c2rust-transpile/src/c_ast/block_name.rs b/c2rust-transpile/src/c_ast/block_name.rs
+--- a/c2rust-transpile/src/c_ast/block_name.rs
++++ b/c2rust-transpile/src/c_ast/block_name.rs
+@@ -551,7 +551,7 @@
+         .then_some(())
+ }
+ 
+-fn format_index(ast: &TypedAstContext, id: CExprId) -> Option<usize> {
++fn format_bytes(ast: &TypedAstContext, id: CExprId) -> Option<&[u8]> {
+     let expr = &ast.c_exprs.get(&id)?.kind;
+     format_ptr(ast, expr.get_qual_type()?)?;
+     let decay = match *expr {
+@@ -583,7 +583,12 @@
+     if *n != bytes.len() + 1 || element.qualifiers.is_volatile || element.qualifiers.is_restrict {
+         return None;
+     }
+-    FORMATS.iter().position(|(format, ..)| format == bytes)
++    Some(bytes)
++}
++
++fn format_index(ast: &TypedAstContext, id: CExprId) -> Option<usize> {
++    let bytes = format_bytes(ast, id)?;
++    FORMATS.iter().position(|(format, ..)| *format == bytes)
+ }
+ 
+ fn match_ir(
+@@ -1347,3 +1352,6 @@
+         assert_eq!(format_index(&ast, arg), None);
+     }
+ }
++
++#[path = "preproc_error.rs"]
++pub(crate) mod preproc_error;
+diff --git a/c2rust-transpile/src/c_ast/closed_plan.rs b/c2rust-transpile/src/c_ast/closed_plan.rs
+--- a/c2rust-transpile/src/c_ast/closed_plan.rs
++++ b/c2rust-transpile/src/c_ast/closed_plan.rs
+@@ -820,5 +820,5 @@
+ pub(crate) use member_name::MemberNamePermit;
+ 
+ #[path = "block_name.rs"]
+-mod block_name;
++pub(crate) mod block_name;
+ pub(crate) use block_name::{BlockNameCall, BlockNamePermit, BlockNameResize, FORMATS as BLOCK_NAME_FORMATS, RESIZE as BLOCK_NAME_RESIZE};
+diff --git a/c2rust-transpile/src/c_ast/closed_plan_tests.rs b/c2rust-transpile/src/c_ast/closed_plan_tests.rs
+--- a/c2rust-transpile/src/c_ast/closed_plan_tests.rs
++++ b/c2rust-transpile/src/c_ast/closed_plan_tests.rs
+@@ -43,7 +43,7 @@
+     config.preserve_unused_functions = true;
+     config.diagnostic_common_plan = true;
+     let view = plan.bind(&unit.identity, &unit.ast).unwrap();
+-    crate::translator::translate_bound(unit.ast, &config, &unit.identity.source, &IndexMap::new(), Some(view), None, None).0
++    crate::translator::translate_bound(unit.ast, &config, &unit.identity.source, &IndexMap::new(), Some(view), None, None, None).0
+ }
+ 
+ fn reasons(plan: &ClosedVariadicPlan, name: &str) -> BTreeSet<Blocker> {
+diff --git a/c2rust-transpile/src/c_ast/preproc_error.rs b/c2rust-transpile/src/c_ast/preproc_error.rs
+new file mode 100644
+--- /dev/null
++++ b/c2rust-transpile/src/c_ast/preproc_error.rs
+@@ -0,0 +1,928 @@
++use super::*;
++
++const CALLBACK_TYPES: &str = "include/vkd3d_types.h";
++const CALLBACK_TYPES_HASH: &str =
++    "c3e55c06f6fbfe9523d3a35b0ecad474fcdc20fd8dfb077decf951e4659128d2";
++
++pub(crate) const TARGET: &str = "preproc_error_";
++pub(crate) const VERROR: &str = "vkd3d_shader_verror";
++pub(crate) const VPRINTF: &str = "vkd3d_string_buffer_vprintf";
++pub(crate) const PRINTF: &str = "vkd3d_string_buffer_printf";
++pub(crate) const DEBUG_PRINTF: &str = "vkd3d_debug_channel_printf";
++pub(crate) const DEBUG_OUTPUT: &str = "vkd3d_dbg_output";
++pub(crate) const RESERVE: &str = "vkd3d_array_reserve";
++pub(crate) const REALLOC: &str = "vkd3d_realloc";
++pub(crate) const DEBUG_VOUTPUT: &str = "vkd3d_dbg_voutput";
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum Promoted {
++    Int,
++    UInt,
++    ULong,
++    Str,
++}
++
++pub(crate) struct PreprocCall {
++    pub(crate) callee: CExprId,
++    pub(crate) arguments: Vec<CExprId>,
++    pub(crate) promoted: Vec<Promoted>,
++}
++
++pub(crate) struct PreprocPermit {
++    identity: UnitIdentity,
++    pub(crate) definitions: BTreeMap<CDeclId, &'static str>,
++    pub(crate) calls: BTreeMap<CExprId, PreprocCall>,
++    pub(crate) helper_formats: BTreeMap<(&'static str, Vec<u8>), Vec<Promoted>>,
++}
++
++impl PreprocPermit {
++    pub(crate) fn matches_ast(&self, ast: &TypedAstContext) -> bool {
++        matches_ast(&self.identity, ast)
++    }
++}
++
++impl ClosedVariadicPlan {
++    pub(crate) fn verify_preproc_universe(&self) -> Result<(), String> {
++        let invalid = || {
++            "preprocessor error lowering requires the sealed x86_64 Linux 24-unit source"
++                .to_string()
++        };
++        let first = self.units.values().next().ok_or_else(invalid)?;
++        let root = source_root(&first.identity.source).ok_or_else(invalid)?;
++        let mut sources = BTreeMap::new();
++        for facts in self.units.values() {
++            let unit = &facts.identity;
++            let relative = unit.source.strip_prefix(root).map_err(|_| invalid())?;
++            let bytes = facts.sources.get(&unit.source).ok_or_else(invalid)?;
++            if unit.target != "x86_64-pc-linux-gnu"
++                || unit.widths != [8, 16, 32, 64, 64, 64, 32, 64]
++                || unit.domain != first.identity.domain
++                || sources
++                    .insert(relative, c2rust_ast_exporter::sha256(bytes))
++                    .is_some()
++            {
++                return Err(invalid());
++            }
++        }
++        let mut canonical = String::new();
++        for (path, digest) in sources {
++            canonical.push_str(path.to_str().ok_or_else(invalid)?);
++            canonical.push('\0');
++            canonical.push_str(&digest);
++            canonical.push('\n');
++        }
++        if self.units.len() != 24
++            || c2rust_ast_exporter::sha256(canonical.as_bytes())
++                != "40e4197b59b01dd7aea14caf7724f73e9d7d50954f035f571fcb57b149b94993"
++        {
++            return Err(invalid());
++        }
++        Ok(())
++    }
++
++    pub(crate) fn bind_preproc_error(
++        &self,
++        preproc: (&UnitIdentity, &TypedAstContext),
++        main: (&UnitIdentity, &TypedAstContext),
++        debug: (&UnitIdentity, &TypedAstContext),
++        memory: (&UnitIdentity, &TypedAstContext),
++    ) -> Result<[PreprocPermit; 4], String> {
++        macro_rules! invalid {
++            () => { || format!("preprocessor error lowering requires the supported source and effective AST (check {})", line!()) };
++        }
++        let root = source_root(&preproc.0.source).ok_or_else(invalid!())?;
++        let main_facts = self.bind(main.0, main.1)?.facts;
++        let debug_facts = self.bind(debug.0, debug.1)?.facts;
++        let memory_facts = self.bind(memory.0, memory.1)?.facts;
++        for (caller, owner, symbol) in [
++            (self.bind(preproc.0, preproc.1)?.facts, main_facts, VERROR),
++            (main_facts, debug_facts, DEBUG_PRINTF),
++            (memory_facts, debug_facts, DEBUG_PRINTF),
++            (main_facts, memory_facts, RESERVE),
++        ] {
++            let declaration = external_declaration(caller, symbol)
++                .ok_or_else(|| format!("missing preprocessor error dependency {symbol}"))?;
++            let definition = self.external_block_name_symbol(owner, symbol, true)?;
++            if caller.declarations[&declaration].signature
++                != owner.declarations[&definition].signature
++            {
++                return Err(format!(
++                    "preprocessor error cross-unit signature differs for {symbol}"
++                ));
++            }
++        }
++        let mut permits = Vec::new();
++        for unit in [preproc, main, debug, memory] {
++            if unit.0.target != "x86_64-pc-linux-gnu"
++                || unit.0.widths != [8, 16, 32, 64, 64, 64, 32, 64]
++                || unit.0.domain != preproc.0.domain
++                || unit.1.va_list_kind as u64 != 5
++            {
++                return Err(invalid!()());
++            }
++            let facts = self.bind(unit.0, unit.1)?.facts;
++            check_source(facts, &root.join(CALLBACK_TYPES), CALLBACK_TYPES_HASH)?;
++            for (path, digest) in [
++                (
++                    "include/config.h",
++                    "3eb48753699269921021e83dd87af85f0b11c0e20d4ee13084463d81d9db76d9",
++                ),
++                (
++                    "include/private/vkd3d_common.h",
++                    "3d2d4688656a633a20cabff7452cf2922ddbaa1bdd2034697b017c8304d9af7a",
++                ),
++                (
++                    "include/private/vkd3d_memory.h",
++                    "da59a05c9be041d21e754f2cea84fd0d4015dffef7eb14ba0fa3b0a305616652",
++                ),
++                (
++                    "libs/vkd3d-shader/vkd3d_shader_private.h",
++                    "775dfb70aba299ed2371ddf6623d90298a304aea63a68c4f93ae8db1d44c70fa",
++                ),
++                (
++                    "libs/vkd3d-shader/preproc.tab.c",
++                    "1b73eff54131fb29ac4b8907f72ea738085ccb3e2616a218d300937c6efc7a94",
++                ),
++                (
++                    "libs/vkd3d-shader/vkd3d_shader_main.c",
++                    "7cb33f12549f22f20717575aa0fe11bd363231df8351b5cf3942b90df9f1be24",
++                ),
++                (
++                    "libs/vkd3d-common/debug.c",
++                    "205c251723176fedbf5b571efd1e4693c12056b861ee28aa8e6feafd021ff7d3",
++                ),
++                (
++                    "libs/vkd3d-common/memory.c",
++                    "586b645052200f19464a7a3b72c221f9dff75036eb987d3e2a7b5cb693282ea6",
++                ),
++            ] {
++                let path = root.join(path);
++                if path == unit.0.source
++                    || facts.sources.contains_key(&path)
++                    || path.ends_with("config.h")
++                    || path.ends_with("vkd3d_common.h")
++                    || path.ends_with("vkd3d_memory.h")
++                    || (path.ends_with("vkd3d_shader_private.h")
++                        && (unit.0 == preproc.0 || unit.0 == main.0))
++                {
++                    check_source(facts, &path, digest)?;
++                } else if path.ends_with("memory.c") {
++                    let memory = self
++                        .units
++                        .values()
++                        .find(|facts| facts.identity.source == path)
++                        .ok_or_else(invalid!())?;
++                    check_source(memory, &path, digest)?;
++                }
++            }
++            let mut permit = PreprocPermit {
++                identity: unit.0.clone(),
++                definitions: BTreeMap::new(),
++                calls: BTreeMap::new(),
++                helper_formats: BTreeMap::new(),
++            };
++            let ast = unit.1;
++            if unit.0 == preproc.0 {
++                let definition = self.private_block_name_symbol(facts, TARGET, &["format"])?;
++                let (body, params, _, _) = function_definition(ast, facts, definition, true, false)
++                    .ok_or_else(invalid!())?;
++                let [_, _, _, _, _] = params else {
++                    return Err(invalid!()());
++                };
++                let [cursor, start, call, end, store] =
++                    compound(ast, body).ok_or_else(invalid!())?
++                else {
++                    return Err(invalid!()());
++                };
++                declared_local(ast, *cursor).ok_or_else(invalid!())?;
++                for (statement, name, arity) in [
++                    (*start, "__builtin_va_start", 2),
++                    (*call, VERROR, 6),
++                    (*end, "__builtin_va_end", 1),
++                ] {
++                    let expression = expr_stmt(ast, statement).ok_or_else(invalid!())?;
++                    helper_call(ast, facts, expression, name, definition, arity)
++                        .ok_or_else(invalid!())?;
++                }
++                let (lhs, _) = binary(
++                    ast,
++                    expr_stmt(ast, *store).ok_or_else(invalid!())?,
++                    CBinOp::Assign,
++                )
++                .ok_or_else(invalid!())?;
++                path_is(ast, lhs, "ctx.error").ok_or_else(invalid!())?;
++                permit.calls = bind_preproc_calls(ast, facts, definition).ok_or_else(invalid!())?;
++                permit.definitions.insert(definition, TARGET);
++            } else if unit.0 == main.0 {
++                let resize = self.private_block_name_symbol(facts, RESIZE, &[])?;
++                match_resize(ast, facts, resize).ok_or_else(invalid!())?;
++                self.bind_block_name_vprintf(ast, facts, resize)?;
++                let init = self.external_block_name_symbol(facts, INIT, true)?;
++                match_init(ast, facts, init).ok_or_else(invalid!())?;
++                for (name, variadic) in [(VERROR, false), (VPRINTF, false), (PRINTF, true)] {
++                    let id = self.external_block_name_symbol(facts, name, true)?;
++                    function_definition(ast, facts, id, variadic, true).ok_or_else(invalid!())?;
++                    permit.definitions.insert(id, name);
++                }
++                permit.definitions.insert(resize, RESIZE);
++                let owner = self.external_block_name_symbol(facts, VERROR, true)?;
++                let sprintf = self.external_block_name_symbol(facts, PRINTF, true)?;
++                let log = external_declaration(facts, DEBUG_PRINTF).ok_or_else(invalid!())?;
++                use Promoted::*;
++                bind_helper_formats(
++                    ast,
++                    facts,
++                    owner,
++                    &mut permit,
++                    &[
++                        (
++                            sprintf,
++                            PRINTF,
++                            2,
++                            b"%s:%u:%u: E%04u: ",
++                            &[Str, UInt, UInt, UInt],
++                        ),
++                        (sprintf, PRINTF, 2, b"%s: E%04u: ", &[Str, UInt]),
++                        (sprintf, PRINTF, 2, b"E%04u: ", &[UInt]),
++                        (sprintf, PRINTF, 2, b"\n", &[]),
++                        (log, DEBUG_PRINTF, 5, b"%.*s", &[Int, Str]),
++                    ],
++                )
++                .ok_or_else(invalid!())?;
++                bind_helper_formats(
++                    ast,
++                    facts,
++                    resize,
++                    &mut permit,
++                    &[(log, DEBUG_PRINTF, 5, b"Failed to grow buffer.\n", &[])],
++                )
++                .ok_or_else(invalid!())?;
++            } else if unit.0 == debug.0 {
++                let print = self.external_block_name_symbol(facts, DEBUG_PRINTF, true)?;
++                let output = self.private_block_name_symbol(facts, DEBUG_OUTPUT, &[])?;
++                let voutput = self.private_block_name_symbol(facts, DEBUG_VOUTPUT, &[])?;
++                for (id, name, variadic, global) in [
++                    (print, DEBUG_PRINTF, true, true),
++                    (output, DEBUG_OUTPUT, true, false),
++                    (voutput, DEBUG_VOUTPUT, false, false),
++                ] {
++                    function_definition(ast, facts, id, variadic, global).ok_or_else(invalid!())?;
++                    permit.definitions.insert(id, name);
++                }
++                match_debug_callback(ast, facts, voutput, &root.join(CALLBACK_TYPES)).ok_or(
++                    "preprocessor error log_callback or vfprintf ABI differs from native SysV",
++                )?;
++                use Promoted::*;
++                bind_helper_formats(
++                    ast,
++                    facts,
++                    print,
++                    &mut permit,
++                    &[(
++                        output,
++                        DEBUG_OUTPUT,
++                        1,
++                        b"vkd3d:%u:%s:%s:%s ",
++                        &[Int, Str, Str, Str],
++                    )],
++                )
++                .ok_or_else(invalid!())?;
++            }
++            if unit.0 == memory.0 {
++                let reserve = self.external_block_name_symbol(facts, RESERVE, true)?;
++                function_definition(ast, facts, reserve, false, true).ok_or_else(invalid!())?;
++                let realloc = facts.declarations.iter().find_map(|(&id, fact)| {
++                    (fact.name == REALLOC && fact.definition && fact.aliases.is_empty()
++                        && matches!(&fact.symbol, SymbolKey::Internal { name, .. } if name == REALLOC)).then_some(id)
++                }).ok_or_else(invalid!())?;
++                let log = external_declaration(facts, DEBUG_PRINTF).ok_or_else(invalid!())?;
++                bind_helper_formats(
++                    ast,
++                    facts,
++                    realloc,
++                    &mut permit,
++                    &[(
++                        log,
++                        DEBUG_PRINTF,
++                        5,
++                        b"Out of memory, size %zu.\n",
++                        &[Promoted::ULong],
++                    )],
++                )
++                .ok_or_else(invalid!())?;
++                permit
++                    .definitions
++                    .extend([(reserve, RESERVE), (realloc, REALLOC)]);
++            }
++            permits.push(permit);
++        }
++        permits.try_into().map_err(|_| invalid!()())
++    }
++}
++
++fn match_debug_callback(
++    ast: &TypedAstContext,
++    facts: &UnitFacts,
++    definition: CDeclId,
++    header: &Path,
++) -> Option<()> {
++    let (body, params, result, types) = function_definition(ast, facts, definition, false, false)?;
++    let [format, cursor] = params else {
++        return None;
++    };
++    let [format_type, cursor_type] = types else {
++        return None;
++    };
++    if !matches!(plain(ast, result)?, CTypeKind::Void) {
++        return None;
++    }
++    format_ptr(ast, *format_type)?;
++    let cursor_record = sysv_cursor_record(ast, *cursor_type)?;
++    let [branch] = compound(ast, body)? else {
++        return None;
++    };
++    let CStmtKind::If {
++        scrutinee,
++        true_variant,
++        false_variant: Some(fallback),
++    } = ast.c_stmts.get(branch)?.kind
++    else {
++        return None;
++    };
++    let read = |expression| implicit(ast, expression, CastKind::LValueToRValue);
++    let CExprKind::DeclRef(_, callback, LRValue::LValue) = ast.c_exprs.get(&read(scrutinee)?)?.kind
++    else {
++        return None;
++    };
++    let storage = ast.c_decls.get(&callback)?;
++    let CDeclKind::Variable {
++        ident,
++        typ,
++        has_static_duration: true,
++        has_thread_duration: false,
++        is_externally_visible: false,
++        is_defn: true,
++        attrs,
++        ..
++    } = &storage.kind
++    else {
++        return None;
++    };
++    if ident != "log_callback"
++        || !attrs.is_empty()
++        || ast.get_source_path(storage)? != facts.identity.source
++    {
++        return None;
++    }
++    let alias_path = original_type(ast, *typ).ok()?.path;
++    if !alias_path.iter().any(|id| {
++        let Some(CTypeKind::Typedef(id)) = ast.c_types.get(id).map(|node| &node.kind) else {
++            return false;
++        };
++        ast.c_decls.get(id).is_some_and(|decl| {
++            matches!(&decl.kind, CDeclKind::Typedef { name, .. } if name == "PFN_vkd3d_log")
++                && ast.get_source_path(decl) == Some(header)
++        })
++    }) {
++        return None;
++    }
++    let CTypeKind::Pointer(function) = plain(ast, *typ)? else {
++        return None;
++    };
++    let CTypeKind::Function(ret, parameters, false, false, true, CCallingConvention::C) =
++        plain(ast, *function)?
++    else {
++        return None;
++    };
++    let [callback_format, callback_cursor] = parameters.as_slice() else {
++        return None;
++    };
++    format_ptr(ast, *callback_format)?;
++    if !matches!(plain(ast, *ret)?, CTypeKind::Void)
++        || sysv_cursor_record(ast, *callback_cursor)? != cursor_record
++    {
++        return None;
++    }
++
++    let callback_call = expr_stmt(ast, true_variant)?;
++    let CExprKind::Call(ret, callee, arguments) = &ast.c_exprs.get(&callback_call)?.kind else {
++        return None;
++    };
++    let [callback_fmt, callback_args] = arguments.as_slice() else {
++        return None;
++    };
++    decl_ref(ast, read(*callee)?, callback)?;
++    decl_ref(ast, read(*callback_fmt)?, *format)?;
++    decl_ref(ast, read(*callback_args)?, *cursor)?;
++    if !matches!(plain(ast, *ret)?, CTypeKind::Void) {
++        return None;
++    }
++
++    let libc_call = expr_stmt(ast, fallback)?;
++    let forwarded = helper_call(ast, facts, libc_call, "vfprintf", definition, 3)?;
++    path_is(ast, forwarded[0], "stderr")?;
++    decl_ref(ast, read(forwarded[1])?, *format)?;
++    decl_ref(ast, read(forwarded[2])?, *cursor)?;
++    let id = external_declaration(facts, "vfprintf")?;
++    if facts.calls.get(&ast.unwrap_parens(libc_call))?.direct != Some(id.0) {
++        return None;
++    }
++    let CDeclKind::Function {
++        typ,
++        is_global: true,
++        body: None,
++        ..
++    } = ast.c_decls.get(&id)?.kind
++    else {
++        return None;
++    };
++    let CTypeKind::Function(ret, params, false, false, true, CCallingConvention::C) =
++        plain(ast, CQualTypeId::new(typ))?
++    else {
++        return None;
++    };
++    let [stream, fmt, args] = params.as_slice() else {
++        return None;
++    };
++    let (_, CTypeKind::Pointer(file)) = original(ast, *stream)? else {
++        return None;
++    };
++    struct_type(ast, *file, "_IO_FILE")?;
++    let (_, CTypeKind::Pointer(char_type)) = original(ast, *fmt)? else {
++        return None;
++    };
++    let (char_type, CTypeKind::Char) = original(ast, *char_type)? else {
++        return None;
++    };
++    (char_type.qualifiers.is_const
++        && !char_type.qualifiers.is_volatile
++        && matches!(plain(ast, *ret)?, CTypeKind::Int)
++        && sysv_cursor_record(ast, *args)? == cursor_record)
++        .then_some(())
++}
++
++fn sysv_cursor_record(ast: &TypedAstContext, cursor: CQualTypeId) -> Option<CDeclId> {
++    let record = struct_ptr(ast, cursor, "__va_list_tag")?;
++    if ast.record_evidence.get(&record)?.10 != Some((false, None, None, 24, 8)) {
++        return None;
++    }
++    let CDeclKind::Struct {
++        fields: Some(fields),
++        ..
++    } = &ast.c_decls.get(&record)?.kind
++    else {
++        return None;
++    };
++    if fields.len() != 4 {
++        return None;
++    }
++    for (field, (label, offset, width)) in fields.iter().zip([
++        ("gp_offset", 0, 32),
++        ("fp_offset", 32, 32),
++        ("overflow_arg_area", 64, 64),
++        ("reg_save_area", 128, 64),
++    ]) {
++        let CDeclKind::Field {
++            name,
++            typ,
++            bitfield_width: None,
++            platform_bit_offset,
++            platform_type_bitwidth,
++            manual_alignment: None,
++            ..
++        } = &ast.c_decls.get(field)?.kind
++        else {
++            return None;
++        };
++        if name != label || *platform_bit_offset != offset || *platform_type_bitwidth != width {
++            return None;
++        }
++        match (width, plain(ast, *typ)?) {
++            (32, CTypeKind::UInt) => {}
++            (64, CTypeKind::Pointer(q)) if matches!(plain(ast, *q)?, CTypeKind::Void) => {}
++            _ => return None,
++        }
++    }
++    Some(record)
++}
++
++fn source_root(source: &Path) -> Option<&Path> {
++    source.parent()?.parent()?.parent()
++}
++
++fn external_declaration(facts: &UnitFacts, name: &str) -> Option<CDeclId> {
++    let mut references = facts.declarations.iter().filter(|(_, fact)| {
++        fact.name == name
++            && !fact.definition
++            && fact.aliases.is_empty()
++            && matches!(&fact.symbol, SymbolKey::External { linker, .. } if linker == name)
++    });
++    let (&id, _) = references.next()?;
++    references.next().is_none().then_some(id)
++}
++
++fn check_source(facts: &UnitFacts, path: &Path, digest: &str) -> Result<(), String> {
++    if facts
++        .sources
++        .get(path)
++        .is_some_and(|bytes| c2rust_ast_exporter::sha256(bytes) == digest)
++    {
++        Ok(())
++    } else {
++        Err(format!(
++            "preprocessor error source differs: {}",
++            path.display()
++        ))
++    }
++}
++
++fn promoted(ast: &TypedAstContext, expr: CExprId) -> Option<Promoted> {
++    let (_, kind) = original(ast, ast.c_exprs.get(&expr)?.kind.get_qual_type()?)?;
++    match kind {
++        CTypeKind::Int => Some(Promoted::Int),
++        CTypeKind::UInt => Some(Promoted::UInt),
++        CTypeKind::ULong => Some(Promoted::ULong),
++        CTypeKind::Enum(id) => {
++            let CDeclKind::Enum {
++                underlying_type_id: Some(typ),
++                ..
++            } = ast.c_decls.get(id)?.kind
++            else {
++                return None;
++            };
++            matches!(plain(ast, typ)?, CTypeKind::UInt).then_some(Promoted::UInt)
++        }
++        CTypeKind::Pointer(pointee) => {
++            let (q, CTypeKind::Char) = original(ast, *pointee)? else {
++                return None;
++            };
++            (!q.qualifiers.is_volatile && !q.qualifiers.is_restrict).then_some(Promoted::Str)
++        }
++        _ => None,
++    }
++}
++
++fn bind_preproc_calls(
++    ast: &TypedAstContext,
++    facts: &UnitFacts,
++    definition: CDeclId,
++) -> Option<BTreeMap<CExprId, PreprocCall>> {
++    let mut expected: BTreeMap<&[u8], (&str, &[Promoted])> = BTreeMap::from([
++        (&b"%s"[..], ("preproc_yyerror", &[Promoted::Str][..])),
++        (&b"Error directive."[..], ("preproc_yyparse", &[][..])),
++        (
++            &b"Error directive: %s"[..],
++            ("preproc_yyparse", &[Promoted::Str][..]),
++        ),
++        (
++            &b"Failed to open %s."[..],
++            ("preproc_yyparse", &[Promoted::Str][..]),
++        ),
++    ]);
++    let mut calls = BTreeMap::new();
++    let mut references = BTreeSet::new();
++    for (&id, fact) in &facts.calls {
++        if fact.direct != Some(definition.0) {
++            continue;
++        }
++        let CExprKind::Call(ret, callee, args) = &ast.c_exprs.get(&id)?.kind else {
++            return None;
++        };
++        let (reference, target) = direct_call(ast, *callee)?;
++        let (owner, types) = expected.remove(format_bytes(ast, *args.get(4)?)?)?;
++        let owner_decl = ast.c_decls.get(&fact.owner.as_ref()?.declaration)?;
++        let CDeclKind::Function { name, .. } = &owner_decl.kind else {
++            return None;
++        };
++        let promoted = args[5..]
++            .iter()
++            .map(|&expr| promoted(ast, expr))
++            .collect::<Option<Vec<_>>>()?;
++        if target != definition
++            || !references.insert(reference)
++            || !matches!(plain(ast, *ret)?, CTypeKind::Void)
++            || name != owner
++            || promoted != types
++        {
++            return None;
++        }
++        calls.insert(
++            id,
++            PreprocCall {
++                callee: *callee,
++                arguments: args.clone(),
++                promoted,
++            },
++        );
++    }
++    if !expected.is_empty() || ast.c_exprs.iter().any(|(id, expr)|
++        matches!(expr.kind, CExprKind::DeclRef(_, decl, _) if decl == definition) && !references.contains(id))
++        || ast.c_decls.values().any(|decl|
++            matches!(decl.kind, CDeclKind::NonCanonicalDecl { canonical_decl } if canonical_decl == definition))
++    {
++        return None;
++    }
++    Some(calls)
++}
++
++fn bind_helper_formats(
++    ast: &TypedAstContext,
++    facts: &UnitFacts,
++    owner: CDeclId,
++    permit: &mut PreprocPermit,
++    expected: &[(CDeclId, &'static str, usize, &[u8], &[Promoted])],
++) -> Option<()> {
++    let mut unmatched = expected.to_vec();
++    for (&id, fact) in &facts.calls {
++        if fact
++            .owner
++            .as_ref()
++            .is_none_or(|key| key.declaration != owner)
++            || !expected
++                .iter()
++                .any(|(target, ..)| fact.direct == Some(target.0))
++        {
++            continue;
++        }
++        let CExprKind::Call(_, callee, args) = &ast.c_exprs.get(&id)?.kind else {
++            return None;
++        };
++        let (_, target) = direct_call(ast, *callee)?;
++        let index = unmatched.iter().position(|(callee, _, fixed, format, _)| {
++            target == *callee
++                && args.get(fixed - 1).and_then(|&arg| format_bytes(ast, arg)) == Some(*format)
++        })?;
++        let (_, name, fixed, format, types) = unmatched.remove(index);
++        let promoted = args[fixed..]
++            .iter()
++            .map(|&expr| promoted(ast, expr))
++            .collect::<Option<Vec<_>>>()?;
++        if types != promoted
++            || permit
++                .helper_formats
++                .insert((name, format.to_vec()), promoted)
++                .is_some()
++        {
++            return None;
++        }
++    }
++    unmatched.is_empty().then_some(())
++}
++
++#[cfg(test)]
++#[test]
++#[ignore = "requires the extracted vkd3d Linux source, dependencies and system headers"]
++fn replay_actual_preproc_error() {
++    let root = std::fs::canonicalize(std::env::var_os("PREPROC_SOURCE").unwrap()).unwrap();
++    let deps = PathBuf::from(std::env::var_os("PREPROC_DEPS").unwrap());
++    let output = PathBuf::from(std::env::var_os("PREPROC_OUTPUT").unwrap());
++    let overlay = std::env::var_os("PREPROC_REPLAY_OVERLAY").map(PathBuf::from);
++    let db_dir = tempfile::tempdir().unwrap();
++    let database = db_dir.path().join("compile_commands.json");
++    let make_unit = |path: &str, shadow: Option<&Path>| {
++        let source = root.join(path);
++        let mut arguments = vec!["clang".to_owned()];
++        if let Some(overlay) = &overlay {
++            let sdk = std::env::var("PREPROC_SDK").unwrap();
++            arguments.extend(
++                [
++                    "-target",
++                    "x86_64-pc-linux-gnu",
++                    "-nostdinc",
++                    "-isystem",
++                    &sdk,
++                    "-Wno-error=implicit-function-declaration",
++                    "-Wno-error=implicit-int",
++                ]
++                .map(String::from),
++            );
++            for dir in [
++                "linux-include",
++                "linux-include/x86_64-linux-gnu",
++                "math-overlay",
++            ] {
++                arguments.extend([
++                    "-isystem".into(),
++                    overlay.join(dir).to_string_lossy().into_owned(),
++                ]);
++            }
++        }
++        arguments
++            .extend(["-DHAVE_CONFIG_H", "-D_WIN32_WINNT=0x0600", "-std=c99"].map(String::from));
++        for include in [
++            root.clone(),
++            root.join("include"),
++            root.join("include/private"),
++            root.join("libs/vkd3d-shader"),
++            deps.join("hdr/include"),
++            deps.join("spv/include"),
++        ] {
++            arguments.push(format!("-I{}", include.display()));
++        }
++        if path.starts_with("libs/vkd3d-shader/") {
++            arguments.extend(
++                [
++                    "-DLIBVKD3D_SHADER_SOURCE",
++                    "-DVKD3D_DEBUG_ENV=VKD3D_SHADER_DEBUG",
++                ]
++                .map(String::from),
++            );
++        }
++        if let Some(shadow) = shadow {
++            arguments.extend(["-include".into(), shadow.to_str().unwrap().to_owned()]);
++        }
++        arguments.extend(["-c".into(), source.to_string_lossy().into_owned()]);
++        let row = serde_json::json!({"directory": root, "file": source, "arguments": arguments});
++        std::fs::write(&database, serde_json::to_vec(&vec![row]).unwrap()).unwrap();
++        let (raw, _, instance) =
++            c2rust_ast_exporter::get_prepared_untyped_ast(&source, &database, &[], false, false)
++                .unwrap();
++        let conversion = ConversionContext::new(&source, &raw);
++        assert!(
++            !conversion.invalid_clang_ast,
++            "actual unit {path} must import"
++        );
++        let mut ast = conversion.into_typed_context();
++        ast.plan_instance = Some(instance.clone());
++        if overlay.is_some() && ast.va_list_kind as u64 == 4 {
++            // LLVM 23 renumbered this kind. The archived Linux replay headers
++            // still expose the same SysV record and calling convention.
++            ast.va_list_kind = BuiltinVaListKind::X86_64ABIBuiltinVaList;
++            for (_, _, kind) in ast.native_cursor_types.values_mut() {
++                if *kind == 4 {
++                    *kind = 5;
++                }
++            }
++        }
++        let identity = UnitIdentity {
++            key: UnitKey(path.into()),
++            command: path.into(),
++            domain: "test".into(),
++            source,
++            ast_instance: instance,
++            target: ast.target.clone(),
++            widths: ast.target_c_widths,
++        };
++        let inputs = [
++            CALLBACK_TYPES,
++            "include/config.h",
++            "include/private/vkd3d_common.h",
++            "include/private/vkd3d_memory.h",
++            "libs/vkd3d-shader/vkd3d_shader_private.h",
++            path,
++        ];
++        let mut sources: BTreeMap<_, _> = inputs
++            .into_iter()
++            .map(|p| {
++                let path = root.join(p);
++                (path.clone(), std::fs::read(path).unwrap())
++            })
++            .collect();
++        if let Some(shadow) = shadow {
++            sources.insert(shadow.to_owned(), std::fs::read(shadow).unwrap());
++        }
++        (identity, ast, sources)
++    };
++    let paths = [
++        "libs/vkd3d-shader/preproc.tab.c",
++        "libs/vkd3d-shader/vkd3d_shader_main.c",
++        "libs/vkd3d-common/debug.c",
++        "libs/vkd3d-common/memory.c",
++    ];
++    let mut units = paths.map(|path| make_unit(path, None));
++    let plan = ClosedVariadicPlan::capture(
++        units
++            .iter_mut()
++            .map(|(id, ast, sources)| (&*id, &*ast, std::mem::take(sources))),
++    )
++    .unwrap();
++    let [
++        (preproc, preproc_ast, _),
++        (main, main_ast, _),
++        (debug, debug_ast, _),
++        (memory, memory_ast, _),
++    ] = &units;
++    let mut permits = plan
++        .bind_preproc_error(
++            (preproc, preproc_ast),
++            (main, main_ast),
++            (debug, debug_ast),
++            (memory, memory_ast),
++        )
++        .unwrap();
++    assert_eq!(permits[0].calls.len(), 4);
++
++    let callback_header = root.join(CALLBACK_TYPES);
++    let original = std::fs::read_to_string(&callback_header).unwrap();
++    let changed = original.replace(
++        "void (*PFN_vkd3d_log)",
++        "void (__attribute__((ms_abi)) *PFN_vkd3d_log)",
++    );
++    assert_ne!(original, changed);
++    let shadow = db_dir.path().join("vkd3d_types.h");
++    std::fs::write(&shadow, &changed).unwrap();
++    let (changed_id, changed_ast, changed_sources) = make_unit(paths[2], Some(&shadow));
++    let native =
++        ClosedVariadicPlan::capture([(&changed_id, &changed_ast, changed_sources)]).unwrap();
++    let facts = native.bind(&changed_id, &changed_ast).unwrap().facts;
++    let voutput = native
++        .private_block_name_symbol(facts, DEBUG_VOUTPUT, &[])
++        .unwrap();
++    assert_eq!(facts.sources[&shadow], std::fs::read(&shadow).unwrap());
++    assert!(
++        check_source(facts, &shadow, CALLBACK_TYPES_HASH).is_err(),
++        "an unchanged on-disk snapshot of the mutant must fail the pinned header check"
++    );
++
++    assert!(
++        match_debug_callback(&changed_ast, facts, voutput, &shadow).is_none(),
++        "the native MS ABI callback must be rejected"
++    );
++    let c_callback = changed_ast
++        .c_decls
++        .values()
++        .find_map(|decl| match &decl.kind {
++            CDeclKind::Variable { ident, typ, .. } if ident == "log_callback" => Some(*typ),
++            _ => None,
++        })
++        .unwrap();
++    let CTypeKind::Pointer(signature) = changed_ast.resolve_type(c_callback.ctype).kind else {
++        panic!("expected native function-pointer callback");
++    };
++    assert!(
++        matches!(
++            changed_ast.resolve_type(signature.ctype).kind,
++            CTypeKind::Function(_, _, _, _, _, CCallingConvention::Win64)
++        ),
++        "Clang must import the altered ABI as Win64"
++    );
++
++    let wrong_linker = db_dir.path().join("vfprintf-alias.h");
++    std::fs::write(
++        &wrong_linker,
++        b"#include <stdio.h>\nextern __typeof__(vfprintf) vfprintf __asm__(\"other_vfprintf\");\n",
++    )
++    .unwrap();
++    let (aliased_id, aliased_ast, aliased_sources) = make_unit(paths[2], Some(&wrong_linker));
++    let aliased =
++        ClosedVariadicPlan::capture([(&aliased_id, &aliased_ast, aliased_sources)]).unwrap();
++    let facts = aliased.bind(&aliased_id, &aliased_ast).unwrap().facts;
++    let voutput = aliased
++        .private_block_name_symbol(facts, DEBUG_VOUTPUT, &[])
++        .unwrap();
++    assert!(
++        aliased_ast
++            .linker_names
++            .values()
++            .any(|name| name == "other_vfprintf"),
++        "Clang must import the altered linker symbol"
++    );
++    assert!(
++        match_debug_callback(&aliased_ast, facts, voutput, &callback_header).is_none(),
++        "the vfprintf linker alias must be rejected"
++    );
++
++    println!("PREPROC_REPLAY_REJECTED callback-ms-abi, vfprintf-linker-alias, and changed-header");
++
++    let mut cfg = crate::test_config::config(c2rust_rust_tools::RustEdition::Edition2024);
++    cfg.emit_c_decl_map = false;
++    cfg.disable_rustfmt = true;
++    cfg.preserve_unused_functions = true;
++    cfg.lower_preproc_error = true;
++
++    units.rotate_left(1);
++    permits.rotate_left(1);
++    for ((id, ast, _), permit) in units.into_iter().zip(permits) {
++        let bound = plan.bind(&id, &ast).unwrap();
++        let emission = crate::program::PreprocEmission::new(permit);
++        let rust = crate::translator::translate_bound(
++            ast,
++            &cfg,
++            &id.source,
++            &IndexMap::new(),
++            Some(bound),
++            None,
++            None,
++            Some(&emission),
++        )
++        .0;
++        assert!(emission.is_complete(), "incomplete {}", id.source.display());
++        let relative = id.source.strip_prefix(root.join("libs")).unwrap();
++        let module = relative
++            .with_file_name(
++                relative
++                    .file_stem()
++                    .unwrap()
++                    .to_str()
++                    .unwrap()
++                    .replace('.', "_"),
++            )
++            .with_extension("rs");
++        let file = output
++            .join("src")
++            .join(module.to_string_lossy().replace('-', "_"));
++        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
++        std::fs::write(&file, rust).unwrap();
++        println!("PREPROC_REPLAY_EMITTED {}", file.display());
++    }
++}
+diff --git a/c2rust-transpile/src/lib.rs b/c2rust-transpile/src/lib.rs
+--- a/c2rust-transpile/src/lib.rs
++++ b/c2rust-transpile/src/lib.rs
+@@ -90,6 +90,7 @@
+     // Options that control translation
+     pub lower_member_name_cb: bool,
+     pub lower_block_name: bool,
++    pub lower_preproc_error: bool,
+     pub incremental_relooper: bool,
+     pub fail_on_multiple: bool,
+     pub filter: Option<Regex>,
+@@ -142,7 +143,7 @@
+     }
+ 
+     fn uses_product_lowering(&self) -> bool {
+-        self.lower_member_name_cb || self.lower_block_name
++        self.lower_member_name_cb || self.lower_block_name || self.lower_preproc_error
+     }
+ 
+     fn binary_name_from_path(file: &Path) -> String {
+@@ -697,7 +698,7 @@
+         .then(|| output_path.with_extension("cursor.cbor"));
+     let (typed_context, preprocessed_source, _) = prepare_single(tcfg, input_path, cc_db, extra_clang_args, retained.as_deref())?;
+ 
+-    emit_prepared_unit(tcfg, input_path, output_path, typed_context, preprocessed_source, None, None, None)
++    emit_prepared_unit(tcfg, input_path, output_path, typed_context, preprocessed_source, None, None, None, None)
+ }
+ 
+ fn prepare_single(
+@@ -766,6 +767,7 @@
+     plan: Option<c_ast::closed_plan::UnitPlan<'_>>,
+     member_name: Option<&program::MemberNameEmission>,
+     block_name: Option<program::BlockNameUnit<'_>>,
++    preproc_error: Option<&program::PreprocEmission>,
+ ) -> TranspileResult {
+     if tcfg.dump_typed_context {
+         println!("Clang AST");
+@@ -820,7 +822,7 @@
+ 
+     // Perform the translation
+     let (translated_string, maybe_decl_map, pragmas, crates) =
+-        translator::translate_bound(typed_context, tcfg, input_path, &preprocessed_definitions, plan, member_name, block_name);
++        translator::translate_bound(typed_context, tcfg, input_path, &preprocessed_definitions, plan, member_name, block_name, preproc_error);
+ 
+     if let Some(decl_map) = maybe_decl_map {
+         let decl_map_path = output_path.with_extension("c_decls.json");
+diff --git a/c2rust-transpile/src/program.rs b/c2rust-transpile/src/program.rs
+--- a/c2rust-transpile/src/program.rs
++++ b/c2rust-transpile/src/program.rs
+@@ -1,6 +1,7 @@
+ use crate::*;
+ use crate::c_ast::closed_plan::{BlockNamePermit, BlockNameResize, ClosedVariadicPlan, MemberNamePermit, UnitIdentity, UnitKey};
+ use crate::c_ast::{CDeclId, CExprId};
++use crate::c_ast::closed_plan::block_name::preproc_error::PreprocPermit;
+ use crate::compile_cmds::LinkCmd;
+ use crate::diagnostics::TranslationError;
+ use std::cell::Cell;
+@@ -93,6 +94,44 @@
+     Ok(())
+ }
+ 
++fn check_preproc_commands(rows: &[serde_json::Value], extra: &[&str]) -> Result<(), Error> {
++    let invalid = || format_err!("preprocessor error lowering requires the canonical vkd3d compile flags");
++    if !extra.is_empty() {
++        return Err(invalid());
++    }
++    for row in rows {
++        let args = row["arguments"].as_array().ok_or_else(invalid)?.iter()
++            .map(|arg| arg.as_str().ok_or_else(invalid)).collect::<Result<Vec<_>, _>>()?;
++        let directory = Path::new(row["directory"].as_str().ok_or_else(invalid)?).canonicalize()?;
++        let base = Path::new(row["file"].as_str().ok_or_else(invalid)?);
++        let file = directory.join(base).canonicalize()?;
++        let [compiler, "-DHAVE_CONFIG_H", "-D_WIN32_WINNT=0x0600", "-std=c99", root, include,
++            private, shader, hdr, spv, rest @ ..] = args.as_slice() else { return Err(invalid()); };
++        let include_dirs = [root, include, private, shader];
++        let directories = ["", "include", "include/private", "libs/vkd3d-shader"];
++        if !matches!(Path::new(compiler).file_name().and_then(|name| name.to_str()), Some("clang" | "clang-18"))
++            || !include_dirs.iter().zip(directories).all(|(flag, relative)| {
++                flag.strip_prefix("-I").and_then(|path| directory.join(path).canonicalize().ok())
++                    == Some(directory.join(relative))
++            })
++            || !hdr.strip_prefix("-I").is_some_and(|path| Path::new(path).ends_with("hdr/include"))
++            || !spv.strip_prefix("-I").is_some_and(|path| Path::new(path).ends_with("spv/include"))
++        {
++            return Err(invalid());
++        }
++        let argument_file = match *rest {
++            ["-DLIBVKD3D_SHADER_SOURCE", "-DVKD3D_DEBUG_ENV=VKD3D_SHADER_DEBUG", "-c", path]
++                if file.starts_with(directory.join("libs/vkd3d-shader")) => path,
++            ["-c", path] if file.starts_with(directory.join("libs/vkd3d-common")) => path,
++            _ => return Err(invalid()),
++        };
++        if directory.join(argument_file).canonicalize()? != file {
++            return Err(invalid());
++        }
++    }
++    Ok(())
++}
++
+ #[derive(Clone, Copy, Eq, PartialEq)]
+ enum SiteConsumption {
+     Pending,
+@@ -195,12 +234,45 @@
+     }
+ }
+ 
++pub(crate) struct PreprocEmission {
++    pub(crate) permit: PreprocPermit,
++    definitions: BTreeMap<CDeclId, Cell<SiteConsumption>>,
++    calls: BTreeMap<CExprId, Cell<SiteConsumption>>,
++}
++
++impl PreprocEmission {
++    pub(crate) fn new(permit: PreprocPermit) -> Self {
++        let definitions = permit.definitions.keys().map(|&id| (id, Cell::new(SiteConsumption::Pending))).collect();
++        let calls = permit.calls.keys().map(|&id| (id, Cell::new(SiteConsumption::Pending))).collect();
++        Self { permit, definitions, calls }
++    }
++
++    pub(crate) fn consume_definition(&self, id: CDeclId) -> Result<(), TranslationError> {
++        record_preproc_site(self.definitions.get(&id))
++    }
++
++    pub(crate) fn consume_call(&self, id: CExprId) -> Result<(), TranslationError> {
++        record_preproc_site(self.calls.get(&id))
++    }
++
++    pub(crate) fn is_complete(&self) -> bool {
++        self.definitions.values().chain(self.calls.values())
++            .all(|state| state.get() == SiteConsumption::Consumed)
++    }
++}
++
++fn record_preproc_site(site: Option<&Cell<SiteConsumption>>) -> Result<(), TranslationError> {
++    site.is_some_and(|state| SiteConsumption::record(state, true)).then_some(())
++        .ok_or_else(|| TranslationError::generic("unexpected or duplicate preprocessor error emission site"))
++}
++
+ pub(crate) struct PreparedProgram {
+     units: BTreeMap<UnitKey, PreparedUnit>,
+     emission: BTreeMap<(PathBuf, Option<String>, Vec<String>), UnitKey>,
+     plan: ClosedVariadicPlan,
+     member_name: Option<(UnitKey, MemberNameEmission)>,
+     block_name: Option<(UnitKey, UnitKey, BlockNameEmission)>,
++    preproc_error: BTreeMap<UnitKey, PreprocEmission>,
+     product_database: Option<(PathBuf, Vec<u8>)>,
+     transaction: OutputTransaction,
+ }
+@@ -242,6 +314,9 @@
+         let rows: Vec<serde_json::Value> = serde_json::from_slice(&database_bytes)?;
+         if tcfg.uses_product_lowering() {
+             check_member_name_database(&rows)?;
++        }
++        if tcfg.lower_preproc_error {
++            check_preproc_commands(&rows, extra)?;
+         }
+         if rows.is_empty() || rows.iter().any(|r| r["file"].as_str().is_none_or(|s|
+             s.starts_with("/c2rust/link/") || s.ends_with(".s") || s.ends_with(".S"))) {
+@@ -340,6 +415,23 @@
+         } else {
+             None
+         };
++        let preproc_error = if tcfg.lower_preproc_error {
++            plan.verify_preproc_universe().map_err(|e| format_err!("{e}"))?;
++            let find = |file| units.iter().find(|(_, unit)| unit.identity.source.ends_with(file))
++                .ok_or_else(|| format_err!("missing preprocessor error unit {file}"));
++            let (preproc_key, preproc) = find("vkd3d-shader/preproc.tab.c")?;
++            let (main_key, main) = find("vkd3d-shader/vkd3d_shader_main.c")?;
++            let (debug_key, debug) = find("vkd3d-common/debug.c")?;
++            let (memory_key, memory) = find("vkd3d-common/memory.c")?;
++            let [preproc, main, debug, memory] = plan.bind_preproc_error(
++                (&preproc.identity, &preproc.ast), (&main.identity, &main.ast), (&debug.identity, &debug.ast),
++                (&memory.identity, &memory.ast))
++                .map_err(|e| format_err!("preprocessor error lowering: {e}"))?;
++            [(preproc_key, preproc), (main_key, main), (debug_key, debug), (memory_key, memory)]
++                .into_iter().map(|(key, permit)| (key.clone(), PreprocEmission::new(permit))).collect()
++        } else {
++            BTreeMap::new()
++        };
+         let root = tcfg.output_dir.as_ref().unwrap();
+         fs::create_dir_all(root)?;
+         if tcfg.diagnostic_common_plan {
+@@ -351,7 +443,7 @@
+             println!("COMMON_PLAN_CLOSED {}", units.len());
+         }
+         let product_database = tcfg.uses_product_lowering().then(|| (cc_db.to_owned(), database_bytes));
+-        Ok(Self { units, emission, plan, member_name, block_name, product_database, transaction })
++        Ok(Self { units, emission, plan, member_name, block_name, preproc_error, product_database, transaction })
+     }
+ 
+     fn commit(self) -> Result<(), Error> {
+@@ -365,9 +457,14 @@
+         {
+             return Err(format_err!("block-name publication requires all prepared units, the definition, resize helper, and all ten calls"));
+         }
++        if !self.preproc_error.is_empty() && (!self.units.is_empty()
++            || self.preproc_error.values().any(|emission| !emission.is_complete()))
++        {
++            return Err(format_err!("preprocessor error publication requires all 24 units and every bound definition and call"));
++        }
+         if let Some((path, bytes)) = &self.product_database {
+             if fs::read(path)? != *bytes {
+-                let mode = if self.block_name.is_some() { "vkd3d" } else { "MemberName" };
++                let mode = if self.block_name.is_some() || !self.preproc_error.is_empty() { "vkd3d" } else { "MemberName" };
+                 return Err(format_err!("{mode} compilation database changed after intake: {}", path.display()));
+             }
+         }
+@@ -388,6 +485,13 @@
+             || tcfg.prefix_function_names.is_some() || !tcfg.emit_build_files || !tcfg.binaries.is_empty())
+         {
+             return Err(format_err!("block-name lowering requires the complete vkd3d library build without diagnostics, filters, binaries, or function renaming"));
++        }
++        if tcfg.lower_preproc_error && (tcfg.diagnostic_common_plan || tcfg.filter.is_some()
++            || tcfg.prefix_function_names.is_some() || !tcfg.emit_build_files || !tcfg.binaries.is_empty()
++            || tcfg.edition != c2rust_rust_tools::RustEdition::Edition2024
++            || tcfg.deny_unsafe_op_in_unsafe_fn || tcfg.reduce_type_annotations || tcfg.cross_checks)
++        {
++            return Err(format_err!("preprocessor error lowering requires the complete vkd3d Edition 2024 library build without diagnostics, filters, binaries, or function renaming"));
+         }
+         let transaction = OutputTransaction::new(&mut tcfg)?;
+         let (links, clang_args) = crate::transpile_inputs(&tcfg, cc_db, extra);
+@@ -419,7 +523,7 @@
+         let output = get_output_path(tcfg, &source, ancestor, build);
+         if output.exists() { panic!("common plan refuses colliding output paths"); }
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::Emit, c2rust_ast_exporter::retention_diagnostics::Edge::Begin, c2rust_ast_exporter::retention_diagnostics::Counts { retained_units: Some(self.units.len() + 1), ..Default::default() });
+-        let result = emit_prepared_unit(tcfg, &source, output, unit.ast, unit.preprocessed, Some(bound), member_name, block_name);
++        let result = emit_prepared_unit(tcfg, &source, output, unit.ast, unit.preprocessed, Some(bound), member_name, block_name, self.preproc_error.get(key));
+         c2rust_ast_exporter::retention_diagnostics::mark(c2rust_ast_exporter::retention_diagnostics::Stage::Emit, c2rust_ast_exporter::retention_diagnostics::Edge::End, c2rust_ast_exporter::retention_diagnostics::Counts { retained_units: Some(self.units.len()), ..Default::default() });
+         if result.is_err() { panic!("common plan conversion failed"); }
+         result
+@@ -436,6 +540,30 @@
+         c.disable_rustfmt = true;
+         c.emit_c_decl_map = false;
+         c
++    }
++
++    #[test]
++    fn preproc_compile_flags_are_closed() {
++        let directory = tempfile::tempdir().unwrap();
++        let root = directory.path().canonicalize().unwrap();
++        for path in ["include/private", "libs/vkd3d-shader", "deps/hdr/include", "deps/spv/include"] {
++            fs::create_dir_all(root.join(path)).unwrap();
++        }
++        let source = root.join("libs/vkd3d-shader/preproc.tab.c");
++        fs::write(&source, b"").unwrap();
++        let includes = ["", "include", "include/private", "libs/vkd3d-shader", "deps/hdr/include", "deps/spv/include"];
++        let mut args = ["clang", "-DHAVE_CONFIG_H", "-D_WIN32_WINNT=0x0600", "-std=c99"].map(String::from).to_vec();
++        args.extend(includes.iter().map(|path| format!("-I{}", root.join(path).display())));
++        args.extend(["-DLIBVKD3D_SHADER_SOURCE", "-DVKD3D_DEBUG_ENV=VKD3D_SHADER_DEBUG", "-c"].map(String::from));
++        args.push(source.to_str().unwrap().to_owned());
++        let row = |args: &[String]| serde_json::json!({"directory": root, "file": source, "arguments": args});
++        assert!(check_preproc_commands(&[row(&args)], &[]).is_ok());
++        assert!(check_preproc_commands(&[row(&args)], &["-include", "override.h"]).is_err());
++        for flag in ["-U_HAVE_GETTID", "-fshort-enums", "-Wno-everything", "--target=aarch64-linux-gnu"] {
++            let mut changed = args.clone();
++            changed.insert(10, flag.to_owned());
++            assert!(check_preproc_commands(&[row(&changed)], &[]).is_err(), "{flag}");
++        }
+     }
+ 
+     #[test]
+diff --git a/c2rust-transpile/src/translator/functions.rs b/c2rust-transpile/src/translator/functions.rs
+--- a/c2rust-transpile/src/translator/functions.rs
++++ b/c2rust-transpile/src/translator/functions.rs
+@@ -106,7 +106,23 @@
+                 }
+                 function.vis = syn::parse_quote!(pub(crate));
+                 emission.consume_resize(decl_id)?;
+-                return Ok(ConvertedDecl::Item(item));
++                let item = ConvertedDecl::Item(item);
++                if let Some(preproc) = self.preproc_error {
++                    if let Some(&owner) = preproc.permit.definitions.get(&decl_id) {
++                        let lowered = super::preproc_error::lower_definition(item, owner, &preproc.permit)?;
++                        preproc.consume_definition(decl_id)?;
++                        return Ok(lowered);
++                    }
++                }
++                return Ok(item);
++            }
++        }
++
++        if let Some(emission) = self.preproc_error {
++            if let Some(&owner) = emission.permit.definitions.get(&decl_id) {
++                let lowered = super::preproc_error::lower_definition(converted_function?, owner, &emission.permit)?;
++                emission.consume_definition(decl_id)?;
++                return Ok(lowered);
+             }
+         }
+ 
+@@ -496,6 +512,12 @@
+                 let result = self.convert_block_name_call(ctx, site, call_expr_ty, override_ty)?;
+                 emission.consume_call(call)?;
+                 return Ok(result);
++            }
++        }
++        let preproc_site = self.preproc_error.and_then(|emission| emission.permit.calls.get(&call));
++        if let Some(site) = preproc_site {
++            if func != site.callee || args != site.arguments {
++                return Err(TranslationError::generic("preprocessor error call changed after AST binding"));
+             }
+         }
+         let fn_ty = self
+@@ -582,13 +604,21 @@
+             }
+         };
+ 
++        let call_id = call;
+         let call = func.and_then_try(|func| {
+             // We want to decay refs only when function is variadic
+             ctx.decay_ref = DecayRef::from(is_variadic);
+ 
+             let args = self.convert_call_args(ctx.used(), args, arg_tys.as_deref(), is_variadic)?;
+ 
+-            let call_expr = args.map(|args| mk().call_expr(func, args));
++            let call_expr = args.map(|args| {
++                let args = if let Some(site) = preproc_site {
++                    super::preproc_error::pack_preproc_call(args, &site.promoted)
++                } else {
++                    args
++                };
++                mk().call_expr(func, args)
++            });
+             self.make_cast(
+                 ctx,
+                 call_expr_ty,
+@@ -597,6 +627,9 @@
+             )
+         })?;
+ 
++        if preproc_site.is_some() {
++            self.preproc_error.unwrap().consume_call(call_id)?;
++        }
+         Ok(self.convert_side_effects_expr(
+             ctx,
+             call,
+diff --git a/c2rust-transpile/src/translator/mod.rs b/c2rust-transpile/src/translator/mod.rs
+--- a/c2rust-transpile/src/translator/mod.rs
++++ b/c2rust-transpile/src/translator/mod.rs
+@@ -53,6 +53,7 @@
+ mod enums;
+ mod functions;
+ mod block_name;
++mod preproc_error;
+ mod literals;
+ mod macros;
+ mod named_references;
+@@ -332,6 +333,7 @@
+     plan: Option<c_ast::closed_plan::UnitPlan<'c>>,
+     member_name: Option<&'c crate::program::MemberNameEmission>,
+     block_name: Option<crate::program::BlockNameUnit<'c>>,
++    preproc_error: Option<&'c crate::program::PreprocEmission>,
+ 
+     // Accumulated outputs
+     pub features: RefCell<IndexSet<&'static str>>,
+@@ -925,7 +927,7 @@
+     main_file: &Path,
+     preprocessed_definitions: &IndexMap<CDeclId, String>,
+ ) -> (String, Option<DeclMap>, PragmaVec, CrateSet) {
+-    translate_bound(ast_context, tcfg, main_file, preprocessed_definitions, None, None, None)
++    translate_bound(ast_context, tcfg, main_file, preprocessed_definitions, None, None, None, None)
+ }
+ 
+ pub(crate) fn translate_bound<'a>(
+@@ -934,16 +936,20 @@
+     plan: Option<c_ast::closed_plan::UnitPlan<'a>>,
+     member_name: Option<&'a crate::program::MemberNameEmission>,
+     block_name: Option<crate::program::BlockNameUnit<'a>>,
++    preproc_error: Option<&'a crate::program::PreprocEmission>,
+ ) -> (String, Option<DeclMap>, PragmaVec, CrateSet) {
+     assert!(!tcfg.uses_prepared_program() || plan.is_some(), "missing common plan binding");
+     assert!(member_name.is_none_or(|emission| emission.permit.matches_ast(&ast_context)),
+         "MemberName permit belongs to a different typed AST");
+     assert!(block_name.is_none_or(|unit| unit.matches_ast(&ast_context)),
+         "block-name permit belongs to a different typed AST");
++    assert!(preproc_error.is_none_or(|unit| unit.permit.matches_ast(&ast_context)),
++        "preprocessor error permit belongs to a different typed AST");
+     let mut t = Translation::new(ast_context, tcfg, main_file);
+     t.plan = plan;
+     t.member_name = member_name;
+     t.block_name = block_name;
++    t.preproc_error = preproc_error;
+     let ctx = ExprContext {
+         is_used: false,
+         is_const: false,
+@@ -1813,6 +1819,7 @@
+             plan: None,
+             member_name: None,
+             block_name: None,
++            preproc_error: None,
+             features: RefCell::new(IndexSet::new()),
+             type_converter: RefCell::new(type_converter),
+             ast_context,
+diff --git a/c2rust-transpile/src/translator/preproc_error.rs b/c2rust-transpile/src/translator/preproc_error.rs
+new file mode 100644
+--- /dev/null
++++ b/c2rust-transpile/src/translator/preproc_error.rs
+@@ -0,0 +1,371 @@
++use super::*;
++use crate::c_ast::closed_plan::BLOCK_NAME_RESIZE;
++use crate::c_ast::closed_plan::block_name::preproc_error::*;
++use std::collections::BTreeMap;
++use syn::visit_mut::{self, VisitMut};
++
++fn clone_name(name: &str) -> Ident {
++    Ident::new(&format!("c2rust_preproc_{name}"), Span::call_site())
++}
++
++fn slots_path() -> syn::Path {
++    syn::parse_quote!(crate::src::vkd3d_common::debug::C2RustPromoted)
++}
++
++fn pack_arguments(
++    arguments: &mut syn::punctuated::Punctuated<Expr, syn::Token![,]>,
++    fixed: usize,
++    promoted: &[Promoted],
++) -> bool {
++    if arguments.len() != fixed + promoted.len() {
++        return false;
++    }
++    let mut args = std::mem::take(arguments).into_iter().collect::<Vec<_>>();
++    let slots = slots_path();
++    let tail = args
++        .split_off(fixed)
++        .into_iter()
++        .zip(promoted)
++        .map(|(expr, kind)| match kind {
++            Promoted::Int => syn::parse_quote!(#slots::Int(#expr)),
++            Promoted::UInt => syn::parse_quote!(#slots::UInt(#expr)),
++            Promoted::ULong => syn::parse_quote!(#slots::ULong(#expr as u64)),
++            Promoted::Str => syn::parse_quote!(#slots::Str(#expr as *const ::core::ffi::c_char)),
++        })
++        .collect::<Vec<Expr>>();
++    args.push(syn::parse_quote!(&[#(#tail),*]));
++    *arguments = args.into_iter().collect();
++    true
++}
++
++pub(super) fn pack_preproc_call(
++    arguments: Vec<Box<Expr>>,
++    promoted: &[Promoted],
++) -> Vec<Box<Expr>> {
++    let mut arguments = arguments.into_iter().map(|argument| *argument).collect();
++    assert!(
++        pack_arguments(&mut arguments, 5, promoted),
++        "bound preprocessor call argument count"
++    );
++    arguments.into_iter().map(Box::new).collect()
++}
++
++fn literal_bytes(expr: &Expr) -> Option<Vec<u8>> {
++    match expr {
++        Expr::Cast(expr) => literal_bytes(&expr.expr),
++        Expr::Paren(expr) => literal_bytes(&expr.expr),
++        Expr::MethodCall(expr) if expr.method == "as_ptr" && expr.args.is_empty() => {
++            literal_bytes(&expr.receiver)
++        }
++        Expr::Lit(syn::ExprLit {
++            lit: syn::Lit::ByteStr(lit),
++            ..
++        }) => {
++            let mut bytes = lit.value();
++            (bytes.pop() == Some(0)).then_some(bytes)
++        }
++        _ => None,
++    }
++}
++
++struct LowerBody<'a> {
++    permit: &'a PreprocPermit,
++    owner: &'static str,
++    calls: BTreeMap<String, usize>,
++    cursor_types: usize,
++    callback_reads: usize,
++    valid: bool,
++}
++
++impl VisitMut for LowerBody<'_> {
++    fn visit_type_mut(&mut self, ty: &mut Type) {
++        if matches!(ty, Type::Path(ty) if ty.path.segments.last().is_some_and(|seg| seg.ident == "VaList"))
++        {
++            let slots = slots_path();
++            *ty = syn::parse_quote!(&[#slots]);
++            self.cursor_types += 1;
++        } else {
++            visit_mut::visit_type_mut(self, ty);
++        }
++    }
++
++    fn visit_expr_mut(&mut self, expr: &mut Expr) {
++        visit_mut::visit_expr_mut(self, expr);
++        if self.owner == DEBUG_VOUTPUT {
++            if let Expr::Call(call) = expr {
++                if let Expr::MethodCall(callee) = &*call.func {
++                    if callee.method == "expect" {
++                        let Some(fmt) = call.args.first() else {
++                            self.valid = false;
++                            return;
++                        };
++                        let Some(args) = call.args.iter().nth(1) else {
++                            self.valid = false;
++                            return;
++                        };
++                        *expr = syn::parse_quote!({
++                            let c2rust_callback = #callee;
++                            c2rust_preproc_with_va_list(#args, |cursor| unsafe { c2rust_callback(#fmt, cursor) })
++                        });
++                        *self.calls.entry("log_callback".into()).or_default() += 1;
++                        return;
++                    }
++                }
++            }
++        }
++        if self.owner == DEBUG_VOUTPUT
++            && matches!(expr, Expr::Path(path) if path.path.is_ident("log_callback"))
++        {
++            // Native intake proves the callback signature and cursor layout before this read.
++            *expr = syn::parse_quote!(
++                (&raw const log_callback)
++                    .cast::<C2RustPreprocLogCallback>()
++                    .read()
++            );
++            self.callback_reads += 1;
++        }
++    }
++
++    fn visit_expr_call_mut(&mut self, call: &mut syn::ExprCall) {
++        visit_mut::visit_expr_call_mut(self, call);
++        let Expr::Path(path) = &*call.func else {
++            return;
++        };
++        let Some(name) = path.path.get_ident() else {
++            return;
++        };
++        let name = name.to_string();
++        let local = clone_name(&name);
++        let replacement: Expr = match (self.owner, name.as_str()) {
++            (TARGET, VERROR) => {
++                let (Some(context), Some(location), Some(error)) = (
++                    call.args.first(),
++                    call.args.iter().nth(1),
++                    call.args.iter().nth(2),
++                ) else {
++                    self.valid = false;
++                    return;
++                };
++                let converted = [
++                    syn::parse_quote!((#context).cast()),
++                    syn::parse_quote!((#location).cast()),
++                    syn::parse_quote!(super::vkd3d_shader_main::vkd3d_shader_error((#error).0)),
++                ];
++                for (original, adapted) in call.args.iter_mut().zip(converted) {
++                    *original = adapted;
++                }
++                syn::parse_quote!(super::vkd3d_shader_main::#local)
++            }
++            (VERROR | BLOCK_NAME_RESIZE | REALLOC, DEBUG_PRINTF) => {
++                self.pack(call, DEBUG_PRINTF, 5);
++                if let Some(channel) = call.args.first_mut() {
++                    *channel = syn::parse_quote!((#channel).cast());
++                }
++                if let Some(class) = call.args.iter_mut().nth(2) {
++                    *class = syn::parse_quote!(crate::src::vkd3d_common::debug::vkd3d_debug_class((#class).0));
++                }
++                syn::parse_quote!(crate::src::vkd3d_common::debug::#local)
++            }
++            (VERROR, PRINTF) => {
++                self.pack(call, PRINTF, 2);
++                syn::parse_quote!(#local)
++            }
++            (DEBUG_PRINTF, DEBUG_OUTPUT) => {
++                self.pack(call, DEBUG_OUTPUT, 1);
++                syn::parse_quote!(#local)
++            }
++            (VERROR | PRINTF, VPRINTF)
++            | (VPRINTF, BLOCK_NAME_RESIZE)
++            | (RESERVE, REALLOC)
++            | (DEBUG_PRINTF | DEBUG_OUTPUT, DEBUG_VOUTPUT) => syn::parse_quote!(#local),
++            (BLOCK_NAME_RESIZE, RESERVE) => {
++                syn::parse_quote!(crate::src::vkd3d_common::memory::#local)
++            }
++            (VPRINTF, "vsnprintf") => {
++                syn::parse_quote!(crate::src::vkd3d_common::debug::c2rust_preproc_vsnprintf)
++            }
++            (DEBUG_VOUTPUT, "vfprintf") => {
++                if let Some(stream) = call.args.first_mut() {
++                    *stream = syn::parse_quote!((#stream).cast());
++                }
++                syn::parse_quote!(c2rust_preproc_vfprintf)
++            }
++            _ => return,
++        };
++        *self.calls.entry(name).or_default() += 1;
++        *call.func = replacement;
++    }
++}
++
++impl LowerBody<'_> {
++    fn pack(&mut self, call: &mut syn::ExprCall, name: &'static str, fixed: usize) {
++        self.valid &= call
++            .args
++            .iter()
++            .nth(fixed - 1)
++            .and_then(literal_bytes)
++            .and_then(|format| self.permit.helper_formats.get(&(name, format)))
++            .is_some_and(|types| pack_arguments(&mut call.args, fixed, types));
++    }
++}
++
++pub(super) fn lower_definition(
++    original: ConvertedDecl,
++    owner: &'static str,
++    permit: &PreprocPermit,
++) -> TranslationResult<ConvertedDecl> {
++    let invalid = || format_err!("unexpected emitted preprocessor error body for {owner}");
++    let ConvertedDecl::Item(original) = original else {
++        return Err(invalid().into());
++    };
++    let Item::Fn(function) = original.as_ref() else {
++        return Err(invalid().into());
++    };
++    if function.sig.ident != owner {
++        return Err(invalid().into());
++    }
++    let mut stable = function.clone();
++    let mut rewrite = LowerBody {
++        permit,
++        owner,
++        calls: BTreeMap::new(),
++        cursor_types: 0,
++        callback_reads: 0,
++        valid: true,
++    };
++    if let Some(variadic) = stable.sig.variadic.take() {
++        let pat = variadic.pat.ok_or_else(invalid)?.0;
++        let slots = slots_path();
++        stable.sig.inputs.push(syn::parse_quote!(#pat: &[#slots]));
++    } else if matches!(owner, TARGET | PRINTF | DEBUG_PRINTF | DEBUG_OUTPUT) {
++        return Err(invalid().into());
++    }
++    rewrite.visit_item_fn_mut(&mut stable);
++    let (calls, cursor_types): (&[(&str, usize)], usize) = match owner {
++        TARGET => (&[(VERROR, 1)], 1),
++        VERROR => (&[(PRINTF, 4), (VPRINTF, 1), (DEBUG_PRINTF, 1)], 1),
++        PRINTF => (&[(VPRINTF, 1)], 1),
++        VPRINTF => (&[("vsnprintf", 1), (BLOCK_NAME_RESIZE, 1)], 2),
++        BLOCK_NAME_RESIZE => (&[(RESERVE, 1), (DEBUG_PRINTF, 1)], 0),
++        RESERVE => (&[(REALLOC, 1)], 0),
++        REALLOC => (&[(DEBUG_PRINTF, 1)], 0),
++        DEBUG_PRINTF => (&[(DEBUG_OUTPUT, 1), (DEBUG_VOUTPUT, 1)], 1),
++        DEBUG_OUTPUT => (&[(DEBUG_VOUTPUT, 1)], 1),
++        DEBUG_VOUTPUT => (&[("vfprintf", 1), ("log_callback", 1)], 1),
++        _ => return Err(invalid().into()),
++    };
++    if !rewrite.valid
++        || rewrite.cursor_types != cursor_types
++        || rewrite.callback_reads != if owner == DEBUG_VOUTPUT { 2 } else { 0 }
++        || rewrite.calls
++            != calls
++                .iter()
++                .map(|&(name, count)| (name.to_owned(), count))
++                .collect()
++    {
++        return Err(invalid().into());
++    }
++    stable.sig.abi = None;
++    stable.attrs.retain(|attribute| {
++        !attribute.path().is_ident("unsafe")
++            && !attribute.path().is_ident("no_mangle")
++            && !attribute.path().is_ident("export_name")
++    });
++    if owner == TARGET {
++        return Ok(ConvertedDecl::Item(Box::new(Item::Fn(stable))));
++    }
++    stable.sig.ident = clone_name(owner);
++    stable.vis = syn::parse_quote!(pub(crate));
++    let mut items = vec![original, Box::new(Item::Fn(stable))];
++    if owner == DEBUG_VOUTPUT {
++        items.extend(backend().items.into_iter().map(Box::new));
++    }
++    Ok(ConvertedDecl::Items(items))
++}
++
++fn backend() -> syn::File {
++    // This backend is admitted only for x86_64 Linux, with the SysV va_list layout.
++    syn::parse_quote! {
++        #[derive(Clone, Copy)]
++        pub(crate) enum C2RustPromoted {
++            Int(::core::ffi::c_int),
++            UInt(::core::ffi::c_uint),
++            ULong(u64),
++            Str(*const ::core::ffi::c_char),
++        }
++        #[repr(C)]
++        #[derive(Clone, Copy)]
++        union C2RustVaSlot {
++            integer: u64,
++            string: *const ::core::ffi::c_char,
++        }
++        #[repr(C)]
++        pub(crate) struct C2RustVaList {
++            gp_offset: u32,
++            fp_offset: u32,
++            overflow_arg_area: *mut ::core::ffi::c_void,
++            reg_save_area: *mut ::core::ffi::c_void,
++        }
++        const _: () = {
++            assert!(::core::mem::size_of::<C2RustVaSlot>() == 8);
++            assert!(::core::mem::align_of::<C2RustVaSlot>() == 8);
++            assert!(::core::mem::size_of::<C2RustVaList>() == 24);
++            assert!(::core::mem::align_of::<C2RustVaList>() == 8);
++        };
++        pub(crate) type C2RustPreprocLogCallback = Option<
++            unsafe extern "C" fn(*const ::core::ffi::c_char, *mut C2RustVaList)
++        >;
++
++        fn c2rust_preproc_with_va_list<T>(
++            args: &[C2RustPromoted],
++            consume: impl FnOnce(*mut C2RustVaList) -> T,
++        ) -> T {
++            let mut slots = [C2RustVaSlot { integer: 0 }; 4];
++            for (slot, arg) in slots[..args.len()].iter_mut().zip(args) {
++                *slot = match *arg {
++                    C2RustPromoted::Int(value) => C2RustVaSlot { integer: value as u32 as u64 },
++                    C2RustPromoted::UInt(value) => C2RustVaSlot { integer: value as u64 },
++                    C2RustPromoted::ULong(value) => C2RustVaSlot { integer: value },
++                    C2RustPromoted::Str(value) => C2RustVaSlot { string: value },
++                };
++            }
++            // Exhausted register banks keep every promoted argument in its typed stack slot.
++            let mut cursor = C2RustVaList {
++                gp_offset: 48,
++                fp_offset: 176,
++                overflow_arg_area: slots.as_mut_ptr().cast(),
++                reg_save_area: ::core::ptr::null_mut(),
++            };
++            consume(&raw mut cursor)
++        }
++
++        pub(crate) unsafe fn c2rust_preproc_vsnprintf(
++            dest: *mut ::core::ffi::c_char,
++            size: usize,
++            fmt: *const ::core::ffi::c_char,
++            args: &[C2RustPromoted],
++        ) -> ::core::ffi::c_int {
++            #[allow(clashing_extern_declarations)]
++            unsafe extern "C" {
++                #[link_name = "vsnprintf"]
++                fn c2rust_native_vsnprintf(dest: *mut ::core::ffi::c_char, size: usize,
++                    fmt: *const ::core::ffi::c_char, args: *mut C2RustVaList) -> ::core::ffi::c_int;
++            }
++            c2rust_preproc_with_va_list(args, |cursor| unsafe { c2rust_native_vsnprintf(dest, size, fmt, cursor) })
++        }
++
++        unsafe fn c2rust_preproc_vfprintf(
++            stream: *mut ::core::ffi::c_void,
++            fmt: *const ::core::ffi::c_char,
++            args: &[C2RustPromoted],
++        ) -> ::core::ffi::c_int {
++            #[allow(clashing_extern_declarations)]
++            unsafe extern "C" {
++                #[link_name = "vfprintf"]
++                fn c2rust_native_vfprintf(stream: *mut ::core::ffi::c_void,
++                    fmt: *const ::core::ffi::c_char, args: *mut C2RustVaList) -> ::core::ffi::c_int;
++            }
++            c2rust_preproc_with_va_list(args, |cursor| unsafe { c2rust_native_vfprintf(stream, fmt, cursor) })
++        }
++    }
++}
+diff --git a/c2rust-transpile/tests/common/mod.rs b/c2rust-transpile/tests/common/mod.rs
+--- a/c2rust-transpile/tests/common/mod.rs
++++ b/c2rust-transpile/tests/common/mod.rs
+@@ -21,6 +21,7 @@
+         diagnostic_common_plan: false,
+         lower_member_name_cb: false,
+         lower_block_name: false,
++        lower_preproc_error: false,
+         incremental_relooper: true,
+         fail_on_multiple: false,
+         filter: None,
+diff --git a/c2rust-transpile/tests/module_paths.rs b/c2rust-transpile/tests/module_paths.rs
+--- a/c2rust-transpile/tests/module_paths.rs
++++ b/c2rust-transpile/tests/module_paths.rs
+@@ -24,6 +24,7 @@
+         diagnostic_common_plan: false,
+         lower_member_name_cb: false,
+         lower_block_name: false,
++        lower_preproc_error: false,
+         incremental_relooper: true,
+         fail_on_multiple: false,
+         filter: None,
+diff --git a/c2rust/src/bin/c2rust-transpile.rs b/c2rust/src/bin/c2rust-transpile.rs
+--- a/c2rust/src/bin/c2rust-transpile.rs
++++ b/c2rust/src/bin/c2rust-transpile.rs
+@@ -65,6 +65,10 @@
+     /// Lower the verified vkd3d control-flow block-name function and its ten calls.
+     #[clap(long, conflicts_with_all = &["diagnostic-common-plan", "filter"])]
+     lower_block_name: bool,
++
++    /// Lower the verified vkd3d preprocessor error function and four direct calls.
++    #[clap(long, conflicts_with_all = &["diagnostic-common-plan", "filter"])]
++    lower_preproc_error: bool,
+ 
+     /// Verbose mode
+     #[clap(short = 'v', long)]
+@@ -304,6 +308,7 @@
+         diagnostic_common_plan: args.diagnostic_common_plan,
+         lower_member_name_cb: args.lower_member_name_cb,
+         lower_block_name: args.lower_block_name,
++        lower_preproc_error: args.lower_preproc_error,
+         verbose: args.verbose,
+ 
+         incremental_relooper: !args.no_incremental_relooper,
+@@ -392,6 +397,10 @@
+             !tcfg.lower_block_name,
+             "block-name lowering requires an explicit compilation database"
+         );
++        assert!(
++            !tcfg.lower_preproc_error,
++            "preprocessor error lowering requires an explicit compilation database"
++        );
+         // Handle as a list of source files
+         let (temp_dir, temp_path) =
+             c2rust_transpile::create_temp_compile_commands(&args.compile_commands);

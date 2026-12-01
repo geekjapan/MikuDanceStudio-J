@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import platform
 import signal
 import subprocess
 import sys
@@ -11,9 +12,10 @@ import time
 from cmp_input import file_identity, read_json, require
 
 
-def hosted():
-    require(os.environ.get('GITHUB_ACTIONS') == 'true' and sys.platform == 'linux',
-            'CMP compilation is hosted Linux only')
+def check_host(local_linux):
+    require(sys.platform == 'linux' and platform.machine() == 'x86_64', 'CMP custody requires Linux x64')
+    require(local_linux or os.environ.get('GITHUB_ACTIONS') == 'true',
+            'CMP custody requires GitHub Actions or explicit --local-linux')
 
 
 def owned_children():
@@ -21,7 +23,6 @@ def owned_children():
 
 
 def preflight_pidfd():
-    hosted()
     require(hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'),
             'owned process custody requires Linux pidfd support')
     descriptor = os.pidfd_open(os.getpid())
@@ -34,7 +35,8 @@ def preflight_pidfd():
 class WrapperRun:
     signals = (signal.SIGINT, signal.SIGTERM)
 
-    def __init__(self):
+    def __init__(self, *, local_linux=False):
+        self.local_linux = local_linux
         self.cancelled = False
         self.root = None
         self.phase = 'new'
@@ -106,7 +108,7 @@ class WrapperRun:
             report_path.write_text(json.dumps(report, indent=2) + '\n')
 
     def _signal_runtime(self):
-        hosted()
+        check_host(self.local_linux)
         require(sys.implementation.name == 'cpython' and sys.version_info[:3] == (3, 12, 3),
                 'signal handoff requires reviewed CPython 3.12.3')
         require(len(list(Path('/proc/self/task').iterdir())) == 1,
@@ -184,7 +186,7 @@ class WrapperRun:
 
     def invoke(self, command, cwd, log, timeout, *, env=None):
         self.checkpoint()
-        enable_custody()
+        enable_custody(self.local_linux)
         self.checkpoint()
         marker = log.parent / 'OWNED_WRITERS_UNPROVEN'
         require(not marker.exists(), 'unclosed earlier writers; refusing another launch')
@@ -230,8 +232,8 @@ class WrapperRun:
         self.checkpoint()
         return receipt
 
-def enable_custody():
-    hosted()
+def enable_custody(local_linux):
+    check_host(local_linux)
     import ctypes
     preflight_pidfd()
     require(not owned_children(), 'owned process custody requires no pre-existing children')

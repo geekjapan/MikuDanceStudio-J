@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 from cmp_custody import WrapperRun
@@ -95,8 +96,11 @@ class RetainedInputTests(unittest.TestCase):
                 return matrix
 
             matrix = retained_matrix('correct')
-            native = read_json(matrix / 'result.json')['cases'][0]['native']['command'][5]
-            self.assertEqual(validate_matrix(matrix, native)['positive_equal'], 48)
+            command = read_json(matrix / 'result.json')['cases'][0]['native']['command']
+            driver, native = command[0], command[5]
+            self.assertEqual(validate_matrix(matrix, native, driver=driver)['positive_equal'], 48)
+            with self.assertRaisesRegex(ValueError, 'different driver'):
+                validate_matrix(matrix, native, driver='/different/driver')
             opposite = retained_matrix('opposite')
             self.assertEqual(validate_matrix(opposite, native, diagnostic_opposite=True)['mismatches'],
                              ['branch-ps-2_0-1', 'branch-ps-3_0-1'])
@@ -110,9 +114,18 @@ class RetainedInputTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.environ.get('MDS_CMP_OS_TESTS') == '1', 'requires reviewed Linux CPython 3.12.3')
-class HostedCustodyTests(unittest.TestCase):
+class LinuxCustodyTests(unittest.TestCase):
+    def test_local_opt_in_is_explicit(self):
+        with mock.patch.dict(os.environ, clear=True):
+            with self.assertRaisesRegex(ValueError, 'explicit --local-linux'):
+                with WrapperRun():
+                    self.fail('unselected custody profile acquired ownership')
+
+            with WrapperRun(local_linux=True) as owner:
+                owner.checkpoint()
+
     def test_clean_process_and_reaped_orphan(self):
-        with tempfile.TemporaryDirectory() as work, WrapperRun() as owner:
+        with tempfile.TemporaryDirectory() as work, WrapperRun(local_linux=True) as owner:
             directory = Path(work)
             clean = owner.invoke([sys.executable, '-c', 'print("closed")'], directory, directory / 'clean.log', 10)
             self.assertEqual((clean['exit_code'], clean['custody_status']), (0, 'clean'))
@@ -145,7 +158,7 @@ class PendingSignalOwner(WrapperRun):
             os.kill(os.getpid(), int(sys.argv[3]))
 
 try:
-    with PendingSignalOwner() as owner:
+    with PendingSignalOwner(local_linux=True) as owner:
         owner.root = root
         (root / 'correct-input').mkdir()
         (root / 'correct-input/receipt.json').write_text('{}')

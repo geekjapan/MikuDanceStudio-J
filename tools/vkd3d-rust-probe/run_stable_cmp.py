@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 
 from cmp_custody import WrapperRun, enable_custody
@@ -17,7 +18,7 @@ ORACLE_SHA256 = 'cadecb4334a847c0f322cfead67cdfbecbffb88e8fe6cfee5275ff2098c9a3f
 OPPOSITE_MISMATCHES = {'branch-ps-2_0-1', 'branch-ps-3_0-1'}
 
 
-def validate_matrix(matrix, native_library, *, diagnostic_opposite=False):
+def validate_matrix(matrix, native_library, *, driver=None, diagnostic_opposite=False):
     result = read_json(matrix / 'result.json')
 
     def identity(path):
@@ -49,6 +50,8 @@ def validate_matrix(matrix, native_library, *, diagnostic_opposite=False):
             step = case[mode]
             require(type(step['exit_code']) is int and step['exit_code'] == 0 and step['timed_out'] is False
                     and step['command'][5] == expected, 'CMP case process or library binding differs ' + name)
+            if driver is not None:
+                require(step['command'][0] == str(driver), 'CMP matrix used a different driver ' + name)
         if case in positives:
             require(case['status'] == ('mismatch' if name in mismatches else 'success')
                     and case['return_codes'] == ['0', '0'],
@@ -80,7 +83,7 @@ def check_translation(root, original, *, baseline=None, receipt=None):
 
 
 def run(args):
-    with WrapperRun() as owner:
+    with WrapperRun(local_linux=args.local_linux) as owner:
         from full_compiler import stable_env, verify_cursor_tool
         from shader_matrix import compare
         root = Path(args.artifacts).absolute()
@@ -99,13 +102,14 @@ def run(args):
         implementation = {path: file_identity(path) for path in (
             Path(__file__).resolve(), HERE / 'cmp_custody.py', HERE / 'cmp_input.py', HERE / 'probe.py',
             HERE / 'shader_matrix.py', driver_source, runtime_script, tool_receipt)}
-        enable_custody()
+        enable_custody(args.local_linux)
         owner.checkpoint()
         root.mkdir()
         owner.root = root
         owner.checkpoint()
 
         report = {'status': 'incomplete', 'binding': binding, 'stages': {}, 'toolchain': TOOLCHAIN,
+                  'custody_profile': 'local_linux' if args.local_linux else 'github_actions',
                   'implementation': {str(path): identity for path, identity in implementation.items()}}
         report_path = root / 'report.json'
 
@@ -132,7 +136,10 @@ def run(args):
         checkpoint()
         source = Path(binding['translation_source'])
         database_source = Path(binding['database_source'])
-        native = Path(binding['native_library'])
+        native = root / 'immutable-native.so'
+        shutil.copy2(binding['native_library'], native)
+        report['immutable_native'] = file_identity(native)
+        require(report['immutable_native'] == binding['native_identity'], 'retained native oracle identity differs')
         baseline, product, runtime = (root / name for name in ('baseline', 'product', 'runtime'))
 
         def verify_inputs():
@@ -159,10 +166,24 @@ def run(args):
                            '--product', str(product), '--artifacts', str(runtime), '--tool', str(transpiler),
                            '--clang', str(clang), '--cargo-cache', str(cache)])
         verify_inputs()
-        runtime_result = read_json(runtime / 'result.json')
+        runtime_receipt = runtime / 'result.json'
+        report['normalized_runtime'] = file_identity(runtime_receipt)
+        runtime_result = read_json(runtime_receipt)
         archive = runtime / 'rust-target' / TARGET / 'release/librust.a'
-        rust_archive = file_identity(archive)
-        require(runtime_result['status'] == 'success' and runtime_result['rust_archive_sha256'] == rust_archive['sha256']
+        report['rust_archive'] = file_identity(archive)
+        require(runtime_result['status'] == 'normalized_runtime_success'
+                and runtime_result['scope']['target'] == TARGET
+                and runtime_result['scope']['source_profile'] == 'cmp_normalized'
+                and runtime_result['scope']['native_reference'] == 'fresh_c_archive'
+                and runtime_result['scope']['fixed_cmp_replay'] == 'not_run'
+                and runtime_result['scope']['production_ready'] is False
+                and runtime_result['fixed_cmp_reference'] == {
+                    'contract_id': binding['contract_id'], 'native_library': binding['native_library'],
+                    'native_identity': binding['native_identity'], 'replay_status': 'not_run',
+                }
+                and runtime_result['stable_variadics_cmp_receipt'] == str(receipt)
+                and runtime_result['stable_variadics_cmp_receipt_sha256'] == receipt_identity['sha256']
+                and runtime_result['rust_archive_sha256'] == report['rust_archive']['sha256']
                 and runtime_result['compile_commands_sha256'] == file_identity(product / 'compile_commands.json')['sha256']
                 and runtime_result['translation_receipt_sha256'] == file_identity(product / 'result.json')['sha256'],
                 'CMP runtime archive or source binding differs')
@@ -183,9 +204,10 @@ def run(args):
             return checked_run(command, log, timeout=timeout, env=env)
 
         compare(binary, native, root, compare_run)
-        report['matrix'] = validate_matrix(root / 'matrix', native)
-        require(file_identity(binary) == report['immutable_driver'] and file_identity(archive) == rust_archive,
-                'CMP runtime binary changed during immutable matrix')
+        report['matrix'] = validate_matrix(root / 'matrix', native, driver=binary)
+        for name, path in (('immutable_driver', binary), ('immutable_native', native),
+                           ('rust_archive', archive), ('normalized_runtime', runtime_receipt)):
+            require(file_identity(path) == report[name], 'CMP closed evidence changed during immutable matrix: ' + name)
         verify_inputs()
         report['status'] = 'success'
         checkpoint()
@@ -206,6 +228,7 @@ def main():
     for name in ('source', 'native-library', 'transpiler', 'clang', 'artifacts'):
         parser.add_argument('--' + name, required=True, type=Path)
     parser.add_argument('--cargo-cache', type=Path, default=Path.home() / '.cargo')
+    parser.add_argument('--local-linux', action='store_true', help='use Linux x64 custody outside GitHub Actions')
     run(parser.parse_args())
 
 

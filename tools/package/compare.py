@@ -2,7 +2,7 @@
 """Score frame dumps against the golden images by the rule of
 rust/crates/mds-app/tests/frame_dump.rs (LIMITS, overlay and score copied from there).
 
-Usage: compare.py <dump dir> <golden dir> <stem> <frame>...
+Usage: compare.py [--mme] <dump dir> <golden dir> <stem> <frame>...
 Prints one line per frame as the test does and exits 1 when a frame fails the rule.
 """
 
@@ -70,18 +70,53 @@ def score(px, gold):
     return n, close / n, mx, total / n
 
 
+def pixel_diff(a, i, b, j):
+    return max(abs(a[i * 4 + c] - b[j * 4 + c]) for c in range(3))
+
+
+def score_mme(px, gold, overlay):
+    """Use the 0.995 close-pixel floor and flat-area rule of tests/app_mme/main.rs."""
+    n = close = flats = 0
+    for i in range(W * H):
+        if overlay[i * 4:i * 4 + 3] != b"\xff\xff\xff":
+            continue
+        n += 1
+        if pixel_diff(px, i, gold, i) <= TOLERANCE:
+            close += 1
+            continue
+        x, y = i % W, i // W
+        flats += all(pixel_diff(gold, i, gold, ny * W + nx) <= TOLERANCE
+                     for ny in range(max(0, y - 1), min(H, y + 2))
+                     for nx in range(max(0, x - 1), min(W, x + 2)))
+    return n, close / n, flats
+
+
 def main():
-    dump, golden, stem, *frames = sys.argv[1:]
+    args = sys.argv[1:]
+    mme = args[:1] == ["--mme"]
+    dump, golden, stem, *frames = args[1:] if mme else args
+    mask = read_png(Path(golden) / "offscreen-0.png") if mme else None
     ok = True
     for f in frames:
-        n, close, mx, mean = score(read_png(Path(dump) / f"{stem}-{f}.png"),
-                                   read_png(Path(golden) / f"{stem}-{f}.png"))
+        px = read_png(Path(dump) / f"{stem}-{f}.png")
+        gold = read_png(Path(golden) / f"{stem}-{f}.png")
+        if mme:
+            n, close, flats = score_mme(px, gold, mask)
+            good = close >= 0.995 and flats == 0
+            ok &= good
+            print(f"frame {f}: {n} px, within {TOLERANCE} {close:.5f}, flat {flats}"
+                  f" {'pass' if good else 'FAIL'}")
+            continue
+        n, close, mx, mean = score(px, gold)
         good = close >= MIN_CLOSE and mx <= MAX_DIFF
         ok &= good
         print(f"frame {f}: {n} px, within {TOLERANCE} {close:.5f}, max {mx}, mean {mean:.4f}"
               f" {'pass' if good else 'FAIL'}")
-    print(f"golden rule (within {TOLERANCE} >= {MIN_CLOSE}, max <= {MAX_DIFF}): "
-          f"{'pass' if ok else 'FAIL'}")
+    result = 'pass' if ok else 'FAIL'
+    if mme:
+        print(f"MME golden rule (within {TOLERANCE} >= 0.995, flat == 0): {result}")
+    else:
+        print(f"golden rule (within {TOLERANCE} >= {MIN_CLOSE}, max <= {MAX_DIFF}): {result}")
     sys.exit(0 if ok else 1)
 
 

@@ -152,24 +152,43 @@ and stand-ins, without builds, GPUs, containers, or Windows host access.
 
 ## Rust shader package verification
 
-On Linux x64, use the accepted all-unit `librust.a` and `result.json` from
-the same `stable_full_acceptance.py` run. Supply the receipt hash from the
-reviewed result. Use Python 3.11 or later on a host that can link the
-admitted archive and build the pinned Rust workspace.
+The Linux x64 proof takes the `librust.a` and closed CMP output from the
+same admitted run. Supply the independently reviewed archive, terminal report,
+and output manifest SHA-256 pins. A fresh canonical parity result or a successful
+child result inside a failed or revoked CMP run cannot admit a package. Use
+Python 3.11 or later and the pinned Rust toolchain.
 
 ```sh
 python3 -B tools/vkd3d-rust-probe/app_package.py \
-  --admission /path/to/accepted/result.json \
-  --admission-sha256 "$REVIEWED_ADMISSION_SHA256" \
-  --archive /path/to/accepted/librust.a \
+  --archive /path/to/admitted/librust.a --archive-sha256 "$RUST_ARCHIVE_SHA256" \
+  --cmp-root /path/to/closed-cmp --cmp-report-sha256 "$CMP_REPORT_SHA256" \
+  --cmp-manifest-sha256 "$CMP_MANIFEST_SHA256" \
+  --app-package /path/to/mds-app-<version>-<commit>-linux-amd64.tar.gz \
+  --app-package-sha256 "$APP_PACKAGE_SHA256" \
   --artifacts /path/to/new/package-proof
 ```
 
-The proof links the admitted Rust objects into `app/libvkd3d-shader.so.1`
-beside `app/mds-shader` and captures their hashes, ELF dependencies, loader
-output, and the shader contracts. It exercises the loader with the library
-absent and then present, with `MDS_VKD3D_LIB` unset in both runs. The fixture
-requires successful pixel and vertex compilation, scan, and reflection.
-The platform release packagers continue to use the native library described
-above. Windows, macOS, Linux arm64, and the `mds-app` GUI require their own
-Rust package verification.
+The proof links the admitted Rust objects into `libvkd3d-shader.so.1` and
+checks the 23 original `VKD3D_1_0` exports. It runs the `mds-shader` corpus
+through its normal loader for compilation, scan, and reflection. Omitting the
+two app-package arguments runs only this CLI proof.
+
+With an application package, the proof retains its app and license files,
+replaces the shader library in a new archive, and runs the unpacked
+`mds-app --frame-dump` against the existing PMM and animated MME PNGs. The
+MME comparison uses the rule of `mds-app/tests/app_mme/main.rs`. The app
+must fail with the shader library absent. With the library restored, glibc
+loader diagnostics must show the exact unpacked path, and both frame
+comparisons must pass. Both runs clear `MDS_VKD3D_LIB`.
+
+The `--native-oracle` mode takes only the two app-package arguments and a new
+`--artifacts` path. It tests that package as supplied, with the same app and
+frame checks. The host needs a usable Vulkan adapter and the packaged app's
+runtime libraries. The proof records a missing wgpu adapter as
+`unsupported_gpu` and exits 77. Build, loader, render and comparison errors
+fail separately in their command logs.
+
+These are local proof archives. The platform release packagers still use the
+native library described above. Export checks establish ABI symbol presence.
+The CLI and frame dumps exercise their own API calls. Other public entry-point
+behavior, Windows, macOS, Linux arm64 and the GUI need their own evidence.

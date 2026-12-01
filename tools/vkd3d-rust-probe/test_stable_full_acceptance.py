@@ -1,10 +1,13 @@
 """Negative controls for the complete stable shader archive gate."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 from shader_matrix import run_case
-from stable_full_acceptance import REQUIRED_SYMBOLS, SCAN_SYMBOLS, validate_archive_symbols, validate_dynamic
+from stable_full_acceptance import (REQUIRED_SYMBOLS, SCAN_SYMBOLS, bind_cmp_receipt, digest,
+                                    offline_registry, validate_archive_symbols, validate_dynamic)
 
 
 class LinkAcceptanceTests(unittest.TestCase):
@@ -27,6 +30,55 @@ class LinkAcceptanceTests(unittest.TestCase):
         ):
             with self.subTest(error=error), self.assertRaisesRegex(RuntimeError, error):
                 validate_archive_symbols(definitions, imports)
+
+
+class InputAdapterTests(unittest.TestCase):
+    def test_optional_cmp_receipt_binds_exact_inputs_and_bytes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            receipt_path = root / 'receipt.json'
+            receipt_path.write_text('bound')
+            path_key = 'stable_variadics_cmp_receipt'
+            hash_key = path_key + '_sha256'
+            arguments = [root / name for name in ('original', 'source', 'tool', 'clang')]
+            self.assertEqual(bind_cmp_receipt({}, *arguments), {})
+            with self.assertRaisesRegex(RuntimeError, 'missing CMP receipt'):
+                bind_cmp_receipt({path_key: str(receipt_path)}, *arguments)
+
+            receipt = {path_key: str(receipt_path), hash_key: digest(receipt_path)}
+            verify = Mock()
+            with patch.dict('sys.modules', {'cmp_input': SimpleNamespace(verify_cmp_binding=verify)}):
+                self.assertEqual(bind_cmp_receipt(receipt, *arguments), receipt)
+                verify.assert_called_once_with(receipt_path, original=arguments[0], source=arguments[1],
+                                               transpiler=arguments[2], clang=arguments[3])
+                verify.side_effect = lambda *args, **kwargs: receipt_path.write_text('changed')
+                with self.assertRaisesRegex(RuntimeError, 'changed during verification'):
+                    bind_cmp_receipt(receipt, *arguments)
+                with self.assertRaisesRegex(RuntimeError, 'bytes differ'):
+                    bind_cmp_receipt(receipt, *arguments)
+
+    def test_offline_registry_link_cleanup_on_success_and_failure(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / 'cache'
+            (cache / 'index').mkdir(parents=True)
+            (cache / 'cache').mkdir()
+            for mode in ('success', 'failure', 'missing'):
+                with self.subTest(mode=mode):
+                    home = root / mode
+                    home.mkdir()
+                    if mode == 'success':
+                        with offline_registry(home, cache):
+                            self.assertTrue(all(p.is_symlink() for p in (home / 'registry').iterdir()))
+                    elif mode == 'failure':
+                        with self.assertRaisesRegex(RuntimeError, 'compiler failure'), offline_registry(home, cache):
+                            raise RuntimeError('compiler failure')
+                    else:
+                        (cache / 'cache').rmdir()
+                        with self.assertRaisesRegex(RuntimeError, 'cache missing'), offline_registry(home, cache):
+                            self.fail('missing registry part admitted')
+                    self.assertEqual(list((home / 'registry').iterdir()), [])
+            self.assertTrue((cache / 'index').is_dir())
 
 
 class IndependentDriverTests(unittest.TestCase):

@@ -1,5 +1,6 @@
 """Accept an untouched Linux x64 stable shader archive against a native build of its C inputs."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ from block_name_state import PROBE_FLAGS, require_syntax, translation_receipt
 from check_shader_inputs import require
 from full_compiler import UNITS, digest, source_manifest, stable_env, verify_cursor_tool
 from member_name_lowering import loads
-from probe import compilation_entries, run
+from probe import check_paired_baseline, compilation_entries, run
 from shader_matrix import compare, run_case
 from stable_scan_acceptance import SCAN_SYMBOLS, compare_scan
 
@@ -40,28 +41,50 @@ def source_inputs(source, original):
     return inputs, headers
 
 
+def bind_cmp_receipt(receipt, original, source, tool, clang):
+    path_key = 'stable_variadics_cmp_receipt'
+    hash_key = path_key + '_sha256'
+    keys = {path_key, hash_key}
+    if keys.isdisjoint(receipt):
+        return {}
+    require(keys <= receipt.keys() and all(isinstance(receipt[key], str) for key in keys),
+            'missing CMP receipt path or hash')
+    path = Path(receipt[path_key])
+    expected = receipt[hash_key]
+    require(path.is_absolute() and path.resolve() == path and digest(path) == expected,
+            'CMP receipt path or bytes differ from translation receipt')
+    from cmp_input import verify_cmp_binding
+    verify_cmp_binding(path, original=original, source=source, transpiler=tool, clang=clang)
+    require(digest(path) == expected, 'CMP receipt changed during verification')
+    return {key: receipt[key] for key in keys}
+
+
 def translations(product, tool, cc):
-    receipt = translation_receipt(product, tool, (*PROBE_FLAGS, LOWERING_FLAG), 'stable compiler candidate')
-    verify_cursor_tool(tool)
-    evidence = tool.parent.parent / 'source-evidence'
-    retained_patch = evidence / REVIEWED_PATCH.name
-    record = loads((evidence / 'c2rust-patch.json').read_bytes())
-    require(REVIEWED_PATCH.is_file() and retained_patch.is_file()
-            and digest(REVIEWED_PATCH) == digest(retained_patch) == record.get('stable_variadics_patch_sha256'),
-            'tool is missing the exact reviewed stable-variadics patch')
+    scanned = loads((product / 'result.json').read_bytes())
+    verify_cursor_tool(tool, stable_variadics_product=True)
     tool_hash = digest(tool)
-    require(receipt['transpiler_sha256'] == {'before': tool_hash, 'after': tool_hash},
-            'candidate transpiler bytes differ from translation receipt')
-    original = Path(receipt['source'])
-    source = Path(receipt.get('paired_source_root', product / 'source'))
+    original = Path(scanned['source'])
+    source = Path(scanned['paired_source_root'])
+    baseline = source.parent
     require(original.is_absolute() and original.resolve() == original and source.resolve() == source
-            and original != source and source.is_dir(), 'captured and original source roots are required')
+            and source == baseline / 'source' and baseline.parent == product.parent and baseline != product
+            and original != source and source.is_dir(), 'live sibling paired source is required')
+    cmp_binding = bind_cmp_receipt(scanned, original, source, tool, cc)
+    flags = (*PROBE_FLAGS, LOWERING_FLAG)
+    if cmp_binding:
+        flags += ('--stable-variadics-cmp-receipt', cmp_binding['stable_variadics_cmp_receipt'])
+    receipt = translation_receipt(product, tool, flags, 'stable compiler candidate')
+    require(receipt == scanned and receipt['transpiler_sha256'] == {'before': tool_hash, 'after': tool_hash},
+            'candidate receipt changed or transpiler bytes differ')
     inputs, headers = source_inputs(source, original)
     require(inputs == receipt['input_sha256'] == source_inputs(original, original)[0]
             and headers == receipt['header_sha256'], 'candidate source or header hashes differ')
     entries = compilation_entries(source, original, cc)
-    require(loads((product / 'compile_commands.json').read_bytes()) == entries,
-            'candidate compiler commands differ from the live C inputs')
+    database = check_paired_baseline(baseline, original, entries, inputs, headers, tool, transpiler_sha256=tool_hash)
+    require((product / 'compile_commands.json').read_bytes() == database,
+            'candidate compiler commands differ from the ordinary paired translation')
+    ordinary = translation_receipt(baseline, tool, PROBE_FLAGS, 'ordinary paired baseline')
+    require_syntax(ordinary, baseline, entries)
     require_syntax(receipt, product, entries)
     raw = product / 'rust-raw'
     manifest = source_manifest(raw)
@@ -71,7 +94,7 @@ def translations(product, tool, cc):
             and sorted(name for name in manifest if name.endswith('.rs')) == sorted(receipt['rust_files']),
             'raw compiler bytes or complete emitted Rust module inventory differ')
     require(not any(path.is_symlink() for path in raw.rglob('*')), 'candidate raw tree must contain real files')
-    return source, original, raw, manifest
+    return source, original, raw, manifest, cmp_binding
 
 
 def tool_path(name):
@@ -161,6 +184,20 @@ def validate_archive_symbols(defined, undefined):
     require(not unresolved, f'Rust archive requires external vkd3d definitions: {sorted(unresolved)}')
 
 
+@contextmanager
+def offline_registry(cargo_home, cache):
+    registry = cargo_home / 'registry'
+    registry.mkdir()
+    with ExitStack() as cleanup:
+        for part in ('index', 'cache'):
+            item = cache / part
+            require(item.is_dir(), f'offline Cargo registry {part} missing')
+            link = registry / part
+            link.symlink_to(item.resolve(), target_is_directory=True)
+            cleanup.callback(link.unlink)
+        yield
+
+
 def build_rust(raw, manifest, args, artifacts, commands):
     # Cargo creates a lock file when the emitter provides none. All emitted bytes stay unchanged.
     working = artifacts / 'rust-crate'
@@ -171,13 +208,6 @@ def build_rust(raw, manifest, args, artifacts, commands):
     target = artifacts / 'rust-target'
     cargo_home = artifacts / 'cargo-home'
     cargo_home.mkdir()
-    require((args.cargo_cache / 'registry').is_dir(), 'offline Cargo registry cache required')
-    registry = cargo_home / 'registry'
-    registry.mkdir()
-    for part in ('index', 'cache'):
-        item = args.cargo_cache / 'registry' / part
-        require(item.is_dir(), f'offline Cargo registry {part} missing')
-        (registry / part).symlink_to(item.resolve(), target_is_directory=True)
     env = stable_env(target)
     for name in tuple(env):
         if name.startswith(('CARGO_', 'RUSTUP_')) and name not in ('CARGO_TARGET_DIR', 'RUSTUP_HOME'):
@@ -201,20 +231,21 @@ def build_rust(raw, manifest, args, artifacts, commands):
     require('host: x86_64-unknown-linux-gnu\n' in version and f'release: {TOOLCHAIN}\n' in version,
             'the pinned stable x86_64 Linux GNU toolchain is required')
     cargo = ['cargo', '+' + TOOLCHAIN]
-    if 'Cargo.lock' not in manifest:
-        run_checked([*cargo, 'generate-lockfile', '--offline'], artifacts / 'cargo-lock.log',
-                    commands, env=env, cwd=working, timeout=60)
-    metadata = run_checked([*cargo, 'metadata', '--offline', '--locked', '--format-version', '1'],
-                           artifacts / 'cargo-metadata.json', commands, env=env, cwd=working, timeout=60)
-    packages = json.loads(metadata)['packages']
-    owners = [p for p in packages if Path(p['manifest_path']) == working / 'Cargo.toml']
-    require(len(owners) == 1 and owners[0]['name'] == 'rust'
-            and {d['name'] for d in owners[0]['dependencies']} <= {'c2rust-bitfields', 'libc'},
-            'unexpected emitted crate or dependency')
-    require(all(p['links'] is None and (p in owners or p['source'] == 'registry+https://github.com/rust-lang/crates.io-index')
-                for p in packages), 'Rust build dependencies must be registry crates without native link declarations')
-    run_checked([*cargo, 'build', '--offline', '--locked', '--release', '--target', 'x86_64-unknown-linux-gnu'],
-                artifacts / 'cargo-build.log', commands, env=env, cwd=working, timeout=900)
+    with offline_registry(cargo_home, args.cargo_cache / 'registry'):
+        if 'Cargo.lock' not in manifest:
+            run_checked([*cargo, 'generate-lockfile', '--offline'], artifacts / 'cargo-lock.log',
+                        commands, env=env, cwd=working, timeout=60)
+        metadata = run_checked([*cargo, 'metadata', '--offline', '--locked', '--format-version', '1'],
+                               artifacts / 'cargo-metadata.json', commands, env=env, cwd=working, timeout=60)
+        packages = json.loads(metadata)['packages']
+        owners = [p for p in packages if Path(p['manifest_path']) == working / 'Cargo.toml']
+        require(len(owners) == 1 and owners[0]['name'] == 'rust'
+                and {d['name'] for d in owners[0]['dependencies']} <= {'c2rust-bitfields', 'libc'},
+                'unexpected emitted crate or dependency')
+        require(all(p['links'] is None and (p in owners or p['source'] == 'registry+https://github.com/rust-lang/crates.io-index')
+                    for p in packages), 'Rust build dependencies must be registry crates without native link declarations')
+        run_checked([*cargo, 'build', '--offline', '--locked', '--release', '--target', 'x86_64-unknown-linux-gnu'],
+                    artifacts / 'cargo-build.log', commands, env=env, cwd=working, timeout=900)
     require(not denials.exists(), 'Cargo attempted native compiler execution')
     copied = source_manifest(working)
     if 'Cargo.lock' not in manifest:
@@ -288,7 +319,8 @@ def main():
         if args.product:
             product = args.product.resolve()
             tool = args.tool.resolve()
-            source, original, raw, manifest = translations(product, tool, args.clang)
+            source, original, raw, manifest, cmp_binding = translations(product, tool, args.clang)
+            result.update(cmp_binding)
             result['translation_receipt_sha256'] = digest(product / 'result.json')
             result['compile_commands_sha256'] = digest(product / 'compile_commands.json')
             result['transpiler_sha256'] = digest(tool)
@@ -331,6 +363,9 @@ def main():
         result['corpus_sha256'] = {kind: source_manifest(output / kind) for kind in ('matrix', 'preprocess', 'scan')}
         require(source_inputs(source, original) == (c_inputs, headers),
                 'native compiler inputs changed while running the comparison')
+        if 'stable_variadics_cmp_receipt' in result:
+            require(digest(Path(result['stable_variadics_cmp_receipt'])) == result['stable_variadics_cmp_receipt_sha256'],
+                    'CMP receipt changed while running the comparison')
         require(matrix['status'] == ('success' if args.product else 'native_only_success')
                 and len(matrix['cases']) == 48 and len(matrix['negative_controls']) == 2
                 and [row['status'] for row in pp] == ['success'] + ['expected_rejection'] * 3,

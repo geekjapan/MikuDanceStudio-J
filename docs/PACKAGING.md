@@ -12,11 +12,13 @@ release workflow `.github/workflows/release.yml` still builds the C++ app.
 |---|---|---|---|
 | macOS | `aarch64-apple-darwin` | on the Mac | `mds-app-<VERSION>-<commit>-macos.tar.gz` |
 | Linux | `aarch64-unknown-linux-gnu` (or `x86_64` with `linux-amd64`) | in a pinned `rust:1-bookworm` container | `mds-app-<VERSION>-<commit>-linux-arm64.tar.gz` |
-| Windows | `x86_64-pc-windows-msvc` | on the Windows host, from the Mac | `mds-app-<VERSION>-<commit>-windows-x86_64.zip` |
+| Windows | `x86_64-pc-windows-msvc` | on the Windows host or the candidate workflow | `mds-app-<VERSION>-<commit>-windows-x86_64.zip` |
 
 Each archive has one top folder with:
 
-- `mds-app` (`mds-app.exe`). Bullet 2.75 is linked in through `mds-bullet-sys`.
+- `mds-app` (`mds-app.exe`). Its physics use the Rust Bullet 2.75 port
+  in `mds-bullet`. The native Bullet dependency is available for comparison
+  builds through the `bench` feature.
 - The vkd3d-shader 2.1 library from `tools/vkd3d/build.sh`, beside the
   binary, where `mds-shader` looks for it when `MDS_VKD3D_LIB` is unset:
   `libvkd3d-shader.1.dylib`, `libvkd3d-shader.so.1`, or
@@ -28,7 +30,9 @@ Each archive has one top folder with:
 Japanese text (`rust/crates/mds-app/src/window.rs`). The Windows build has the `dxopenni`
 feature. The MoCap menu then loads `Data\DxOpenNI.dll` beside the exe. That
 DLL is not in the package, and without it the menu reports that Kinect is
-unavailable, as it does without the feature.
+unavailable, as it does without the feature. Live capture also needs a
+Kinect and its OpenNI runtime. The x64 process needs a compatible x64
+`DxOpenNI.dll` with the exports listed in `mds-kinect/src/dll.rs`.
 
 ### Run-time requirements
 
@@ -61,6 +65,39 @@ git bundle and the vkd3d DLLs to `C:\mds\w2-package` (`MDS_WINDOWS_DIR`), and
 runs `package.ps1` there over ssh. That script builds `mds-app` twice, with
 the default features and with `dxopenni`, prints `dumpbin /dependents` of
 both, and zips the `dxopenni` build. Delete the host folder when you are done.
+
+### Hosted Windows candidate
+
+`.github/workflows/rust-windows-package.yml` runs on pushes to
+`w6-rust-windows-package`. It cross-builds the pinned vkd3d-shader source on
+Linux and assembles the ZIP with MSVC and the pinned Rust compiler on
+Windows. The packager checks both production dependency graphs for
+`mds-bullet-sys`, including build dependencies. The gate inspects the
+extracted EXE and DLLs with `dumpbin` for x64 PE headers and legacy product
+imports, including MMDxShow and native Bullet.
+
+The same unpacked exe opens the committed PMMs and produces the physics
+and MME frame dumps. The gate compares the swing frames with the committed
+goldens and checks that removing the packaged shader DLL causes the MME
+fixture to fail with the expected error. Missing DX12 support or a failed
+smoke prevents candidate upload. Logs and available frames remain in the
+evidence artifact. A passing run stores the ZIP and its SHA-256 as a
+workflow artifact named `rust-windows-package-candidate-<commit>`.
+
+This gate covers headless package startup, PMM loading and rendering.
+Interactive editor startup, recording and Kinect capture require separate
+acceptance. The `v*` release workflow still builds the original CMake app.
+
+### Rust shader replacement
+
+The candidate still uses native vkd3d-shader 2.1 through `mds-shader`. To
+remove that DLL and its MinGW runtime, the Rust implementation needs to
+cover the production MME compiler and reflection interfaces and replace
+the dynamic load on the normal application path. The replacement needs
+parity with the existing shader corpus and reflection/output fixtures,
+then a fresh Windows x64 package run that verifies MME rendering with the
+native DLL absent. Update the package inputs and notices when that
+replacement lands.
 
 ## Licenses
 

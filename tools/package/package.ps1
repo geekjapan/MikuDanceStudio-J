@@ -4,25 +4,34 @@
 #                    -Out <dir> -Name <archive name without .zip>
 param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Vkd3d,
       [Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string]$Name)
-. "$Root\tools\windows\env.ps1"
-$ErrorActionPreference = 'Continue'
+if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { . "$Root\tools\windows\env.ps1" }
+$ErrorActionPreference = 'Stop'
 Set-Location "$Root\rust"
 "== package $Name  $(Get-Date -Format o)"
 git rev-parse HEAD
 rustc -V
 $env:CARGO_TARGET_DIR = "$Out\target"
-# The C runtime links statically (Bullet's cc build follows the target feature), so the package
-# needs no Visual C++ redistributable.
+# The C runtime links statically, so the package needs no Visual C++ redistributable.
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
+$target = 'x86_64-pc-windows-msvc'
 foreach ($f in 'default', 'dxopenni') {
-    $cargo = @('build', '--release', '--locked', '-p', 'mds-app')
-    if ($f -ne 'default') { $cargo += @('--features', $f) }
+    $features = @()
+    if ($f -eq 'dxopenni') { $features = @('--features', $f) }
+    $tree = & cargo tree --locked -p mds-app --target $target --edges normal,build --prefix none @features
+    if ($LASTEXITCODE) { exit 10 }
+    "== cargo tree mds-app ($f)"
+    $tree
+    if (-not ($tree -match '^mds-bullet v') -or ($tree -match '^mds-bullet-sys v')) {
+        throw "Expected Rust Bullet without mds-bullet-sys in the $f product build."
+    }
+    $cargo = @('build', '--release', '--locked', '-p', 'mds-app', '--target', $target) + $features
     "== cargo $cargo"
     & cargo @cargo
     "cargo exit $LASTEXITCODE"; if ($LASTEXITCODE) { exit 10 }
-    Copy-Item "$Out\target\release\mds-app.exe" "$Out\mds-app-$f.exe" -Force
+    Copy-Item "$Out\target\$target\release\mds-app.exe" "$Out\mds-app-$f.exe" -Force
     "== dumpbin /dependents mds-app-$f.exe"
     dumpbin /nologo /dependents "$Out\mds-app-$f.exe" | Select-String '\.dll' | % { $_.Line.Trim() }
+    if ($LASTEXITCODE) { exit 10 }
 }
 
 $stage = "$Out\stage\$Name"

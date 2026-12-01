@@ -1,0 +1,106 @@
+name: Rust Windows package candidate
+
+on:
+  push:
+    branches:
+      - w6-rust-windows-package
+
+permissions:
+  contents: read
+
+jobs:
+  shader:
+    name: Build the pinned vkd3d-shader DLL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cross-build vkd3d-shader and collect runtime DLLs
+        shell: bash
+        env:
+          MDS_VKD3D_OUT: ${{ runner.temp }}/rust-vkd3d
+        run: bash tools/vkd3d/build.sh windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-package-shader-input
+          path: ${{ runner.temp }}/rust-vkd3d/windows/bin/*.dll
+          if-no-files-found: error
+
+  package:
+    name: Build and smoke-test the Windows x64 ZIP
+    needs: shader
+    runs-on: windows-2022
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: never
+      MDS_PACKAGE_BUILD: ${{ github.workspace }}/out/rust-package-build
+      MDS_PACKAGE_SMOKE: ${{ github.workspace }}/out/rust-package-smoke
+      MDS_PACKAGE_EVIDENCE: ${{ github.workspace }}/out/rust-package-evidence
+      MDS_VKD3D_DLLS: ${{ github.workspace }}/out/rust-vkd3d-dlls
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-package-shader-input
+          path: ${{ env.MDS_VKD3D_DLLS }}
+      - name: Prepare package evidence
+        run: New-Item -ItemType Directory $env:MDS_PACKAGE_EVIDENCE
+      - name: Build and archive the Rust executable
+        id: package
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -or -not $vs) { throw 'Visual Studio x64 toolchain not found.' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          (Get-Command dumpbin).Source | Split-Path >> $env:GITHUB_PATH
+          rustup toolchain install 1.95.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $root = $env:GITHUB_WORKSPACE
+          $version = (Get-Content "$root\VERSION" -Raw).Trim()
+          $name = "mds-app-$version-$($env:GITHUB_SHA.Substring(0, 12))-windows-x86_64"
+          & "$root\tools\package\package.ps1" -Root $root -Vkd3d $env:MDS_VKD3D_DLLS -Out $env:MDS_PACKAGE_BUILD -Name $name 2>&1 |
+            Tee-Object -FilePath "$env:MDS_PACKAGE_EVIDENCE\package.log"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $zip = Join-Path $env:MDS_PACKAGE_BUILD "$name.zip"
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content -Encoding ascii "$zip.sha256"
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+      - name: Inspect and exercise the unpacked candidate
+        env:
+          CANDIDATE_ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          & ./tools/package/smoke.ps1 -Zip $env:CANDIDATE_ZIP -Root $env:GITHUB_WORKSPACE -Dir $env:MDS_PACKAGE_SMOKE -Candidate 2>&1 |
+            Tee-Object -FilePath "$env:MDS_PACKAGE_EVIDENCE\smoke.log"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compare with the committed scene goldens
+        run: |
+          python -I tools/package/compare.py "$env:MDS_PACKAGE_SMOKE\out" tests/fixtures/rust/golden swing600-golden 0 150 300 599 2>&1 |
+            Tee-Object -FilePath "$env:MDS_PACKAGE_EVIDENCE\golden.log"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Retain package evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-windows-package-evidence-${{ github.sha }}
+          path: |
+            ${{ env.MDS_PACKAGE_EVIDENCE }}/*.log
+            ${{ env.MDS_PACKAGE_SMOKE }}/out/*.png
+          if-no-files-found: warn
+      - name: Retain verified candidate ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-windows-package-candidate-${{ github.sha }}
+          path: |
+            ${{ steps.package.outputs.zip }}
+            ${{ steps.package.outputs.zip }}.sha256
+          if-no-files-found: error

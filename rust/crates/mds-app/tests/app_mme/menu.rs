@@ -496,6 +496,36 @@ fn subset_extract_clears_selection_after_rebuilding_rows() {
 }
 
 #[test]
+fn subset_extract_keeps_models_expanded_in_a_mixed_selection_with_an_accessory() {
+    let (mut editor, dir) = control("subset-extract-accessory");
+    let mut status = String::new();
+    mds_app::ui::file::load_accessory_path(
+        &mut ctx(&mut editor, &mut status),
+        &fixtures().join("accessory/cube.x"),
+    )
+    .unwrap();
+    let model = Row::Object(0);
+    let subset = Row::Subset(0, 0);
+    let accessory = Row::Object(editor.doc.pmm.models.len());
+    run(&mut editor, "menu:mme-40005");
+    select(&[model]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    run(&mut editor, "ctl:mme-dialog-1005");
+    let rows = dialog::rows(&ctx(&mut editor, &mut status));
+    assert!(rows.contains(&model) && rows.contains(&subset) && rows.contains(&accessory));
+
+    select(&[model, accessory]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    assert_eq!(dialog::rows(&ctx(&mut editor, &mut status)), rows);
+    assert!(!dirty());
+    assert_eq!(
+        dialog::selected_effect(&ctx(&mut editor, &mut status)),
+        editor.mme.assignments[0].effect
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn main_set_replaces_whole_effects_and_shows_only_selected_rows() {
     let (mut editor, dir) = control("main-set");
     editor

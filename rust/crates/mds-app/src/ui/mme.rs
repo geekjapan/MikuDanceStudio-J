@@ -691,12 +691,11 @@ pub mod dialog {
             .into_iter()
             .filter_map(subset_of)
             .map(|(o, _)| o)
-            .filter(|&o| o < models)
             .collect();
         state(|s| {
             let collapse = objects.iter().all(|o| s.expanded.contains(o));
             let mut changed = false;
-            for o in objects {
+            for o in objects.into_iter().filter(|&o| o < models) {
                 changed |= match collapse {
                     true => s.expanded.remove(&o),
                     false => s.expanded.insert(o),

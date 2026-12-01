@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [w3-shader-full-compiler-probe, w3-c2rust-win64-abi, w3-shader-variable-offset-fix, w3-shader-offset-harness-fix, w4-shader-format-report-graph, w6-shader-member-name-rust, w6-shader-block-name-rust]
+    branches: [w3-shader-full-compiler-probe, w3-c2rust-win64-abi, w3-shader-variable-offset-fix, w3-shader-offset-harness-fix, w4-shader-format-report-graph, w6-shader-member-name-rust, w6-shader-block-name-rust, w6-shader-preproc-error-rust]
     paths:
       - .github/workflows/vkd3d-rust-probe.yml
       - tools/vkd3d-rust-probe/*.py
@@ -19,6 +19,7 @@ on:
       - tools/vkd3d-rust-probe/variadic-fixtures/**
       - tools/vkd3d-rust-probe/fixtures/cursor-witness/**
       - tools/vkd3d-rust-probe/fixtures/block-name-state/**
+      - tools/vkd3d-rust-probe/fixtures/preproc-error-state/**
       - tools/vkd3d/build.sh
 
 permissions:
@@ -32,8 +33,9 @@ env:
   C2RUST_REV: ac687698b6c13491dfec45c6a9ad9e8b4da35227
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
-  MDS_MEMBER_NAME_PRODUCT: ${{ (github.event_name == 'workflow_dispatch' && inputs.member-name-product) || github.ref_name == 'w6-shader-block-name-rust' || (github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') }}
-  MDS_BLOCK_NAME_PRODUCT: ${{ github.ref_name == 'w6-shader-block-name-rust' }}
+  MDS_MEMBER_NAME_PRODUCT: ${{ (github.event_name == 'workflow_dispatch' && inputs.member-name-product) || github.ref_name == 'w6-shader-block-name-rust' || github.ref_name == 'w6-shader-preproc-error-rust' || (github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') }}
+  MDS_BLOCK_NAME_PRODUCT: ${{ github.ref_name == 'w6-shader-block-name-rust' || github.ref_name == 'w6-shader-preproc-error-rust' }}
+  MDS_PREPROC_ERROR_PRODUCT: ${{ github.ref_name == 'w6-shader-preproc-error-rust' }}
 
 defaults:
   run:
@@ -100,7 +102,7 @@ jobs:
         run: |
           set -o pipefail
           python3 -m unittest discover -s tools/vkd3d-rust-probe -p 'test_*.py' 2>&1 | tee "$RUNNER_TEMP/vkd3d-probe/logs/python-helper-tests.log"
-      - name: Run MemberName product helper tests
+      - name: Run product helper tests
         if: env.MDS_MEMBER_NAME_PRODUCT == 'true'
         timeout-minutes: 3
         env:
@@ -109,6 +111,9 @@ jobs:
           python3 -B -m unittest test_apply_c2rust_patch test_full_compiler test_probe test_compare_member_name_output
           if [[ "$MDS_BLOCK_NAME_PRODUCT" == true ]]; then
             python3 -B -m unittest test_compare_block_name_output test_block_name_state
+          fi
+          if [[ "$MDS_PREPROC_ERROR_PRODUCT" == true ]]; then
+            python3 -B -m unittest test_compare_preproc_error_output test_preproc_error_state
           fi
       - name: Prepare pinned patched vkd3d source and generated headers
         id: source
@@ -132,7 +137,9 @@ jobs:
           git -C "$RUNNER_TEMP/c2rust-src" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/c2rust-src" rev-parse HEAD)" = "$C2RUST_REV"
           patch_options=()
-          if [[ "$MDS_BLOCK_NAME_PRODUCT" == true ]]; then
+          if [[ "$MDS_PREPROC_ERROR_PRODUCT" == true ]]; then
+            patch_options+=(--preproc-error-product)
+          elif [[ "$MDS_BLOCK_NAME_PRODUCT" == true ]]; then
             patch_options+=(--block-name-product)
           elif [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
             patch_options+=(--member-name-product)
@@ -195,6 +202,10 @@ jobs:
           if [[ "$MDS_BLOCK_NAME_PRODUCT" == true ]]; then
             cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
               -p c2rust-transpile --lib block_name
+          fi
+          if [[ "$MDS_PREPROC_ERROR_PRODUCT" == true ]]; then
+            cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
+              -p c2rust-transpile --lib preproc_compile_flags_are_closed
           fi
           cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
             -p c2rust-transpile --lib win64_foreign_block_names_and_reexports
@@ -273,7 +284,7 @@ jobs:
   translate:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.ref_name == 'w6-shader-block-name-rust' && 200 || (github.event_name == 'workflow_dispatch' && inputs.member-name-product || github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') && 150 || 70 }}
+    timeout-minutes: ${{ github.ref_name == 'w6-shader-preproc-error-rust' && 250 || github.ref_name == 'w6-shader-block-name-rust' && 200 || (github.event_name == 'workflow_dispatch' && inputs.member-name-product || github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') && 150 || 70 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -454,6 +465,38 @@ jobs:
             --c2rust "$root/tool/bin/c2rust-transpile" \
             2>&1 | tee "$root/evidence/block-name-state.log"
           printf 'BlockName focused runtime comparison passed. Full compiler acceptance remains open.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Prove the emitted PreprocError scope across all 24 units
+        if: env.MDS_PREPROC_ERROR_PRODUCT == 'true'
+        timeout-minutes: 35
+        run: |
+          root="$RUNNER_TEMP/vkd3d-probe"
+          evidence="$root/evidence"
+          python3 -B tools/vkd3d-rust-probe/probe.py \
+            --source "$root/prepared/work-linux-native/vkd3d-2.1" \
+            --artifacts "$evidence/preproc-error-product" \
+            --paired-baseline "$evidence/result" \
+            --c2rust "$root/tool/bin/c2rust" \
+            --clang /usr/bin/clang-18 --rust-toolchain 1.95.0 \
+            --all-unit-prototype --translation-only \
+            --lower-member-name-cb --lower-block-name --lower-preproc-error --timeout 1800
+          python3 -B tools/vkd3d-rust-probe/compare_preproc_error_output.py \
+            "$evidence/block-name-product" "$evidence/preproc-error-product" \
+            2>&1 | tee "$evidence/preproc-error-output-scope.log"
+      - name: Compare the emitted PreprocError routines with native execution
+        if: env.MDS_PREPROC_ERROR_PRODUCT == 'true'
+        timeout-minutes: 12
+        env:
+          CC: /usr/bin/clang-18
+        run: |
+          root="$RUNNER_TEMP/vkd3d-probe"
+          evidence="$root/evidence"
+          python3 -B tools/vkd3d-rust-probe/preproc_error_state.py \
+            --source "$evidence/result/source" \
+            --original "$root/prepared/work-linux-native/vkd3d-2.1" \
+            --product-raw "$evidence/preproc-error-product/rust-raw" \
+            --c2rust "$root/tool/bin/c2rust-transpile" \
+            2>&1 | tee "$evidence/preproc-error-state.log"
+          printf 'PreprocError focused runtime comparison passed. Full compiler acceptance remains open.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Validate and summarize actual output
         if: always() && env.MDS_MEMBER_NAME_PRODUCT != 'true'
         run: |

@@ -10,10 +10,17 @@ import subprocess
 REVISION = 'ac687698b6c13491dfec45c6a9ad9e8b4da35227'
 PRODUCT_PATCH = 'c2rust-member-name-product.patch'
 BLOCK_NAME_PATCH = 'c2rust-block-name-product.patch'
+PREPROC_ERROR_PATCH = 'c2rust-preproc-error-product.patch'
 PRODUCT_PATCHES = (
     (PRODUCT_PATCH, 'member_name_patch_sha256', 'MemberName'),
     (BLOCK_NAME_PATCH, 'block_name_patch_sha256', 'BlockName'),
+    (PREPROC_ERROR_PATCH, 'preproc_error_patch_sha256', 'PreprocError'),
 )
+
+
+def product_stack(member_name_product, block_name_product, preproc_error_product):
+    depth = 3 if preproc_error_product else 2 if block_name_product else int(member_name_product)
+    return PRODUCT_PATCHES[:depth]
 
 
 def digest(path):
@@ -61,11 +68,12 @@ def verify_evidence(artifacts, source=None):
     record = json.loads((artifacts / 'c2rust-patch.json').read_text())
     saved_patch = artifacts / 'c2rust-source.patch'
     names = set(patch_destinations(saved_patch))
-    if 'block_name_patch_sha256' in record and 'member_name_patch_sha256' not in record:
-        raise ValueError('BlockName patch evidence requires the MemberName patch')
-    for filename, key, label in PRODUCT_PATCHES:
+    for index, (filename, key, label) in enumerate(PRODUCT_PATCHES):
         product = artifacts / filename
         if key in record:
+            for _, prior_key, prior_label in PRODUCT_PATCHES[:index]:
+                if prior_key not in record:
+                    raise ValueError(f'{label} patch evidence requires the {prior_label} patch')
             if digest(source_file(artifacts, filename)) != record[key]:
                 raise ValueError(f'{label} product patch evidence differs')
             names.update(patch_destinations(product))
@@ -138,14 +146,13 @@ def retain_tool_identity(tool, artifacts):
     (retained / 'retention.json').write_text(json.dumps({'files': files}, indent=2) + '\n')
 
 
-def apply(source, artifacts, member_name_product=False, *, block_name_product=False):
+def apply(source, artifacts, member_name_product=False, *, block_name_product=False, preproc_error_product=False):
     source = source.resolve()
     artifacts.mkdir(parents=True, exist_ok=True)
     patch = Path(__file__).resolve().parent / 'patches/c2rust-win64-abi.patch'
     products = [(patch.with_name(filename), key)
-                for (filename, key, _), enabled in zip(
-                    PRODUCT_PATCHES, (member_name_product or block_name_product, block_name_product))
-                if enabled]
+                for filename, key, _ in product_stack(
+                    member_name_product, block_name_product, preproc_error_product)]
 
     def git(*arguments):
         return subprocess.check_output(['git', '-C', str(source), *arguments], text=True)
@@ -190,11 +197,13 @@ if __name__ == '__main__':
                         help='also apply the opt-in MemberName product patch')
     parser.add_argument('--block-name-product', action='store_true',
                         help='apply the MemberName and BlockName product patches in order')
+    parser.add_argument('--preproc-error-product', action='store_true',
+                        help='apply the MemberName, BlockName, and PreprocError patches in order')
     args = parser.parse_args()
     if args.tool:
-        if args.member_name_product or args.block_name_product:
+        if args.member_name_product or args.block_name_product or args.preproc_error_product:
             parser.error('product patch flags apply source patches and cannot be combined with --tool')
         bind_tool(args.source, args.artifacts, args.tool)
     else:
         apply(args.source, args.artifacts, args.member_name_product,
-              block_name_product=args.block_name_product)
+              block_name_product=args.block_name_product, preproc_error_product=args.preproc_error_product)

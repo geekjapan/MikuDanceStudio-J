@@ -203,12 +203,42 @@ class AppliedSourceEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'BlockName product patch evidence differs'):
             apply_c2rust_patch.verify_tool(self.tool)
 
+    def test_preproc_error_requires_and_binds_the_complete_patch_stack(self):
+        reviewed = self.patch.with_name(apply_c2rust_patch.PREPROC_ERROR_PATCH)
+        with patch.object(full_compiler, '__file__', str(self.root / 'helper.py')):
+            for filename, before, after in (
+                    (apply_c2rust_patch.PRODUCT_PATCH, 'new', 'member'),
+                    (apply_c2rust_patch.BLOCK_NAME_PATCH, 'member', 'block'),
+                    (reviewed.name, 'block', 'preproc')):
+                self.patch.with_name(filename).write_text(
+                    'diff --git a/existing.rs b/existing.rs\n--- a/existing.rs\n+++ b/existing.rs\n'
+                    f'@@ -1 +1 @@\n-{before}\n+{after}\n')
+            record = apply_c2rust_patch.apply(self.source, self.artifacts, preproc_error_product=True)
+            self.assertEqual((self.source / 'existing.rs').read_bytes(), b'preproc\n')
+            self.assertEqual(record['preproc_error_patch_sha256'], apply_c2rust_patch.digest(reviewed))
+            apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)
+            retained = self.artifacts / 'early-tool-identity'
+            tool = retained / 'bin/c2rust-transpile'
+            full_compiler.verify_cursor_tool(tool, preproc_error_product=True)
+            full_compiler.verify_cursor_tool(tool, block_name_product=True)
+            reviewed.write_bytes(reviewed.read_bytes() + b'\n')
+            with self.assertRaisesRegex(ValueError, 'differs from reviewed PreprocError product patch'):
+                full_compiler.verify_cursor_tool(tool)
+            evidence = retained / 'source-evidence/c2rust-patch.json'
+            del record['block_name_patch_sha256']
+            evidence.write_text(json.dumps(record))
+            (evidence.parent / apply_c2rust_patch.BLOCK_NAME_PATCH).unlink()
+            with self.assertRaisesRegex(ValueError, 'PreprocError patch evidence requires the BlockName patch'):
+                apply_c2rust_patch.verify_tool(retained)
+
     def test_base_tool_cannot_enable_block_name(self):
         apply_c2rust_patch.apply(self.source, self.artifacts)
         apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)
         with patch.object(full_compiler, '__file__', str(self.root / 'helper.py')):
             with self.assertRaisesRegex(ValueError, 'differs from reviewed MemberName product patch'):
                 full_compiler.verify_cursor_tool(self.tool / 'bin/c2rust-transpile', block_name_product=True)
+            with self.assertRaisesRegex(ValueError, 'differs from reviewed MemberName product patch'):
+                full_compiler.verify_cursor_tool(self.tool / 'bin/c2rust-transpile', preproc_error_product=True)
         (self.tool / 'source-evidence' / apply_c2rust_patch.BLOCK_NAME_PATCH).write_bytes(b'unbound')
         with self.assertRaisesRegex(ValueError, 'unbound BlockName product patch evidence'):
             apply_c2rust_patch.verify_tool(self.tool)

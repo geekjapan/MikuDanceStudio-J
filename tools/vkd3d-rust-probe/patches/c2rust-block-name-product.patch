@@ -2,11 +2,13 @@ diff --git a/c2rust-transpile/src/c_ast/block_name.rs b/c2rust-transpile/src/c_a
 new file mode 100644
 --- /dev/null
 +++ b/c2rust-transpile/src/c_ast/block_name.rs
-@@ -0,0 +1,865 @@
+@@ -0,0 +1,1349 @@
 +use super::*;
 +
 +const TARGET: &str = "cf_flattener_create_block_name";
 +pub(crate) const RESIZE: &str = "vkd3d_string_buffer_resize";
++const VPRINTF: &str = "vkd3d_string_buffer_vprintf";
++const INIT: &str = "vkd3d_string_buffer_init";
 +
 +pub(crate) const FORMATS: [(&[u8], &str, &str, &str); 10] = [
 +    (
@@ -184,7 +186,12 @@ new file mode 100644
 +        let definition = self.private_block_name_symbol(ir_facts, TARGET, &["format"])?;
 +        let resize = self.private_block_name_symbol(main_facts, RESIZE, &[])?;
 +        let permit = match_ir(ir.1, ir_facts, definition).ok_or_else(invalid)?;
-+        match_resize(main.1, main_facts, resize).ok_or_else(invalid)?;
++        match_resize(main.1, main_facts, resize)
++            .ok_or("block-name resize behavior differs in the native AST")?;
++        let init = self.external_block_name_symbol(main_facts, INIT, true)?;
++        self.bind_block_name_vprintf(main.1, main_facts, resize)?;
++        match_init(main.1, main_facts, init)
++            .ok_or("block-name string buffer initialization differs in the native AST")?;
 +        Ok((
 +            permit,
 +            BlockNameResize {
@@ -192,6 +199,54 @@ new file mode 100644
 +                definition: resize,
 +            },
 +        ))
++    }
++
++    pub(super) fn bind_block_name_vprintf(
++        &self,
++        ast: &TypedAstContext,
++        facts: &UnitFacts,
++        resize: CDeclId,
++    ) -> Result<(), String> {
++        let vprintf = self.external_block_name_symbol(facts, VPRINTF, true)?;
++        let libc = self.external_block_name_symbol(facts, "vsnprintf", false)?;
++        match_vprintf(ast, facts, vprintf, libc, resize)
++            .ok_or_else(|| "block-name vprintf loop, libc formatter, or argument path differs in the native AST".into())
++    }
++
++    fn external_block_name_symbol(
++        &self,
++        expected: &UnitFacts,
++        symbol: &str,
++        defined: bool,
++    ) -> Result<CDeclId, String> {
++        let invalid = || format!("block-name external symbol {symbol} differs");
++        let mut selected = None;
++        for facts in self.units.values() {
++            for (&id, decl) in &facts.declarations {
++                let linker = match &decl.symbol {
++                    SymbolKey::Internal { name, .. } | SymbolKey::External { linker: name, .. } => {
++                        name
++                    }
++                };
++                if decl.aliases.iter().any(|alias| alias == symbol) {
++                    return Err(invalid());
++                }
++                if decl.name != symbol && linker != symbol {
++                    continue;
++                }
++                let in_selected_unit = facts.identity == expected.identity;
++                if decl.name != symbol
++                    || linker != symbol
++                    || !decl.aliases.is_empty()
++                    || !matches!(&decl.symbol, SymbolKey::External { domain, .. } if domain == &expected.identity.domain)
++                    || decl.definition != (defined && in_selected_unit)
++                    || (in_selected_unit && selected.replace(id).is_some())
++                {
++                    return Err(invalid());
++                }
++            }
++        }
++        selected.ok_or_else(invalid)
 +    }
 +
 +    fn private_block_name_symbol(
@@ -320,11 +375,12 @@ new file mode 100644
 +    Some(())
 +}
 +
-+fn private_function<'a>(
++fn function_definition<'a>(
 +    ast: &'a TypedAstContext,
 +    facts: &UnitFacts,
 +    id: CDeclId,
 +    variadic: bool,
++    global: bool,
 +) -> Option<(CStmtId, &'a [CDeclId], CQualTypeId, &'a [CQualTypeId])> {
 +    let decl = ast.c_decls.get(&id)?;
 +    if ast.get_source_path(decl)? != facts.identity.source {
@@ -334,7 +390,7 @@ new file mode 100644
 +        typ,
 +        parameters,
 +        body: Some(body),
-+        is_global: false,
++        is_global,
 +        is_inline: false,
 +        is_extern: false,
 +        is_implicit: false,
@@ -349,13 +405,17 @@ new file mode 100644
 +    else {
 +        return None;
 +    };
-+    let [Some(source)] = ast.source_function_types.get(&id)?.as_slice() else {
-+        return None;
-+    };
-+    if *var != variadic
++    let sources = ast.source_function_types.get(&id)?;
++    let effective = type_fact(ast, CQualTypeId::new(*typ), 0);
++    if *is_global != global
++        || (*is_global && sources.is_empty())
++        || (!*is_global && sources.len() != 1)
++        || *var != variadic
 +        || !attrs.is_empty()
 +        || !ast.source_function_attrs.get(&id)?.is_empty()
-+        || type_fact(ast, *source, 0) != type_fact(ast, CQualTypeId::new(*typ), 0)
++        || !sources
++            .iter()
++            .all(|source| source.is_some_and(|source| type_fact(ast, source, 0) == effective))
 +    {
 +        return None;
 +    }
@@ -430,6 +490,12 @@ new file mode 100644
 +        }
 +        _ => direct_call(ast, *callee)?.1,
 +    };
++    if let Some(semantic) = name.strip_prefix("__builtin_va_") {
++        let (_, builtin) = ast.cursor_builtin_identity.get(&decl)?;
++        if builtin != &format!("va_{semantic}") {
++            return None;
++        }
++    }
 +    let helper = facts.declarations.get(&decl)?;
 +    let call = facts.calls.get(&ast.unwrap_parens(expr))?;
 +    if helper.name != name
@@ -450,7 +516,7 @@ new file mode 100644
 +}
 +
 +fn value_path(ast: &TypedAstContext, id: CExprId) -> Option<String> {
-+    match ast.c_exprs.get(&id)?.kind {
++    match ast.index_unwrap_parens(id).kind {
 +        CExprKind::ImplicitCast(_, operand, CastKind::LValueToRValue, None, _) => {
 +            value_path(ast, operand)
 +        }
@@ -530,7 +596,8 @@ new file mode 100644
 +    facts: &UnitFacts,
 +    definition: CDeclId,
 +) -> Option<BlockNamePermit> {
-+    let (body, parameters, ret, typed_parameters) = private_function(ast, facts, definition, true)?;
++    let (body, parameters, ret, typed_parameters) =
++        function_definition(ast, facts, definition, true, false)?;
 +    let [flattener, block_id, format] = parameters else {
 +        return None;
 +    };
@@ -766,36 +833,453 @@ new file mode 100644
 +    })
 +}
 +
-+fn match_resize(ast: &TypedAstContext, facts: &UnitFacts, definition: CDeclId) -> Option<()> {
-+    let (body, _, result, parameters) = private_function(ast, facts, definition, false)?;
-+    let [buffer, rc] = parameters else {
++fn compound(ast: &TypedAstContext, stmt: CStmtId) -> Option<&[CStmtId]> {
++    let CStmtKind::Compound(stmts) = &ast.c_stmts.get(&stmt)?.kind else {
 +        return None;
 +    };
-+    buffer_record(ast, struct_ptr(ast, *buffer, "vkd3d_string_buffer")?)?;
-+    if !matches!(plain(ast, result)?, CTypeKind::Bool)
-+        || !matches!(plain(ast, *rc)?, CTypeKind::Int)
-+    {
-+        return None;
-+    }
-+    let CStmtKind::Compound(statements) = &ast.c_stmts.get(&body)?.kind else {
++    Some(stmts)
++}
++
++fn binary(ast: &TypedAstContext, expr: CExprId, op: CBinOp) -> Option<(CExprId, CExprId)> {
++    let CExprKind::Binary(_, actual, lhs, rhs, ..) = ast.index_unwrap_parens(expr).kind else {
 +        return None;
 +    };
-+    let [_, reserve_if, _] = statements.as_slice() else {
++    (actual == op).then_some((lhs, rhs))
++}
++
++fn unary(ast: &TypedAstContext, expr: CExprId, op: CUnOp) -> Option<CExprId> {
++    let CExprKind::Unary(_, actual, operand, _) = ast.index_unwrap_parens(expr).kind else {
 +        return None;
 +    };
-+    let CStmtKind::If {
-+        scrutinee,
-+        false_variant: None,
-+        ..
-+    } = ast.c_stmts.get(reserve_if)?.kind
++    (std::mem::discriminant(&actual) == std::mem::discriminant(&op)).then_some(operand)
++}
++
++fn implicit(ast: &TypedAstContext, expr: CExprId, mode: CastKind) -> Option<CExprId> {
++    let CExprKind::ImplicitCast(_, operand, actual, None, _) = ast.index_unwrap_parens(expr).kind
 +    else {
 +        return None;
 +    };
-+    let CExprKind::Unary(_, CUnOp::Not, reserve, _) = ast.c_exprs.get(&scrutinee)?.kind else {
++    (actual == mode).then_some(operand)
++}
++
++fn path_is(ast: &TypedAstContext, expr: CExprId, expected: &str) -> Option<()> {
++    (value_path(ast, expr)? == expected).then_some(())
++}
++
++fn integer(ast: &TypedAstContext, expr: CExprId, expected: u64) -> Option<()> {
++    let expr = implicit(ast, expr, CastKind::IntegralCast)
++        .or_else(|| implicit(ast, expr, CastKind::IntegralToBoolean))
++        .unwrap_or(expr);
++    matches!(ast.index_unwrap_parens(expr).kind, CExprKind::Literal(_, CLiteral::Integer(n, _)) if n == expected)
++        .then_some(())
++}
++
++fn if_then(ast: &TypedAstContext, stmt: CStmtId) -> Option<(CExprId, CStmtId)> {
++    let CStmtKind::If {
++        scrutinee,
++        true_variant,
++        false_variant: None,
++    } = ast.c_stmts.get(&stmt)?.kind
++    else {
 +        return None;
 +    };
-+    helper_call(ast, facts, reserve, "vkd3d_array_reserve", definition, 4)?;
++    Some((scrutinee, true_variant))
++}
++
++fn return_value(ast: &TypedAstContext, stmt: CStmtId) -> Option<CExprId> {
++    let CStmtKind::Return(Some(expr)) = ast.c_stmts.get(&stmt)?.kind else {
++        return None;
++    };
++    Some(expr)
++}
++
++fn buffer_content(ast: &TypedAstContext, element: CExprId) -> Option<()> {
++    let CExprKind::ArraySubscript(_, buffer, offset, LRValue::LValue) =
++        ast.index_unwrap_parens(element).kind
++    else {
++        return None;
++    };
++    path_is(ast, buffer, "buffer.buffer")?;
++    path_is(ast, offset, "buffer.content_size")
++}
++
++fn libc_vsnprintf(ast: &TypedAstContext, id: CDeclId, cursor: CQualTypeId) -> Option<()> {
++    let CDeclKind::Function {
++        typ,
++        is_global: true,
++        body: None,
++        ..
++    } = ast.c_decls.get(&id)?.kind
++    else {
++        return None;
++    };
++    let (builtin, name) = ast.cursor_builtin_identity.get(&id)?;
++    if *builtin == 0 || name != "vsnprintf" {
++        return None;
++    }
++    let CTypeKind::Function(result, parameters, false, false, true, CCallingConvention::C) =
++        plain(ast, CQualTypeId::new(typ))?
++    else {
++        return None;
++    };
++    let [destination, length, format, va_list] = parameters.as_slice() else {
++        return None;
++    };
++    let CTypeKind::Pointer(actual_cursor) = plain(ast, *va_list)? else {
++        return None;
++    };
++    let CTypeKind::Pointer(expected_cursor) = plain(ast, cursor)? else {
++        return None;
++    };
++    if !matches!(plain(ast, *result)?, CTypeKind::Int)
++        || !matches!(plain(ast, *length)?, CTypeKind::ULong | CTypeKind::Size)
++        || original(ast, *actual_cursor)?.0 != original(ast, *expected_cursor)?.0
++    {
++        return None;
++    }
++    for (parameter, is_const) in [(*destination, false), (*format, true)] {
++        let (outer, CTypeKind::Pointer(element)) = original(ast, parameter)? else {
++            return None;
++        };
++        let (element, CTypeKind::Char) = original(ast, *element)? else {
++            return None;
++        };
++        if outer.qualifiers.is_const
++            || outer.qualifiers.is_volatile
++            || element.qualifiers.is_const != is_const
++            || element.qualifiers.is_volatile
++            || element.qualifiers.is_restrict
++        {
++            return None;
++        }
++    }
 +    Some(())
++}
++
++fn match_vprintf(
++    ast: &TypedAstContext,
++    facts: &UnitFacts,
++    definition: CDeclId,
++    libc: CDeclId,
++    resize: CDeclId,
++) -> Option<()> {
++    let (body, parameters, result, typed_parameters) =
++        function_definition(ast, facts, definition, false, true)?;
++    let [buffer, format, args] = parameters else {
++        return None;
++    };
++    let [buffer_type, format_type, cursor_type] = typed_parameters else {
++        return None;
++    };
++    let record = struct_ptr(ast, *buffer_type, "vkd3d_string_buffer")?;
++    buffer_record(ast, record)?;
++    if !matches!(plain(ast, result)?, CTypeKind::Int)
++        || struct_ptr(
++            ast,
++            variable(ast, *buffer, "buffer")?,
++            "vkd3d_string_buffer",
++        )? != record
++    {
++        return None;
++    }
++    format_ptr(ast, *format_type)?;
++    format_ptr(ast, variable(ast, *format, "format")?)?;
++    variable(ast, *args, "args")?;
++    let [rem, cursor, rc, repeat] = compound(ast, body)? else {
++        return None;
++    };
++    let rem = declared_local(ast, *rem)?;
++    let cursor = declared_local(ast, *cursor)?;
++    let rc = declared_local(ast, *rc)?;
++    if !matches!(plain(ast, variable(ast, rem, "rem")?)?, CTypeKind::ULong)
++        || !matches!(plain(ast, variable(ast, rc, "rc")?)?, CTypeKind::Int)
++    {
++        return None;
++    }
++    variable(ast, cursor, "a")?;
++    let (declared, builtin, kind) = *ast.native_cursor_types.get(&cursor)?;
++    let (_, CTypeKind::Pointer(cursor_pointee)) = original(ast, *cursor_type)? else {
++        return None;
++    };
++    let (array, CTypeKind::ConstantArray(_, 1)) = original(ast, builtin)? else {
++        return None;
++    };
++    if kind != 5
++        || kind != ast.va_list_kind as u64
++        || original(ast, declared)?.0 != array
++        || original(ast, *cursor_pointee)?.0
++            != original(ast, *ast.source_array_elements.get(&array.ctype)?)?.0
++    {
++        return None;
++    }
++
++    let CStmtKind::ForLoop {
++        init: None,
++        condition: None,
++        increment: None,
++        body,
++    } = ast.c_stmts.get(repeat)?.kind
++    else {
++        return None;
++    };
++    let [set_rem, copy, set_rc, end, success, grow] = compound(ast, body)? else {
++        return None;
++    };
++    let (lhs, rhs) = binary(ast, expr_stmt(ast, *set_rem)?, CBinOp::Assign)?;
++    decl_ref(ast, lhs, rem)?;
++    let (capacity, used) = binary(ast, rhs, CBinOp::Subtract)?;
++    path_is(ast, capacity, "buffer.buffer_size")?;
++    path_is(ast, used, "buffer.content_size")?;
++    let cursor_decay = |expr| {
++        decl_ref(
++            ast,
++            implicit(ast, expr, CastKind::ArrayToPointerDecay)?,
++            cursor,
++        )
++    };
++    let read_decl =
++        |expr, decl| decl_ref(ast, implicit(ast, expr, CastKind::LValueToRValue)?, decl);
++    let copy = helper_call(
++        ast,
++        facts,
++        expr_stmt(ast, *copy)?,
++        "__builtin_va_copy",
++        definition,
++        2,
++    )?;
++    cursor_decay(copy[0])?;
++    read_decl(copy[1], *args)?;
++
++    let (lhs, formatter) = binary(ast, expr_stmt(ast, *set_rc)?, CBinOp::Assign)?;
++    decl_ref(ast, lhs, rc)?;
++    let printed = helper_call(ast, facts, formatter, "vsnprintf", definition, 4)?;
++    if facts.calls.get(&ast.unwrap_parens(formatter))?.direct != Some(libc.0) {
++        return None;
++    }
++    libc_vsnprintf(ast, libc, *cursor_type)?;
++    buffer_content(ast, unary(ast, printed[0], CUnOp::AddressOf)?)?;
++    read_decl(printed[1], rem)?;
++    read_decl(printed[2], *format)?;
++    cursor_decay(printed[3])?;
++    let end = helper_call(
++        ast,
++        facts,
++        expr_stmt(ast, *end)?,
++        "__builtin_va_end",
++        definition,
++        1,
++    )?;
++    cursor_decay(end[0])?;
++
++    let (fits, update) = if_then(ast, *success)?;
++    let (nonnegative, bounded) = binary(ast, fits, CBinOp::And)?;
++    let (rc_value, zero) = binary(ast, nonnegative, CBinOp::GreaterEqual)?;
++    read_decl(rc_value, rc)?;
++    integer(ast, zero, 0)?;
++    let (as_size, rem_value) = binary(ast, bounded, CBinOp::Less)?;
++    let as_unsigned = implicit(ast, as_size, CastKind::IntegralCast)?;
++    let CExprKind::ExplicitCast(typ, rc_value, CastKind::IntegralCast, None, _) =
++        ast.index_unwrap_parens(as_unsigned).kind
++    else {
++        return None;
++    };
++    if !matches!(plain(ast, typ)?, CTypeKind::UInt) {
++        return None;
++    }
++    read_decl(rc_value, rc)?;
++    read_decl(rem_value, rem)?;
++    let [add, finish] = compound(ast, update)? else {
++        return None;
++    };
++    let (content, amount) = binary(ast, expr_stmt(ast, *add)?, CBinOp::AssignAdd)?;
++    path_is(ast, content, "buffer.content_size")?;
++    read_decl(implicit(ast, amount, CastKind::IntegralCast)?, rc)?;
++    integer(ast, return_value(ast, *finish)?, 0)?;
++
++    let (failed, failure) = if_then(ast, *grow)?;
++    let call = unary(ast, failed, CUnOp::Not)?;
++    let resized = helper_call(ast, facts, call, RESIZE, definition, 2)?;
++    if facts.calls.get(&ast.unwrap_parens(call))?.direct != Some(resize.0) {
++        return None;
++    }
++    read_decl(resized[0], *buffer)?;
++    read_decl(resized[1], rc)?;
++    integer(
++        ast,
++        unary(ast, return_value(ast, failure)?, CUnOp::Negate)?,
++        1,
++    )
++}
++
++fn match_init(ast: &TypedAstContext, facts: &UnitFacts, definition: CDeclId) -> Option<()> {
++    let (body, parameters, ret, typed_parameters) =
++        function_definition(ast, facts, definition, false, true)?;
++    let [buffer] = parameters else {
++        return None;
++    };
++    let [typ] = typed_parameters else {
++        return None;
++    };
++    let record = struct_ptr(ast, *typ, "vkd3d_string_buffer")?;
++    if !matches!(plain(ast, ret)?, CTypeKind::Void)
++        || struct_ptr(
++            ast,
++            variable(ast, *buffer, "buffer")?,
++            "vkd3d_string_buffer",
++        )? != record
++    {
++        return None;
++    }
++    buffer_record(ast, record)?;
++    let [set_size, set_content, malloc, assertion, memset] = compound(ast, body)? else {
++        return None;
++    };
++    for (stmt, field, value) in [
++        (*set_size, "buffer.buffer_size", 16),
++        (*set_content, "buffer.content_size", 0),
++    ] {
++        let (lhs, rhs) = binary(ast, expr_stmt(ast, stmt)?, CBinOp::Assign)?;
++        path_is(ast, lhs, field)?;
++        integer(ast, rhs, value)?;
++    }
++    let (lhs, value) = binary(ast, expr_stmt(ast, *malloc)?, CBinOp::Assign)?;
++    path_is(ast, lhs, "buffer.buffer")?;
++    let malloc = helper_call(
++        ast,
++        facts,
++        implicit(ast, value, CastKind::BitCast)?,
++        "vkd3d_malloc",
++        definition,
++        1,
++    )?;
++    path_is(ast, malloc[0], "buffer.buffer_size")?;
++    let CStmtKind::DoWhile { body, condition } = ast.c_stmts.get(assertion)?.kind else {
++        return None;
++    };
++    integer(ast, condition, 0)?;
++    let [assert] = compound(ast, body)? else {
++        return None;
++    };
++    let (test, _) = if_then(ast, *assert)?;
++    path_is(ast, unary(ast, test, CUnOp::Not)?, "buffer.buffer")?;
++    let zeroed = helper_call(
++        ast,
++        facts,
++        expr_stmt(ast, *memset)?,
++        "memset",
++        definition,
++        3,
++    )?;
++    path_is(
++        ast,
++        implicit(ast, zeroed[0], CastKind::BitCast)?,
++        "buffer.buffer",
++    )?;
++    integer(ast, zeroed[1], 0)?;
++    path_is(ast, zeroed[2], "buffer.buffer_size")
++}
++
++fn match_resize(ast: &TypedAstContext, facts: &UnitFacts, definition: CDeclId) -> Option<()> {
++    let (body, parameters, result, typed_parameters) =
++        function_definition(ast, facts, definition, false, false)?;
++    let [buffer, rc] = parameters else {
++        return None;
++    };
++    let [buffer_type, rc_type] = typed_parameters else {
++        return None;
++    };
++    let record = struct_ptr(ast, *buffer_type, "vkd3d_string_buffer")?;
++    buffer_record(ast, record)?;
++    if !matches!(plain(ast, result)?, CTypeKind::Bool)
++        || !matches!(plain(ast, *rc_type)?, CTypeKind::Int)
++        || !matches!(plain(ast, variable(ast, *rc, "rc")?)?, CTypeKind::Int)
++        || struct_ptr(
++            ast,
++            variable(ast, *buffer, "buffer")?,
++            "vkd3d_string_buffer",
++        )? != record
++    {
++        return None;
++    }
++    let [size, reserve_if, success] = compound(ast, body)? else {
++        return None;
++    };
++    let size = declared_local(ast, *size)?;
++    let CDeclKind::Variable {
++        ident,
++        typ,
++        initializer: Some(init),
++        attrs,
++        ..
++    } = &ast.c_decls.get(&size)?.kind
++    else {
++        return None;
++    };
++    if ident != "new_buffer_size"
++        || !attrs.is_empty()
++        || !matches!(plain(ast, *typ)?, CTypeKind::ULong)
++    {
++        return None;
++    }
++    let CExprKind::Conditional(_, n, valid, invalid) = ast.index_unwrap_parens(*init).kind else {
++        return None;
++    };
++    let (rc_value, zero) = binary(ast, n, CBinOp::GreaterEqual)?;
++    decl_ref(ast, implicit(ast, rc_value, CastKind::LValueToRValue)?, *rc)?;
++    integer(ast, zero, 0)?;
++    let (valid, one) = binary(ast, valid, CBinOp::Add)?;
++    let (content, rc_value) = binary(ast, valid, CBinOp::Add)?;
++    path_is(ast, content, "buffer.content_size")?;
++    let rc_value = implicit(ast, rc_value, CastKind::IntegralCast)?;
++    decl_ref(ast, implicit(ast, rc_value, CastKind::LValueToRValue)?, *rc)?;
++    integer(ast, one, 1)?;
++    let (capacity, two) = binary(ast, invalid, CBinOp::Multiply)?;
++    path_is(ast, capacity, "buffer.buffer_size")?;
++    integer(ast, two, 2)?;
++
++    let (failed, failure) = if_then(ast, *reserve_if)?;
++    let reserve = helper_call(
++        ast,
++        facts,
++        unary(ast, failed, CUnOp::Not)?,
++        "vkd3d_array_reserve",
++        definition,
++        4,
++    )?;
++    let CExprKind::ExplicitCast(_, ptr, CastKind::BitCast, None, _) =
++        ast.index_unwrap_parens(reserve[0]).kind
++    else {
++        return None;
++    };
++    path_is(ast, unary(ast, ptr, CUnOp::AddressOf)?, "buffer.buffer")?;
++    path_is(
++        ast,
++        unary(ast, reserve[1], CUnOp::AddressOf)?,
++        "buffer.buffer_size",
++    )?;
++    decl_ref(
++        ast,
++        implicit(ast, reserve[2], CastKind::LValueToRValue)?,
++        size,
++    )?;
++    integer(ast, reserve[3], 1)?;
++    let [log, clear, finish] = compound(ast, failure)? else {
++        return None;
++    };
++    if !matches!(ast.c_stmts.get(log)?.kind, CStmtKind::DoWhile { .. }) {
++        return None;
++    }
++    let (lhs, rhs) = binary(ast, expr_stmt(ast, *clear)?, CBinOp::Assign)?;
++    buffer_content(ast, lhs)?;
++    let c = implicit(ast, rhs, CastKind::IntegralCast)?;
++    if !matches!(
++        ast.index_unwrap_parens(c).kind,
++        CExprKind::Literal(_, CLiteral::Character(0))
++    ) {
++        return None;
++    }
++    integer(ast, return_value(ast, *finish)?, 0)?;
++    integer(ast, return_value(ast, *success)?, 1)
 +}
 +
 +#[cfg(test)]
@@ -891,6 +1375,101 @@ diff --git a/c2rust-transpile/src/c_ast/closed_plan_tests.rs b/c2rust-transpile/
  }
  
  fn reasons(plan: &ClosedVariadicPlan, name: &str) -> BTreeSet<Blocker> {
+@@ -662,3 +662,94 @@
+     assert_eq!(error.to_string(), "common plan native intake: native cc1 target features differ");
+     assert_eq!(unit.ast.plan_instance.as_deref(), Some(unit.identity.ast_instance.as_str()));
+ }
++
++#[test]
++fn block_name_vprintf_rejects_forced_formatter_or_changed_format() {
++    let folder = Rc::new(tempfile::tempdir().unwrap());
++    let source = folder.path().join("vkd3d_shader_main.c");
++    let declaration = folder.path().join("formatter.h");
++    std::fs::write(
++        &declaration,
++        r#"
++#pragma once
++typedef __SIZE_TYPE__ size_t;
++typedef __builtin_va_list va_list;
++int vsnprintf(char *restrict, size_t, const char *restrict, va_list);
++"#,
++    )
++    .unwrap();
++    let original = r#"
++#include "formatter.h"
++struct vkd3d_string_buffer { char *buffer; size_t buffer_size, content_size; };
++static _Bool vkd3d_string_buffer_resize(struct vkd3d_string_buffer *buffer, int rc)
++{
++    return 0;
++}
++int vkd3d_string_buffer_vprintf(struct vkd3d_string_buffer *buffer, const char *format, va_list args)
++{
++    size_t rem;
++    va_list a;
++    int rc;
++
++    for (;;)
++    {
++        rem = buffer->buffer_size - buffer->content_size;
++        __builtin_va_copy(a, args);
++        rc = vsnprintf(&buffer->buffer[buffer->content_size], rem, format, a);
++        __builtin_va_end(a);
++        if (rc >= 0 && (unsigned int)rc < rem)
++        {
++            buffer->content_size += rc;
++            return 0;
++        }
++
++        if (!vkd3d_string_buffer_resize(buffer, rc))
++            return -1;
++    }
++}
++"#;
++    std::fs::write(&source, original).unwrap();
++    let check = |flags: &[&str]| {
++        let units = &mut [native_in(folder.clone(), source.clone(), flags)];
++        let captured = plan(units);
++        let unit = &units[0];
++        let bound = captured.bind(&unit.identity, &unit.ast).unwrap();
++        let resize = bound
++            .facts
++            .declarations
++            .iter()
++            .find_map(|(&id, fact)| (fact.name == "vkd3d_string_buffer_resize").then_some(id))
++            .unwrap();
++        captured.bind_block_name_vprintf(&unit.ast, bound.facts, resize)
++    };
++    let flags = ["--target=x86_64-pc-linux-gnu"];
++    check(&flags).expect("canonical vprintf AST");
++
++    for (file, contents) in [
++        (
++            "redirect.h",
++            r#"
++#include "formatter.h"
++static int replacement(char *dst, size_t rem, const char *format, va_list args)
++{
++    if (rem > 1) { dst[0] = 'x'; dst[1] = 0; }
++    return 1;
++}
++#define vsnprintf replacement
++"#,
++        ),
++        (
++            "format.h",
++            r#"
++#include "formatter.h"
++#define vsnprintf(dst, n, fmt, args) vsnprintf(dst, n, "different", args)
++"#,
++        ),
++    ] {
++        let forced = folder.path().join(file);
++        std::fs::write(&forced, contents).unwrap();
++        let error = check(&[flags[0], "-include", forced.to_str().unwrap()]).unwrap_err();
++        assert!(error.contains("vprintf loop"), "{file}: {error}");
++        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
++    }
++}
 diff --git a/c2rust-transpile/src/lib.rs b/c2rust-transpile/src/lib.rs
 --- a/c2rust-transpile/src/lib.rs
 +++ b/c2rust-transpile/src/lib.rs

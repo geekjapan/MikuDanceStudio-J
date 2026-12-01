@@ -100,8 +100,13 @@ def translation(root, *, block):
             or sorted(result.get('translated_sources', [])) != list(UNITS)
             or set(result.get('input_sha256', {})) != set(UNITS)
             or '--lower-member-name-cb' not in command or ('--lower-block-name' in command) != block
+            or '--lower-preproc-error' in command
             or command[-1] != str(root / 'compile_commands.json')):
         raise ValueError(f'{root.name} lacks a complete all24 product translation')
+    return result, raw_files(root, result)
+
+
+def raw_files(root, result):
     raw = root / 'rust-raw'
     files = {p.relative_to(raw): p for p in raw.rglob('*') if p.is_file()}
     units = {Path('src', Path(unit).parent.name.replace('-', '_'),
@@ -111,7 +116,7 @@ def translation(root, *, block):
     if (expected - files.keys()
             or {str(name): digest(path) for name, path in files.items()} != result.get('raw_sha256')):
         raise ValueError(f'{root.name} lacks the live all24 output files or matching hashes')
-    return result, files
+    return files
 
 
 def compare(baseline, candidate):

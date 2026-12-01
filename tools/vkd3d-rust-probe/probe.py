@@ -360,6 +360,8 @@ def main():
                         help="Translate all 24 units with the verified MemberName product compiler")
     parser.add_argument("--lower-block-name", action="store_true",
                         help="Translate all 24 units with the verified BlockName product compiler")
+    parser.add_argument("--lower-preproc-error", action="store_true",
+                        help="Translate all 24 units with the verified PreprocError product compiler")
     parser.add_argument("--paired-baseline", type=Path,
                         help="Compile from the same source paths and commands as a prior all-unit translation")
     parser.add_argument("--closed-format-facts", action="store_true", help="Hosted report-only all24 paired compiler extraction")
@@ -374,6 +376,9 @@ def main():
         parser.error("closed format facts require an unfiltered report-only phase")
     if args.all_unit_prototype and args.filter:
         parser.error("all-unit prototype cannot use a unit filter")
+    if args.lower_preproc_error and not (args.lower_member_name_cb and args.lower_block_name
+                                         and args.translation_only and args.paired_baseline):
+        parser.error("preproc error lowering requires both prior lowerings and paired translation-only output")
     if args.paired_baseline and not (args.all_unit_prototype and args.translation_only and (args.lower_member_name_cb or args.lower_block_name)):
         parser.error("paired baseline requires all-unit product translation")
     transpiler = args.c2rust.resolve().with_name("c2rust-transpile")
@@ -382,7 +387,8 @@ def main():
             parser.error("product lowering requires the unfiltered all-unit prototype")
         from full_compiler import verify_cursor_tool
         verify_cursor_tool(transpiler, member_name_product=args.lower_member_name_cb,
-                           block_name_product=args.lower_block_name)
+                           block_name_product=args.lower_block_name,
+                           preproc_error_product=args.lower_preproc_error)
     original = args.source.resolve()
     artifacts = args.artifacts.resolve()
     if artifacts == original or original in artifacts.parents:
@@ -451,6 +457,8 @@ def main():
     if args.lower_block_name:
         from full_compiler import digest
         product_flags.append("--lower-block-name")
+        if args.lower_preproc_error:
+            product_flags.append("--lower-preproc-error")
         result["transpiler_sha256"] = {"before": digest(transpiler)}
         checkpoint()
     result["transpile"] = run(translation_command(transpiler, output, database, product_flags),

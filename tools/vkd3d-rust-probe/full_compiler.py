@@ -101,8 +101,8 @@ def collect(result, args, source, output, entries, artifacts, run, checkpoint):
         result['runtime_comparison'] = compare(binary, args.native_library, artifacts, run)
 
 
-def verify_cursor_tool(tool, *, member_name_product=False, block_name_product=False):
-    from apply_c2rust_patch import PRODUCT_PATCHES, verify_tool
+def verify_cursor_tool(tool, *, member_name_product=False, block_name_product=False, preproc_error_product=False):
+    from apply_c2rust_patch import PRODUCT_PATCHES, product_stack, verify_tool
     tool = tool.resolve()
     if tool.name != 'c2rust-transpile' or tool.parent.name != 'bin':
         raise ValueError('cursor witness unexpected tool path')
@@ -111,13 +111,13 @@ def verify_cursor_tool(tool, *, member_name_product=False, block_name_product=Fa
     reviewed_patch = Path(__file__).parent / 'patches/c2rust-win64-abi.patch'
     if digest(root / 'source-evidence/c2rust-source.patch') != digest(reviewed_patch):
         raise ValueError('cursor witness tool differs from reviewed patch')
-    required = (member_name_product or block_name_product, block_name_product)
-    for (filename, _, label), enabled in zip(PRODUCT_PATCHES, required):
+    required = {name for name, _, _ in product_stack(member_name_product, block_name_product, preproc_error_product)}
+    for filename, _, label in PRODUCT_PATCHES:
         product = root / 'source-evidence' / filename
         if product.is_file():
             matches = digest(product) == digest(reviewed_patch.with_name(filename))
         else:
-            matches = not enabled
+            matches = filename not in required
         if not matches:
             raise ValueError(f'compiler differs from reviewed {label} product patch')
 

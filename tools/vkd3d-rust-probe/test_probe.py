@@ -83,7 +83,21 @@ class ProbeTests(unittest.TestCase):
             self.assertFalse((artifacts / 'rust').exists())
             self.assertFalse((artifacts / 'rust-working').exists())
 
-    def test_combined_product_probe_requires_capabilities_and_passes_both_flags(self):
+    def test_preproc_error_requires_exact_paired_product_mode(self):
+        arguments = ['probe', '--source', '/unused', '--artifacts', '/unused-artifacts',
+                     '--c2rust', '/unused-tool', '--clang', '/unused-clang',
+                     '--all-unit-prototype', '--translation-only', '--paired-baseline', '/unused-baseline',
+                     '--lower-member-name-cb', '--lower-block-name', '--lower-preproc-error']
+        for omitted in (['--paired-baseline', '/unused-baseline'], ['--translation-only'],
+                        ['--lower-member-name-cb'], ['--lower-block-name']):
+            with self.subTest(omitted=omitted), patch.object(sys, 'argv', [
+                    arg for arg in arguments if arg not in omitted]), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    probe.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('both prior lowerings and paired translation-only output', stderr.getvalue())
+
+    def test_combined_product_probe_requires_capabilities_and_passes_exact_flags(self):
         import full_compiler
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -95,27 +109,39 @@ class ProbeTests(unittest.TestCase):
             transpiler = c2rust.resolve().with_name('c2rust-transpile')
             transpiler.parent.mkdir()
             flags = ['--lower-member-name-cb', '--lower-block-name']
-            for unit_count, swap_tool in ((23, False), (24, True), (24, False)):
-                with self.subTest(unit_count=unit_count, swap_tool=swap_tool):
-                    artifacts = root / f'translation-{unit_count}-{swap_tool}'
+            cases = ((23, False, False), (24, True, False), (24, False, False), (24, False, True))
+            for unit_count, swap_tool, preproc in cases:
+                with self.subTest(unit_count=unit_count, swap_tool=swap_tool, preproc=preproc):
+                    artifacts = root / f'translation-{unit_count}-{swap_tool}-{preproc}'
+                    passed_flags = [*flags, '--lower-preproc-error'] if preproc else flags
                     transpiler.write_bytes(b'fixture transpiler')
                     before = full_compiler.digest(transpiler)
-                    args = ['probe', '--source', str(source), '--artifacts', str(artifacts), '--c2rust', str(c2rust),
-                            '--clang', '/unused-clang', '--translation-only', '--all-unit-prototype', *flags]
+                    args = ['probe', '--source', str(source), '--c2rust', str(c2rust),
+                            '--clang', '/unused-clang', '--translation-only', '--all-unit-prototype']
+                    baseline = root / 'baseline'
                     def run(argv, log, **kwargs):
                         if argv[0] == str(transpiler):
-                            self.assertEqual([value for value in argv if value.startswith('--lower-')], flags)
                             output = Path(argv[argv.index('--output-dir') + 1])
+                            ordinary = output.parent == baseline.resolve()
+                            self.assertEqual([value for value in argv if value.startswith('--lower-')],
+                                             [] if ordinary else passed_flags)
                             output.mkdir()
                             for unit in full_compiler.UNITS[:unit_count]:
                                 (output / (Path(unit).stem.replace('.', '_') + '.rs')).write_text('fn exported() {}\n')
                             if swap_tool:
                                 transpiler.write_bytes(b'changed fixture transpiler')
-                        return {'command': argv, 'exit_code': 0}
-                    with patch.object(sys, 'argv', args), patch.object(probe, 'run', run), patch.object(
-                            full_compiler, 'verify_cursor_tool') as verify:
-                        probe.main()
-                    verify.assert_called_once_with(transpiler, member_name_product=True, block_name_product=True)
+                        return {'command': argv, 'exit_code': 0, 'process_exit_code': 0, 'timed_out': False}
+
+                    extra = []
+                    with patch.object(probe, 'run', run), patch.object(full_compiler, 'verify_cursor_tool') as verify:
+                        if preproc:
+                            with patch.object(sys, 'argv', [*args, '--artifacts', str(baseline)]):
+                                probe.main()
+                            extra = ['--paired-baseline', str(baseline)]
+                        with patch.object(sys, 'argv', [*args, '--artifacts', str(artifacts), *extra, *passed_flags]):
+                            probe.main()
+                    verify.assert_called_once_with(transpiler, member_name_product=True, block_name_product=True,
+                                                   preproc_error_product=preproc)
                     result = json.loads((artifacts / 'result.json').read_text())
                     self.assertEqual(result['transpiler_sha256'],
                                      {'before': before, 'after': full_compiler.digest(transpiler)})

@@ -234,6 +234,7 @@ impl Editor {
         log.append(new.log.get_mut());
         *new.log.get_mut() = log;
         *self = fresh;
+        crate::ui::mme::project_changed(&self.mme.default);
         Ok(())
     }
 
@@ -371,6 +372,8 @@ impl Editor {
             }
         }
         if new_scene {
+            crate::ui::mme::project_changed(&self.mme.default);
+            self.sync_mme_objects();
             self.rebuild()?;
             self.modified = false;
             return Ok(());
@@ -386,12 +389,16 @@ impl Editor {
                 }
             }
         }
-        if now.models != files.models || bodies {
+        let models_changed = now.models != files.models || bodies;
+        let accessories_changed = now.accessories != files.accessories;
+        if models_changed || accessories_changed {
+            self.sync_mme_objects();
+        }
+        if models_changed {
             self.models_changed()?;
         }
-        if now.accessories != files.accessories {
+        if accessories_changed {
             self.assets.accessories = Assets::load_accessories(&self.doc, &self.dir);
-            self.mme.objects_changed(&self.doc);
         }
         if now.picture != files.picture {
             self.assets.picture = scene::picture(&self.doc, &self.dir);
@@ -471,8 +478,13 @@ impl Editor {
         self.physics_opens += 1;
         self.reapply_physics_menus(always_on_off)?;
         self.sync_physics_pose();
-        self.mme.objects_changed(&self.doc);
         Ok(())
+    }
+
+    fn sync_mme_objects(&mut self) {
+        if let Some(previous_index) = self.mme.objects_changed(&self.doc) {
+            crate::ui::mme::remap_objects(&previous_index);
+        }
     }
 
     /// The menu state the C++ keeps in its one world onto a new world: the floor (285) and

@@ -432,6 +432,11 @@ def prepare_product(paths):
              and Path(command[command.index('--output-dir')+1]) == raw.parent/'rust'
              and Path(command[-1]) == raw.parent/'compile_commands.json',
              'live all24 generation receipt '+label)
+        if lowered:
+            need(result.get('paired_source_root') == str(source)
+                 and (raw.parent/'compile_commands.json').read_bytes()
+                 == (baseline.parent/'compile_commands.json').read_bytes(),
+                 'live product must use baseline input paths and commands')
         need(result['raw_sha256'][str(SPIRV)] == sha(spirv)
              and result['raw_sha256'][str(memory_path)] == sha(memory)
              and result['input_sha256']['libs/vkd3d-shader/spirv.c'] == sha(c), 'generation source hashes '+label)

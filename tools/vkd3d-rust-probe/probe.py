@@ -325,6 +325,18 @@ def compilation_entries(source, original, clang, sources=None):
     return entries
 
 
+def check_paired_baseline(baseline, original, entries, inputs, headers):
+    receipt = json.loads((baseline / "result.json").read_bytes())
+    if (receipt.get("source") != str(original) or receipt.get("complete_translation") is not True
+            or receipt.get("translation_only") is not True or receipt.get("status") != "translation_only_success"
+            or receipt.get("input_sha256") != inputs or receipt.get("header_sha256") != headers):
+        raise ValueError("paired baseline source or translation receipt differs")
+    database = (baseline / "compile_commands.json").read_bytes()
+    if database != (json.dumps(entries, indent=2) + "\n").encode():
+        raise ValueError("paired baseline compilation database differs")
+    return database
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
@@ -336,6 +348,8 @@ def main():
                         help="Translate all 24 units with the verified MemberName product compiler")
     parser.add_argument("--lower-block-name", action="store_true",
                         help="Translate all 24 units with the verified BlockName product compiler")
+    parser.add_argument("--paired-baseline", type=Path,
+                        help="Compile from the same source paths and commands as a prior all-unit translation")
     parser.add_argument("--closed-format-facts", action="store_true", help="Hosted report-only all24 paired compiler extraction")
     parser.add_argument("--native-library", type=Path)
     parser.add_argument("--translation-only", action="store_true", help="Stop after translation and extern inventory")
@@ -348,6 +362,8 @@ def main():
         parser.error("closed format facts require an unfiltered report-only phase")
     if args.all_unit_prototype and args.filter:
         parser.error("all-unit prototype cannot use a unit filter")
+    if args.paired_baseline and not (args.all_unit_prototype and args.translation_only and (args.lower_member_name_cb or args.lower_block_name)):
+        parser.error("paired baseline requires all-unit product translation")
     transpiler = args.c2rust.resolve().with_name("c2rust-transpile")
     if args.lower_member_name_cb or args.lower_block_name:
         if not args.all_unit_prototype or args.closed_format_facts:
@@ -363,9 +379,14 @@ def main():
         args.artifacts.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
         parser.error("artifacts directory must be new; refusing to reuse existing output")
-    source = artifacts / "source"
-    # Refuse reuse so old Rust files cannot make a failed translation look complete.
-    shutil.copytree(original, source)
+    if args.paired_baseline:
+        baseline = args.paired_baseline.resolve()
+        if baseline.parent != artifacts.parent or baseline == artifacts:
+            parser.error("paired baseline must be a distinct sibling result directory")
+        source = baseline / "source"
+    else:
+        source = artifacts / "source"
+        shutil.copytree(original, source)
     sources = sorted((source / "libs/vkd3d-shader").glob("*.c"))
     sources += sorted((source / "libs/vkd3d-common").glob("*.c"))
     required = {"hlsl.tab.c", "hlsl.yy.c", "hlsl.c", "vkd3d_shader_main.c", "debug.c"}
@@ -380,7 +401,6 @@ def main():
             parser.error("configured source differs from exact pinned 24-unit inventory")
     entries = compilation_entries(source, original, args.clang, sources)
     database = artifacts / "compile_commands.json"
-    database.write_text(json.dumps(entries, indent=2) + "\n")
     result = {"status": "incomplete", "source": str(original), "translation_units": len(sources),
               "rust_toolchain": args.rust_toolchain,
               "input_sha256": {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -388,6 +408,12 @@ def main():
     for directory in [source / "include", source / "libs", original.parent / "hdr/include", original.parent / "spv/include"]:
         result.setdefault("header_sha256", {}).update({str(p): hashlib.sha256(p.read_bytes()).hexdigest()
                                                        for p in sorted(directory.rglob("*.h"))})
+    if args.paired_baseline:
+        database.write_bytes(check_paired_baseline(baseline, original, entries,
+                                                  result["input_sha256"], result["header_sha256"]))
+        result["paired_source_root"] = str(source)
+    else:
+        database.write_text(json.dumps(entries, indent=2) + "\n")
     def checkpoint():
         (artifacts / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     checkpoint()

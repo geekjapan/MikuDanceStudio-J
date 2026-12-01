@@ -119,7 +119,7 @@ jobs:
             python3 -B -m unittest test_compare_preproc_error_output test_preproc_error_state
           fi
           if [[ "$MDS_STABLE_VARIADICS_PRODUCT" == true ]]; then
-            python3 -B -m unittest test_stable_full_acceptance test_stable_scan_acceptance
+            python3 -B -m unittest test_stable_full_acceptance test_stable_scan_acceptance test_stable_package_evidence
           fi
       - name: Prepare pinned patched vkd3d source and generated headers
         id: source
@@ -544,7 +544,7 @@ jobs:
             --target x86_64-unknown-linux-gnu \
             2>&1 | tee "$evidence/stable-variadics-fetch.log"
           cp "$root/stable-registry-seed/Cargo.lock" "$evidence/stable-variadics-fetch.Cargo.lock"
-      - name: Build the complete stable Rust archive and compare with native C
+      - name: Build the stable Rust archive and check canonical native parity
         if: env.MDS_STABLE_VARIADICS_PRODUCT == 'true'
         timeout-minutes: 40
         run: |
@@ -563,15 +563,19 @@ jobs:
           from pathlib import Path
           root = Path(sys.argv[1])
           result = json.loads((root / 'result.json').read_text())
-          if result['status'] != 'success':
-              raise SystemExit('stable Rust acceptance did not complete')
+          if result['status'] != 'canonical_parity_success' or result['scope'] != {
+              'target': 'x86_64-unknown-linux-gnu', 'source_profile': 'canonical',
+              'native_reference': 'fresh_c_archive', 'fixed_cmp_replay': 'not_run',
+              'production_ready': False,
+          }:
+              raise SystemExit('canonical stable Rust parity did not complete')
           archive = root / 'librust.a'
           shutil.copy2(root / 'rust-target/x86_64-unknown-linux-gnu/release/librust.a', archive)
           with archive.open('rb') as stream:
               if hashlib.file_digest(stream, 'sha256').hexdigest() != result['rust_archive_sha256']:
                   raise SystemExit('retained Rust archive differs from the audited archive')
           PY
-          printf 'Stable Rust shader archive build and native runtime comparison passed on Linux x64.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Canonical stable Rust shader archive and native parity passed on Linux x64. Package admission requires the separate normalized comparison with the frozen GCC oracle.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Validate and summarize actual output
         if: always() && env.MDS_MEMBER_NAME_PRODUCT != 'true' && env.MDS_STABLE_VARIADICS_PRODUCT != 'true'
         run: |

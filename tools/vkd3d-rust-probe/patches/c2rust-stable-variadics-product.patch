@@ -206,7 +206,7 @@ diff --git a/c2rust-transpile/src/c_ast/stable_variadics.rs b/c2rust-transpile/s
 new file mode 100644
 --- /dev/null
 +++ b/c2rust-transpile/src/c_ast/stable_variadics.rs
-@@ -0,0 +1,493 @@
+@@ -0,0 +1,547 @@
 +use super::block_name::preproc_error::{
 +    CALLBACK_TYPES, DEBUG_VOUTPUT, match_debug_callback, sysv_cursor_record,
 +};
@@ -228,6 +228,7 @@ new file mode 100644
 +    pub(crate) callee: CExprId,
 +    pub(crate) arguments: Vec<CExprId>,
 +    pub(crate) values: Vec<StableValue>,
++    dead_inline_owner: Option<CDeclId>,
 +}
 +
 +pub(super) struct StableUnit {
@@ -235,6 +236,7 @@ new file mode 100644
 +    calls: BTreeMap<CExprId, StableTail>,
 +    pending_definitions: RefCell<BTreeSet<CDeclId>>,
 +    pending_calls: RefCell<BTreeSet<CExprId>>,
++    pruned_calls: RefCell<BTreeMap<CExprId, CDeclId>>,
 +}
 +
 +impl UnitPlan<'_> {
@@ -255,6 +257,37 @@ new file mode 100644
 +            .pending_definitions
 +            .borrow_mut()
 +            .remove(&id);
++    }
++
++    pub(crate) fn retain_stable_calls_after_pruning(&self, ast: &TypedAstContext) {
++        let Some(stable) = &self.facts.stable else {
++            return;
++        };
++        let retained_references = ast
++            .c_exprs
++            .values()
++            .filter_map(|expr| {
++                if let CExprKind::DeclRef(_, decl, _) = expr.kind {
++                    Some(decl)
++                } else {
++                    None
++                }
++            })
++            .collect::<HashSet<_>>();
++        let mut pruned = stable.pruned_calls.borrow_mut();
++        stable.pending_calls.borrow_mut().retain(|id| {
++            let Some(owner) = stable.calls[id].dead_inline_owner else {
++                return true;
++            };
++            if ast.c_exprs.contains_key(id)
++                || ast.c_decls.contains_key(&owner)
++                || retained_references.contains(&owner)
++            {
++                return true;
++            }
++            pruned.insert(*id, owner);
++            false
++        });
 +    }
 +
 +    pub(crate) fn stable_tail(&self, id: CExprId) -> Option<&StableTail> {
@@ -347,6 +380,7 @@ new file mode 100644
 +                calls: BTreeMap::new(),
 +                pending_definitions: RefCell::default(),
 +                pending_calls: RefCell::default(),
++                pruned_calls: RefCell::default(),
 +            };
 +            for (&id, decl) in &facts.declarations {
 +                if !definitions.contains_key(&decl.symbol) && !forwarders.contains(&decl.symbol) {
@@ -441,6 +475,17 @@ new file mode 100644
 +                            callee: *callee,
 +                            arguments: args.clone(),
 +                            values,
++                            dead_inline_owner: matches!(
++                                ast[owner.declaration].kind,
++                                CDeclKind::Function {
++                                    is_inline: true,
++                                    is_global: false,
++                                    is_extern: false,
++                                    body: Some(_),
++                                    ..
++                                }
++                            )
++                            .then_some(owner.declaration),
 +                        },
 +                    );
 +                    stable.pending_calls.get_mut().insert(id);
@@ -540,19 +585,28 @@ new file mode 100644
 +    }
 +
 +    pub(crate) fn verify_stable_consumed(&self) -> Result<(), String> {
++        let mut pruned = 0;
 +        for unit in self.units.values() {
 +            let stable = unit.stable.as_ref().ok_or("missing stable variadic unit")?;
++            pruned += stable.pruned_calls.borrow().len();
 +            let definitions = stable.pending_definitions.borrow();
 +            let calls = stable.pending_calls.borrow();
 +            if !definitions.is_empty() || !calls.is_empty() {
++                let owners = calls
++                    .iter()
++                    .filter_map(|id| unit.calls[id].owner.as_ref())
++                    .map(|owner| unit.declarations[&owner.declaration].name.as_str())
++                    .collect::<BTreeSet<_>>();
 +                return Err(format!(
-+                    "{}: {} unconsumed definitions and {} calls",
++                    "{}: {} unconsumed definitions and {} calls; retained owners: {:?}",
 +                    unit.identity.source.display(),
 +                    definitions.len(),
-+                    calls.len()
++                    calls.len(),
++                    owners
 +                ));
 +            }
 +        }
++        println!("STABLE_VARIADICS_PRUNED_INLINE_CALLS {pruned}");
 +        Ok(())
 +    }
 +}
@@ -1357,7 +1411,18 @@ diff --git a/c2rust-transpile/src/translator/functions.rs b/c2rust-transpile/src
 diff --git a/c2rust-transpile/src/translator/mod.rs b/c2rust-transpile/src/translator/mod.rs
 --- a/c2rust-transpile/src/translator/mod.rs
 +++ b/c2rust-transpile/src/translator/mod.rs
-@@ -2982,7 +2982,11 @@
+@@ -978,6 +978,10 @@
+         // we simplify the translator output by omitting those.
+         t.ast_context
+             .prune_unwanted_items(tcfg.preserve_unused_functions);
++        if tcfg.lower_stable_variadics {
++            t.plan.as_ref().unwrap().retain_stable_calls_after_pruning(&t.ast_context);
++        }
++
+ 
+         // Normalize AST types between Clang < 16 and later versions. Ensures that
+         // binary and unary operators' expr types agree with their argument types
+@@ -2982,7 +2986,11 @@
                  if self.ast_context.is_va_list(typ.ctype) {
                      // Translate `va_list` variables to the current Rust `va_list` type and omit the initializer.
                      let pat_mut = mk().mutbl().ident_pat(rust_name);

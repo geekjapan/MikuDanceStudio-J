@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [w3-shader-full-compiler-probe, w3-c2rust-win64-abi, w3-shader-variable-offset-fix, w3-shader-offset-harness-fix, w4-shader-format-report-graph, w6-shader-member-name-rust]
+    branches: [w3-shader-full-compiler-probe, w3-c2rust-win64-abi, w3-shader-variable-offset-fix, w3-shader-offset-harness-fix, w4-shader-format-report-graph, w6-shader-member-name-rust, w6-shader-block-name-rust]
     paths:
       - .github/workflows/vkd3d-rust-probe.yml
       - tools/vkd3d-rust-probe/*.py
@@ -31,7 +31,8 @@ env:
   C2RUST_REV: ac687698b6c13491dfec45c6a9ad9e8b4da35227
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
-  MDS_MEMBER_NAME_PRODUCT: ${{ (github.event_name == 'workflow_dispatch' && inputs.member-name-product) || (github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') }}
+  MDS_MEMBER_NAME_PRODUCT: ${{ (github.event_name == 'workflow_dispatch' && inputs.member-name-product) || github.ref_name == 'w6-shader-block-name-rust' || (github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') }}
+  MDS_BLOCK_NAME_PRODUCT: ${{ github.ref_name == 'w6-shader-block-name-rust' }}
 
 defaults:
   run:
@@ -104,7 +105,10 @@ jobs:
         env:
           PYTHONPATH: tools/vkd3d-rust-probe
         run: |
-          python3 -B -m unittest test_apply_c2rust_patch test_full_compiler test_compare_member_name_output
+          python3 -B -m unittest test_apply_c2rust_patch test_full_compiler test_probe test_compare_member_name_output
+          if [[ "$MDS_BLOCK_NAME_PRODUCT" == true ]]; then
+            python3 -B -m unittest test_compare_block_name_output
+          fi
       - name: Prepare pinned patched vkd3d source and generated headers
         id: source
         timeout-minutes: 8
@@ -127,7 +131,9 @@ jobs:
           git -C "$RUNNER_TEMP/c2rust-src" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/c2rust-src" rev-parse HEAD)" = "$C2RUST_REV"
           patch_options=()
-          if [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
+          if [[ "$MDS_BLOCK_NAME_PRODUCT" == true ]]; then
+            patch_options+=(--block-name-product)
+          elif [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
             patch_options+=(--member-name-product)
           fi
           python3 tools/vkd3d-rust-probe/apply_c2rust_patch.py \
@@ -182,6 +188,10 @@ jobs:
           if [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
             cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
               -p c2rust-transpile --lib member_name
+          fi
+          if [[ "$MDS_BLOCK_NAME_PRODUCT" == true ]]; then
+            cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
+              -p c2rust-transpile --lib block_name
           fi
           cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
             -p c2rust-transpile --lib win64_foreign_block_names_and_reexports
@@ -260,7 +270,7 @@ jobs:
   translate:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' && inputs.member-name-product || github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') && 150 || 70 }}
+    timeout-minutes: ${{ github.ref_name == 'w6-shader-block-name-rust' && 200 || (github.event_name == 'workflow_dispatch' && inputs.member-name-product || github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') && 150 || 70 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -345,6 +355,7 @@ jobs:
           python3 tools/vkd3d-rust-probe/probe.py \
             --source "$RUNNER_TEMP/vkd3d-probe/prepared/work-linux-native/vkd3d-2.1" \
             --artifacts "$evidence/member-name-product" \
+            --paired-baseline "$evidence/result" \
             --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
             --clang /usr/bin/clang-18 --rust-toolchain 1.95.0 \
             --all-unit-prototype --translation-only --lower-member-name-cb --timeout 1800
@@ -412,6 +423,34 @@ jobs:
             --product-raw "$evidence/member-name-product/rust-raw" \
             --cursor-witness "$evidence/cursor-witness"
           printf 'MemberName focused runtime comparison passed. Full compiler acceptance remains open.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Translate all 24 units with both product lowerings
+        if: env.MDS_BLOCK_NAME_PRODUCT == 'true'
+        timeout-minutes: 35
+        run: |
+          evidence="$RUNNER_TEMP/vkd3d-probe/evidence"
+          python3 -B tools/vkd3d-rust-probe/probe.py \
+            --source "$RUNNER_TEMP/vkd3d-probe/prepared/work-linux-native/vkd3d-2.1" \
+            --artifacts "$evidence/block-name-product" \
+            --paired-baseline "$evidence/result" \
+            --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
+            --clang /usr/bin/clang-18 --rust-toolchain 1.95.0 \
+            --all-unit-prototype --translation-only --lower-member-name-cb --lower-block-name --timeout 1800
+          python3 -B tools/vkd3d-rust-probe/compare_block_name_output.py \
+            "$evidence/member-name-product" "$evidence/block-name-product" \
+            2>&1 | tee "$evidence/block-name-output-scope.log"
+      - name: Compare the emitted BlockName routine with native execution
+        if: env.MDS_BLOCK_NAME_PRODUCT == 'true'
+        timeout-minutes: 12
+        env:
+          CC: /usr/bin/clang-18
+        run: |
+          root="$RUNNER_TEMP/vkd3d-probe"
+          product="$root/evidence/block-name-product"
+          python3 -B tools/vkd3d-rust-probe/block_name_state.py \
+            --source "$root/evidence/result/source" --product-raw "$product/rust-raw" \
+            --c2rust "$root/tool/bin/c2rust-transpile" \
+            2>&1 | tee "$root/evidence/block-name-state.log"
+          printf 'BlockName focused runtime comparison passed. Full compiler acceptance remains open.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Validate and summarize actual output
         if: always() && env.MDS_MEMBER_NAME_PRODUCT != 'true'
         run: |

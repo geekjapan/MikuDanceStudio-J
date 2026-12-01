@@ -9,6 +9,11 @@ import subprocess
 
 REVISION = 'ac687698b6c13491dfec45c6a9ad9e8b4da35227'
 PRODUCT_PATCH = 'c2rust-member-name-product.patch'
+BLOCK_NAME_PATCH = 'c2rust-block-name-product.patch'
+PRODUCT_PATCHES = (
+    (PRODUCT_PATCH, 'member_name_patch_sha256', 'MemberName'),
+    (BLOCK_NAME_PATCH, 'block_name_patch_sha256', 'BlockName'),
+)
 
 
 def digest(path):
@@ -56,13 +61,16 @@ def verify_evidence(artifacts, source=None):
     record = json.loads((artifacts / 'c2rust-patch.json').read_text())
     saved_patch = artifacts / 'c2rust-source.patch'
     names = set(patch_destinations(saved_patch))
-    product = artifacts / PRODUCT_PATCH
-    if 'member_name_patch_sha256' in record:
-        if digest(source_file(artifacts, PRODUCT_PATCH)) != record['member_name_patch_sha256']:
-            raise ValueError('MemberName product patch evidence differs')
-        names.update(patch_destinations(product))
-    elif product.exists() or product.is_symlink():
-        raise ValueError('unbound MemberName product patch evidence')
+    if 'block_name_patch_sha256' in record and 'member_name_patch_sha256' not in record:
+        raise ValueError('BlockName patch evidence requires the MemberName patch')
+    for filename, key, label in PRODUCT_PATCHES:
+        product = artifacts / filename
+        if key in record:
+            if digest(source_file(artifacts, filename)) != record[key]:
+                raise ValueError(f'{label} product patch evidence differs')
+            names.update(patch_destinations(product))
+        elif product.exists() or product.is_symlink():
+            raise ValueError(f'unbound {label} product patch evidence')
     if (record['original_revision'] != REVISION or digest(saved_patch) != record['patch_sha256']
             or record['applied_diff_sha256'] != record['patch_sha256']
             or set(record['modified_source_sha256']) != set(names)):
@@ -82,8 +90,9 @@ def bind_tool(source, artifacts, tool):
     retained.mkdir()
     for name in ('c2rust-source.patch', 'c2rust-patch.json'):
         shutil.copy2(artifacts / name, retained / name)
-    if 'member_name_patch_sha256' in record:
-        shutil.copy2(artifacts / PRODUCT_PATCH, retained / PRODUCT_PATCH)
+    for filename, key, _ in PRODUCT_PATCHES:
+        if key in record:
+            shutil.copy2(artifacts / filename, retained / filename)
     shutil.copytree(artifacts / 'c2rust-applied-source', retained / 'c2rust-applied-source')
     receipt = {'source_receipt_sha256': digest(retained / 'c2rust-patch.json'),
                'patch_sha256': record['patch_sha256'],
@@ -111,8 +120,7 @@ def retain_tool_identity(tool, artifacts):
              'source-evidence/c2rust-source.patch', 'source-evidence/c2rust-patch.json']
     names += ['source-evidence/c2rust-applied-source/' + name
               for name in sorted(record['modified_source_sha256'])]
-    if 'member_name_patch_sha256' in record:
-        names.append('source-evidence/' + PRODUCT_PATCH)
+    names += ['source-evidence/' + filename for filename, key, _ in PRODUCT_PATCHES if key in record]
     retained = artifacts / 'early-tool-identity'
     retained.mkdir()
     files = {}
@@ -130,11 +138,14 @@ def retain_tool_identity(tool, artifacts):
     (retained / 'retention.json').write_text(json.dumps({'files': files}, indent=2) + '\n')
 
 
-def apply(source, artifacts, member_name_product=False):
+def apply(source, artifacts, member_name_product=False, *, block_name_product=False):
     source = source.resolve()
     artifacts.mkdir(parents=True, exist_ok=True)
     patch = Path(__file__).resolve().parent / 'patches/c2rust-win64-abi.patch'
-    product = patch.with_name(PRODUCT_PATCH)
+    products = [(patch.with_name(filename), key)
+                for (filename, key, _), enabled in zip(
+                    PRODUCT_PATCHES, (member_name_product or block_name_product, block_name_product))
+                if enabled]
 
     def git(*arguments):
         return subprocess.check_output(['git', '-C', str(source), *arguments], text=True)
@@ -144,16 +155,16 @@ def apply(source, artifacts, member_name_product=False):
     if git('status', '--porcelain').strip():
         raise ValueError('C2Rust source must be clean before patching')
     files = set(patch_destinations(patch))
-    if member_name_product:
+    for product, _ in products:
         files.update(patch_destinations(product))
     for name in files:
         source_file(source, name, required=False)
     git('apply', '--check', str(patch))
     git('apply', str(patch))
-    if member_name_product:
+    for product, _ in products:
         git('apply', '--check', str(product))
         git('apply', str(product))
-        shutil.copy2(product, artifacts / PRODUCT_PATCH)
+        shutil.copy2(product, artifacts / product.name)
     shutil.copy2(patch, artifacts / 'c2rust-source.patch')
     for name in files:
         destination = artifacts / 'c2rust-applied-source' / name
@@ -163,8 +174,8 @@ def apply(source, artifacts, member_name_product=False):
               'original_revision': REVISION, 'patch_sha256': digest(patch),
               'applied_diff_sha256': digest(artifacts / 'c2rust-source.patch'),
               'modified_source_sha256': {name: digest(source_file(source, name)) for name in sorted(files)}}
-    if member_name_product:
-        record['member_name_patch_sha256'] = digest(artifacts / PRODUCT_PATCH)
+    for product, key in products:
+        record[key] = digest(artifacts / product.name)
     (artifacts / 'c2rust-patch.json').write_text(json.dumps(record, indent=2) + '\n')
     verify_evidence(artifacts, source)
     return record
@@ -177,10 +188,13 @@ if __name__ == '__main__':
     parser.add_argument('--tool', type=Path, help='bind built binaries to complete retained source evidence')
     parser.add_argument('--member-name-product', action='store_true',
                         help='also apply the opt-in MemberName product patch')
+    parser.add_argument('--block-name-product', action='store_true',
+                        help='apply the MemberName and BlockName product patches in order')
     args = parser.parse_args()
     if args.tool:
-        if args.member_name_product:
-            parser.error('--member-name-product applies source patches and cannot be combined with --tool')
+        if args.member_name_product or args.block_name_product:
+            parser.error('product patch flags apply source patches and cannot be combined with --tool')
         bind_tool(args.source, args.artifacts, args.tool)
     else:
-        apply(args.source, args.artifacts, args.member_name_product)
+        apply(args.source, args.artifacts, args.member_name_product,
+              block_name_product=args.block_name_product)

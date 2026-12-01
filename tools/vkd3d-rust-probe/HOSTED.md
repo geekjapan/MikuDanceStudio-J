@@ -122,6 +122,36 @@ Local checks are Python unit tests, actionlint, rustfmt, shell syntax, diff
 whitespace, and the original-header versus extracted C layout check. Configuration
 and those checks do not establish hosted translation, linkage, or semantics.
 
+## Complete stable Linux x64 gate
+
+Run the separate acceptance command after producing the complete
+`--lower-stable-variadics` translation-only result with the reviewed compiler.
+
+```sh
+python3 -B tools/vkd3d-rust-probe/stable_full_acceptance.py \
+  --product /path/to/product --tool /path/to/tool/bin/c2rust-transpile \
+  --clang /usr/lib/llvm-18/bin/clang --artifacts /new/evidence/directory
+```
+
+The gate verifies the live emission, compiler receipt, C sources, and compile
+commands. It builds the unchanged emitted crate with stable Rust 1.95.0 using
+the offline Cargo registry from `--cargo-cache` (default `~/.cargo`). It
+builds the native oracle from the same 24 C inputs. Separate driver executables
+link each archive directly. Archive symbols, linker maps, and ELF dependencies
+record the origin of the Rust driver's shader implementation.
+
+The gate compares shader bytes, return codes, diagnostic bytes, and callback
+order in the 48 compile cases and two expected rejections. Public preprocessing
+cases cover macro expansion, an error directive with raw C string bytes, syntax
+error, and nested include callbacks. A native baseline can run on its own with
+`--native-only /path/to/configured-source` in place of `--product` and
+`--tool`. Its successful status is `native_only_success`.
+
+Application integration and scan/reflection remain unrun. The current
+`mds-shader` application loads the version, compiler, scanner, and matching
+free functions. Four-host native `va_list` probe receipts describe their
+separate ABI prerequisite.
+
 ## Pinned C2Rust Win64 repair
 
 The official source revision remains `ac687698b6c13491dfec45c6a9ad9e8b4da35227`.

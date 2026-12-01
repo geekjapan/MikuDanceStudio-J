@@ -1,0 +1,341 @@
+"""Accept an untouched Linux x64 stable shader archive against a native build of its C inputs."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import sys
+
+from block_name_state import PROBE_FLAGS, require_syntax, translation_receipt
+from check_shader_inputs import require
+from full_compiler import UNITS, digest, source_manifest, stable_env, verify_cursor_tool
+from member_name_lowering import loads
+from probe import compilation_entries, run
+from shader_matrix import compare, run_case
+
+HERE = Path(__file__).resolve().parent
+DRIVER = HERE / 'fixtures/stable-full/driver.c'
+LOWERING_FLAG = '--lower-stable-variadics'
+REVIEWED_PATCH = HERE / 'patches/c2rust-stable-variadics-product.patch'
+TOOLCHAIN = '1.95.0'
+REQUIRED_SYMBOLS = {
+    'vkd3d_shader_compile', 'vkd3d_shader_preprocess', 'vkd3d_shader_set_log_callback',
+    'vkd3d_shader_free_shader_code', 'vkd3d_shader_free_messages',
+}
+SYSTEM_NEEDED = {'libc.so.6', 'libm.so.6', 'libgcc_s.so.1', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1'}
+
+
+def source_inputs(source, original):
+    inputs = {str(path.relative_to(source)): digest(path)
+              for directory in ('libs/vkd3d-common', 'libs/vkd3d-shader')
+              for path in (source / directory).glob('*.c')}
+    require(sorted(inputs) == list(UNITS), 'expected all 24 configured C translation units')
+    headers = {str(path): digest(path)
+               for directory in (source / 'include', source / 'libs',
+                                 original.parent / 'hdr/include', original.parent / 'spv/include')
+               for path in directory.rglob('*.h')}
+    return inputs, headers
+
+
+def translations(product, tool, cc):
+    receipt = translation_receipt(product, tool, (*PROBE_FLAGS, LOWERING_FLAG), 'stable compiler candidate')
+    verify_cursor_tool(tool)
+    evidence = tool.parent.parent / 'source-evidence'
+    retained_patch = evidence / REVIEWED_PATCH.name
+    record = loads((evidence / 'c2rust-patch.json').read_bytes())
+    require(REVIEWED_PATCH.is_file() and retained_patch.is_file()
+            and digest(REVIEWED_PATCH) == digest(retained_patch) == record.get('stable_variadics_patch_sha256'),
+            'tool is missing the exact reviewed stable-variadics patch')
+    tool_hash = digest(tool)
+    require(receipt['transpiler_sha256'] == {'before': tool_hash, 'after': tool_hash},
+            'candidate transpiler bytes differ from translation receipt')
+    original = Path(receipt['source'])
+    source = Path(receipt.get('paired_source_root', product / 'source'))
+    require(original.is_absolute() and original.resolve() == original and source.resolve() == source
+            and original != source and source.is_dir(), 'captured and original source roots are required')
+    inputs, headers = source_inputs(source, original)
+    require(inputs == receipt['input_sha256'] == source_inputs(original, original)[0]
+            and headers == receipt['header_sha256'], 'candidate source or header hashes differ')
+    entries = compilation_entries(source, original, cc)
+    require(loads((product / 'compile_commands.json').read_bytes()) == entries,
+            'candidate compiler commands differ from the live C inputs')
+    require_syntax(receipt, product, entries)
+    raw = product / 'rust-raw'
+    manifest = source_manifest(raw)
+    expected = {f'src/{Path(unit).parent.name.replace("-", "_")}/{Path(unit).stem.replace(".", "_")}.rs'
+                for unit in UNITS}
+    require(manifest == receipt['raw_sha256'] and expected <= manifest.keys()
+            and sorted(name for name in manifest if name.endswith('.rs')) == sorted(receipt['rust_files']),
+            'raw compiler bytes or complete emitted Rust module inventory differ')
+    require(not any(path.is_symlink() for path in raw.rglob('*')), 'candidate raw tree must contain real files')
+    return source, original, raw, manifest
+
+
+def tool_path(name):
+    path = shutil.which(name)
+    require(path is not None, f'missing tool: {name}')
+    return Path(path).resolve()
+
+
+def run_checked(command, log, commands, **kwargs):
+    step = run([str(arg) for arg in command], log, **kwargs)
+    commands.append(step)
+    require(step['exit_code'] == 0 and not step['timed_out'], f'command failed; see {log}')
+    return log.read_text()
+
+
+def native_archive(source, original, cc, artifacts, commands):
+    directory = artifacts / 'native-objects'
+    directory.mkdir()
+    archive = artifacts / 'libvkd3d-native-oracle.a'
+    objects = []
+    for i, entry in enumerate(compilation_entries(source, original, cc)):
+        obj = directory / (Path(entry['file']).name + '.o')
+        run_checked([*entry['arguments'], '-O0', '-o', obj], directory / f'{i:02}.log',
+                    commands, cwd=source, timeout=90)
+        objects.append(obj)
+    run_checked([tool_path('ar'), 'rcs', archive, *objects], artifacts / 'native-archive.log', commands, timeout=60)
+    return archive
+
+
+def compile_driver(archive, native_archive_path, source, cc, artifacts, commands, name):
+    binary = artifacts / (name + '-driver')
+    link_map = artifacts / (name + '.map')
+    run_checked([cc, '-std=c11', '-I', source / 'include', DRIVER, archive, '-lm', '-pthread', '-ldl',
+                 f'-Wl,-Map={link_map}', '-o', binary], artifacts / (name + '-link.log'), commands, timeout=120)
+    linked = link_map.read_text()
+    require(str(archive) + '(' in linked, f'{name} link map did not consume the requested archive')
+    if name == 'rust':
+        require(str(native_archive_path) not in linked and not re.search(r'libvkd3d[^\s(]*\.(?:a|so)', linked),
+                'Rust driver link map references a native vkd3d library')
+    dynamic = run_checked([tool_path('readelf'), '-dW', binary], artifacts / (name + '-readelf.log'),
+                          commands, timeout=60)
+    validate_dynamic(dynamic)
+    defined = run_checked([tool_path('nm'), '-g', '--defined-only', binary], artifacts / (name + '-symbols.log'),
+                          commands, timeout=60)
+    require(REQUIRED_SYMBOLS <= global_definitions(defined), f'{name} driver is missing public shader definitions')
+    return binary
+
+
+def validate_dynamic(table):
+    dependencies = set(re.findall(r'\(NEEDED\)[^\n]*\[([^\]]+)\]', table))
+    require('libc.so.6' in dependencies and dependencies <= SYSTEM_NEEDED
+            and '(RPATH)' not in table and '(RUNPATH)' not in table,
+            f'driver must depend only on Linux system libraries: {sorted(dependencies)}')
+
+
+def global_definitions(symbols):
+    return set(re.findall(r' (?:T|D|B|R) (\w+)$', symbols, re.M))
+
+
+def audit_archive(archive, artifacts, commands):
+    nm = tool_path('nm')
+    contents = run_checked([tool_path('ar'), 't', archive], artifacts / 'rust-archive-members.log',
+                           commands, timeout=60)
+    require(contents and all(name.endswith('.o') and 'vkd3d' not in name.lower()
+                             for name in contents.splitlines()),
+            'Rust static archive contains an unexpected object member')
+    defined = run_checked([nm, '-A', '-g', '--defined-only', archive], artifacts / 'rust-archive-symbols.log',
+                          commands, timeout=60)
+    undefined = run_checked([nm, '-u', archive], artifacts / 'rust-archive-undefined.log',
+                            commands, timeout=60)
+    validate_archive_symbols(defined, undefined)
+
+
+def validate_archive_symbols(defined, undefined):
+    require(REQUIRED_SYMBOLS <= global_definitions(defined), 'Rust archive is missing public shader definitions')
+    definitions = re.findall(r'^.+?:(\S+):[\da-f]+ T (vkd3d_\w+)$', defined, re.M)
+    for symbol in {name for _, name in definitions} | REQUIRED_SYMBOLS:
+        owners = [obj for obj, name in definitions if name == symbol]
+        require(len(owners) == 1 and owners[0].startswith('rust-') and owners[0].endswith('.rcgu.o'),
+                f'{symbol} must be defined in exactly one emitted Rust codegen object')
+    unresolved = set(re.findall(r'\bU (vkd3d_\w+)$', undefined, re.M)) - global_definitions(defined)
+    require(not unresolved, f'Rust archive requires external vkd3d definitions: {sorted(unresolved)}')
+
+
+def build_rust(raw, manifest, args, artifacts, commands):
+    # Cargo creates a lock file when the emitter provides none. All emitted bytes stay unchanged.
+    working = artifacts / 'rust-crate'
+    shutil.copytree(raw, working)
+    require(source_manifest(working) == manifest, 'working Rust source differs from raw emission')
+    require(all(Path(name).suffix in ('.rs', '.toml', '.json', '.lock') and '.cargo' not in Path(name).parts
+                for name in manifest), 'emitted Rust tree has files outside Cargo source and metadata')
+    target = artifacts / 'rust-target'
+    cargo_home = artifacts / 'cargo-home'
+    cargo_home.mkdir()
+    require((args.cargo_cache / 'registry').is_dir(), 'offline Cargo registry cache required')
+    registry = cargo_home / 'registry'
+    registry.mkdir()
+    for part in ('index', 'cache'):
+        item = args.cargo_cache / 'registry' / part
+        require(item.is_dir(), f'offline Cargo registry {part} missing')
+        (registry / part).symlink_to(item.resolve(), target_is_directory=True)
+    env = stable_env(target)
+    for name in tuple(env):
+        if name.startswith(('CARGO_', 'RUSTUP_')) and name not in ('CARGO_TARGET_DIR', 'RUSTUP_HOME'):
+            del env[name]
+    for name in ('RUSTC', 'RUSTDOC', 'RUSTC_WORKSPACE_WRAPPER', 'BASH_ENV', 'ENV', 'LD_PRELOAD', 'LD_LIBRARY_PATH'):
+        env.pop(name, None)
+    denied = artifacts / 'deny-native-tools'
+    denied.mkdir()
+    reject = '#!/bin/sh\nprintf "%s\\n" "$0" >> "$SHADER_NATIVE_DENIALS"\nexit 1\n'
+    for name in ('cc', 'c++', 'gcc', 'g++', 'clang', 'clang++'):
+        script = denied / name
+        script.write_text(reject)
+        script.chmod(0o755)
+    denials = artifacts / 'rust-native-denials.log'
+    env.update(CARGO_HOME=str(cargo_home), PATH=str(denied) + os.pathsep + env['PATH'],
+               SHADER_NATIVE_DENIALS=str(denials), CC=str(denied / 'cc'), CXX=str(denied / 'c++'))
+    # Proc macros and Rust build scripts still need to link with the system linker.
+    env['CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER'] = str(args.clang)
+    version = run_checked(['rustc', '+' + TOOLCHAIN, '-vV'], artifacts / 'rustc.log', commands,
+                          env=env, cwd=working, timeout=60)
+    require('host: x86_64-unknown-linux-gnu\n' in version and f'release: {TOOLCHAIN}\n' in version,
+            'the pinned stable x86_64 Linux GNU toolchain is required')
+    cargo = ['cargo', '+' + TOOLCHAIN]
+    if 'Cargo.lock' not in manifest:
+        run_checked([*cargo, 'generate-lockfile', '--offline'], artifacts / 'cargo-lock.log',
+                    commands, env=env, cwd=working, timeout=60)
+    metadata = run_checked([*cargo, 'metadata', '--offline', '--locked', '--format-version', '1'],
+                           artifacts / 'cargo-metadata.json', commands, env=env, cwd=working, timeout=60)
+    packages = json.loads(metadata)['packages']
+    owners = [p for p in packages if Path(p['manifest_path']) == working / 'Cargo.toml']
+    require(len(owners) == 1 and owners[0]['name'] == 'rust'
+            and {d['name'] for d in owners[0]['dependencies']} <= {'c2rust-bitfields', 'libc'},
+            'unexpected emitted crate or dependency')
+    require(all(p['links'] is None and (p in owners or p['source'] == 'registry+https://github.com/rust-lang/crates.io-index')
+                for p in packages), 'Rust build dependencies must be registry crates without native link declarations')
+    run_checked([*cargo, 'build', '--offline', '--locked', '--release', '--target', 'x86_64-unknown-linux-gnu'],
+                artifacts / 'cargo-build.log', commands, env=env, cwd=working, timeout=900)
+    require(not denials.exists(), 'Cargo attempted native compiler execution')
+    copied = source_manifest(working)
+    if 'Cargo.lock' not in manifest:
+        copied.pop('Cargo.lock')
+    require(copied == manifest and source_manifest(raw) == manifest, 'Cargo modified the emitted Rust source')
+    archives = list((target / 'x86_64-unknown-linux-gnu/release').glob('*.a'))
+    require(len(archives) == 1 and archives[0].name == 'librust.a', 'exact generated static archive is required')
+    return archives[0], digest(working / 'Cargo.lock')
+
+
+def compare_preprocessor(native, rust, artifacts, run_case_step):
+    directory = artifacts / 'preprocess'
+    directory.mkdir()
+    cases = (('expand', b'#define VALUE 7\nfloat x = VALUE;\n', None),
+             ('error_directive', b'#error error-bytes%\xff\x80X\n', b'E4001'),
+             ('syntax_error', b'#define\n', b'E4000'),
+             ('include_order', b'#include "nested.h"\n#error later\n', b'E4002'))
+    rows = []
+    for name, data, diagnostic in cases:
+        shader = directory / (name + '.hlsl')
+        shader.write_bytes(data)
+        row = {'name': name, 'target': 0, 'profile': 'vs_3_0', 'input_sha256': digest(shader)}
+        run_case(rust, None, directory, shader, row, run_case_step, native_binary=native)
+        expected = -4 if diagnostic else 0
+        modes = ('native', 'rust') if rust else ('native',)
+        outputs = [directory / f'{name}.{mode}' for mode in modes]
+        def files(suffix):
+            return [path.with_suffix(path.suffix + suffix).read_bytes() for path in outputs]
+        if (diagnostic and row['status'] == 'compile_failure'
+                and row['return_codes'] == [str(expected)] * len(modes) and not any(files(''))
+                and row['callbacks_equal'] and row['diagnostics_equal']
+                and all(diagnostic in value for value in files('.diagnostics'))
+                and all(diagnostic in value for value in files('.callback'))):
+            row['status'] = 'expected_rejection'
+            if name == 'error_directive':
+                payload = b'error-bytes%\xff\x80X'
+                if not all(payload in value for value in files('.diagnostics') + files('.callback')):
+                    row['status'] = 'unexpected_diagnostic_bytes'
+            if name == 'include_order':
+                trace = files('.callback')[0]
+                events = (b'open 0:nested.h', b'open 1:missing%\xff.h', b'E4002', b'close\n', b'E4001')
+                offsets = [trace.find(event) for event in events]
+                if -1 in offsets or offsets != sorted(offsets):
+                    row['status'] = 'unexpected_callback_order'
+        elif not diagnostic and row['status'] == 'success' and b'float x = 7 ;' not in files('')[0]:
+            row['status'] = 'unexpected_output'
+        rows.append(row)
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument('--product', type=Path, help='live all-unit translation-only product directory')
+    modes.add_argument('--native-only', type=Path, metavar='CONFIGURED_SOURCE')
+    parser.add_argument('--tool', type=Path, help='verified c2rust-transpile executable')
+    parser.add_argument('--clang', default='clang')
+    parser.add_argument('--cargo-cache', type=Path, default=Path.home() / '.cargo')
+    parser.add_argument('--artifacts', required=True, type=Path)
+    args = parser.parse_args()
+    if args.product and not args.tool:
+        parser.error('--product requires --tool')
+    require(sys.platform == 'linux' and platform.machine() == 'x86_64', 'this gate requires Linux x64')
+    args.clang = tool_path(args.clang)
+    output = args.artifacts.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    commands = []
+    result = {'status': 'incomplete', 'commands': commands, 'scan_reflection': 'not_run',
+              'application_integration': 'not_run', 'four_host_abi': 'separate_gate'}
+    try:
+        if args.product:
+            product = args.product.resolve()
+            tool = args.tool.resolve()
+            source, original, raw, manifest = translations(product, tool, args.clang)
+            result['translation_receipt_sha256'] = digest(product / 'result.json')
+            result['compile_commands_sha256'] = digest(product / 'compile_commands.json')
+            result['transpiler_sha256'] = digest(tool)
+            result['tool_source_receipt_sha256'] = digest(tool.parent.parent / 'source-receipt.json')
+            result['reviewed_patch_sha256'] = digest(REVIEWED_PATCH)
+            result['raw_sha256'] = manifest
+        else:
+            source = original = args.native_only.resolve()
+        c_inputs, headers = source_inputs(source, original)
+        result['native_sources'] = {'c': c_inputs, 'headers': headers}
+        result['driver_source_sha256'] = digest(DRIVER)
+        result['c_compiler_sha256'] = digest(args.clang)
+        native = native_archive(source, original, args.clang, output, commands)
+        native_driver = compile_driver(native, native, source, args.clang, output, commands, 'native')
+        result['native_archive_sha256'] = digest(native)
+        result['native_driver_sha256'] = digest(native_driver)
+        rust_driver = None
+        if args.product:
+            rust, lock = build_rust(raw, manifest, args, output, commands)
+            audit_archive(rust, output, commands)
+            rust_driver = compile_driver(rust, native, source, args.clang, output, commands, 'rust')
+            require(digest(rust) != digest(native) and digest(rust_driver) != digest(native_driver),
+                    'Rust and native comparison binaries must be independent')
+            result['rust_archive_sha256'] = digest(rust)
+            result['rust_driver_sha256'] = digest(rust_driver)
+            result['cargo_lock_sha256'] = lock
+
+        def runtime(command, log, **kwargs):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ('VKD3D_SHADER_DUMP_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT')}
+            env.update(VKD3D_DEBUG='warn', VKD3D_SHADER_DEBUG='warn', LC_ALL='C')
+            return run(command, log, env=env, **kwargs)
+
+        matrix = compare(rust_driver, None, output, runtime, native_binary=native_driver)
+        result['matrix'] = matrix
+        pp = compare_preprocessor(native_driver, rust_driver, output, runtime)
+        result['preprocessing'] = pp
+        result['corpus_sha256'] = {kind: source_manifest(output / kind) for kind in ('matrix', 'preprocess')}
+        require(source_inputs(source, original) == (c_inputs, headers),
+                'native compiler inputs changed while running the comparison')
+        require(matrix['status'] == ('success' if args.product else 'native_only_success')
+                and len(matrix['cases']) == 48 and len(matrix['negative_controls']) == 2
+                and [row['status'] for row in pp] == ['success'] + ['expected_rejection'] * 3,
+                'public shader corpus differs; see case logs')
+        result['status'] = 'success' if args.product else 'native_only_success'
+        return 0
+    except (RuntimeError, ValueError, OSError, KeyError) as error:
+        result['failure'] = str(error)
+        print(str(error), file=sys.stderr)
+        return 1
+    finally:
+        (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

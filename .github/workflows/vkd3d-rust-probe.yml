@@ -347,7 +347,7 @@ jobs:
             --artifacts "$evidence/member-name-product" \
             --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
             --clang /usr/bin/clang-18 --rust-toolchain 1.95.0 \
-            --all-unit-prototype --translation-only --lower-member-name-cb --timeout 1800
+            --all-unit-prototype --translation-only --lower-member-name-cb --paired-baseline "$evidence/result" --timeout 1800
           PYTHONPATH=tools/vkd3d-rust-probe python3 - "$evidence/member-name-product/result.json" <<'PY'
           import json, sys
           from pathlib import Path

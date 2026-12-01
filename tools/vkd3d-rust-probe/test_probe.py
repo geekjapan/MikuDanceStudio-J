@@ -16,6 +16,27 @@ import validate
 
 
 class ProbeTests(unittest.TestCase):
+    def test_paired_translation_keeps_embedded_source_paths_and_exact_commands(self):
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = Path(directory) / "result"
+            baseline.mkdir()
+            original = Path(directory) / "prepared"
+            unit = baseline / "source/libs/vkd3d-shader/ir.c"
+            entries = [{"file": str(unit), "arguments": ["clang", "-c", str(unit)]}]
+            inputs = {"libs/vkd3d-shader/ir.c": "source hash"}
+            headers = {str(unit.with_suffix(".h")): "header hash"}
+            receipt = {"complete_translation": True, "translation_only": True, "status": "translation_only_success",
+                       "source": str(original), "input_sha256": inputs, "header_sha256": headers}
+            (baseline / "result.json").write_text(json.dumps(receipt))
+            database = (json.dumps(entries, indent=2) + "\n").encode()
+            (baseline / "compile_commands.json").write_bytes(database)
+            self.assertEqual(probe.check_paired_baseline(baseline, original, entries, inputs, headers), database)
+            for changed in ([{"file": str(Path(directory) / "product/source/ir.c")}], []):
+                with self.assertRaisesRegex(ValueError, "compilation database"):
+                    probe.check_paired_baseline(baseline, original, changed, inputs, headers)
+            with self.assertRaisesRegex(ValueError, "source or translation"):
+                probe.check_paired_baseline(baseline, original, entries, inputs, {})
+
     def test_closed_format_facts_refuses_filtered_or_lowering_modes(self):
         for extra in (['--filter', 'spirv'], ['--all-unit-prototype'], ['--translation-only']):
             with self.subTest(extra=extra), patch.object(sys, 'argv', ['probe', '--source', '/unused',

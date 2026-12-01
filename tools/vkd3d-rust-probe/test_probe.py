@@ -27,15 +27,24 @@ class ProbeTests(unittest.TestCase):
             headers = {str(unit.with_suffix(".h")): "header hash"}
             receipt = {"complete_translation": True, "translation_only": True, "status": "translation_only_success",
                        "source": str(original), "input_sha256": inputs, "header_sha256": headers}
+            tool = Path(directory) / "c2rust-transpile"
+            receipt["transpile"] = {"command": probe.translation_command(tool, baseline / "rust",
+                                    baseline / "compile_commands.json"), "timed_out": False,
+                                    "exit_code": 0, "process_exit_code": 0}
             (baseline / "result.json").write_text(json.dumps(receipt))
             database = (json.dumps(entries, indent=2) + "\n").encode()
             (baseline / "compile_commands.json").write_bytes(database)
-            self.assertEqual(probe.check_paired_baseline(baseline, original, entries, inputs, headers), database)
+            self.assertEqual(probe.check_paired_baseline(baseline, original, entries, inputs, headers, tool), database)
             for changed in ([{"file": str(Path(directory) / "product/source/ir.c")}], []):
                 with self.assertRaisesRegex(ValueError, "compilation database"):
-                    probe.check_paired_baseline(baseline, original, changed, inputs, headers)
+                    probe.check_paired_baseline(baseline, original, changed, inputs, headers, tool)
             with self.assertRaisesRegex(ValueError, "source or translation"):
-                probe.check_paired_baseline(baseline, original, entries, inputs, {})
+                probe.check_paired_baseline(baseline, original, entries, inputs, {}, tool)
+
+            receipt["transpile"]["command"].insert(-3, "--lower-member-name-cb")
+            (baseline / "result.json").write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, "ordinary successful compiler command"):
+                probe.check_paired_baseline(baseline, original, entries, inputs, headers, tool)
 
     def test_closed_format_facts_refuses_filtered_or_lowering_modes(self):
         for extra in (['--filter', 'spirv'], ['--all-unit-prototype'], ['--translation-only'], ['--lower-block-name']):

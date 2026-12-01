@@ -86,8 +86,8 @@ git merge upstream/main
 [LICENSE](../LICENSE) は上流のファイルを、文面を変えずにそのまま残しています。
 パッケージに含める依存ライセンス文書と未入手の全文は [PACKAGING.md](PACKAGING.md) に記録しています。`dispatch 0.2.0` は MIT と宣言していますが、パッケージにも公開リポジトリにもライセンス全文が見つかっていません。`licenses/fetched/dispatch-0.2.0/NOTE` はその欠落を記録するもので、全文の代用やライセンス確認完了を意味しません。
 MIT の crate は、それぞれの `Cargo.toml` にもライセンスを書いてあります。ライセンス保留の crate は `license` 欄を空けています。
-`mds-bullet-sys` はビルドのときに `recipes/bullet275/bullet-src` の Bullet 2.75 を使います。Bullet 自体は zlib ライセンスです。
-`mds-bullet/src/core/mod.rs` に変更済み翻訳である旨と完全な Zlib 表示を保持しています。数学、body、時刻管理の pilot 実装は Rust に移植済みです。native Bullet 2.75 を残す例外は取り消されていますが、現在のパッケージはまだ `mds-bullet-sys` を通じて native Bullet に依存します（[PACKAGING.md](PACKAGING.md)）。
+`mds-app` の製品ビルドでは Bullet 2.75 の Rust 移植 `mds-bullet` を使用します（[PACKAGING.md](PACKAGING.md)）。`mds-bullet/src/core/mod.rs` に変更済み翻訳である旨と完全な Zlib 表示を保持しています。
+比較用ビルドの `mds-bullet-sys` は `recipes/bullet275/bullet-src` の native Bullet 2.75 を使います。Bullet 自体は zlib ライセンスです。
 数学・自由落下 body・時刻管理の pilot が使う演算は、公式 Bullet 2.75 アーカイブ（SHA-256 `0ebae4b2afabcd493d5878efb4582f3dda82e2088b3ca18d6ec6aeb0ef69329d`）の非 x86 分岐と比較しています。これは MMD 固有の未確認アセンブリの翻訳という意味ではありません。
 追加した数学演算（solver SSE dot を含む）と形状の慣性計算には vendored ローカルパッチが含まれ、その来歴と未移植の vendored 範囲の監査は未完了です。この比較でそれらの権利関係が確定したとは扱いません。`mds-vkd3d` は vkd3d-shader の checksum 実装を Rust に移植しています。これは部分的な移植です。完全な Rust 置き換えは必須であり、完了するまでは現在のパッケージに LGPL の native vkd3d-shader が含まれます（[PACKAGING.md](PACKAGING.md)）。
 

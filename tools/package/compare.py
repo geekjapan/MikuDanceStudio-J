@@ -2,7 +2,8 @@
 """Score frame dumps against the golden images by the rule of
 rust/crates/mds-app/tests/frame_dump.rs (LIMITS, overlay and score copied from there).
 
-Usage: compare.py <dump dir> <golden dir> <stem> <frame>...
+Usage: compare.py [--mme] <dump dir> <golden dir> <stem> <frame>...
+With --mme, use the MME rule and offscreen-0.png overlay mask from app_mme/main.rs.
 Prints one line per frame as the test does and exits 1 when a frame fails the rule.
 """
 
@@ -13,6 +14,7 @@ from pathlib import Path
 
 W, H = 640, 360
 TOLERANCE, MIN_CLOSE, MAX_DIFF = 4, 0.9999, 48
+MME_MIN_CLOSE = 0.995
 
 
 def read_png(path):
@@ -70,19 +72,60 @@ def score(px, gold):
     return n, close / n, mx, total / n
 
 
+def flat(gold, i):
+    x, y = i % W, i // W
+    return all(
+        abs(gold[4 * i + c] - gold[4 * (ny * W + nx) + c]) <= TOLERANCE
+        for ny in range(max(0, y - 1), min(H, y + 2))
+        for nx in range(max(0, x - 1), min(W, x + 2))
+        for c in range(3)
+    )
+
+
+def score_mme(px, gold, mask):
+    n = close = mx = total = flats = 0
+    for i in range(W * H):
+        start = 4 * i
+        if mask[start:start + 3] != b"\xff\xff\xff":
+            continue
+        d = max(abs(px[start + c] - gold[start + c]) for c in range(3))
+        n += 1
+        close += d <= TOLERANCE
+        mx = max(mx, d)
+        total += d
+        flats += d > TOLERANCE and flat(gold, i)
+    return n, close / n, mx, total / n, flats
+
+
 def main():
-    dump, golden, stem, *frames = sys.argv[1:]
+    args = sys.argv[1:]
+    mme = args[:1] == ["--mme"]
+    if mme:
+        args = args[1:]
+    dump, golden, stem, *frames = args
+    if not frames:
+        raise SystemExit("At least one frame is required.")
+    mask = read_png(Path(golden) / "offscreen-0.png") if mme else None
     ok = True
     for f in frames:
-        n, close, mx, mean = score(read_png(Path(dump) / f"{stem}-{f}.png"),
-                                   read_png(Path(golden) / f"{stem}-{f}.png"))
-        good = close >= MIN_CLOSE and mx <= MAX_DIFF
+        px = read_png(Path(dump) / f"{stem}-{f}.png")
+        gold = read_png(Path(golden) / f"{stem}-{f}.png")
+        if mme:
+            n, close, mx, mean, flats = score_mme(px, gold, mask)
+            good = close >= MME_MIN_CLOSE and flats == 0
+            detail = f", flat outliers {flats}, masked {W * H - n}"
+        else:
+            n, close, mx, mean = score(px, gold)
+            good = close >= MIN_CLOSE and mx <= MAX_DIFF
+            detail = ""
         ok &= good
         print(f"frame {f}: {n} px, within {TOLERANCE} {close:.5f}, max {mx}, mean {mean:.4f}"
-              f" {'pass' if good else 'FAIL'}")
-    print(f"golden rule (within {TOLERANCE} >= {MIN_CLOSE}, max <= {MAX_DIFF}): "
-          f"{'pass' if ok else 'FAIL'}")
+              f"{detail} {'pass' if good else 'FAIL'}")
+    rule = (f"within {TOLERANCE} >= {MME_MIN_CLOSE}, flat outliers == 0" if mme
+            else f"within {TOLERANCE} >= {MIN_CLOSE}, max <= {MAX_DIFF}")
+    print(f"{'MME ' if mme else ''}golden rule ({rule}): {'pass' if ok else 'FAIL'}")
     sys.exit(0 if ok else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()

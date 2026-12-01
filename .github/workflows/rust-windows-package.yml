@@ -76,6 +76,7 @@ jobs:
           "$hash  $name.zip" | Set-Content -Encoding ascii "$zip.sha256"
           "zip=$zip" >> $env:GITHUB_OUTPUT
       - name: Inspect and exercise the unpacked candidate
+        id: smoke
         env:
           CANDIDATE_ZIP: ${{ steps.package.outputs.zip }}
         run: |
@@ -86,6 +87,12 @@ jobs:
         run: |
           python -I tools/package/compare.py "$env:MDS_PACKAGE_SMOKE\out" tests/fixtures/rust/golden swing600-golden 0 150 300 599 2>&1 |
             Tee-Object -FilePath "$env:MDS_PACKAGE_EVIDENCE\golden.log"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compare MME anime frames with the committed goldens
+        if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
+        run: |
+          python -I tools/package/compare.py --mme "$env:MDS_PACKAGE_SMOKE\out" tests/fixtures/rust/mmegold anime 0 3 2>&1 |
+            Tee-Object -FilePath "$env:MDS_PACKAGE_EVIDENCE\mmegold.log"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Retain package evidence
         if: always()

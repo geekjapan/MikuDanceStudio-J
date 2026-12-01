@@ -77,8 +77,8 @@ extracted EXE and DLLs with `dumpbin` for x64 PE headers and legacy product
 imports, including MMDxShow and native Bullet.
 
 The same unpacked exe opens the committed PMMs and produces the physics
-and MME frame dumps. The gate compares the swing frames with the committed
-goldens and checks that removing the packaged shader DLL causes the MME
+and MME frame dumps. The gate compares the swing and anime frames with their
+committed goldens and checks that removing the packaged shader DLL causes the MME
 fixture to fail with the expected error. Missing DX12 support or a failed
 smoke prevents candidate upload. Logs and available frames remain in the
 evidence artifact. A passing run stores the ZIP and its SHA-256 as a
@@ -155,7 +155,10 @@ run the binary from there, with `MDS_VKD3D_LIB` unset:
 3. `--frame-dump` of the MME scene `tests/fixtures/rust/mmegold/anime.pmm`,
    frames 0 and 3. The effect needs vkd3d-shader. If the library beside the
    binary does not load, the MME runtime does not start and the dump fails.
-   This dump is not scored.
+   The hosted Windows candidate also scores these frames with the
+   `app_mme/main.rs` rule. After masking the overlay from `offscreen-0.png`,
+   at least 99.5% of pixels must be within 4 per RGB channel. Every larger
+   difference must be on an edge of the golden image.
 
 Linux runs in a new `debian:bookworm` container with only the run-time
 packages. Docker on the Mac has no GPU, so wgpu runs on Mesa lavapipe
@@ -166,7 +169,8 @@ window systems; the dumps do not need one. The logs are
 
 A comparison failure or interrupted comparator makes the shell script fail;
 its output and diagnostics remain in the log. Run the local gate checks with
-`python3 -I tools/package/test_smoke.py` and
+`python3 -I tools/package/test_smoke.py`,
+`python3 -I tools/package/test_compare.py`, and
 `python3 -I tools/package/test_licenses.py`. They use temporary directories
 and stand-ins, without builds, GPUs, containers, or Windows host access.
 
@@ -182,7 +186,6 @@ and stand-ins, without builds, GPUs, containers, or Windows host access.
 - The packages were run only on the build machines: macOS 27 on an M4 Pro,
   Windows on the RTX 3090 host, and the Debian 12 container. Older OS
   versions, other GPUs, and `linux-amd64` were not run.
-- The MME frame is not compared with its golden image.
 - The Linux run-time library list comes from the smoke container, not from
   an audit of every `dlopen` (Wayland, X11, and xdg-desktop-portal for the
   file dialogs).

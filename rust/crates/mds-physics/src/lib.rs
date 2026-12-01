@@ -347,8 +347,17 @@ impl PhysicsScene {
     }
 
     fn sync_all(&mut self) -> Result<(), String> {
+        self.sync_except(None)
+    }
+
+    fn sync_except(&mut self, skip: Option<u8>) -> Result<(), String> {
         self.note(Op::Sync);
-        (0..self.bodies.len()).try_for_each(|m| self.kinematic_sync(m))
+        for m in 0..self.bodies.len() {
+            if skip != Some(self.scene.models[m].slot) {
+                self.kinematic_sync(m)?;
+            }
+        }
+        Ok(())
     }
 
     fn reseat_all(&mut self) -> Result<(), String> {
@@ -364,9 +373,9 @@ impl PhysicsScene {
         Ok(())
     }
 
-    fn pose(&mut self, after: u8, physics_mode: i32) {
+    fn pose(&mut self, after: u8, physics_mode: i32, skip: Option<u8>) {
         self.note(Op::Pose(after, physics_mode));
-        self.scene.ordered_pass(after, physics_mode);
+        self.scene.ordered_pass_except(after, physics_mode, skip);
     }
 
     fn advance_keys(&mut self) {
@@ -402,21 +411,20 @@ impl PhysicsScene {
     pub fn step(&mut self) -> Result<(), String> {
         self.budget = 1.0 / FPS;
         let target = self.scene.next_target();
-        self.catch_up_to(target)
+        self.advance_to(target, None)?;
+        self.physics_frame()
     }
 
-    /// BLOCK 1 or 2 of `PlaybackCatchup` with no model skipped (the skip
-    /// needs a Kinect selection): 1/60 s substeps while the cursor is behind
-    /// `target`, each paid from the budget, then the keys at `target` and
-    /// `PhysicsFrame`.
-    fn catch_up_to(&mut self, target: f32) -> Result<(), String> {
+    /// Playback catch-up advances every model's keys. During wall-clock
+    /// substeps it skips posing and syncing the tracked model (block 2).
+    fn advance_to(&mut self, target: f32, tracked: Option<u8>) -> Result<(), String> {
         let count = self.scene.physics_mode;
         if count >= 1 {
             self.scene.cursor += SUBSTEP;
             while self.scene.cursor < target {
                 self.advance_keys();
-                self.pose(0, count);
-                self.sync_all()?;
+                self.pose(0, count, tracked);
+                self.sync_except(tracked)?;
                 self.world_step(SUBSTEP)?;
                 self.budget -= SUBSTEP;
                 self.scene.cursor += SUBSTEP;
@@ -424,39 +432,54 @@ impl PhysicsScene {
         }
         self.scene.cursor = target;
         self.advance_keys();
+        Ok(())
+    }
+
+    /// One pump while stopped. The app checks PhysicsFrame's message gate.
+    pub fn tick(&mut self, delta_time: f32) -> Result<(), String> {
+        self.prepare_tick(delta_time)?;
         self.physics_frame()
     }
 
-    /// One pump while stopped: `PlaybackCatchup` leaves the budget at the
-    /// pump's `delta_time` (`playback_catchup.cpp`, 0x46EFDE) and returns,
-    /// then `PhysicsFrame`. The caller skips the pump while the message
-    /// counter of `PhysicsFrame` gate A is 0.
-    pub fn tick(&mut self, delta_time: f32) -> Result<(), String> {
+    /// Set the regular frame budget before applying any live pose.
+    pub fn prepare_tick(&mut self, delta_time: f32) -> Result<(), String> {
         if self.playing {
             return Err("tick while playing".into());
         }
         self.delta_time = delta_time;
         self.budget = delta_time;
+        Ok(())
+    }
+
+    /// One wall-clock pump while playing.
+    pub fn catch_up(&mut self, target: f32, delta_time: f32) -> Result<(), String> {
+        self.prepare_catch_up(target, delta_time, None)?;
         self.physics_frame()
     }
 
-    /// One pump while playing with `target` (start plus wall clock) not past
-    /// the end: BLOCK 2 of `PlaybackCatchup` (0x46F3D6), then
-    /// `PhysicsFrame`.
-    pub fn catch_up(&mut self, target: f32, delta_time: f32) -> Result<(), String> {
+    /// Advance the keys before applying the sensor pose and running PhysicsFrame.
+    pub fn prepare_catch_up(
+        &mut self,
+        target: f32,
+        delta_time: f32,
+        tracked: Option<u8>,
+    ) -> Result<(), String> {
         if !self.playing {
             return Err("catch_up while stopped".into());
         }
         self.delta_time = delta_time;
         self.budget = delta_time;
-        self.catch_up_to(target)
+        self.advance_to(target, tracked)
     }
 
-    /// One pump while playing whose target passed the end with loop on:
-    /// `PlayingBeyondEnd` restarts at `start` seconds (the mode saved at play
-    /// start, `UpdateBoneFrames`, the keys at the start), then `PhysicsFrame`.
-    /// No substeps run in this pump.
+    /// One pump while playing whose target passed the end with loop on.
     pub fn loop_restart(&mut self, start: f32, delta_time: f32) -> Result<(), String> {
+        self.prepare_loop_restart(start, delta_time)?;
+        self.physics_frame()
+    }
+
+    /// Restart at the loop start before applying the sensor pose.
+    pub fn prepare_loop_restart(&mut self, start: f32, delta_time: f32) -> Result<(), String> {
         if !self.playing {
             return Err("loop_restart while stopped".into());
         }
@@ -466,7 +489,7 @@ impl PhysicsScene {
         self.scene.cursor = start;
         self.update_bone_frames(false);
         self.advance_keys();
-        self.physics_frame()
+        Ok(())
     }
 
     /// The play button 408 (`ApplyPlaybackRangeEdits`): the cursor at
@@ -546,8 +569,8 @@ impl PhysicsScene {
         self.playing
     }
 
-    /// `PhysicsFrame` with no model selected.
-    fn physics_frame(&mut self) -> Result<(), String> {
+    /// Run the final pose and physics passes after key and sensor evaluation.
+    pub fn physics_frame(&mut self) -> Result<(), String> {
         let count = self.scene.physics_mode;
         if count > 0 {
             if self.gravity_noise_enabled {
@@ -573,7 +596,7 @@ impl PhysicsScene {
             }
         }
         let pose_mode = if self.settle { 0 } else { count };
-        self.pose(0, pose_mode);
+        self.pose(0, pose_mode, None);
         let run =
             count == 1 || count == 2 || (count == 3 && (self.moved || self.settle || self.playing));
         if run {
@@ -593,7 +616,7 @@ impl PhysicsScene {
             self.readback_all()?;
             self.moved = false;
         }
-        self.pose(1, count);
+        self.pose(1, count, None);
         Ok(())
     }
 

@@ -16,8 +16,8 @@
 //! * [`pass`] is `FrameDriver`'s Kinect part (`src/app/frame_driver.cpp:444` to `:517`): the
 //!   tracking probe and `ManageKinectRecordGate`, the stage timer, and `PumpKinectSkeleton`
 //!   (`src/app/oni_skeleton_pump.cpp:471`), whose end of a recording runs [`register_capture`].
-//!   The areas pass before `Editor::pump`, so the pump runs before the playback catch-up here,
-//!   after it in the C++.
+//!   The live bone transforms enter the shared pose and skinning pipeline after playback
+//!   catch-up and before physics, as in the C++.
 //! * The overlay (`PrepareFrameTextOverlay`, `src/render/overlay_producers.cpp:162`): the
 //!   countdown digit of stages 1 to 3 and the recording mark of stage 4, drawn as text where the
 //!   C++ draws cells of its sprite sheet. The red man (`ComposeCallbackTexture`,
@@ -25,17 +25,15 @@
 //!   `IDirect3DTexture9` this wgpu window cannot sample; here it is a red stick figure of the
 //!   smoothed joints in the same 160 x 120 inset (`ui_viewport_refresh.cpp:144`).
 //!
-//! Not done here, for want of a document command: the pump computes the standard pose every frame
-//! but does not put it on the model (the C++ writes `trans` and `rotQuat` of the standard bones
-//! without an undo entry or the edited mark, which [`Command::DragBonePose`] sets), and
-//! `DisableKinect`'s `SeekModelFrame` has nothing to undo while no pose is written. The `.oni`
-//! file's 30 fps cap (`fpsLimit`) is not set: nothing in the app reads the limit.
+//! The live pose belongs to the running model. It does not edit the PMM, undo history or keys.
+//! The `.oni` file's 30 fps cap (`fpsLimit`) is not set: nothing in the app reads the limit.
 //!
 //! The device path is unverified: no Kinect, no DLL, and the window handle and Direct3D 9 device
 //! `OpenNIInit` takes are null (the window has no D3D9 device; [`Ctx`] has no window handle).
 
 use super::{help, Ctx};
 use crate::actions::{Action, Mode};
+use crate::editor::Editor;
 use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke};
 use mds_doc::Command;
 use mds_kinect::joints::{Joints, TrackedJoint, LOST};
@@ -113,8 +111,9 @@ struct Live {
     session: Session,
     /// The Kinect fields of each model, by slot (`currentJoints`, `skeletonHistory`, the trace).
     captures: BTreeMap<u8, Capture>,
-    /// The selected model's bones as the pump left them, with its slot.
-    bones: Option<(u8, Vec<Bone>)>,
+    /// The current physics world owns these model slots.
+    world: usize,
+    last_sample: Option<u8>,
 }
 
 #[derive(Clone, Default)]
@@ -150,7 +149,7 @@ pub fn actions() -> &'static [Action] {
 fn kinect(ctx: &mut Ctx) -> Result<(), String> {
     let egui = ctx.egui.clone().ok_or(UNAVAILABLE)?;
     if state(&egui).kinect {
-        stop_session(ctx);
+        stop_session(&egui, ctx.editor);
         return Ok(());
     }
     let sensor = open(ctx, None)?;
@@ -197,41 +196,45 @@ pub fn start_session(
     from_file: bool,
 ) -> Result<(), String> {
     let egui = ctx.egui.clone().ok_or(UNAVAILABLE)?;
-    let selected = (Mode::of(ctx) == Mode::Model)
-        .then(|| ctx.editor.doc.selected_model().map(|m| m.slot))
-        .flatten();
+    if state(&egui).kinect {
+        stop_session(&egui, ctx.editor);
+    }
     let (session, _fps_limit) = Session::start(sensor.version(), from_file, 0.0);
-    let mut live = Live {
+    let live = Live {
         sensor,
         session,
         captures: BTreeMap::new(),
-        bones: None,
+        world: ctx.editor.physics_opens,
+        last_sample: None,
     };
-    if let Some(slot) = selected {
-        live.captures
-            .insert(slot, Capture::new(session.version.code()));
-    }
-    let old = device(&egui).with(|d| d.replace(live));
-    if let Some(old) = old {
-        old.sensor.stop();
-    }
-    update(&egui, |s| (s.kinect, s.stage) = (true, 0));
+    device(&egui).with(|d| *d = Some(live));
+    update(&egui, |s| {
+        (s.kinect, s.stage, s.tracking) = (true, 0, false)
+    });
     Ok(())
 }
 
-/// `DisableKinect` (`oni_kinect.cpp`): `OpenNIClean`, menus 291 and 292 unchecked, the stage
-/// cleared, a physics settle.
-fn stop_session(ctx: &mut Ctx) {
-    let Some(egui) = ctx.egui.clone() else {
-        return;
-    };
-    if let Some(live) = device(&egui).with(Option::take) {
+/// DisableKinect restores the current frame before a stopped trace registers its keys.
+fn stop_session(egui: &egui::Context, editor: &mut Editor) {
+    if let Some(live) = device(egui).with(Option::take) {
         live.sensor.stop();
+        let frame = editor.current_frame();
+        let selected = editor.doc.pmm.selected_model_slot;
+        let scene = &mut editor.physics.scene;
+        for model in &mut scene.models {
+            // A previously selected model can still carry this session's pose.
+            if selected == model.slot
+                || (live.world == editor.physics_opens && live.captures.contains_key(&model.slot))
+            {
+                mds_pose::keys::seek_model_frame(model, frame, scene.physics_mode);
+            }
+        }
     }
-    update(&egui, |s| {
+    update(egui, |s| {
         (s.kinect, s.stage, s.tracking) = (false, 0, false)
     });
-    ctx.editor.reset_physics();
+    editor.reset_physics();
+    editor.message();
 }
 
 /// Menu 292 (`:1565`): stage 0 starts the countdown and gives every model the session's DxOpenNI
@@ -271,12 +274,38 @@ pub fn register_capture(
     samples: u32,
     keys: Vec<mds_kinect::KeyRegistration>,
 ) -> Result<(), String> {
-    stop_session(ctx);
-    ctx.editor.apply(Command::RegisterKinectCapture {
+    register(ctx.egui.as_ref(), ctx.editor, frame, samples, keys)
+}
+
+fn register(
+    egui: Option<&egui::Context>,
+    editor: &mut Editor,
+    frame: u32,
+    samples: u32,
+    keys: Vec<mds_kinect::KeyRegistration>,
+) -> Result<(), String> {
+    if let Some(egui) = egui {
+        stop_session(egui, editor);
+    }
+    let result = editor.apply(Command::RegisterKinectCapture {
         frame,
         samples,
         keys,
-    })
+    });
+    // An active playback defers the ordinary key sync. A full key pool can
+    // also leave some keys registered before the command returns an error.
+    let sync_keys = editor.playing() || result.is_err();
+    let current = editor.current_frame();
+    if let Some(source) = editor.doc.selected_model() {
+        let scene = &mut editor.physics.scene;
+        if let Some(model) = scene.models.iter_mut().find(|m| m.slot == source.slot) {
+            if sync_keys {
+                model.bone_keys.clone_from(&source.bone_keys);
+            }
+            mds_pose::keys::seek_model_frame(model, current, scene.physics_mode);
+        }
+    }
+    result
 }
 
 fn toggle(ctx: &mut Ctx, flag: fn(&mut State) -> &mut bool) -> Result<(), String> {
@@ -316,8 +345,8 @@ fn load_oni(ctx: &mut Ctx) -> Result<(), String> {
         .0
         .into_owned();
     let path = std::ffi::CString::new(sjis).map_err(|e| e.to_string())?;
-    if ctx.egui.as_ref().is_some_and(|e| state(e).kinect) {
-        stop_session(ctx);
+    if let Some(egui) = ctx.egui.clone().filter(|e| state(e).kinect) {
+        stop_session(&egui, ctx.editor);
     }
     let sensor = open(ctx, Some(&path))?;
     start_session(ctx, sensor, true)
@@ -355,55 +384,12 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
 }
 
-/// The selected model's bones and IK chains as `ModelStandardPoseSetup` reads them: the PMM
-/// names (Shift-JIS, which PMX bones also get on load), the bind height of the live model, the
-/// saved pose.
-fn standard_bones(ctx: &Ctx) -> Option<(u8, Vec<Bone>, Vec<IkChain>)> {
-    let m = ctx.editor.doc.selected_model()?;
-    let live = ctx
-        .editor
-        .physics
-        .scene
-        .models
-        .iter()
-        .find(|p| p.slot == m.slot)?;
-    let bones = m
-        .bone_names
-        .iter()
-        .zip(&m.bone_pose)
-        .zip(&live.bones)
-        .map(|((name, pose), bone)| {
-            let mut field = [0u8; 20];
-            let n = name.raw.len().min(19);
-            field[..n].copy_from_slice(&name.raw[..n]);
-            Bone {
-                name: field,
-                bind_y: bone.position[1],
-                translation: pose.translation,
-                rotation: pose.rotation,
-            }
-        })
-        .collect();
-    let ik = live
-        .iks
-        .iter()
-        .filter_map(|c| {
-            Some(IkChain {
-                bone: usize::try_from(c.bone_index).ok()?,
-                enabled: c.enabled != 0,
-            })
-        })
-        .collect();
-    Some((m.slot, bones, ik))
-}
-
-/// One window pass of the Kinect: the frame-rate counter, `WM_TIMER` 101, the tracking probe
-/// with `ManageKinectRecordGate`, `PumpKinectSkeleton`, and the overlay.
+/// One window pass: probe tracking, evaluate playback keys and the live pose,
+/// then run physics and paint the capture overlay.
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let egui = ui.ctx().clone();
     let now = ctx.now_ms;
     let model = Mode::of(ctx) == Mode::Model;
-    // `frameStepPlayback`: the app steps frames only while recording a video.
     let frame_step = ctx.editor.recording.is_some();
     update(&egui, |s| {
         if now.saturating_sub(s.fps_since_ms) > 1000 {
@@ -426,67 +412,37 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
 
     let dev = device(&egui);
     let st = state(&egui);
-    let bones = st.kinect.then(|| standard_bones(ctx)).flatten();
-    let frame = ctx.editor.current_frame();
-    let (finished, joints) = dev.with(|d| {
-        let Some(live) = d else {
-            update(&egui, |s| s.tracking = false);
-            return (None, None);
+    let tracking = dev.with(|d| {
+        let Some(live) = d.as_mut().filter(|_| !frame_step) else {
+            return false;
         };
-        let mut st = st;
-        st.tracking = false;
-        if !frame_step {
-            st.tracking = live.sensor.is_tracking();
-            let gate = record_gate(&live.session, st.stage, st.tracking, model);
-            live.sensor.draw_depth_map(gate.draw_depth_map);
-            if !gate.record_menu_enabled {
-                st.stage = 0;
-            }
+        let tracking = live.sensor.is_tracking();
+        let gate = record_gate(&live.session, st.stage, tracking, model);
+        live.sensor.draw_depth_map(gate.draw_depth_map);
+        if !gate.record_menu_enabled {
+            update(&egui, |s| s.stage = 0);
         }
-        let mut finished = None;
-        if let Some((slot, fresh, ik)) = bones {
-            let carried = live
-                .bones
-                .take()
-                .filter(|(s, b)| *s == slot && b.len() == fresh.len());
-            let mut bones = carried.map_or(fresh, |(_, b)| b);
-            let version = live.session.version.code();
-            let capture = live
-                .captures
-                .entry(slot)
-                .or_insert_with(|| Capture::new(version));
-            let samples = capture.trace().len() as u32;
-            let sensor = &mut live.sensor;
-            let pump = capture.pump(
-                PumpInput {
-                    tracking: st.tracking,
-                    model_mode: model,
-                    frame_step_playback: frame_step,
-                    fps: st.fps,
-                    stage: st.stage,
-                    frame,
-                    mirror: st.mirror,
-                    lost_bone: st.lost_bone,
-                },
-                |id, slot| sensor.joint(id, slot),
-                &mut bones,
-                &ik,
-            );
-            st.stage = pump.stage;
-            finished = pump.finished.map(|keys| (samples, keys));
-            live.bones = Some((slot, bones));
-        }
-        let joints = st.red_man.then(|| {
-            let slot = live.bones.as_ref().map(|b| b.0)?;
-            live.captures.get(&slot).map(|c| c.joints.clone())
-        });
-        update(&egui, |s| (s.tracking, s.stage) = (st.tracking, st.stage));
-        (finished, joints.flatten())
+        tracking
     });
-    if let Some((samples, keys)) = finished {
-        if let Err(e) = register_capture(ctx, frame, samples, keys) {
-            *ctx.status = e;
-        }
+    update(&egui, |s| s.tracking = tracking);
+    let tracked = ctx
+        .editor
+        .doc
+        .selected_model()
+        .filter(|_| tracking)
+        .map(|m| m.slot);
+    if tracked.is_some() && !st.tracking {
+        ctx.editor.reset_physics();
+        ctx.editor.message();
+    }
+    if let Err(e) = ctx
+        .editor
+        .pump_with_pose(now, tracked, |editor| match tracked {
+            Some(slot) => pump_skeleton(&egui, &dev, editor, slot),
+            None => Ok(()),
+        })
+    {
+        *ctx.status = e;
     }
 
     let st = state(&egui);
@@ -517,6 +473,14 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
         painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
     }
     if st.kinect && st.red_man && !frame_step {
+        let joints = dev.with(|d| {
+            let live = d
+                .as_ref()
+                .filter(|live| live.world == ctx.editor.physics_opens)?;
+            live.captures
+                .get(&live.last_sample?)
+                .map(|c| c.joints.clone())
+        });
         if let Some(j) = joints {
             for [a, b] in red_man(view, &j) {
                 painter.line_segment(
@@ -526,6 +490,94 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             }
         }
     }
+}
+
+/// ModelStandardPoseSetup reads and writes the model's live local pose.
+fn pump_skeleton(
+    egui: &egui::Context,
+    device: &Device,
+    editor: &mut Editor,
+    slot: u8,
+) -> Result<(), String> {
+    let st = state(egui);
+    let frame = editor.current_frame();
+    let Some(source) = editor.doc.pmm.models.iter().find(|m| m.slot == slot) else {
+        return Ok(());
+    };
+    let Some(model) = editor
+        .physics
+        .scene
+        .models
+        .iter_mut()
+        .find(|m| m.slot == source.slot)
+    else {
+        return Ok(());
+    };
+    let finished = device.with(|d| {
+        let live = d.as_mut()?;
+        if live.world != editor.physics_opens {
+            live.world = editor.physics_opens;
+            live.captures.clear();
+        }
+        let mut bones: Vec<_> = source
+            .bone_names
+            .iter()
+            .zip(&model.bones)
+            .map(|(name, bone)| {
+                let mut field = [0u8; 20];
+                let n = name.raw.len().min(19);
+                field[..n].copy_from_slice(&name.raw[..n]);
+                Bone {
+                    name: field,
+                    bind_y: bone.position[1],
+                    translation: bone.trans,
+                    rotation: bone.rot_quat,
+                }
+            })
+            .collect();
+        let ik: Vec<_> = model
+            .iks
+            .iter()
+            .filter_map(|c| {
+                Some(IkChain {
+                    bone: usize::try_from(c.bone_index).ok()?,
+                    enabled: c.enabled != 0,
+                })
+            })
+            .collect();
+        let version = live.session.version.code();
+        let capture = live
+            .captures
+            .entry(model.slot)
+            .or_insert_with(|| Capture::new(version));
+        let samples = capture.trace().len() as u32;
+        let pump = capture.pump(
+            PumpInput {
+                tracking: st.tracking,
+                model_mode: true,
+                frame_step_playback: false,
+                fps: st.fps,
+                stage: st.stage,
+                frame,
+                mirror: st.mirror,
+                lost_bone: st.lost_bone,
+            },
+            |id, slot| live.sensor.joint(id, slot),
+            &mut bones,
+            &ik,
+        );
+        for (live_bone, bone) in model.bones.iter_mut().zip(bones) {
+            live_bone.trans = bone.translation;
+            live_bone.rot_quat = bone.rotation;
+        }
+        live.last_sample = Some(model.slot);
+        update(egui, |s| s.stage = pump.stage);
+        pump.finished.map(|keys| (samples, keys))
+    });
+    if let Some((samples, keys)) = finished {
+        register(Some(egui), editor, frame, samples, keys)?;
+    }
+    Ok(())
 }
 
 /// The stage overlay of `PrepareFrameTextOverlay` (`overlay_producers.cpp:162` to `:172`) in the

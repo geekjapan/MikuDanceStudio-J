@@ -137,7 +137,11 @@ pub const AREAS: [Area; 21] = [
     area!("background", background, Place::Menu("Background")),
     area!("expression", expression, Place::Menu("Expression")),
     area!("physics", physics, Place::Menu("Physics")),
-    area!("mocap", mocap, Place::Menu("MoCap")),
+    Area {
+        // The window calls this area's pass at the physics boundary.
+        pass: |_, _| {},
+        ..area!("mocap", mocap, Place::Menu("MoCap"))
+    },
     area!("help", help, Place::Menu("Help")),
     area!("mme", mme, Place::Menu("MMEffect")),
     area!("play", play, Place::Bottom),

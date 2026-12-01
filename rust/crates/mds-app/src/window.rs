@@ -204,9 +204,7 @@ impl eframe::App for App {
         if ui.input(|i| !i.events.is_empty()) {
             ctx.editor.message();
         }
-        if let Err(e) = ctx.editor.pump(ctx.now_ms) {
-            *ctx.status = e;
-        }
+        ui::mocap::pass(ui, &mut ctx);
 
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {

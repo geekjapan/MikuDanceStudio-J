@@ -127,9 +127,14 @@ impl Scene {
     /// The per-model morph and pose pass in calculation order
     /// (`OrderedMorphPhysicsPass`, the two passes of `PhysicsFrame`).
     pub fn ordered_pass(&mut self, after: u8, physics_mode: i32) {
+        self.ordered_pass_except(after, physics_mode, None);
+    }
+
+    /// Playback catch-up skips the tracked model during its intermediate pose passes.
+    pub fn ordered_pass_except(&mut self, after: u8, physics_mode: i32, skip: Option<u8>) {
         for order in 0..SLOT_COUNT {
             for i in 0..self.models.len() {
-                if usize::from(self.models[i].order) != order {
+                if usize::from(self.models[i].order) != order || skip == Some(self.models[i].slot) {
                     continue;
                 }
                 let (before, rest) = self.models.split_at_mut(i);

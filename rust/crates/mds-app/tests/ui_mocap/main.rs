@@ -331,6 +331,7 @@ fn the_kinect_item_stops_a_running_session() {
 fn the_pump_reads_the_joints_only_in_model_mode() {
     let mut rig = Rig::model_mode();
     let fake = rig.start(Version::V150);
+    fake.state().joints[0] = [900.0, 1800.0, 2700.0];
     rig.pass(0);
     // `CaptureSkeletonJoints`: 0..=17, 18 and 19 from 1.40, 20..=22 for 1.50.
     assert_eq!(fake.take_reads(), (0..=22).collect::<Vec<_>>());
@@ -338,6 +339,196 @@ fn the_pump_reads_the_joints_only_in_model_mode() {
     rig.pass(10);
     assert!(fake.take_reads().is_empty());
     assert!(rig.state().tracking);
+    rig.run("menu:291").unwrap();
+    assert_eq!(rig.editor.physics.scene.models[0].bones[1].trans, [0.0; 3]);
+}
+
+/// Replay the generated joint frames whose outputs were recorded from the C++ pose code.
+#[test]
+fn joint_replay_drives_the_viewport_and_stop_restores_the_current_key() {
+    const JOINTS: &str = include_str!("../../../mds-kinect/tests/fixtures/pose_cases.txt");
+    const EXPECTED: &str = include_str!("../../../mds-kinect/tests/fixtures/pose_expected.txt");
+    fn case(text: &str) -> &str {
+        text.split_once("case no_bind_heights\n")
+            .unwrap()
+            .1
+            .split_once("\ncase ")
+            .unwrap()
+            .0
+    }
+    fn floats<const N: usize>(words: &str) -> [f32; N] {
+        words
+            .split_whitespace()
+            .map(|s| f32::from_bits(u32::from_str_radix(s, 16).unwrap()))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap()
+    }
+    fn close(actual: &[f32], expected: &[f32]) {
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-5, "{a} != {e}");
+        }
+    }
+
+    let mut rig = Rig::model_mode();
+    rig.editor.apply(Command::SetPhysicsMode(0)).unwrap();
+    let saved_center = [2.0, 3.0, -4.0];
+    rig.editor
+        .apply(Command::RegisterKinectCapture {
+            frame: 10,
+            samples: 1,
+            keys: vec![mds_kinect::KeyRegistration {
+                bone: 1,
+                frame: 10,
+                position: saved_center,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            }],
+        })
+        .unwrap();
+    rig.editor.seek(10).unwrap();
+    rig.editor.modified = false;
+    rig.pass(0);
+    let saved = rig.editor.doc.save().unwrap();
+    let history = |r: &Rig| {
+        let h = &r.editor.doc.edit.models[0].history;
+        (h.cursor, h.latest, h.undo_dirty, h.redo_dirty)
+    };
+    let history_before = history(&rig);
+    let skin = |r: &Rig| {
+        r.editor
+            .with_frame([640, 480], &[[0.0, 0.0]], |f| {
+                f.models[0].1.unwrap().skin.clone()
+            })
+            .unwrap()
+    };
+    let resting_skin = skin(&rig);
+
+    let fake = rig.start(Version::V150);
+    mocap::update(&rig.egui, |s| s.fps = 30);
+    let inputs = case(JOINTS).split("\nframe ").skip(1);
+    let expected = case(EXPECTED).split("\nframe ");
+    let mut previous = resting_skin.clone();
+    let mut count = 0;
+    for (i, (input, output)) in inputs.zip(expected).enumerate() {
+        for line in input.lines().filter_map(|line| line.strip_prefix("j ")) {
+            let (id, xyz) = line.split_once(' ').unwrap();
+            fake.state().joints[id.parse::<usize>().unwrap()] = floats(xyz);
+        }
+        rig.pass(33 * (i + 1) as u64);
+        assert_eq!(fake.take_reads(), (0..=22).collect::<Vec<_>>(), "frame {i}");
+        let model = &rig.editor.physics.scene.models[0];
+        for index in 0..3 {
+            let prefix = format!("b {index} ");
+            let reference: [f32; 7] = floats(
+                output
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&prefix))
+                    .unwrap(),
+            );
+            close(&model.bones[index + 1].trans, &reference[..3]);
+            close(&model.bones[index + 1].rot_quat, &reference[3..]);
+        }
+        let posed = skin(&rig);
+        assert_ne!(posed[1], previous[1], "center skin on frame {i}");
+        assert_ne!(posed[2], previous[2], "upper body skin on frame {i}");
+        previous = posed;
+        count += 1;
+    }
+    assert_eq!(count, 5);
+    assert!(rig.status.is_empty(), "{}", rig.status);
+    assert_eq!(rig.editor.doc.save().unwrap(), saved);
+    assert_eq!(history(&rig), history_before);
+    assert!(!rig.editor.modified);
+
+    rig.run("menu:291").unwrap();
+    assert!(fake.state().stopped);
+    assert_eq!(
+        rig.editor.physics.scene.models[0].bones[1].trans,
+        saved_center
+    );
+    rig.pass(200);
+    assert_eq!(skin(&rig), resting_skin);
+    assert_eq!(rig.editor.current_frame(), 10);
+    assert_eq!(rig.editor.doc.save().unwrap(), saved);
+    assert_eq!(history(&rig), history_before);
+    assert!(!rig.editor.modified);
+}
+
+#[test]
+fn live_pose_follows_playback_key_advancement() {
+    let mut rig = Rig::model_mode();
+    rig.editor.apply(Command::SetPhysicsMode(1)).unwrap();
+    rig.editor.options.stop_frame = 180;
+    let fake = rig.start(Version::V140);
+    rig.editor.toggle_play(0).unwrap();
+    for (now, x) in [(50, 9.0), (100, -18.0)] {
+        fake.state().joints[0] = [x * 90.0, 1800.0, 2700.0];
+        rig.pass(now);
+        assert!(rig.editor.playing());
+        assert_eq!(
+            rig.editor.physics.scene.models[0].bones[1].trans,
+            [x, 20.0, 30.0]
+        );
+    }
+    assert_eq!(rig.editor.shown_frame(), 3);
+
+    rig.run("menu:292").unwrap();
+    for now in [1500, 3000, 4500, 4501] {
+        rig.pass(now);
+    }
+    assert_eq!(rig.state().stage, STAGE_RECORDING);
+    rig.run("menu:292").unwrap();
+    fake.state().joints[0] = [900.0, 900.0, 900.0];
+    rig.pass(4502);
+    assert!(rig.editor.playing());
+    assert!(fake.state().stopped);
+    assert_eq!(
+        rig.editor.physics.scene.models[0].bones[1].trans,
+        [-18.0, 20.0, 30.0]
+    );
+}
+
+#[test]
+fn stopping_after_selection_changes_restores_each_sampled_model() {
+    let mut rig = Rig::model_mode();
+    rig.editor
+        .apply(Command::LoadModel {
+            path: "second.pmx".into(),
+            data: std::fs::read(fixtures().join("chain8.pmx")).unwrap(),
+        })
+        .unwrap();
+    rig.editor.apply(Command::SelectModel(0)).unwrap();
+    rig.editor.modified = false;
+    let fake = rig.start(Version::V140);
+    fake.state().joints[0] = [900.0, 1800.0, 2700.0];
+    rig.pass(0);
+    rig.editor.apply(Command::SelectModel(1)).unwrap();
+    fake.state().joints[0] = [1800.0, 2700.0, 3600.0];
+    rig.pass(33);
+
+    let centers = |r: &Rig| {
+        r.editor
+            .physics
+            .scene
+            .models
+            .iter()
+            .map(|m| m.bones[1].trans)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(centers(&rig), [[10.0, 20.0, 30.0], [20.0, 30.0, 40.0]]);
+    let saved = rig.editor.doc.save().unwrap();
+    rig.run("menu:291").unwrap();
+    rig.pass(66);
+    assert_eq!(centers(&rig), [[0.0; 3]; 2]);
+    assert_eq!(rig.editor.doc.save().unwrap(), saved);
+    assert!(!rig.editor.modified);
+    assert!(rig
+        .editor
+        .doc
+        .edit
+        .models
+        .iter()
+        .all(|m| { !m.history.undo_dirty && !m.history.redo_dirty }));
 }
 
 /// A whole recording through the fake: 292, the timer to stage 4 (`wndproc.cpp:206`), three
@@ -364,6 +555,7 @@ fn a_recording_through_the_pump_registers_its_keys() {
     rig.run("menu:292").unwrap();
     assert!(rig.editor.modified);
     let reference = reference_keys(&rig, &fake);
+    fake.state().joints[0] = [3600.0, 4500.0, 5400.0];
     rig.pass(4503);
 
     let st = rig.state();
@@ -395,6 +587,10 @@ fn a_recording_through_the_pump_registers_its_keys() {
         .take(3)
         .collect();
     assert_eq!(center, [([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0]); 3]);
+    assert_eq!(
+        rig.editor.physics.scene.models[0].bones[1].trans,
+        center[0].0
+    );
     for bone in [0usize, 4, 5, 6, 7] {
         assert_eq!(got[bone], keys_before[bone], "bone {bone}");
     }

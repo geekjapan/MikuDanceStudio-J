@@ -681,7 +681,16 @@ impl Editor {
 
     /// One window pass at wall-clock `now_ms`; see the module doc.
     pub fn pump(&mut self, now_ms: u64) -> Result<(), String> {
-        let result = self.pump_inner(now_ms);
+        self.pump_with_pose(now_ms, None, |_| Ok(()))
+    }
+
+    pub(crate) fn pump_with_pose(
+        &mut self,
+        now_ms: u64,
+        tracked: Option<u8>,
+        after_keys: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let result = self.pump_inner(now_ms, tracked, after_keys);
         self.sync_physics_pose();
         if result.is_ok() {
             self.refresh_camera();
@@ -689,7 +698,12 @@ impl Editor {
         result
     }
 
-    fn pump_inner(&mut self, now_ms: u64) -> Result<(), String> {
+    fn pump_inner(
+        &mut self,
+        now_ms: u64,
+        tracked: Option<u8>,
+        after_keys: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
         let dt = self
             .last_pump_ms
             .map_or(0.0, |t| now_ms.saturating_sub(t) as f32 * 0.001);
@@ -725,37 +739,46 @@ impl Editor {
                 }
             };
         }
-        let Some(mut p) = self.playback else {
-            return match gate {
-                true => self.physics.tick(dt),
-                false => Ok(()),
-            };
+        let camera = if let Some(mut p) = self.playback {
+            match p.pass(&self.options, now_ms) {
+                Pass::Playing => {
+                    self.playback = Some(p);
+                    let camera =
+                        self.advance_camera_track(CameraPass::Playing { cursor: p.cursor }, false);
+                    self.physics.prepare_catch_up(p.cursor, dt, tracked)?;
+                    camera
+                }
+                Pass::Looped => {
+                    self.playback = Some(p);
+                    audio::play_from(self.wave.as_ref(), p.start);
+                    let pass = CameraPass::Playing { cursor: p.start };
+                    let camera = self
+                        .advance_camera_track(pass, true)
+                        .and_then(|_| self.advance_camera_track(pass, false));
+                    self.physics.prepare_loop_restart(p.start, dt)?;
+                    camera
+                }
+                Pass::Stopped => {
+                    self.playback = None;
+                    self.stop_at(p.cursor)?;
+                    self.physics.prepare_tick(dt)?;
+                    Ok(())
+                }
+            }
+        } else {
+            if gate {
+                self.physics.prepare_tick(dt)?;
+            }
+            Ok(())
         };
-        match p.pass(&self.options, now_ms) {
-            Pass::Playing => {
-                self.playback = Some(p);
-                let camera =
-                    self.advance_camera_track(CameraPass::Playing { cursor: p.cursor }, false);
-                self.physics.catch_up(p.cursor, dt)?;
-                camera?;
-            }
-            Pass::Looped => {
-                self.playback = Some(p);
-                audio::play_from(self.wave.as_ref(), p.start);
-                let pass = CameraPass::Playing { cursor: p.start };
-                let camera = self
-                    .advance_camera_track(pass, true)
-                    .and_then(|_| self.advance_camera_track(pass, false));
-                self.physics.loop_restart(p.start, dt)?;
-                camera?;
-            }
-            Pass::Stopped => {
-                self.playback = None;
-                self.stop_at(p.cursor)?;
-                return self.physics.tick(dt);
-            }
-        }
-        Ok(())
+        // PumpKinectSkeleton runs between PlaybackCatchup and PhysicsFrame.
+        let pose = after_keys(self);
+        let physics = if gate {
+            self.physics.physics_frame()
+        } else {
+            Ok(())
+        };
+        physics.and(camera).and(pose)
     }
 
     /// Starts a recording to `path` (`RecordStartTail`, see [`record`]): the models at the start

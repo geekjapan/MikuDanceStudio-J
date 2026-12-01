@@ -1200,6 +1200,267 @@ new file mode 100644
 +        assert!(!matches(&ast));
 +    }
 +}
+diff --git a/c2rust-transpile/src/c_ast/mod.rs b/c2rust-transpile/src/c_ast/mod.rs
+--- a/c2rust-transpile/src/c_ast/mod.rs
++++ b/c2rust-transpile/src/c_ast/mod.rs
+@@ -3560,6 +3560,140 @@
+     use std::cmp::Ordering;
+ 
+     use super::*;
++
++    #[test]
++    fn switch_fallthrough_label_ignores_statement_ids() {
++        fn unlocated<T>(kind: T) -> Located<T> {
++            Located { loc: None, kind }
++        }
++
++        fn emit(offset: u64) -> String {
++            let source = Path::new("fallthrough.c");
++            let mut ast = TypedAstContext::new(source, &[]);
++            let stmt = |id| CStmtId(offset + id);
++            let int = CQualTypeId::new(CTypeId(1));
++            let function = CTypeId(2);
++            let parameter = CDeclId(3);
++            ast.c_types.insert(int.ctype, unlocated(CTypeKind::Int));
++            ast.c_types.insert(
++                function,
++                unlocated(CTypeKind::Function(
++                    int,
++                    vec![int],
++                    false,
++                    false,
++                    true,
++                    CCallingConvention::C,
++                )),
++            );
++            ast.c_decls.insert(
++                parameter,
++                unlocated(CDeclKind::Variable {
++                    has_static_duration: false,
++                    has_thread_duration: false,
++                    is_externally_visible: false,
++                    is_defn: true,
++                    ident: "x".into(),
++                    initializer: None,
++                    typ: int,
++                    attrs: IndexSet::new(),
++                }),
++            );
++            let declaration = CDeclId(4);
++            ast.c_decls_top.push(declaration);
++            ast.c_decls.insert(
++                declaration,
++                unlocated(CDeclKind::Function {
++                    is_global: true,
++                    is_inline: false,
++                    is_implicit: false,
++                    is_extern: false,
++                    is_inline_externally_visible: false,
++                    typ: function,
++                    name: "fallthrough".into(),
++                    parameters: vec![parameter],
++                    body: Some(stmt(1)),
++                    attrs: IndexSet::new(),
++                }),
++            );
++
++            let x = CExprId(5);
++            let literal = |value| CExprId(6 + value);
++            let assign = |value| CExprId(12 + value);
++            ast.c_exprs.insert(
++                x,
++                unlocated(CExprKind::DeclRef(int, parameter, LRValue::LValue)),
++            );
++            for value in 0..6 {
++                ast.c_exprs.insert(
++                    literal(value),
++                    unlocated(CExprKind::Literal(
++                        int,
++                        CLiteral::Integer(value, IntBase::Dec),
++                    )),
++                );
++                ast.c_exprs.insert(
++                    assign(value),
++                    unlocated(CExprKind::Binary(
++                        int,
++                        CBinOp::Assign,
++                        x,
++                        literal(value),
++                        None,
++                        None,
++                    )),
++                );
++            }
++            for (id, kind) in [
++                (1, CStmtKind::Compound(vec![stmt(2), stmt(18)])),
++                (
++                    2,
++                    CStmtKind::Switch {
++                        scrutinee: x,
++                        body: stmt(3),
++                    },
++                ),
++                (
++                    3,
++                    CStmtKind::Compound([4, 6, 7, 9, 11, 12, 14, 16, 17].map(stmt).to_vec()),
++                ),
++                (4, CStmtKind::Case(literal(0), stmt(5), ConstIntExpr::I(0))),
++                (5, CStmtKind::Expr(assign(1))),
++                (6, CStmtKind::Break),
++                (7, CStmtKind::Case(literal(1), stmt(8), ConstIntExpr::I(1))),
++                (8, CStmtKind::Expr(assign(2))),
++                (9, CStmtKind::Case(literal(2), stmt(10), ConstIntExpr::I(2))),
++                (10, CStmtKind::Expr(assign(3))),
++                (11, CStmtKind::Break),
++                (
++                    12,
++                    CStmtKind::Case(literal(3), stmt(13), ConstIntExpr::I(3)),
++                ),
++                (13, CStmtKind::Expr(assign(4))),
++                (
++                    14,
++                    CStmtKind::Case(literal(4), stmt(15), ConstIntExpr::I(4)),
++                ),
++                (15, CStmtKind::Expr(assign(5))),
++                (16, CStmtKind::Break),
++                (17, CStmtKind::Default(stmt(19))),
++                (18, CStmtKind::Return(Some(x))),
++                (19, CStmtKind::Expr(assign(0))),
++            ] {
++                ast.c_stmts.insert(stmt(id), unlocated(kind));
++            }
++
++            let mut config =
++                crate::test_config::config(c2rust_rust_tools::RustEdition::Edition2024);
++            config.emit_c_decl_map = false;
++            config.disable_rustfmt = true;
++            crate::translator::translate(ast, &config, source, &IndexMap::new()).0
++        }
++
++        let output = emit(100);
++        assert!(output.contains("break 'c_"), "{output}");
++        assert_eq!(output, emit(200));
++    }
+ 
+     #[track_caller]
+     fn check_transitivity<T, F, G>(elements: &[T], mut compare: F, fmt: G)
+diff --git a/c2rust-transpile/src/cfg/mod.rs b/c2rust-transpile/src/cfg/mod.rs
+--- a/c2rust-transpile/src/cfg/mod.rs
++++ b/c2rust-transpile/src/cfg/mod.rs
+@@ -60,9 +60,11 @@
+ /// These labels identify basic blocks in a regular CFG.
+ #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ pub enum Label {
+-    /// Some labels come directly from the C side (namely those created from labels, cases, and
+-    /// defaults). For those, we just re-use the `CLabelId` of the C AST node.
+-    FromC(CLabelId, Option<Rc<str>>),
++    /// A named label from the C AST.
++    FromC(CLabelId, Rc<str>),
++
++    /// An anonymous switch target numbered in CFG traversal order.
++    SwitchCase(u64),
+ 
+     /// Most labels are synthetically created while unwrapping control-flow constructs (like loops)
+     /// into basic blocks.
+@@ -72,8 +74,8 @@
+ impl Display for Label {
+     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+         match self {
+-            Self::FromC(_, Some(name)) => write!(f, "_{name}"),
+-            Self::FromC(id, None) => write!(f, "c_{}", id.0),
++            Self::FromC(_, name) => write!(f, "_{name}"),
++            Self::SwitchCase(id) => write!(f, "c_{id}"),
+             Self::Synthetic(id) => write!(f, "s_{id}"),
+         }
+     }
+@@ -96,8 +98,8 @@
+ 
+     pub(crate) fn to_variant_ident(&self) -> Ident {
+         mk().ident(match self {
+-            Label::FromC(_, Some(s)) => format!("{}", s.as_ref()),
+-            Label::FromC(CStmtId(label_id), None) => format!("C_{}", label_id),
++            Label::FromC(_, name) => format!("_{name}"),
++            Label::SwitchCase(id) => format!("C_{id}"),
+             Label::Synthetic(syn_id) => format!("S_{}", syn_id),
+         })
+     }
+@@ -811,6 +813,8 @@
+     // Fresh ID sources
+     /// Source for generating fresh synthetic labels
+     prev_label: u64,
++    /// Source for generating fresh switch case labels
++    prev_case_label: u64,
+     /// Source for generating fresh loop IDs
+     prev_loop_id: u64,
+ 
+@@ -1338,6 +1342,11 @@
+         Label::Synthetic(self.prev_label)
+     }
+ 
++    fn fresh_case_label(&mut self) -> Label {
++        self.prev_case_label += 1;
++        Label::SwitchCase(self.prev_case_label)
++    }
++
+     /// Generate a fresh (synthetic) label.
+     fn fresh_loop_id(&mut self) -> LoopId {
+         self.prev_loop_id += 1;
+@@ -1354,6 +1363,7 @@
+             per_stmt_stack: vec![],
+ 
+             prev_label: 0,
++            prev_case_label: 0,
+             prev_loop_id: 0,
+ 
+             c_label_to_goto,
+@@ -1767,7 +1777,7 @@
+                     .get(&stmt_id)
+                     .cloned()
+                     .expect("missing name for a label defined in C source");
+-                let this_label = Label::FromC(stmt_id, Some(label_name));
++                let this_label = Label::FromC(stmt_id, label_name);
+                 self.add_wip_block(wip, Jump(this_label.clone()));
+                 self.last_per_stmt_mut().c_labels_defined.insert(stmt_id);
+ 
+@@ -1799,7 +1809,7 @@
+                     .get(&label_id)
+                     .cloned()
+                     .expect("missing label name for a Goto label");
+-                let tgt_label = Label::FromC(label_id, Some(label_name));
++                let tgt_label = Label::FromC(label_id, label_name);
+                 self.add_wip_block(wip, Jump(tgt_label));
+                 self.last_per_stmt_mut()
+                     .c_labels_used
+@@ -1913,7 +1923,7 @@
+ 
+             CStmtKind::Case(case_expr, sub_stmt, cie) => {
+                 self.last_per_stmt_mut().saw_unmatched_case = true;
+-                let this_label = Label::FromC(stmt_id, None);
++                let this_label = self.fresh_case_label();
+                 self.add_wip_block(wip, Jump(this_label.clone()));
+ 
+                 // Case
+@@ -1980,7 +1990,7 @@
+ 
+             CStmtKind::Default(sub_stmt) => {
+                 self.last_per_stmt_mut().saw_unmatched_default = true;
+-                let this_label = Label::FromC(stmt_id, None);
++                let this_label = self.fresh_case_label();
+                 self.add_wip_block(wip, Jump(this_label.clone()));
+ 
+                 // Default case
+diff --git a/c2rust-transpile/src/cfg/structures.rs b/c2rust-transpile/src/cfg/structures.rs
+--- a/c2rust-transpile/src/cfg/structures.rs
++++ b/c2rust-transpile/src/cfg/structures.rs
+@@ -509,7 +509,7 @@
+         let (named, mut rest) = branches
+             .keys()
+             .cloned()
+-            .partition::<Vec<_>, _>(|lbl| matches!(lbl, Label::FromC(_, Some(_))));
++            .partition::<Vec<_>, _>(|lbl| matches!(lbl, Label::FromC(..)));
+         rest.extend(named);
+         rest
+     }
 diff --git a/c2rust-transpile/src/lib.rs b/c2rust-transpile/src/lib.rs
 --- a/c2rust-transpile/src/lib.rs
 +++ b/c2rust-transpile/src/lib.rs
@@ -1852,6 +2113,15 @@ diff --git a/c2rust-transpile/src/translator/mod.rs b/c2rust-transpile/src/trans
              features: RefCell::new(IndexSet::new()),
              type_converter: RefCell::new(type_converter),
              ast_context,
+@@ -4161,7 +4185,7 @@
+                     .renamer
+                     .borrow_mut()
+                     .pick_name("c2rust_label", Namespaces::values());
+-                let lbl = cfg::Label::FromC(compound_stmt_id, Some(Rc::from(lbl_ident)));
++                let lbl = cfg::Label::FromC(compound_stmt_id, Rc::from(lbl_ident));
+ 
+                 let mut stmts = match self.ast_context[result_id].kind {
+                     CStmtKind::Expr(expr_id) => {
 diff --git a/c2rust-transpile/tests/common/mod.rs b/c2rust-transpile/tests/common/mod.rs
 --- a/c2rust-transpile/tests/common/mod.rs
 +++ b/c2rust-transpile/tests/common/mod.rs

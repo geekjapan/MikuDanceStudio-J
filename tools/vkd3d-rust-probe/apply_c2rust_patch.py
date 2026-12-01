@@ -8,6 +8,7 @@ import shutil
 import subprocess
 
 REVISION = 'ac687698b6c13491dfec45c6a9ad9e8b4da35227'
+PRODUCT_PATCH = 'c2rust-member-name-product.patch'
 
 
 def digest(path):
@@ -54,7 +55,14 @@ def source_file(root, name, required=True):
 def verify_evidence(artifacts, source=None):
     record = json.loads((artifacts / 'c2rust-patch.json').read_text())
     saved_patch = artifacts / 'c2rust-source.patch'
-    names = patch_destinations(saved_patch)
+    names = set(patch_destinations(saved_patch))
+    product = artifacts / PRODUCT_PATCH
+    if 'member_name_patch_sha256' in record:
+        if digest(source_file(artifacts, PRODUCT_PATCH)) != record['member_name_patch_sha256']:
+            raise ValueError('MemberName product patch evidence differs')
+        names.update(patch_destinations(product))
+    elif product.exists() or product.is_symlink():
+        raise ValueError('unbound MemberName product patch evidence')
     if (record['original_revision'] != REVISION or digest(saved_patch) != record['patch_sha256']
             or record['applied_diff_sha256'] != record['patch_sha256']
             or set(record['modified_source_sha256']) != set(names)):
@@ -74,6 +82,8 @@ def bind_tool(source, artifacts, tool):
     retained.mkdir()
     for name in ('c2rust-source.patch', 'c2rust-patch.json'):
         shutil.copy2(artifacts / name, retained / name)
+    if 'member_name_patch_sha256' in record:
+        shutil.copy2(artifacts / PRODUCT_PATCH, retained / PRODUCT_PATCH)
     shutil.copytree(artifacts / 'c2rust-applied-source', retained / 'c2rust-applied-source')
     receipt = {'source_receipt_sha256': digest(retained / 'c2rust-patch.json'),
                'patch_sha256': record['patch_sha256'],
@@ -101,6 +111,8 @@ def retain_tool_identity(tool, artifacts):
              'source-evidence/c2rust-source.patch', 'source-evidence/c2rust-patch.json']
     names += ['source-evidence/c2rust-applied-source/' + name
               for name in sorted(record['modified_source_sha256'])]
+    if 'member_name_patch_sha256' in record:
+        names.append('source-evidence/' + PRODUCT_PATCH)
     retained = artifacts / 'early-tool-identity'
     retained.mkdir()
     files = {}
@@ -118,10 +130,11 @@ def retain_tool_identity(tool, artifacts):
     (retained / 'retention.json').write_text(json.dumps({'files': files}, indent=2) + '\n')
 
 
-def apply(source, artifacts):
+def apply(source, artifacts, member_name_product=False):
     source = source.resolve()
     artifacts.mkdir(parents=True, exist_ok=True)
     patch = Path(__file__).resolve().parent / 'patches/c2rust-win64-abi.patch'
+    product = patch.with_name(PRODUCT_PATCH)
 
     def git(*arguments):
         return subprocess.check_output(['git', '-C', str(source), *arguments], text=True)
@@ -130,11 +143,17 @@ def apply(source, artifacts):
         raise ValueError('C2Rust revision differs from pinned official source')
     if git('status', '--porcelain').strip():
         raise ValueError('C2Rust source must be clean before patching')
-    files = patch_destinations(patch)
+    files = set(patch_destinations(patch))
+    if member_name_product:
+        files.update(patch_destinations(product))
     for name in files:
         source_file(source, name, required=False)
     git('apply', '--check', str(patch))
     git('apply', str(patch))
+    if member_name_product:
+        git('apply', '--check', str(product))
+        git('apply', str(product))
+        shutil.copy2(product, artifacts / PRODUCT_PATCH)
     shutil.copy2(patch, artifacts / 'c2rust-source.patch')
     for name in files:
         destination = artifacts / 'c2rust-applied-source' / name
@@ -143,7 +162,9 @@ def apply(source, artifacts):
     record = {'official_repository': 'https://github.com/immunant/c2rust.git',
               'original_revision': REVISION, 'patch_sha256': digest(patch),
               'applied_diff_sha256': digest(artifacts / 'c2rust-source.patch'),
-              'modified_source_sha256': {name: digest(source_file(source, name)) for name in files}}
+              'modified_source_sha256': {name: digest(source_file(source, name)) for name in sorted(files)}}
+    if member_name_product:
+        record['member_name_patch_sha256'] = digest(artifacts / PRODUCT_PATCH)
     (artifacts / 'c2rust-patch.json').write_text(json.dumps(record, indent=2) + '\n')
     verify_evidence(artifacts, source)
     return record
@@ -154,8 +175,12 @@ if __name__ == '__main__':
     parser.add_argument('--source', required=True, type=Path)
     parser.add_argument('--artifacts', required=True, type=Path)
     parser.add_argument('--tool', type=Path, help='bind built binaries to complete retained source evidence')
+    parser.add_argument('--member-name-product', action='store_true',
+                        help='also apply the opt-in MemberName product patch')
     args = parser.parse_args()
     if args.tool:
+        if args.member_name_product:
+            parser.error('--member-name-product applies source patches and cannot be combined with --tool')
         bind_tool(args.source, args.artifacts, args.tool)
     else:
-        apply(args.source, args.artifacts)
+        apply(args.source, args.artifacts, args.member_name_product)

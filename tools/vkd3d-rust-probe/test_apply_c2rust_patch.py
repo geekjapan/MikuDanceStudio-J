@@ -156,6 +156,19 @@ class AppliedSourceEvidenceTests(unittest.TestCase):
             apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)
         self.assertFalse((self.tool / 'source-receipt.json').exists())
 
+    def test_product_patch_binds_final_source_and_requires_retained_delta(self):
+        product = self.patch.with_name(apply_c2rust_patch.PRODUCT_PATCH)
+        product.write_text('diff --git a/existing.rs b/existing.rs\n--- a/existing.rs\n+++ b/existing.rs\n'
+                           '@@ -1 +1 @@\n-new\n+product\n')
+        record = apply_c2rust_patch.apply(self.source, self.artifacts, member_name_product=True)
+        self.assertEqual((self.source / 'existing.rs').read_bytes(), b'product\n')
+        self.assertEqual(record['member_name_patch_sha256'], apply_c2rust_patch.digest(product))
+        apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)
+        apply_c2rust_patch.verify_tool(self.tool)
+        (self.tool / 'source-evidence' / product.name).write_text('changed')
+        with self.assertRaisesRegex(ValueError, 'MemberName product patch evidence differs'):
+            apply_c2rust_patch.verify_tool(self.tool)
+
     def test_tool_receipt_binds_new_module_and_binaries(self):
         apply_c2rust_patch.apply(self.source, self.artifacts)
         apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)

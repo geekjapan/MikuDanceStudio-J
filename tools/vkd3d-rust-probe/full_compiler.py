@@ -101,8 +101,8 @@ def collect(result, args, source, output, entries, artifacts, run, checkpoint):
         result['runtime_comparison'] = compare(binary, args.native_library, artifacts, run)
 
 
-def verify_cursor_tool(tool):
-    from apply_c2rust_patch import verify_tool
+def verify_cursor_tool(tool, *, member_name_product=False):
+    from apply_c2rust_patch import PRODUCT_PATCH, verify_tool
     tool = tool.resolve()
     if tool.name != 'c2rust-transpile' or tool.parent.name != 'bin':
         raise ValueError('cursor witness unexpected tool path')
@@ -111,6 +111,10 @@ def verify_cursor_tool(tool):
     reviewed_patch = Path(__file__).parent / 'patches/c2rust-win64-abi.patch'
     if digest(root / 'source-evidence/c2rust-source.patch') != digest(reviewed_patch):
         raise ValueError('cursor witness tool differs from reviewed patch')
+    product = root / 'source-evidence' / PRODUCT_PATCH
+    if (member_name_product or product.is_file()) and (not product.is_file()
+            or digest(product) != digest(reviewed_patch.with_name(PRODUCT_PATCH))):
+        raise ValueError('compiler differs from reviewed MemberName product patch')
 
 
 def cursor_command_units(entries):

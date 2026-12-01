@@ -2,8 +2,13 @@ name: vkd3d Rust translation probe
 
 on:
   workflow_dispatch:
+    inputs:
+      member-name-product:
+        description: Exercise the MemberName product compiler
+        type: boolean
+        default: false
   push:
-    branches: [w3-shader-full-compiler-probe, w3-c2rust-win64-abi, w3-shader-variable-offset-fix, w3-shader-offset-harness-fix, w4-shader-format-report-graph]
+    branches: [w3-shader-full-compiler-probe, w3-c2rust-win64-abi, w3-shader-variable-offset-fix, w3-shader-offset-harness-fix, w4-shader-format-report-graph, w6-shader-member-name-rust]
     paths:
       - .github/workflows/vkd3d-rust-probe.yml
       - tools/vkd3d-rust-probe/*.py
@@ -26,6 +31,7 @@ env:
   C2RUST_REV: ac687698b6c13491dfec45c6a9ad9e8b4da35227
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
+  MDS_MEMBER_NAME_PRODUCT: ${{ (github.event_name == 'workflow_dispatch' && inputs.member-name-product) || (github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') }}
 
 defaults:
   run:
@@ -73,6 +79,7 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal
           rustc +1.95.0 --version
       - name: Acquire fixed Python helper inputs
+        if: env.MDS_MEMBER_NAME_PRODUCT != 'true'
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,6 +90,7 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/vkd3d-probe/logs/member-name-acquisition.log"
           cp "$RUNNER_TEMP/vkd3d-probe/helper-inputs/"*-api.json "$RUNNER_TEMP/vkd3d-probe/logs/"
       - name: Run Python helper tests
+        if: env.MDS_MEMBER_NAME_PRODUCT != 'true'
         timeout-minutes: 15
         env:
           MEMBER_NAME_ALL24: ${{ runner.temp }}/vkd3d-probe/helper-inputs/all24.zip
@@ -90,6 +98,13 @@ jobs:
         run: |
           set -o pipefail
           python3 -m unittest discover -s tools/vkd3d-rust-probe -p 'test_*.py' 2>&1 | tee "$RUNNER_TEMP/vkd3d-probe/logs/python-helper-tests.log"
+      - name: Run MemberName product helper tests
+        if: env.MDS_MEMBER_NAME_PRODUCT == 'true'
+        timeout-minutes: 3
+        env:
+          PYTHONPATH: tools/vkd3d-rust-probe
+        run: |
+          python3 -B -m unittest test_apply_c2rust_patch test_full_compiler test_compare_member_name_output
       - name: Prepare pinned patched vkd3d source and generated headers
         id: source
         timeout-minutes: 8
@@ -111,8 +126,12 @@ jobs:
           git -C "$RUNNER_TEMP/c2rust-src" fetch --depth 1 origin "$C2RUST_REV"
           git -C "$RUNNER_TEMP/c2rust-src" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/c2rust-src" rev-parse HEAD)" = "$C2RUST_REV"
+          patch_options=()
+          if [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
+            patch_options+=(--member-name-product)
+          fi
           python3 tools/vkd3d-rust-probe/apply_c2rust_patch.py \
-            --source "$RUNNER_TEMP/c2rust-src" --artifacts "$RUNNER_TEMP/vkd3d-probe/logs"
+            --source "$RUNNER_TEMP/c2rust-src" --artifacts "$RUNNER_TEMP/vkd3d-probe/logs" "${patch_options[@]}"
           cargo +1.95.0 install --locked --path "$RUNNER_TEMP/c2rust-src/c2rust" --root "$RUNNER_TEMP/vkd3d-probe/tool"
           python3 tools/vkd3d-rust-probe/apply_c2rust_patch.py \
             --source "$RUNNER_TEMP/c2rust-src" --artifacts "$RUNNER_TEMP/vkd3d-probe/logs" \
@@ -160,6 +179,10 @@ jobs:
           PY_CAPTURE
           cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
             -p c2rust-transpile --tests --no-run
+          if [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
+            cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
+              -p c2rust-transpile --lib member_name
+          fi
           cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
             -p c2rust-transpile --lib win64_foreign_block_names_and_reexports
           python3 tools/vkd3d-rust-probe/check_enum_constants.py \
@@ -237,7 +260,7 @@ jobs:
   translate:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' && inputs.member-name-product || github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') && 150 || 70 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -303,13 +326,55 @@ jobs:
         timeout-minutes: 55
         run: |
           exec > >(tee "$RUNNER_TEMP/vkd3d-probe/evidence/probe.log") 2>&1
+          probe_options=(--native-library "$RUNNER_TEMP/vkd3d-probe/prepared/linux-native/lib/libvkd3d-shader.so.1")
+          if [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
+            probe_options=(--translation-only)
+          fi
           python3 tools/vkd3d-rust-probe/probe.py \
             --source "$RUNNER_TEMP/vkd3d-probe/prepared/work-linux-native/vkd3d-2.1" \
             --artifacts "$RUNNER_TEMP/vkd3d-probe/evidence/result" \
             --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
             --clang /usr/bin/clang-18 --rust-toolchain 1.95.0 \
             --all-unit-prototype --timeout 1800 --build-timeout 300 \
-            --native-library "$RUNNER_TEMP/vkd3d-probe/prepared/linux-native/lib/libvkd3d-shader.so.1"
+            "${probe_options[@]}"
+      - name: Translate all 24 units with MemberName lowering
+        if: env.MDS_MEMBER_NAME_PRODUCT == 'true'
+        timeout-minutes: 35
+        run: |
+          evidence="$RUNNER_TEMP/vkd3d-probe/evidence"
+          python3 tools/vkd3d-rust-probe/probe.py \
+            --source "$RUNNER_TEMP/vkd3d-probe/prepared/work-linux-native/vkd3d-2.1" \
+            --artifacts "$evidence/member-name-product" \
+            --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
+            --clang /usr/bin/clang-18 --rust-toolchain 1.95.0 \
+            --all-unit-prototype --translation-only --lower-member-name-cb --timeout 1800
+          PYTHONPATH=tools/vkd3d-rust-probe python3 - "$evidence/member-name-product/result.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          from full_compiler import UNITS
+          result = json.loads(Path(sys.argv[1]).read_text())
+          if (result.get("complete_translation") is not True
+                  or sorted(result.get("translated_sources", [])) != list(UNITS)):
+              raise SystemExit("MemberName product translation did not emit all 24 units")
+          print("MemberName product translation emitted all 24 units")
+          PY
+          python3 -B tools/vkd3d-rust-probe/compare_member_name_output.py \
+            "$evidence/result/rust-raw" "$evidence/member-name-product/rust-raw"
+      - name: Compare diagnostic common-plan output from the product compiler
+        if: env.MDS_MEMBER_NAME_PRODUCT == 'true'
+        timeout-minutes: 35
+        run: |
+          root="$RUNNER_TEMP/vkd3d-probe"
+          evidence="$root/evidence"
+          mkdir "$evidence/member-name-common-plan"
+          (
+            cd "$evidence/result/source"
+            "$root/tool/bin/c2rust-transpile" --fail-on-error --disable-rustfmt --edition 2024 \
+              --emit-build-files --emit-variadic-inventory --diagnostic-common-plan \
+              --output-dir "$evidence/member-name-common-plan/rust" "$evidence/result/compile_commands.json"
+          ) 2>&1 | tee "$evidence/member-name-common-plan/transpile.log"
+          python3 -B tools/vkd3d-rust-probe/compare_member_name_output.py \
+            --diagnostic-common-plan "$evidence/result/rust-raw" "$evidence/member-name-common-plan/rust"
       - name: Inventory actual closed variadic symbols across all 24 units
         if: always()
         timeout-minutes: 2
@@ -336,8 +401,19 @@ jobs:
           if proof['status'] != 'witness_proven':
               raise SystemExit('Actual pilot witness rejected: ' + proof['reason'])
           PYCODE
+      - name: Compare the emitted MemberName routine with native execution
+        if: env.MDS_MEMBER_NAME_PRODUCT == 'true'
+        timeout-minutes: 12
+        run: |
+          evidence="$RUNNER_TEMP/vkd3d-probe/evidence"
+          python3 -B tools/vkd3d-rust-probe/member_name_state.py \
+            --run-product "$evidence/member-name-state" \
+            --baseline-raw "$evidence/result/rust-raw" \
+            --product-raw "$evidence/member-name-product/rust-raw" \
+            --cursor-witness "$evidence/cursor-witness"
+          printf 'MemberName focused runtime comparison passed. Full compiler acceptance remains open.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Validate and summarize actual output
-        if: always()
+        if: always() && env.MDS_MEMBER_NAME_PRODUCT != 'true'
         run: |
           python3 tools/vkd3d-rust-probe/validate.py \
             "$RUNNER_TEMP/vkd3d-probe/evidence/result/result.json" \

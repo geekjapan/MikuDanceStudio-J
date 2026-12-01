@@ -134,7 +134,16 @@ def rust_item(source, name, kind):
 
 
 def closure(z, src):
-    c, r = z.read(P.C_PATH).decode(), z.read(P.R_PATH).decode()
+    files = {'native/'+name.removeprefix('result/source/'): z.read(name)
+             for name in z.namelist() if name.startswith('result/source/') and not name.endswith('/')}
+    receipt = loads(z.read('cursor-witness/receipt.json'))
+    pair = next(p for p in receipt['pairs'] if p['unit'].endswith('/vkd3d-shader/spirv.c'))
+    witness = loads(z.read(pair['witness'].split('/vkd3d-probe/evidence/',1)[1]))
+    memory = z.read('result/rust-raw/src/vkd3d_common/memory.rs').decode()
+    return source_closure(z.read(P.C_PATH).decode(), z.read(P.R_PATH).decode(), memory, files, witness, src)
+
+
+def source_closure(c, r, memory, files, witness, src):
     bindings = []
     def bind(path, original, text, label):
         need(original.count(text) == 1, 'unique closure span '+label)
@@ -184,20 +193,12 @@ def closure(z, src):
         if name in ('calloc','free'):
             text = '#[link_name = "probe_'+name+'"]\n'+text
         external.append(text)
-    memory = z.read('result/rust-raw/src/vkd3d_common/memory.rs').decode()
     need(memory.count('    unsafe fn realloc(') == 1, 'memory allocator binding')
     memory_bound = memory.replace('    unsafe fn realloc(', '    #[link_name = "probe_realloc"]\n    unsafe fn realloc(',1)
     need(memory_bound.replace('    #[link_name = "probe_realloc"]\n','',1) == memory, 'allocator inverse')
     bind('result/rust-raw/src/vkd3d_common/memory.rs',memory,memory,'memory module')
     rust = 'mod memory {\n'+memory_bound+'\n}\nmod spirv {\nunsafe extern "C" {\n'+'\n'.join(external)+'\n}\n'+'\n'.join(rparts)+'\n'+src['lowered.rs']+'\n@RUN@\n}\nfn main() { unsafe { probe_main(); } }\nunsafe extern "C" { fn probe_main(); }\n'
     native = c[:c.index('#define VKD3D_SPIRV_VERSION_1_0')]+'\n'+'\n'.join(cparts)+'\n@RUN@\n'
-    files = {}
-    for name in z.namelist():
-        if name.startswith('result/source/') and not name.endswith('/'):
-            files['native/'+name[len('result/source/'):]] = z.read(name)
-    receipt = loads(z.read('cursor-witness/receipt.json'))
-    pair = next(p for p in receipt['pairs'] if p['unit'].endswith('/vkd3d-shader/spirv.c'))
-    witness = loads(z.read(pair['witness'].split('/vkd3d-probe/evidence/',1)[1]))
     for record in witness['native_inputs']['buffers']:
         path = record['physical_path']
         for marker in ('/spv/include/','/hdr/include/'):
@@ -332,7 +333,7 @@ pub unsafe extern "C" fn run_case(kind:u32,tail:u32,count:usize,capacity:usize,s
 '''
 
 
-def programs(native, rust):
+def programs(native, rust, *, product=False):
     clayouts,rlayouts=[],[]
     for name in ('vkd3d_spirv_builder','vkd3d_spirv_stream','vkd3d_spirv_chunk','list','rb_tree','rb_entry'):
         _,_,declaration=rust_item(rust,name,'struct')
@@ -342,7 +343,10 @@ def programs(native, rust):
         clayouts.append('probe_layout("'+name+'",sizeof(struct '+name+'),_Alignof(struct '+name+'),(const size_t[]){'+offsets+'},'+str(len(fields))+');')
         offsets=','.join('::core::mem::offset_of!('+name+','+f+')' for f in fields)
         rlayouts.append('probe_layout(b"'+name+'\\0".as_ptr().cast(),::core::mem::size_of::<'+name+'>(),::core::mem::align_of::<'+name+'>(),['+offsets+'].as_ptr(),'+str(len(fields))+');')
-    out = {'oracle.c':native.replace('@RUN@',C_RUN.replace('@C_LAYOUTS@','\n'.join(clayouts))), 'stable.rs':rust.replace('@RUN@',R_RUN.replace('@R_LAYOUTS@','\n'.join(rlayouts))), 'harness.c':HARNESS}
+    run = R_RUN
+    if product:
+        run = run.replace('b"cb%u\\0".as_ptr().cast(),tail', 'tail')
+    out = {'oracle.c':native.replace('@RUN@',C_RUN.replace('@C_LAYOUTS@','\n'.join(clayouts))), 'stable.rs':rust.replace('@RUN@',run.replace('@R_LAYOUTS@','\n'.join(rlayouts))), 'harness.c':HARNESS}
     changes = {
         'tail_plus_one':('        tail,\n','        tail.wrapping_add(1),\n'),
         'exchange_ids':('vkd3d_spirv_build_word(stream, type_id);\n    vkd3d_spirv_build_word(stream, member);','vkd3d_spirv_build_word(stream, member);\n    vkd3d_spirv_build_word(stream, type_id);'),
@@ -350,6 +354,13 @@ def programs(native, rust):
         'duplicate_word':('    vkd3d_spirv_build_word(stream, member);\n','    vkd3d_spirv_build_word(stream, member);\n    vkd3d_spirv_build_word(stream, member);\n'),
         'missing_padding':('    *ptr.offset(word_count.wrapping_sub(1 as ::core::ffi::c_uint) as isize) = 0\n        as uint32_t;',''),
     }
+    if product:
+        definition = P.extract_function(rust, 'unsafe extern "C" fn '+P.SYMBOL+'(')
+        parameter = re.search(r'\b(c2rust_member_name_value\w*):\s*::core::ffi::c_uint\s*,?\s*\)\s*\{', definition)
+        need(parameter is not None, 'emitted unsigned MemberName parameter')
+        name = parameter[1]
+        end = parameter.end()
+        changes['tail_plus_one'] = (definition, definition[:end]+f'\n    let {name} = {name}.wrapping_add(1);'+definition[end:])
     for name,(old,new) in changes.items():
         need(out['stable.rs'].count(old)==1,'unique semantic mutant '+name)
         out[name+'.rs']=out['stable.rs'].replace(old,new,1)
@@ -377,13 +388,94 @@ def tooling_sources():
     return out
 
 
-def prepare(paths):
-    proof, src=P.admission(paths)
-    with zipfile.ZipFile(paths['all24']) as z:
-        native,rust,bindings,files,macros=closure(z,src)
-    generated=programs(native,rust)
+def prepare_product(paths):
+    from compare_member_name_output import SPIRV, compare
+    from full_compiler import UNITS, verify_cursor_tool, verify_native_cursor_inputs
+
+    baseline, product, cursor = (paths[k].resolve() for k in ('baseline_raw', 'product_raw', 'cursor_witness'))
+    need(all(p.is_dir() for p in (baseline, product, cursor)) and baseline != product
+         and baseline.parent.parent == product.parent.parent == cursor.parent,
+         'distinct live baseline and product output directories required')
+    compare(baseline, product)
+    source = baseline.parent/'source'
+    unit = source/'libs/vkd3d-shader/spirv.c'
+    memory_path = Path('src/vkd3d_common/memory.rs')
+    c = unit.read_bytes()
+    r = (baseline/SPIRV).read_bytes()
+    emitted = (product/SPIRV).read_bytes()
+    memory = (baseline/memory_path).read_bytes()
+    proof = dict(source='same-job product emitter output', pair_count=len(UNITS),
+                 native_c_sha256=sha(c), baseline_spirv_sha256=sha(r), product_spirv_sha256=sha(emitted),
+                 memory_sha256=sha(memory))
+    receipt_bytes = (cursor/'receipt.json').read_bytes()
+    receipt = loads(receipt_bytes)
+    witness_proof = (cursor/'proof.json').read_bytes()
+    need(receipt['schema'] == 1 and receipt['authorization'] == 'witness_only'
+         and receipt['database'] == str(baseline.parent/'compile_commands.json')
+         and receipt['files'][receipt['database']] == sha(Path(receipt['database']).read_bytes())
+         and len(receipt['pairs']) == len(UNITS)
+         and loads(witness_proof)['status'] == 'witness_proven', 'live paired cursor proof')
+    tool = Path(receipt['tool'])
+    verify_cursor_tool(tool, member_name_product=True)
+    need(receipt['files'][str(tool)] == sha(tool.read_bytes())
+         and receipt['files'][receipt['source_receipt']] == sha(Path(receipt['source_receipt']).read_bytes()),
+         'live product compiler identity')
+    baseline_inputs = None
+    for label, raw, lowered, spirv in (('baseline', baseline, False, r), ('product', product, True, emitted)):
+        data = (raw.parent/'result.json').read_bytes()
+        result = loads(data)
+        command = result['transpile']['command']
+        need(result['complete_translation'] is True and result['transpile']['exit_code'] == 0
+             and sorted(result['translated_sources']) == list(UNITS)
+             and command[0] == receipt['tool']
+             and ('--lower-member-name-cb' in command) == lowered
+             and Path(command[command.index('--output-dir')+1]) == raw.parent/'rust'
+             and Path(command[-1]) == raw.parent/'compile_commands.json',
+             'live all24 generation receipt '+label)
+        need(result['raw_sha256'][str(SPIRV)] == sha(spirv)
+             and result['raw_sha256'][str(memory_path)] == sha(memory)
+             and result['input_sha256']['libs/vkd3d-shader/spirv.c'] == sha(c), 'generation source hashes '+label)
+        if baseline_inputs is None:
+            baseline_inputs = result['input_sha256']
+        else:
+            need(result['input_sha256'] == baseline_inputs, 'same all24 baseline and product source hashes')
+        proof[label+'_result_sha256'] = sha(data)
+    pairs = [pair for pair in receipt['pairs'] if pair['unit'] == str(unit)]
+    need(len(pairs) == 1, 'unique SPIR-V cursor witness')
+    pair = pairs[0]
+    path = Path(pair['witness'])
+    need(path.is_absolute() and path.resolve().is_relative_to(cursor/'raw'), 'live witness path')
+    data = path.read_bytes()
+    need(pair['files'][str(path)] == sha(data) and pair['files'][str(unit)] == sha(c),
+         'native receipt input hashes')
+    witness = loads(data)
+    verify_native_cursor_inputs(witness, str(unit), pair['target'], pair['compile_command'])
+    proof.update(cursor_receipt_sha256=sha(receipt_bytes), cursor_proof_sha256=sha(witness_proof),
+                 cursor_witness_sha256=sha(data))
+    anchor = 'unsafe extern "C" fn '+P.SYMBOL+'('
+    src = {'original.c': P.extract_function(c.decode(), 'static void '+P.SYMBOL+'('),
+           'original.rs': P.extract_function(r.decode(), anchor),
+           'lowered.rs': P.extract_function(emitted.decode(), anchor)}
+    files = {'native/'+p.relative_to(source).as_posix(): p.read_bytes()
+             for p in source.rglob('*') if p.is_file()}
+    inputs = source_closure(c.decode(), r.decode(), memory.decode(), files, witness, src)
+    return proof, src, inputs
+
+
+def prepare(paths, *, product=False):
+    if product:
+        proof,src,(native,rust,bindings,files,macros)=prepare_product(paths)
+    else:
+        proof, src=P.admission(paths)
+        with zipfile.ZipFile(paths['all24']) as z:
+            native,rust,bindings,files,macros=closure(z,src)
+    generated=programs(native,rust,product=product)
     files.update({k:v.encode() for k,v in {**src,**generated}.items()})
     files.update(tooling_sources())
+    if product:
+        folder = Path(__file__).resolve().parent
+        for name in ('compare_member_name_output.py', 'patches/c2rust-member-name-product.patch'):
+            files['tooling/'+name] = (folder/name).read_bytes()
     files['closure.json']=(json.dumps(dict(bindings=bindings,admitted_driver=macros),sort_keys=True,indent=2)+'\n').encode()
     files['admission.json']=(json.dumps(proof,sort_keys=True,indent=2)+'\n').encode()
     rows=cases()
@@ -494,11 +586,11 @@ def packet_manifest(root):
     return out
 
 
-def replay(root,paths):
+def replay(root,paths, *, product=False):
     need(root is not None,'complete sealed packet required for default replay')
     before=packet_manifest(root)
     need(loads((root/'seal.json').read_bytes())==before,'complete exact packet seal')
-    proof,files,generated,rows=prepare(paths)
+    proof,files,generated,rows=prepare(paths,product=product)
     for name,data in files.items():
         need((root/name).read_bytes()==data,'retained source/input differs '+name)
     plan=command_plan(generated)
@@ -527,12 +619,16 @@ def replay(root,paths):
             need(layouts==reference,'C/Rust genuine compiled layout equality')
             result[key]=mismatches
     need(packet_manifest(root)==before,'read-only replay changed evidence')
+    if product:
+        return dict(scope='finite_product_emitted_member_name_state_and_allocation_history', cases=len(rows),
+                    core_cases=3000, actual_compiled='PASS Linux x64 normal/optimized', mutant_mismatches=result,
+                    admission=proof, authentic_job_proof=False, native_debug='diagnostic dependency only')
     return dict(scope='finite_actual_member_name_final_state_and_allocation_history',cases=len(rows),core_cases=3000,
                 actual_compiled='PASS retained Linux x64 normal/optimized',mutant_mismatches=result,admission=proof,
                 authentic_job_proof=False,stable_lowering='not_authorized',native_debug='diagnostic dependency only')
 
 
-def run_hosted(root,paths):
+def run_hosted(root,paths, *, product=False):
     import platform
     import shutil
     import subprocess
@@ -549,7 +645,7 @@ def run_hosted(root,paths):
         p=root/name
         p.parent.mkdir(parents=True,exist_ok=True)
         p.write_bytes(value if isinstance(value,bytes) else (json.dumps(value,sort_keys=True,indent=2)+'\n').encode())
-    write('host.json',dict(cwd=str(root.resolve()),base=BASE,source_head=required['GITHUB_SHA'],scope='finite actual final initialized state and allocation history',poison=POISON,poison_intervention='starting capacity and newly grown bytes only; genuine calloc remains zero',lifetime='new token on every successful realloc; free token captured before actual free; no freed pointer observation',limitations=['no arbitrary transient equivalence','native debug is diagnostic dependency only','no whole translator or product adoption','other 32 variadics unchanged','Linux x64 only'],local_compiled_acceptance=False))
+    write('host.json',dict(cwd=str(root.resolve()),base=required['GITHUB_SHA'] if product else BASE,source_head=required['GITHUB_SHA'],scope='finite actual final initialized state and allocation history',poison=POISON,poison_intervention='starting capacity and newly grown bytes only; genuine calloc remains zero',lifetime='new token on every successful realloc; free token captured before actual free; no freed pointer observation',limitations=['no arbitrary transient equivalence','native debug is diagnostic dependency only','no whole translator or product adoption','other 32 variadics unchanged','Linux x64 only'],local_compiled_acceptance=False))
     def run(stem,argv,stdin):
         start=datetime.datetime.now(datetime.timezone.utc).isoformat()
         output,errors,code,failure=b'',b'',None,None
@@ -576,7 +672,7 @@ def run_hosted(root,paths):
         if caught:
             raise caught
         need(code==0,'actual command failed '+stem)
-    proof,files,generated,rows=prepare(paths)
+    proof,files,generated,rows=prepare(paths,product=product)
     for name,data in files.items():
         write(name,data)
     plan=command_plan(generated)
@@ -589,7 +685,7 @@ def run_hosted(root,paths):
     names={s[:-8]+'.bin' for s,_,_ in plan if s.endswith('-compile')}|{argv[-1] for s,argv,_ in plan if s.endswith('-object')}
     write('binaries.json',{name:sha((root/name).read_bytes()) for name in names})
     write('seal.json',packet_manifest(root))
-    return replay(root,paths)
+    return replay(root,paths,product=product)
 
 
 def guard(event,args):
@@ -608,8 +704,19 @@ def main():
     parser.add_argument('--replay',type=Path)
     parser.add_argument('--run-hosted',type=Path)
     parser.add_argument('--acquire',type=Path)
+    parser.add_argument('--run-product',type=Path,help='execute with fresh paired all24 output and cursor witness')
+    product_keys = ('baseline_raw', 'product_raw', 'cursor_witness')
+    for key in product_keys:
+        parser.add_argument('--'+key.replace('_','-'),type=Path)
     args=parser.parse_args()
-    need(sum(x is not None for x in (args.replay,args.run_hosted,args.acquire))<=1,'exclusive operation')
+    need(sum(x is not None for x in (args.replay,args.run_hosted,args.acquire,args.run_product))<=1,'exclusive operation')
+    product_paths={k:getattr(args,k) for k in product_keys}
+    if args.run_product:
+        need(all(product_paths.values()) and not any(getattr(args,k) for k in ('artifacts', *P.ARTIFACTS)),
+             'product operation requires only the three live input directories')
+        print(json.dumps(run_hosted(args.run_product,product_paths,product=True),sort_keys=True))
+        return
+    need(not any(product_paths.values()), 'live inputs require --run-product')
     if args.acquire:
         P.acquire(args.acquire)
         return

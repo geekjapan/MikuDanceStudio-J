@@ -254,6 +254,27 @@ class SourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'raw output hash'):
                 S.verify_commands(root,[(stem,argv,None)])
 
+    def test_product_program_preserves_the_supplied_fixed_definition(self):
+        anchor = 'unsafe extern "C" fn '+S.P.SYMBOL+'('
+        historical = S.P.extract_function(self.rust, anchor)
+        tail = historical[historical.index('    name_size = vkd3d_spirv_string_word_count('):]
+        product = (anchor+'\n    builder: *mut vkd3d_spirv_builder,\n'
+                   '    type_id: uint32_t,\n    member: uint32_t,\n'
+                   '    c2rust_member_name_value: ::core::ffi::c_uint,\n) {\n'
+                   '    let stream = &raw mut (*builder).debug_stream;\n'
+                   '    let mut name = [0 as ::core::ffi::c_char; 1024];\n'
+                   '    let name_size;\n'+tail)
+        generated = S.programs(self.native,self.rust.replace(historical,product),product=True)
+        stable = generated['stable.rs']
+        self.assertEqual(S.P.extract_function(stable,anchor),product)
+        self.assertIn(S.P.SYMBOL+'(builder,17,29,tail)',stable)
+        self.assertNotIn('b"cb%u',stable)
+        self.assertIn(S.P.SYMBOL+'(&builder,17,29,"cb%u",tail)',generated['oracle.c'])
+        self.assertIn('let c2rust_member_name_value = c2rust_member_name_value.wrapping_add(1);',
+                      generated['tail_plus_one.rs'])
+        for mutant in S.MUTANTS:
+            self.assertNotEqual(generated[mutant+'.rs'],stable)
+
     def test_bad_source_and_extraction_fail_closed(self):
         with self.assertRaisesRegex(ValueError,'unique Rust item'):
             S.rust_item('pub type size_t=usize;\npub type size_t=usize;','size_t','type')

@@ -332,6 +332,8 @@ def main():
     parser.add_argument("--c2rust", type=Path, required=True)
     parser.add_argument("--clang", type=Path, required=True)
     parser.add_argument("--all-unit-prototype", action="store_true")
+    parser.add_argument("--lower-member-name-cb", action="store_true",
+                        help="Translate all 24 units with the verified MemberName product compiler")
     parser.add_argument("--closed-format-facts", action="store_true", help="Hosted report-only all24 paired compiler extraction")
     parser.add_argument("--native-library", type=Path)
     parser.add_argument("--translation-only", action="store_true", help="Stop after translation and extern inventory")
@@ -344,6 +346,12 @@ def main():
         parser.error("closed format facts require an unfiltered report-only phase")
     if args.all_unit_prototype and args.filter:
         parser.error("all-unit prototype cannot use a unit filter")
+    transpiler = args.c2rust.resolve().with_name("c2rust-transpile")
+    if args.lower_member_name_cb:
+        if not args.all_unit_prototype or args.closed_format_facts:
+            parser.error("MemberName lowering requires the unfiltered all-unit prototype")
+        from full_compiler import verify_cursor_tool
+        verify_cursor_tool(transpiler, member_name_product=True)
     original = args.source.resolve()
     artifacts = args.artifacts.resolve()
     if artifacts == original or original in artifacts.parents:
@@ -398,9 +406,10 @@ def main():
         checkpoint()
         return
     output = artifacts / "rust"
-    transpiler = args.c2rust.resolve().with_name("c2rust-transpile")
+    product_flags = ["--lower-member-name-cb"] if args.lower_member_name_cb else []
     result["transpile"] = run([str(transpiler), "--fail-on-error", "--disable-rustfmt", "--edition", "2024",
-                               "--emit-build-files", "--emit-variadic-inventory", "--output-dir", str(output), str(database)],
+                               "--emit-build-files", "--emit-variadic-inventory", *product_flags,
+                               "--output-dir", str(output), str(database)],
                               artifacts / "transpile.log", cwd=source, timeout=args.timeout)
     checkpoint()
     if output.exists():

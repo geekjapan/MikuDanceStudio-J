@@ -459,6 +459,50 @@ fn the_offscreen_tab_edits_the_targets_overrides() {
 }
 
 #[test]
+fn main_remove_clears_selected_effects_and_preserves_visibility() {
+    let (mut editor, dir) = control("main-remove");
+    let effect = dir.join("mmegold/anime.fx").to_string_lossy().into_owned();
+    let default = effect.clone();
+    editor.mme.default = default.clone();
+    let object = &mut editor.mme.assignments[0];
+    let whole = object.effect.clone();
+    assert!(!whole.is_empty());
+    object.shown = false;
+    object.subsets = [(0, effect.clone()), (1, effect.clone())].into();
+    let subset_shows = [(0, true), (1, false)].into();
+    object.subset_shows = subset_shows;
+    let other = editor.mme.assignments[1].clone();
+
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    select(&[Row::Subset(0, 0)]);
+    run(&mut editor, "ctl:mme-dialog-1008");
+    let object = &editor.mme.assignments[0];
+    assert_eq!(object.effect, whole);
+    assert_eq!(object.subsets, [(0, String::new()), (1, effect)].into());
+    assert_eq!(object.subset_shows, [(0, true), (1, false)].into());
+    assert!(!object.shown);
+    assert_eq!(editor.mme.default, default);
+
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40012");
+    let object = &editor.mme.assignments[0];
+    assert!(object.effect.is_empty());
+    assert!(object.subsets.is_empty());
+    assert_eq!(object.subset_shows, [(0, true), (1, false)].into());
+    assert!(!object.shown);
+    assert_eq!(editor.mme.assignments[1], other);
+    assert_eq!(editor.mme.default, default);
+
+    select(&[Row::Default]);
+    run(&mut editor, "menu:mme-dialog-40012");
+    assert!(editor.mme.default.is_empty());
+    assert_eq!(editor.mme.assignments[1], other);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn reset_clears_main_effect_assigned_at_registration() {
     let (mut editor, dir) = control("mixed-case-reset");
     let materials = dir.join("Materials");

@@ -582,7 +582,11 @@ pub mod dialog {
                 Row::Object(o) => {
                     let a = &mut mme.assignments[o];
                     a.effect = effect.to_string();
-                    a.shown = true;
+                    if effect.is_empty() {
+                        a.subsets.clear();
+                    } else {
+                        a.shown = true;
+                    }
                 }
                 Row::Subset(o, s) => {
                     mme.assignments[o].subsets.insert(s, effect.to_string());
@@ -603,9 +607,9 @@ pub mod dialog {
         Ok(())
     }
 
-    /// 40012 and 1008: the selection unassigned.
+    /// 40012 and 1008: unassign the selected Main rows or write offscreen `none` overrides.
     fn remove_effect(ctx: &mut Ctx) -> Result<(), String> {
-        if !selected(true).is_empty() {
+        if !selected(false).is_empty() {
             write_selection(ctx, "");
         }
         Ok(())

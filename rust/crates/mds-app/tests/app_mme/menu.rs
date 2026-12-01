@@ -4,7 +4,7 @@
 
 use super::{fixtures, stage, vkd3d_lib};
 use mds_app::editor::Editor;
-use mds_app::mme::{emm_path, View};
+use mds_app::mme::{effect_file, emm_path, View};
 use mds_app::ui::mme::{answer, dialog, dirty, open_windows, select, select_tab, Row};
 use mds_app::ui::Ctx;
 use mds_doc::script::Runner;
@@ -471,11 +471,16 @@ fn resetting_keeps_the_mixed_case_adjacent_effect_loaded_at_open() {
     editor.mme = mds_app::mme::Mme::autoload(&editor.doc, None);
     assert!(editor.mme.default.is_empty());
     let loaded = editor.mme.assignments[0].effect.clone();
-    assert!(!loaded.is_empty());
-    assert_eq!(mds_app::mme::effect_file(&dir, &loaded), effect);
+    assert_eq!(Path::new(&loaded), model.with_extension("fx"));
+    assert_eq!(
+        std::fs::read(effect_file(&dir, &loaded)).unwrap(),
+        b"effect"
+    );
 
     run(&mut editor, "menu:mme-40005");
     select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40012");
+    assert!(editor.mme.assignments[0].effect.is_empty());
     run(&mut editor, "menu:mme-dialog-40008");
     assert_eq!(editor.mme.assignments[0].effect, loaded);
     std::fs::remove_dir_all(dir).unwrap();

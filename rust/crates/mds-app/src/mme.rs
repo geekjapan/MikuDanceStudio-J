@@ -161,7 +161,7 @@ impl Mme {
     pub fn autoload(doc: &Document, pmm: Option<&Path>) -> Mme {
         let dir = pmm.and_then(Path::parent).unwrap_or(Path::new("."));
         let mut mme = Mme::none(dir);
-        mme.objects_changed(doc);
+        let _ = mme.objects_changed(doc);
         if let Some(path) = pmm.map(emm_path).and_then(|p| {
             if p.is_file() {
                 Some(p)
@@ -257,8 +257,9 @@ impl Mme {
                 .any(|a| !a.effect.is_empty() || a.subsets.values().any(|p| !p.is_empty()))
     }
 
-    /// Retain existing assignments and discover adjacent effects for newly registered objects.
-    pub fn objects_changed(&mut self, doc: &Document) {
+    /// Retain existing assignments and discover effects for newly registered objects.
+    /// When the list changes, return the prior index (if any) of each current object.
+    pub fn objects_changed(&mut self, doc: &Document) -> Option<Vec<Option<usize>>> {
         let old = std::mem::take(&mut self.assignments);
         let live = live(doc);
         let objects: Vec<_> = live.iter().map(key).collect();
@@ -276,6 +277,14 @@ impl Mme {
                     let effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
                         effect_file(Path::new(""), p).is_file()
                     });
+                    let effect = if effect.is_empty()
+                        && !self.default.is_empty()
+                        && effect_file(&self.dir, &self.default).is_file()
+                    {
+                        self.default.clone()
+                    } else {
+                        effect
+                    };
                     Assignment {
                         effect,
                         ..Assignment::default()
@@ -291,8 +300,10 @@ impl Mme {
                 }
             }
         }
+        let changed = self.objects != objects;
         self.objects = objects;
         self.unload();
+        changed.then_some(was)
     }
 
     /// Every effect and mesh again at the next frame (Reload All, 40004).

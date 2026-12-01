@@ -8,6 +8,7 @@ use mds_app::mme::{effect_file, emm_path, View};
 use mds_app::ui::mme::{answer, dialog, dirty, open_windows, select, select_tab, Row};
 use mds_app::ui::Ctx;
 use mds_doc::script::Runner;
+use mds_doc::Command;
 use std::path::{Path, PathBuf};
 
 fn ctx<'a>(editor: &'a mut Editor, status: &'a mut String) -> Ctx<'a> {
@@ -467,7 +468,7 @@ fn reset_clears_main_effect_assigned_at_registration() {
     let effect = materials.join("Material_2.0.fx");
     std::fs::write(&effect, b"effect").unwrap();
     editor.doc.pmm.models[0].path.text = model.to_string_lossy().into_owned();
-    editor.mme = mds_app::mme::Mme::autoload(&editor.doc, None);
+    editor.mme = mds_app::mme::Mme::autoload(&editor.doc, Some(&dir.join("new-scene.pmm")));
     assert!(editor.mme.default.is_empty());
     let loaded = editor.mme.assignments[0].effect.clone();
     assert_eq!(Path::new(&loaded), model.with_extension("fx"));
@@ -478,7 +479,7 @@ fn reset_clears_main_effect_assigned_at_registration() {
 
     run(&mut editor, "menu:mme-40005");
     select(&[Row::Default]);
-    let default = dir.join("mmegold/control.fx");
+    let default = PathBuf::from("MMEGOLD\\CONTROL.FX");
     answer(Some(default.clone()));
     run(&mut editor, "ctl:mme-dialog-1007");
     select(&[Row::Object(0)]);
@@ -488,9 +489,88 @@ fn reset_clears_main_effect_assigned_at_registration() {
 
     run(&mut editor, "menu:mme-40004");
     assert!(!editor.mme.active());
-    editor.doc.pmm.models[1].path.text = model.to_string_lossy().into_owned();
-    editor.mme.objects_changed(&editor.doc);
+    let plain = materials.join("plain.pmx");
+    std::fs::copy(&model, &plain).unwrap();
+    editor.load_model(&plain).unwrap();
+    assert_eq!(Path::new(&editor.mme.assignments[2].effect), default);
+    editor.load_model(&model).unwrap();
+    assert_eq!(editor.mme.assignments[3].effect, loaded);
     assert!(editor.mme.assignments[0].effect.is_empty());
-    assert_eq!(editor.mme.assignments[1].effect, loaded);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mapping_rows_follow_retained_models_and_drop_deleted_selections() {
+    let (mut editor, dir) = control("mapping-model-lifecycle");
+    let first = &editor.doc.pmm.models[0];
+    let first_slot = first.slot;
+    let first_path = PathBuf::from(&first.path.text);
+    let second_slot = editor.doc.pmm.models[1].slot;
+    let effect = dir.join("mmegold/control.fx");
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Default, Row::Object(1)]);
+    answer(Some(effect.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
+    run(&mut editor, "menu:mme-dialog-40006");
+    select(&[Row::Object(0), Row::Subset(1, 0)]);
+
+    editor.apply(Command::DeleteModel(first_slot)).unwrap();
+    let mut status = String::new();
+    assert!(dialog::rows(&ctx(&mut editor, &mut status)).contains(&Row::Subset(0, 0)));
+    run(&mut editor, "menu:mme-dialog-40008");
+    assert!(editor.mme.assignments[0].effect.is_empty());
+
+    editor.load_model(&first_path).unwrap();
+    assert_eq!(editor.doc.pmm.models[0].slot, first_slot);
+    assert_eq!(
+        editor.doc.pmm.models[0].path.text,
+        first_path.to_str().unwrap()
+    );
+    run(&mut editor, "menu:mme-dialog-40008");
+    assert_eq!(Path::new(&editor.mme.assignments[0].effect), effect);
+    editor.apply(Command::DeleteModel(second_slot)).unwrap();
+    run(&mut editor, "menu:mme-dialog-40008");
+    assert_eq!(Path::new(&editor.mme.assignments[0].effect), effect);
+    assert_eq!(
+        dialog::rows(&ctx(&mut editor, &mut status)),
+        [Row::Default, Row::Object(0)]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn replacing_a_project_reinitializes_the_open_mapping_dialog() {
+    let (mut editor, dir) = control("mapping-old-project");
+    let (mut next, next_dir) = control("mapping-new-project");
+    let old_default = dir.join("mmegold/control.fx");
+    let new_default = next_dir.join("mmegold/control.fx");
+    editor.mme.default = old_default.to_string_lossy().into_owned();
+    next.mme.default = new_default.to_string_lossy().into_owned();
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    run(&mut editor, "ctl:mme-dialog-1011");
+
+    editor.adopt(next).unwrap();
+    assert!(open_windows()[2]);
+    assert!(!dirty());
+    let mut status = String::new();
+    assert_eq!(
+        dialog::rows(&ctx(&mut editor, &mut status)),
+        [Row::Default, Row::Object(0), Row::Object(1)]
+    );
+    run(&mut editor, "menu:mme-dialog-40008");
+    assert_eq!(Path::new(&editor.mme.assignments[0].effect), new_default);
+    run(&mut editor, "ctl:mme-dialog-2");
+    assert_eq!(Path::new(&editor.mme.default), new_default);
+
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(1)]);
+    run(&mut editor, "ctl:mme-dialog-1011");
+    editor.apply(Command::NewScene).unwrap();
+    run(&mut editor, "menu:mme-dialog-40008");
+    assert!(!dirty());
+    assert_eq!(dialog::rows(&ctx(&mut editor, &mut status)), [Row::Default]);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(next_dir).unwrap();
 }

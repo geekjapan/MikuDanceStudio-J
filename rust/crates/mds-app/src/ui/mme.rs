@@ -84,6 +84,32 @@ pub fn select_tab(tab: Option<(PathBuf, String)>) {
     STATE.with_borrow_mut(|s| s.tab = tab);
 }
 
+pub(crate) fn remap_objects(previous_index: &[Option<usize>]) {
+    let new_index = |old| previous_index.iter().position(|index| *index == Some(old));
+    STATE.with_borrow_mut(|s| {
+        s.selected = s
+            .selected
+            .iter()
+            .filter_map(|row| match *row {
+                Row::Default => Some(Row::Default),
+                Row::Object(o) => new_index(o).map(Row::Object),
+                Row::Subset(o, material) => new_index(o).map(|o| Row::Subset(o, material)),
+            })
+            .collect();
+        s.expanded = s.expanded.iter().copied().filter_map(new_index).collect();
+    });
+}
+
+pub(crate) fn project_changed(default: &str) {
+    STATE.with_borrow_mut(|s| {
+        s.selected.clear();
+        s.expanded.clear();
+        s.tab = None;
+        s.dirty = false;
+        s.default_snapshot = default.to_owned();
+    });
+}
+
 /// Whether Apply (1005) is enabled.
 pub fn dirty() -> bool {
     STATE.with_borrow(|s| s.dirty)
@@ -264,6 +290,7 @@ pub mod dialog {
     use mds_mmert::emm::{self, Assignment};
     use mds_mmert::host::OffscreenTarget;
     use mds_mmert::scene::{self, Overrides, RowText, TurnObject, NO_OVERRIDES};
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
     const ACTIONS: &[Action] = &[
@@ -618,13 +645,19 @@ pub mod dialog {
         Ok(())
     }
 
-    /// 40008 (`DlgResetWithDefaultFlow`): clear the selected objects' main and subset effects
-    /// and subset shows, or remove their overrides on an offscreen tab.
+    /// 40008 (`DlgResetWithDefaultFlow`): clear the main and subset assignments of the
+    /// objects represented by the selected rows, or remove their offscreen overrides.
     fn reset_default(ctx: &mut Ctx) -> Result<(), String> {
+        let objects: BTreeSet<_> = selected(true)
+            .into_iter()
+            .filter_map(subset_of)
+            .map(|(o, _)| o)
+            .collect();
+        if objects.is_empty() {
+            return Ok(());
+        }
         if let Some(t) = current_tab(ctx) {
             // `DlgRemoveOffscreenRows` (`mme_dlg.cpp:363`): every override of the object.
-            let rows = selected(true).into_iter().filter_map(subset_of);
-            let objects: Vec<usize> = rows.map(|(o, _)| o).collect();
             if let Some(m) = ctx.editor.mme.offscreen.get_mut(&key(&t)) {
                 for o in objects {
                     m.remove(&o);
@@ -633,7 +666,7 @@ pub mod dialog {
             state(|s| s.dirty = true);
             return Ok(());
         }
-        for o in whole_objects() {
+        for o in objects {
             let a = &mut ctx.editor.mme.assignments[o];
             a.effect.clear();
             a.subsets.clear();

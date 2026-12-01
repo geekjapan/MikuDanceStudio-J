@@ -154,8 +154,8 @@ and stand-ins, without builds, GPUs, containers, or Windows host access.
 
 On Linux x64, use the accepted all-unit `librust.a` and `result.json` from
 the same `stable_full_acceptance.py` run. Supply the receipt hash from the
-reviewed result. Run the proof on a host that can link the admitted archive
-and build the pinned Rust workspace.
+reviewed result. Use Python 3.11 or later on a host that can link the
+admitted archive and build the pinned Rust workspace.
 
 ```sh
 python3 -B tools/vkd3d-rust-probe/app_package.py \

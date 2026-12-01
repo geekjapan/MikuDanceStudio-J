@@ -454,7 +454,7 @@ class DynamicsC23RepairAdmissionTests(unittest.TestCase):
                 change(value)
                 with self.subTest(host=host, change=change), self.assertRaisesRegex(ValueError, 'schema'):
                     measured_profiles.load_manifest(SimpleNamespace(read_text=lambda: json.dumps(value)))
-                if value['schema_version'] == 13:
+                if value['schema_version'] == 14:
                     with self.subTest(composed=host, change=change), self.assertRaisesRegex(ValueError, 'schema'):
                         measured_profiles.approved_source_map(value, host)
 
@@ -725,7 +725,7 @@ class MeasuredProfileTests(unittest.TestCase):
             self.assertEqual(mutations.classify(SimpleNamespace(returncode=0, stdout=broken, stderr=''))['status'], 'validation-gap')
 
 
-class MacosSupplementalMeasurementTests(unittest.TestCase):
+class SupplementalMeasurementTests(unittest.TestCase):
     def setUp(self):
         self.manifest = measured_profiles.load_manifest(measured_profiles.HERE / 'measured-profiles.json')
 
@@ -763,7 +763,7 @@ class MacosSupplementalMeasurementTests(unittest.TestCase):
         def provenance(value):
             record(value)['compiler_provenance'] += 'extra\n'
             record(value)['provenance_sha256'] = measured_profiles.sha(record(value)['compiler_provenance'].encode())
-        changes = [lambda v: v.update(schema_version=12),
+        changes = [lambda v: v.update(schema_version=13),
                    lambda v: v['supplemental_measurements'].pop(),
                    lambda v: v['supplemental_measurements'].reverse(),
                    lambda v: v['supplemental_measurements'].append(copy.deepcopy(record(v))),
@@ -824,6 +824,36 @@ class MacosSupplementalMeasurementTests(unittest.TestCase):
         with patch.object(measured_profiles, 'current_verification_map',
                           side_effect=lambda manifest, host: {path: '1' * 64 for path in manifest['verification_sha256'][host]}):
             self.assertEqual(measured_profiles.load_manifest(measured_profiles.HERE / 'measured-profiles.json'), self.manifest)
+
+    def test_linux_x64_aws_observation_requires_exact_host_provenance_and_receipt(self):
+        host = 'linux-x64'
+        record = self.manifest['supplemental_measurements'][2]
+        provenance = record['compiler_provenance']
+        self.assertEqual((record['run_id'], record['job_id'], record['artifact_id']),
+                         (46671132079, 142726333190, 15500579498))
+        self.assertEqual(provenance.splitlines()[0], 'Linux-7.0.0-1018-aws-x86_64-with-glibc2.39')
+        for text in (provenance, provenance.replace('\n', '\r\n')):
+            self.assertIs(measured_profiles.select_measurement(self.manifest, host, text), record)
+        for captured_host, text in (
+            ('linux-arm64', provenance),
+            (host, provenance.replace('1018-aws', '1019-aws')),
+            (host, provenance.replace('18.1.3', '18.1.4')),
+            (host, provenance.replace('\n', '\r\n', 1)),
+        ):
+            with self.subTest(host=captured_host, text=text.splitlines()[0]), \
+                    self.assertRaisesRegex(ValueError, 'compiler or toolchain'):
+                measured_profiles.select_measurement(self.manifest, captured_host, text)
+        with patch.object(measured_profiles, 'current_verification_map',
+                          side_effect=AssertionError('current verification used')):
+            captured = record['captured_verification_sha256']
+            protected = measured_profiles.linux_x64_capture_protected_source_map(self.manifest, captured)
+        self.assertEqual(measured_profiles.source_map_digest({**protected, **captured}),
+                         '41f5f377564acbc8a7193615180756a6b8a67dfefaac5c9e4ff6325d73dea774')
+        changed = {'source_before_sha256': '0' * 64, 'source_after_sha256': '0' * 64,
+                   'compiler_provenance': provenance.replace('1018-aws', '1019-aws')}
+        changed['provenance_sha256'] = measured_profiles.sha(changed['compiler_provenance'].encode())
+        with self.assertRaisesRegex(ValueError, 'immutable Linux x64 supplemental projection'):
+            self.load_changed(lambda v: v['supplemental_measurements'][2].update(changed))
 
 
 class FiniteMeasurementTests(unittest.TestCase):

@@ -143,14 +143,14 @@ author commit. It creates no measurement and admits no alternate source chain.
 `capture_head` continues to identify the actual capture. A replay of old actual
 streams remains old execution evidence. The current status is execution pending.
 
-The three independent support, internal GJK/EPA, and outer GJK comparison
-programs import their numerical modules directly. Their math, shape, simplex,
-GJK/EPA, pair, box and contact code, native sources, shim, CRT, fixtures,
-generators, observers and mutation commands remain unchanged. They do not import
-the new broadphase module through `core/mod.rs`. The whole-pure test registers
-new broadphase tests and requires fresh execution. Source equality of the direct
-comparison programs does not accept whole-pure, broadphase, DBVT, General,
-Shipping, public World cutover or native dependency removal.
+The internal GJK/EPA and outer GJK comparison programs import their numerical
+modules directly. The support comparison compiles `tests/pure_bullet.rs`, which
+imports `core/mod.rs` and registers the new broadphase tests. The numerical
+modules, native sources, shim, CRT, fixtures, generators, observers and mutation
+commands are unchanged in this source layer. The support comparison and
+whole-pure tests require fresh execution. Broadphase, DBVT, General, Shipping,
+public World cutover and native dependency removal have their own acceptance
+requirements.
 ## Private dynamics source admission
 
 Schema 8 appends a fixed source-only dynamics layer at base `816df8133b021359a2684c2ad5fd3666583c7c60`, tree `ef7ae5c209fa4cdc5669a3757effe770f8f19df0`. It replaces the current identities of `core/mod.rs`, `core/world_objects.rs`, and `core/discrete_collision_world.rs`, and adds the private dynamics owner and its dedicated tests. Every previous admission, measurement, compiler profile, and numerical policy remains historical and unchanged.
@@ -256,3 +256,21 @@ their exact prior hashes. Reapplying the layer fails.
 This collector covers Bullet, not `mds-physics`, Cargo.lock, or application
 workflow behavior. The dedicated application physics CI and fresh native
 capture remain required; admitting these bytes does not establish parity.
+
+Schema 14 adds one Linux x64 supplemental observation for
+`Linux-7.0.0-1018-aws-x86_64-with-glibc2.39`. It binds captured head
+`b339d8b08090f162fe725aa300e14d1e8325b151`, run `46671132079`, job
+`142726333190`, and artifact `15500579498` with ZIP SHA256
+`419177a455143f851bd04ef69f6c4b65cc67b463bae231fe84cf2fafdffb9e4c`.
+The other 12 provenance lines, all three canonical build commands and all 12
+stream identities match the historical Linux x64 profile. Native, observer and
+Rust outputs match, including all six fallback rows. The full Rust baseline
+passed, and the before and after source snapshots are byte identical.
+
+The captured source map fixes 474 protected paths through the Rust physics
+admission and ten verification paths from the captured head. Its canonical
+SHA256 is `41f5f377564acbc8a7193615180756a6b8a67dfefaac5c9e4ff6325d73dea774`.
+Current verification still uses the checkout head. Complete normalized
+provenance selects the historical or supplemental record for the requested host.
+The discovery run failed at the compiler provenance guard. Compiled mutations
+and fresh exact-head host acceptance remain `UNRUN`.

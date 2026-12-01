@@ -64,8 +64,9 @@ def exporter_conditions(source):
         ast_exporter::get_untyped_ast(input_path, cc_db, extra_clang_args,
             tcfg.debug_ast_exporter, tcfg.emit_c_decl_map, retained).map(|(ast, pp)| (ast, pp, None))
 """
+    exporter_uses = functions[0].replace('c2rust_ast_exporter::retention_diagnostics::', '')
     if (len(routes) != 1 or routes[0].split() != expected.split()
-            or functions[0].count('ast_exporter::') != 2):
+            or exporter_uses.count('ast_exporter::') != 2):
         raise ValueError('exporter source collection must remain map-only')
     callers = re.findall(r'^fn transpile_single\([^\n]*(?:\n(?!}|(?:pub )?fn ).*)*\n}', source, re.M)
     if len(callers) != 1 or len(re.findall(r'^fn transpile_single\(', source, re.M)) != 1:
@@ -204,6 +205,15 @@ class InventoryRouteTests(unittest.TestCase):
                 with self.subTest(route=changed):
                     files['lib.rs'] = changed
                     with self.assertRaises(ValueError):
+                        check_source_tree(Path('.'))
+            for namespace in ('ast_exporter', 'c2rust_ast_exporter'):
+                with self.subTest(namespace=namespace):
+                    marker = '    // Convert this into a typed AST'
+                    self.assertIn(marker, lib)
+                    files['lib.rs'] = lib.replace(
+                        marker, f'    {namespace}::get_untyped_ast(input_path, cc_db, extra_clang_args, '
+                                f'tcfg.debug_ast_exporter, true, retained);\n{marker}', 1)
+                    with self.assertRaisesRegex(ValueError, 'exporter source collection'):
                         check_source_tree(Path('.'))
             files['lib.rs'] = lib
             for key, old, new in (

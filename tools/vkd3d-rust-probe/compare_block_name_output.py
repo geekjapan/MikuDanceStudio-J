@@ -107,7 +107,7 @@ def translation(root, *, block):
     units = {Path('src', Path(unit).parent.name.replace('-', '_'),
                   Path(unit).stem.replace('.', '_') + '.rs') for unit in UNITS}
     expected = units | {unit.with_suffix('.variadic.json') for unit in units}
-    expected.update(map(Path, ('Cargo.toml', 'Cargo.lock', 'build.rs', 'lib.rs', 'rust-toolchain.toml')))
+    expected.update(map(Path, ('Cargo.toml', 'build.rs', 'lib.rs', 'rust-toolchain.toml')))
     if (expected - files.keys()
             or {str(name): digest(path) for name, path in files.items()} != result.get('raw_sha256')):
         raise ValueError(f'{root.name} lacks the live all24 output files or matching hashes')

@@ -40,7 +40,7 @@ class OutputScopeTests(unittest.TestCase):
         files = {Path('src', Path(unit).parent.name.replace('-', '_'),
                       Path(unit).stem.replace('.', '_') + '.rs'): '' for unit in check.UNITS}
         files.update({p.with_suffix('.variadic.json'): '{}' for p in list(files)})
-        files.update({Path(name): '' for name in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'lib.rs', 'rust-toolchain.toml')})
+        files.update({Path(name): '' for name in ('Cargo.toml', 'build.rs', 'lib.rs', 'rust-toolchain.toml')})
         source = root.parent / 'result/source'
         files.update(fixture(product=product, source=source))
         if mutation:

@@ -1,12 +1,12 @@
 """Check PreprocError emission against the paired BlockName-only all24 output."""
 import argparse
-import json
 from pathlib import Path
 import re
 
 from block_name_state import COMBINED_FLAGS, PROBE_FLAGS, require_syntax, translation_receipt
 from compare_block_name_output import raw_files
-from full_compiler import digest, verify_cursor_tool
+from full_compiler import UNITS, digest, verify_cursor_tool
+from member_name_lowering import loads
 
 PRODUCT_FLAGS = (*COMBINED_FLAGS, '--lower-preproc-error')
 
@@ -16,7 +16,7 @@ def paired_outputs(baseline, candidate):
     source = str(ordinary / 'source')
     if baseline.parent != ordinary.parent or baseline in (ordinary, candidate) or candidate == ordinary:
         raise ValueError('PreprocError comparison requires distinct sibling output directories')
-    observed = json.loads((candidate / 'result.json').read_bytes())
+    observed = loads((candidate / 'result.json').read_bytes())
     tool = Path(observed['transpile']['command'][0])
     if tool != tool.resolve():
         raise ValueError('PreprocError requires a canonical transpiler path')
@@ -26,7 +26,11 @@ def paired_outputs(baseline, candidate):
     block = translation_receipt(baseline, tool, COMBINED_FLAGS, 'BlockName baseline')
     preproc = translation_receipt(candidate, tool, PRODUCT_FLAGS, 'PreprocError product')
     database = (ordinary / 'compile_commands.json').read_bytes()
-    entries = json.loads(database)
+    entries = loads(database)
+    expected_files = sorted(str(Path(source) / unit) for unit in UNITS)
+    if (sorted(entry['file'] for entry in entries) != expected_files
+            or any(entry['directory'] != source for entry in entries)):
+        raise ValueError('paired compile database differs from the exact 24 source paths')
     for root, receipt in ((baseline, block), (candidate, preproc)):
         if (receipt.get('paired_source_root') != source
                 or any(receipt[key] != original[key] for key in ('source', 'input_sha256', 'header_sha256'))

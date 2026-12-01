@@ -172,14 +172,29 @@ def capture(output, environment):
     facts = audit(output)
     if observation_error or facts['collection'] != 'complete':
         raise ValueError('Collection incomplete or observer coverage failed')
-    from measured_profiles import validate
-    receipt = validate(output, host=host, inventory=inventory, source_hashes=source_hashes,
-                       stream=stream, transport=transport)
+    from measured_profiles import UnmeasuredLinuxKernel, validate
+    try:
+        receipt = validate(output, host=host, inventory=inventory, source_hashes=source_hashes,
+                           stream=stream, transport=transport)
+    except UnmeasuredLinuxKernel:
+        diagnostic = output / 'unmeasured-kernel-mutations'
+        try:
+            run_mutations(output, diagnostic, environment)
+        except subprocess.CalledProcessError as error:
+            result = {'status': 'failed', 'returncode': error.returncode}
+        else:
+            result = {'status': 'passed', 'required': 13}
+        write_json(output / 'unmeasured-kernel-diagnostic.json', result)
+        raise
     write_json(output / 'measured-profile.json', receipt)
-    run([sys.executable, HERE / 'mutations.py', '--out-dir', output / 'mutations',
+    run_mutations(output, output / 'mutations', environment)
+    write_json(output / 'mutation-gate.json', {'status': 'passed', 'required': 13})
+
+
+def run_mutations(output, destination, environment):
+    run([sys.executable, HERE / 'mutations.py', '--out-dir', destination,
          '--crt-rlib', output / 'libmds_crtmath.rlib', '--inputs', output / 'inputs.tsv',
          '--native', output / 'native.tsv'], env=environment)
-    write_json(output / 'mutation-gate.json', {'status': 'passed', 'required': 13})
 
 
 def main():

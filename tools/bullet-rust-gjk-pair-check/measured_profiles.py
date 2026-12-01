@@ -662,6 +662,20 @@ def apply_physics_source_admission(protected, host, verification):
     return {**result, **delta['additions']}
 
 
+class UnmeasuredLinuxKernel(ValueError):
+    """Exact compiler capture on an unregistered Linux x64 kernel."""
+
+
+def linux_kernel_only_diff(actual, expected):
+    kernel_line = r'Linux-[0-9]+(?:\.[0-9]+)+-[0-9]+-(?:azure|aws)-x86_64-with-glibc([0-9]+\.[0-9]+)'
+    platform, _, compiler = actual.partition('\n')
+    known_platform, _, known_compiler = expected.partition('\n')
+    observed = re.fullmatch(kernel_line, platform)
+    known = re.fullmatch(kernel_line, known_platform)
+    return bool(observed and known and observed[1] == known[1] and platform != known_platform
+                and compiler == known_compiler)
+
+
 def select_measurement(manifest, host, provenance):
     try:
         provenance = normalize_provenance(provenance)
@@ -671,6 +685,10 @@ def select_measurement(manifest, host, provenance):
         measurement for measurement in manifest['supplemental_measurements'] if measurement['host'] == host]
     matches = [measurement for measurement in candidates
                if provenance == normalize_provenance(measurement['compiler_provenance'])]
+    if not matches and host == 'linux-x64' and any(
+            linux_kernel_only_diff(provenance, normalize_provenance(candidate['compiler_provenance']))
+            for candidate in candidates):
+        raise UnmeasuredLinuxKernel('Outer GJK compiler or toolchain differs from measured profile')
     if len(matches) != 1:
         raise ValueError('Outer GJK compiler or toolchain differs from measured profile')
     return matches[0]
@@ -692,7 +710,12 @@ def validate(output, *, host, inventory, source_hashes, stream, transport):
         raise ValueError('Outer GJK capture source head framing differs')
     capture_head = capture_head[:40].decode('ascii')
     provenance = (output / 'provenance.txt').read_bytes().decode('utf-8')
-    measurement = select_measurement(manifest, host_name, provenance)
+    try:
+        measurement = select_measurement(manifest, host_name, provenance)
+    except UnmeasuredLinuxKernel as error:
+        kernel_error = error
+    else:
+        kernel_error = None
     for name, expected_command in profile['commands'].items():
         actual_command = json.loads((output / name).read_text())
         if canonical_command(actual_command, ROOT, output) != expected_command:
@@ -727,6 +750,8 @@ def validate(output, *, host, inventory, source_hashes, stream, transport):
     full = json.loads((output / 'full-rust-result.json').read_text())
     if full != {'status': 'passed', 'returncode': 0} or type(full.get('returncode')) is not int:
         raise ValueError('Exact full same-host baseline did not pass')
+    if kernel_error is not None:
+        raise kernel_error
     return {'host': host_name, 'status': 'measured-profile-matched',
             'measurement_reference': {
                 'role': 'supplemental-reference' if 'host' in measurement else 'historical-reference',

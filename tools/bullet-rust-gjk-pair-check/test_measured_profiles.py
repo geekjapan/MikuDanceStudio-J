@@ -868,6 +868,17 @@ class FiniteMeasurementTests(unittest.TestCase):
             path.write_text(json.dumps(value))
             return measured_profiles.load_manifest(path)
 
+    def test_linux_kernel_diagnostic_rejects_every_other_provenance_change(self):
+        known = self.manifest['supplemental_measurements'][2]['compiler_provenance']
+        unknown = known.replace('1018-aws', '1020-azure')
+        with self.assertRaises(measured_profiles.UnmeasuredLinuxKernel):
+            measured_profiles.select_measurement(self.manifest, 'linux-x64', unknown)
+        for change in (('2.39', '2.40'), ('18.1.3', '18.1.4'), ('x86_64', 'aarch64'),
+                       ('1020-azure', 'unknown'), ('rustc', 'other-rustc')):
+            with self.subTest(change=change), self.assertRaises(ValueError) as error:
+                measured_profiles.select_measurement(self.manifest, 'linux-x64', unknown.replace(*change))
+            self.assertNotIsInstance(error.exception, measured_profiles.UnmeasuredLinuxKernel)
+
     def test_five_actual_measurements_select_exact_history_in_any_order(self):
         for host, profile in self.manifest['profiles'].items():
             self.assertEqual(len(profile['measurements']), 2 if host == 'linux-x64' else 1)

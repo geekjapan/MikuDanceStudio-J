@@ -18,6 +18,13 @@ Schema version 4 shares one historical source, command and stream contract per a
 
 Initial capture leaves `mutation-gate.json` explicitly `not-run`. After profile approval, final acceptance must run the default frozen replay, full same-host replay, observer and fallback gates, all thirteen compiled semantic mutations, native-free tests and full CI. The mutation runner requires passing clean default and full same-host baselines. Only a marked native comparison with schema-valid input and output records counts as a rejection. Compile, parser, configuration and unrelated assertion failures are validation gaps. Each generated harness contains exactly the intended comparison test. Every mutant retains its complete same-host baseline bytes, source proof, compile command, logs, and schema-valid numeric differences. The run then repeats clean default and full baselines. No archived capture substitutes for execution of this verification code.
 
+On Linux x64, a previously unmeasured AWS or Azure kernel can produce a separate
+`unmeasured-kernel-diagnostic.json` and mutation logs when the compiler, libc,
+capture commands, source, fixtures, streams and full baseline match. The capture
+still exits with a provenance error and the acceptance mutation gate stays
+`not-run`.
+
+
 The native oracle calls `btGjkPairDetector` directly and then processes the same shapes with real `btConvexConvexAlgorithm`, an owned `btPersistentManifold` and `btManifoldResult`. A real default collision configuration supplies the shared simplex and penetration solver. Assertions confirm all six mixed factories are the same generic factory and default perturbations are zero. The harness dispatcher implements only allocation and owned-manifold duties needed by this boundary. It is not a World or broadphase lifecycle implementation.
 
 The first scenario seeds a native simplex by adding a vertex and computing its witnesses. A reset followed by first-support maximum-distance exit then reads those defined retained witnesses. Native witnesses are never read from a freshly constructed unseeded solver. The Rust self-check requires zero vertices, zero iterations, unchanged witnesses and the emitted cached-witness normal. Shapes, maximum distances and shared solver history remain identical in the direct query and manifold layers. Contact output is present only when the native callback runs. Lateral friction initialization is always compared; its direction vectors are compared only when initialized because native constructors leave those vectors unwritten. No initialized numeric fields are masked.

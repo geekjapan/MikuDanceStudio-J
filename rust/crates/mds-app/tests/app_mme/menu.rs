@@ -193,8 +193,7 @@ fn the_mapping_dialog_edits_the_assignment() {
     answer(Some(saved.clone()));
     run(&mut editor, "menu:mme-dialog-40010");
     let before = editor.mme.assignments.clone();
-    // Reset with default (40008, mme_dlg.cpp:1378): the subset rows go, and with no file beside
-    // the model and no default the effect too.
+    // Reset with default (40008, mme_dlg.cpp:1378) clears the whole-object and subset effects.
     select(&[Row::Object(0)]);
     run(&mut editor, "menu:mme-dialog-40008");
     assert_eq!(editor.mme.assignments[0].effect, "");
@@ -459,7 +458,7 @@ fn the_offscreen_tab_edits_the_targets_overrides() {
 }
 
 #[test]
-fn resetting_keeps_the_mixed_case_adjacent_effect_loaded_at_open() {
+fn reset_clears_main_effect_assigned_at_registration() {
     let (mut editor, dir) = control("mixed-case-reset");
     let materials = dir.join("Materials");
     std::fs::create_dir_all(&materials).unwrap();
@@ -478,10 +477,20 @@ fn resetting_keeps_the_mixed_case_adjacent_effect_loaded_at_open() {
     );
 
     run(&mut editor, "menu:mme-40005");
+    select(&[Row::Default]);
+    let default = dir.join("mmegold/control.fx");
+    answer(Some(default.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
     select(&[Row::Object(0)]);
-    run(&mut editor, "menu:mme-dialog-40012");
-    assert!(editor.mme.assignments[0].effect.is_empty());
     run(&mut editor, "menu:mme-dialog-40008");
-    assert_eq!(editor.mme.assignments[0].effect, loaded);
+    assert!(editor.mme.assignments[0].effect.is_empty());
+    assert_eq!(Path::new(&editor.mme.default), default);
+
+    run(&mut editor, "menu:mme-40004");
+    assert!(!editor.mme.active());
+    editor.doc.pmm.models[1].path.text = model.to_string_lossy().into_owned();
+    editor.mme.objects_changed(&editor.doc);
+    assert!(editor.mme.assignments[0].effect.is_empty());
+    assert_eq!(editor.mme.assignments[1].effect, loaded);
     std::fs::remove_dir_all(dir).unwrap();
 }

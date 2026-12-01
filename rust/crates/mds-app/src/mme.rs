@@ -161,7 +161,7 @@ impl Mme {
     pub fn autoload(doc: &Document, pmm: Option<&Path>) -> Mme {
         let dir = pmm.and_then(Path::parent).unwrap_or(Path::new("."));
         let mut mme = Mme::none(dir);
-        mme.assign_beside(doc);
+        mme.objects_changed(doc);
         if let Some(path) = pmm.map(emm_path).and_then(|p| {
             if p.is_file() {
                 Some(p)
@@ -174,22 +174,6 @@ impl Mme {
             }
         }
         mme
-    }
-
-    /// The effect file beside each object file, where the object has none.
-    fn assign_beside(&mut self, doc: &Document) {
-        let live = live(doc);
-        self.assignments
-            .resize_with(live.len(), Assignment::default);
-        self.objects = live.iter().map(key).collect();
-        for (a, l) in self.assignments.iter_mut().zip(&live) {
-            if a.effect.is_empty() {
-                let object = crate::scene::resolve(&self.dir, &l.path);
-                a.effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
-                    effect_file(Path::new(""), p).is_file()
-                });
-            }
-        }
     }
 
     /// `MmeEmmLoad`: the rows of the EMM at `path` over the assignment.
@@ -273,17 +257,31 @@ impl Mme {
                 .any(|a| !a.effect.is_empty() || a.subsets.values().any(|p| !p.is_empty()))
     }
 
-    /// The objects changed (a model or accessory loaded or deleted): the assignment follows
-    /// the new list, the meshes load again.
+    /// Retain existing assignments and discover adjacent effects for newly registered objects.
     pub fn objects_changed(&mut self, doc: &Document) {
         let old = std::mem::take(&mut self.assignments);
-        let was: Vec<Option<usize>> = live(doc)
+        let live = live(doc);
+        let objects: Vec<_> = live.iter().map(key).collect();
+        let was: Vec<_> = objects
             .iter()
-            .map(|l| self.objects.iter().position(|o| *o == key(l)))
+            .map(|object| self.objects.iter().position(|old| old == object))
             .collect();
-        self.assignments = was
+        self.assignments = live
             .iter()
-            .map(|i| i.map_or_else(Assignment::default, |i| old[i].clone()))
+            .zip(&was)
+            .map(|(l, i)| match i {
+                Some(i) => old[*i].clone(),
+                None => {
+                    let object = crate::scene::resolve(&self.dir, &l.path);
+                    let effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
+                        effect_file(Path::new(""), p).is_file()
+                    });
+                    Assignment {
+                        effect,
+                        ..Assignment::default()
+                    }
+                }
+            })
             .collect();
         for objects in self.offscreen.values_mut() {
             let old = std::mem::take(objects);
@@ -293,7 +291,7 @@ impl Mme {
                 }
             }
         }
-        self.assign_beside(doc);
+        self.objects = objects;
         self.unload();
     }
 

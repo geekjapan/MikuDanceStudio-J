@@ -259,7 +259,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
 pub mod dialog {
     use super::{english, select_tab, Row, State, STATE};
     use crate::actions::Action;
-    use crate::mme::{effect_file, live};
+    use crate::mme::live;
     use crate::ui::Ctx;
     use mds_mmert::emm::{self, Assignment};
     use mds_mmert::host::OffscreenTarget;
@@ -618,8 +618,8 @@ pub mod dialog {
         Ok(())
     }
 
-    /// 40008 (`DlgResetWithDefaultFlow`): each selected whole object back to the effect it gets
-    /// at load (the file beside it, else the default), its subset rows and shows cleared.
+    /// 40008 (`DlgResetWithDefaultFlow`): clear the selected objects' main and subset effects
+    /// and subset shows, or remove their overrides on an offscreen tab.
     fn reset_default(ctx: &mut Ctx) -> Result<(), String> {
         if let Some(t) = current_tab(ctx) {
             // `DlgRemoveOffscreenRows` (`mme_dlg.cpp:363`): every override of the object.
@@ -633,18 +633,9 @@ pub mod dialog {
             state(|s| s.dirty = true);
             return Ok(());
         }
-        let objects = whole_objects();
-        let live = live(&ctx.editor.doc);
-        let mme = &mut ctx.editor.mme;
-        let dir = mme.dir().to_path_buf();
-        for o in objects {
-            let file = crate::scene::resolve(&dir, &live[o].path);
-            let default = effect_file(&dir, &mme.default);
-            let a = &mut mme.assignments[o];
-            a.effect =
-                emm::effect_for_model(&file.to_string_lossy(), &default.to_string_lossy(), &|p| {
-                    effect_file(Path::new(""), p).is_file()
-                });
+        for o in whole_objects() {
+            let a = &mut ctx.editor.mme.assignments[o];
+            a.effect.clear();
             a.subsets.clear();
             a.subset_shows.clear();
         }

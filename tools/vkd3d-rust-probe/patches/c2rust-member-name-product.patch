@@ -1203,13 +1203,17 @@ new file mode 100644
 diff --git a/c2rust-transpile/src/c_ast/mod.rs b/c2rust-transpile/src/c_ast/mod.rs
 --- a/c2rust-transpile/src/c_ast/mod.rs
 +++ b/c2rust-transpile/src/c_ast/mod.rs
-@@ -3560,6 +3560,150 @@
+@@ -3560,6 +3560,140 @@
      use std::cmp::Ordering;
  
      use super::*;
 +
 +    #[test]
 +    fn switch_fallthrough_label_ignores_statement_ids() {
++        fn unlocated<T>(kind: T) -> Located<T> {
++            Located { loc: None, kind }
++        }
++
 +        fn emit(offset: u64) -> String {
 +            let source = Path::new("fallthrough.c");
 +            let mut ast = TypedAstContext::new(source, &[]);
@@ -1217,62 +1221,47 @@ diff --git a/c2rust-transpile/src/c_ast/mod.rs b/c2rust-transpile/src/c_ast/mod.
 +            let int = CQualTypeId::new(CTypeId(1));
 +            let function = CTypeId(2);
 +            let parameter = CDeclId(3);
-+            ast.c_types.insert(
-+                int.ctype,
-+                Located {
-+                    loc: None,
-+                    kind: CTypeKind::Int,
-+                },
-+            );
++            ast.c_types.insert(int.ctype, unlocated(CTypeKind::Int));
 +            ast.c_types.insert(
 +                function,
-+                Located {
-+                    loc: None,
-+                    kind: CTypeKind::Function(
-+                        int,
-+                        vec![int],
-+                        false,
-+                        false,
-+                        true,
-+                        CCallingConvention::C,
-+                    ),
-+                },
++                unlocated(CTypeKind::Function(
++                    int,
++                    vec![int],
++                    false,
++                    false,
++                    true,
++                    CCallingConvention::C,
++                )),
 +            );
 +            ast.c_decls.insert(
 +                parameter,
-+                Located {
-+                    loc: None,
-+                    kind: CDeclKind::Variable {
-+                        has_static_duration: false,
-+                        has_thread_duration: false,
-+                        is_externally_visible: false,
-+                        is_defn: true,
-+                        ident: "x".into(),
-+                        initializer: None,
-+                        typ: int,
-+                        attrs: IndexSet::new(),
-+                    },
-+                },
++                unlocated(CDeclKind::Variable {
++                    has_static_duration: false,
++                    has_thread_duration: false,
++                    is_externally_visible: false,
++                    is_defn: true,
++                    ident: "x".into(),
++                    initializer: None,
++                    typ: int,
++                    attrs: IndexSet::new(),
++                }),
 +            );
 +            let declaration = CDeclId(4);
 +            ast.c_decls_top.push(declaration);
 +            ast.c_decls.insert(
 +                declaration,
-+                Located {
-+                    loc: None,
-+                    kind: CDeclKind::Function {
-+                        is_global: true,
-+                        is_inline: false,
-+                        is_implicit: false,
-+                        is_extern: false,
-+                        is_inline_externally_visible: false,
-+                        typ: function,
-+                        name: "fallthrough".into(),
-+                        parameters: vec![parameter],
-+                        body: Some(stmt(1)),
-+                        attrs: IndexSet::new(),
-+                    },
-+                },
++                unlocated(CDeclKind::Function {
++                    is_global: true,
++                    is_inline: false,
++                    is_implicit: false,
++                    is_extern: false,
++                    is_inline_externally_visible: false,
++                    typ: function,
++                    name: "fallthrough".into(),
++                    parameters: vec![parameter],
++                    body: Some(stmt(1)),
++                    attrs: IndexSet::new(),
++                }),
 +            );
 +
 +            let x = CExprId(5);
@@ -1280,25 +1269,26 @@ diff --git a/c2rust-transpile/src/c_ast/mod.rs b/c2rust-transpile/src/c_ast/mod.
 +            let assign = |value| CExprId(12 + value);
 +            ast.c_exprs.insert(
 +                x,
-+                Located {
-+                    loc: None,
-+                    kind: CExprKind::DeclRef(int, parameter, LRValue::LValue),
-+                },
++                unlocated(CExprKind::DeclRef(int, parameter, LRValue::LValue)),
 +            );
 +            for value in 0..6 {
 +                ast.c_exprs.insert(
 +                    literal(value),
-+                    Located {
-+                        loc: None,
-+                        kind: CExprKind::Literal(int, CLiteral::Integer(value, IntBase::Dec)),
-+                    },
++                    unlocated(CExprKind::Literal(
++                        int,
++                        CLiteral::Integer(value, IntBase::Dec),
++                    )),
 +                );
 +                ast.c_exprs.insert(
 +                    assign(value),
-+                    Located {
-+                        loc: None,
-+                        kind: CExprKind::Binary(int, CBinOp::Assign, x, literal(value), None, None),
-+                    },
++                    unlocated(CExprKind::Binary(
++                        int,
++                        CBinOp::Assign,
++                        x,
++                        literal(value),
++                        None,
++                        None,
++                    )),
 +                );
 +            }
 +            for (id, kind) in [
@@ -1337,7 +1327,7 @@ diff --git a/c2rust-transpile/src/c_ast/mod.rs b/c2rust-transpile/src/c_ast/mod.
 +                (18, CStmtKind::Return(Some(x))),
 +                (19, CStmtKind::Expr(assign(0))),
 +            ] {
-+                ast.c_stmts.insert(stmt(id), Located { loc: None, kind });
++                ast.c_stmts.insert(stmt(id), unlocated(kind));
 +            }
 +
 +            let mut config =
@@ -1348,7 +1338,7 @@ diff --git a/c2rust-transpile/src/c_ast/mod.rs b/c2rust-transpile/src/c_ast/mod.
 +        }
 +
 +        let output = emit(100);
-+        assert!(output.contains("'c_"), "{output}");
++        assert!(output.contains("break 'c_"), "{output}");
 +        assert_eq!(output, emit(200));
 +    }
  

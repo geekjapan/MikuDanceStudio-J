@@ -1486,10 +1486,10 @@ diff --git a/c2rust-transpile/src/translator/variadic.rs b/c2rust-transpile/src/
 +    assert_eq!(tail.len(), site.values.len());
 +    let slots = tail.into_iter().zip(&site.values).map(|(value, kind)| {
 +        let slot: syn::FieldValue = match kind {
-+            StableValue::Int => syn::parse_quote!(integer: #value as u32 as u64),
-+            StableValue::Wide => syn::parse_quote!(integer: #value as u64),
++            StableValue::Int => syn::parse_quote!(integer: (#value) as u32 as u64),
++            StableValue::Wide => syn::parse_quote!(integer: (#value) as u64),
 +            StableValue::Double => syn::parse_quote!(double: #value),
-+            StableValue::Pointer => syn::parse_quote!(pointer: #value as *const ::core::ffi::c_void),
++            StableValue::Pointer => syn::parse_quote!(pointer: (#value) as *const ::core::ffi::c_void),
 +            StableValue::EnumInt => syn::parse_quote!(integer: (#value).0 as u32 as u64),
 +        };
 +        syn::parse_quote!(crate::c2rust_stable_varargs::Slot { #slot })

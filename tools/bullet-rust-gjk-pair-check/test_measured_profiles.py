@@ -869,7 +869,7 @@ class FiniteMeasurementTests(unittest.TestCase):
             return measured_profiles.load_manifest(path)
 
     def test_windows_compiler_and_arm_kernel_observations_require_exact_provenance(self):
-        windows, arm = self.manifest['supplemental_measurements'][-2:]
+        windows, arm = self.manifest['supplemental_measurements'][3:5]
         previous_windows = self.manifest['profiles']['windows-x64']['measurements'][0]
         previous_arm = self.manifest['supplemental_measurements'][0]
         cases = [
@@ -898,7 +898,7 @@ class FiniteMeasurementTests(unittest.TestCase):
                 measured_profiles.select_measurement(self.manifest, other_host, provenance)
 
     def test_both_supplemental_records_reject_coordinated_edits(self):
-        for index in [-2, -1]:
+        for index in [3, 4]:
             def record(value):
                 return value['supplemental_measurements'][index]
 
@@ -923,16 +923,39 @@ class FiniteMeasurementTests(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, 'immutable .* supplemental projection'):
                     self.load_changed(change)
 
-    def test_linux_kernel_diagnostic_rejects_every_other_provenance_change(self):
-        known = self.manifest['supplemental_measurements'][2]['compiler_provenance']
-        unknown = known.replace('1018-aws', '1020-azure')
-        with self.assertRaises(measured_profiles.UnmeasuredLinuxKernel):
-            measured_profiles.select_measurement(self.manifest, 'linux-x64', unknown)
+    def test_exact_linux_x64_azure_observation_and_neighboring_kernels(self):
+        host = 'linux-x64'
+        record = self.manifest['supplemental_measurements'][-1]
+        self.assertEqual((record['run_id'], record['job_id'], record['artifact_id']),
+                         (46697373726, 142821008870, 15515581023))
+        known = record['compiler_provenance']
+        aws = self.manifest['supplemental_measurements'][2]
+        self.assertEqual(known, aws['compiler_provenance'].replace('1018-aws', '1020-azure'))
+        for text in (known, known.replace('\n', '\r\n')):
+            self.assertIs(measured_profiles.select_measurement(self.manifest, host, text), record)
+        self.assertIs(measured_profiles.select_measurement(self.manifest, host, aws['compiler_provenance']), aws)
+        for neighbor in ['1019-azure', '1021-azure', '1020-aws']:
+            with self.subTest(neighbor=neighbor), self.assertRaises(measured_profiles.UnmeasuredLinuxKernel):
+                measured_profiles.select_measurement(self.manifest, host, known.replace('1020-azure', neighbor))
         for change in (('2.39', '2.40'), ('18.1.3', '18.1.4'), ('x86_64', 'aarch64'),
                        ('1020-azure', 'unknown'), ('rustc', 'other-rustc')):
             with self.subTest(change=change), self.assertRaises(ValueError) as error:
-                measured_profiles.select_measurement(self.manifest, 'linux-x64', unknown.replace(*change))
+                measured_profiles.select_measurement(self.manifest, host, known.replace(*change))
             self.assertNotIsInstance(error.exception, measured_profiles.UnmeasuredLinuxKernel)
+
+    def test_linux_x64_azure_record_rejects_coordinated_edits(self):
+        def change(value):
+            record = value['supplemental_measurements'][-1]
+            provenance = record['compiler_provenance'].replace('1020-azure', '1021-azure')
+            captured = record['captured_verification_sha256']
+            captured['tools/bullet-rust-gjk-pair-check/measured_profiles.py'] = '0' * 64
+            protected = measured_profiles.linux_x64_capture_protected_source_map(value, captured)
+            record.update(compiler_provenance=provenance,
+                          provenance_sha256=measured_profiles.sha(provenance.encode()),
+                          capture_source_map_sha256=measured_profiles.source_map_digest({**protected, **captured}))
+
+        with self.assertRaisesRegex(ValueError, 'immutable Linux x64 Azure supplemental projection'):
+            self.load_changed(change)
 
     def test_unmeasured_kernel_mutations_have_separate_results_and_source_integrity(self):
         baseline = {'source': 'original'}
@@ -1409,9 +1432,9 @@ class FiniteMeasurementTests(unittest.TestCase):
                     identities[token] = (normalized, identity)
                 def replay(data, count, start=0):
                     return identities.get(data, (b'corrupt', {}))
-                def validate():
+                def validate(stream=replay):
                     return measured_profiles.validate(output, host=lambda: host_name, inventory=lambda *args: profile['exact_frozen_compact_differences'],
-                        source_hashes=lambda: source, stream=replay, transport=replay)
+                        source_hashes=lambda: source, stream=stream, transport=replay)
                 candidates = profile['measurements'] + [m for m in self.manifest['supplemental_measurements'] if m['host'] == host_name]
                 for measurement in candidates:
                     (output / 'provenance.txt').write_bytes(measurement['compiler_provenance'].encode())
@@ -1458,6 +1481,20 @@ class FiniteMeasurementTests(unittest.TestCase):
                     (output / name).write_bytes(b'corrupt')
                     with self.assertRaisesRegex(ValueError, 'capture drift'):
                         validate()
+                    (output / name).write_bytes(original)
+                if host_name == 'linux-x64':
+                    self.assertEqual(validate()['measurement_reference']['artifact_id'], 15515581023)
+                    name = 'compact-native.tsv'
+                    original = (output / name).read_bytes()
+                    for altered in (compact.replace(b'00000000', b'80000000', 1),
+                                    compact.replace(b'\n', b'\r\n')):
+                        (output / name).write_bytes(altered)
+                        def replay_with_alteration(data, count, start=0):
+                            if data == altered:
+                                return check.stream(data, count, start)
+                            return replay(data, count, start)
+                        with self.assertRaisesRegex(ValueError, 'capture drift: compact-native.tsv'):
+                            validate(stream=replay_with_alteration)
                     (output / name).write_bytes(original)
                 for change in ['missing', 'extra', 'changed']:
                     original = source.copy()

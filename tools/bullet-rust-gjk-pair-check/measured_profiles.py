@@ -48,6 +48,8 @@ MACOS_CAPTURE_VERIFICATION_SHA256 = 'e5194fbae277658529c65e7a5bb8f91aa6306f6ca10
 LINUX_X64_SUPPLEMENTAL_SHA256 = '5c9122b6b90a75ebdb1480b6d27b70e5820c2f20f53bbc37c1b526712779e397'
 LINUX_X64_CAPTURE_HEAD = 'b339d8b08090f162fe725aa300e14d1e8325b151'
 LINUX_X64_CAPTURE_PROTECTED_SHA256 = 'd0a7b15749ca0da8a0ae51e5cb27d040d2535aa0d48d4e1344bbc43f9e8da921'
+LINUX_X64_AZURE_SUPPLEMENTAL_SHA256 = '6f32117cdbb2a68bb7dbd7ddc69aa35982b640de5b918ac39ff004695221e857'
+LINUX_X64_AZURE_CAPTURE_HEAD = 'c98ead279ab253cd376f17af6dc9139056e81b42'
 WINDOWS_ARM_CAPTURE_HEAD = 'ec015d52f0ecbf427b4a85465bae1ecac43b1d9b'
 WINDOWS_ARM_SUPPLEMENTALS = {
     'windows-x64': {
@@ -317,7 +319,7 @@ def normalize_provenance(value):
 def load_manifest(path):
     manifest = json.loads(path.read_text(), object_pairs_hook=unique_object)
     fields(manifest, {'schema_version', 'status', 'frozen_fixtures', 'profiles', 'verification_sha256', 'source_admission', 'registration_format_admission', 'broadphase_source_admission', 'discrete_world_source_admission', 'dynamics_world_source_admission', 'dynamics_world_format_admission', 'dynamics_world_c23_repair_admission', 'dynamics_world_c23_test_format_admission', 'mmd_collision_world_source_admission', 'supplemental_measurements'}, 'manifest')
-    schema(type(manifest['schema_version']) is int and manifest['schema_version'] == 15, 'schema_version')
+    schema(type(manifest['schema_version']) is int and manifest['schema_version'] == 16, 'schema_version')
     schema(manifest['status'] == 'reviewed-current-source-expectation-execution-pending', 'status')
     fields(manifest['profiles'], HOSTS, 'profiles')
     fields(manifest['verification_sha256'], HOSTS, 'verification hosts')
@@ -408,16 +410,20 @@ def load_manifest(path):
     for host in HOSTS:
         approved_source_map(manifest, host)
     supplemental = manifest['supplemental_measurements']
-    supplemental_hosts = ['linux-arm64', 'macos-arm64', 'linux-x64', 'windows-x64', 'linux-arm64']
+    supplemental_hosts = ['linux-arm64', 'macos-arm64', 'linux-x64', 'windows-x64', 'linux-arm64', 'linux-x64']
     schema(isinstance(supplemental, list) and len(supplemental) == len(supplemental_hosts),
-           'five supplemental measurements')
+           'six supplemental measurements')
     for index, (host, measurement) in enumerate(zip(supplemental_hosts, supplemental)):
         fields(measurement, MEASUREMENT_FIELDS | {'host', 'captured_verification_sha256'}, 'supplemental measurement')
         schema(measurement['host'] == host, 'ordered supplemental host')
         captured = measurement['captured_verification_sha256']
         hash_map(captured, 10, 'captured verification')
         schema(set(captured) == verification_paths, 'captured verification paths')
-        if index >= 3:
+        if host == 'linux-x64':
+            capture_head = LINUX_X64_AZURE_CAPTURE_HEAD if index == 5 else LINUX_X64_CAPTURE_HEAD
+            schema(measurement['evidence_head'] == capture_head, 'Linux x64 captured source generation')
+            protected = linux_x64_capture_protected_source_map(manifest, captured)
+        elif index >= 3:
             identity = WINDOWS_ARM_SUPPLEMENTALS[host]
             schema(measurement['evidence_head'] == WINDOWS_ARM_CAPTURE_HEAD, f'{host} captured source generation')
             protected = capture_protected_source_map_through_physics(manifest, host, captured)
@@ -428,9 +434,6 @@ def load_manifest(path):
             schema(source_map_digest(captured) == MACOS_CAPTURE_VERIFICATION_SHA256,
                    'immutable macOS captured verification')
             protected = macos_capture_protected_source_map(manifest)
-        elif host == 'linux-x64':
-            schema(measurement['evidence_head'] == LINUX_X64_CAPTURE_HEAD, 'Linux x64 captured source generation')
-            protected = linux_x64_capture_protected_source_map(manifest, captured)
         else:
             protected = bridge_protected_source_map(manifest, host)
         validate_measurement(measurement, source_map_digest({**protected, **captured}),
@@ -439,6 +442,8 @@ def load_manifest(path):
     schema(source_map_digest(supplemental[1]) == MACOS_SUPPLEMENTAL_SHA256, 'immutable macOS supplemental projection')
     schema(source_map_digest(supplemental[2]) == LINUX_X64_SUPPLEMENTAL_SHA256,
            'immutable Linux x64 supplemental projection')
+    schema(source_map_digest(supplemental[5]) == LINUX_X64_AZURE_SUPPLEMENTAL_SHA256,
+           'immutable Linux x64 Azure supplemental projection')
     return manifest
 
 
@@ -472,7 +477,6 @@ def capture_protected_source_map_through_physics(manifest, host, captured_verifi
 
 
 def linux_x64_capture_protected_source_map(manifest, captured_verification):
-    # b339d8b includes readback and Rust physics, with its own verification bytes.
     protected = capture_protected_source_map_through_physics(manifest, 'linux-x64', captured_verification)
     schema(source_map_digest(protected) == LINUX_X64_CAPTURE_PROTECTED_SHA256,
            'immutable Linux x64 captured protected source')
@@ -499,7 +503,7 @@ def bridge_protected_source_map(manifest, host):
 
 
 def approved_source_map(manifest, host):
-    schema(type(manifest['schema_version']) is int and manifest['schema_version'] == 15, 'schema_version')
+    schema(type(manifest['schema_version']) is int and manifest['schema_version'] == 16, 'schema_version')
     protected = bridge_protected_source_map(manifest, host)
     admission = manifest['registration_format_admission']
     schema(admission == REGISTRATION_FORMAT, 'fixed registration format admission')

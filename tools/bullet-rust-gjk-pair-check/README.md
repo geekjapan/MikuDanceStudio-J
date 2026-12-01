@@ -299,3 +299,15 @@ capture also matches the independent native replay. The full Rust baselines
 passed. Both hosted jobs failed at the provenance guard, and their compiled
 mutations were `UNRUN`. Complete normalized provenance still selects one exact
 record. Fresh final-head host acceptance remains pending.
+
+Schema 16 records Linux x64 platform
+`Linux-7.0.0-1020-azure-x86_64-with-glibc2.39` from run `46697373726`, job
+`142821008870`, artifact `15515581023`, at source head
+`c98ead279ab253cd376f17af6dc9139056e81b42`. The other provenance lines, three
+canonical commands, and twelve stream identities match the existing Linux x64
+profile. The 484-path source closure matches that head and the before and after
+snapshots are byte-identical. The full Rust baseline and independent six-row
+native fallback match passed. The job failed at provenance selection. All
+thirteen compiled mutations were rejected in the separate kernel diagnostic,
+with all four diagnostic baselines passing. The formal mutation gate remained
+`not-run`. Fresh formal host acceptance requires a new run.

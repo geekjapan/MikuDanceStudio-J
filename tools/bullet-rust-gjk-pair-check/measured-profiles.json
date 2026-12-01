@@ -1,5 +1,5 @@
 {
-  "schema_version": 15,
+  "schema_version": 16,
   "status": "reviewed-current-source-expectation-execution-pending",
   "frozen_fixtures": {
     "fallback-inputs.tsv": {
@@ -4106,6 +4106,31 @@
         "tools/bullet-rust-gjk-pair-check/native-x64-provenance.json": "630f0fa5a7404b92ab4dfbd645e008554419aac413f524704c58f3c63b6dcefa",
         "tools/bullet-rust-gjk-pair-check/test_capture.py": "2741346f823de39b120ced7cdcdaad287238f55194291619aa6c6c2457613038",
         "tools/bullet-rust-gjk-pair-check/test_measured_profiles.py": "eacbc1c13f51b8914b0dbba8087c93d66007cdd5861ca5da273a73fe19eda256"
+      }
+    },
+    {
+      "host": "linux-x64",
+      "evidence_head": "c98ead279ab253cd376f17af6dc9139056e81b42",
+      "run_id": 46697373726,
+      "job_id": 142821008870,
+      "artifact_id": 15515581023,
+      "zip_sha256": "ba661fef62a5efa8a3641fcced4709e19c1229bc37b218a33ad5f89edfb55a9e",
+      "capture_source_map_sha256": "072ca66f439f84fdf46dcb855e173d5c4e875ad1fcc2e7f9d0af941cf645d120",
+      "source_before_sha256": "fa2d686abd654bb28733c34456459989ad0724efae3c21dc30e0cc119fab2808",
+      "source_after_sha256": "fa2d686abd654bb28733c34456459989ad0724efae3c21dc30e0cc119fab2808",
+      "provenance_sha256": "b14e11f4b777f797bfe1949a8b7381b3e62948a80ad1efe4a60a4d0fd37eaacd",
+      "compiler_provenance": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.39\nUbuntu clang version 18.1.3 (1ubuntu1)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin\n\nrustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: x86_64-unknown-linux-gnu\nrelease: 1.95.0\nLLVM version: 22.1.2\n",
+      "captured_verification_sha256": {
+        ".github/workflows/bullet-outer-gjk-host-capture.yml": "023c602b42d5e3fbf605588ca4bb4ac7632d39aa9e63f7ef721925f237d1b585",
+        "rust/crates/mds-bullet/tests/gjk_pair_data/native-x64.tsv": "8dd1bbcc577f1f50594d444e925c45a9eb7fe7bcf9f1b991db3f5b40cf2f66ad",
+        "rust/crates/mds-bullet/tests/pure_bullet/gjk_pair.rs": "3e0c6029a9a60d08fbb112ab69d790b03dd7ae5aca02bd525cc1b8dd4e9b9564",
+        "tools/bullet-rust-gjk-pair-check/README.md": "6a6b23a7e15b86149f8f937150f15982d5ab7b1dadc28c812dd1211d6458a628",
+        "tools/bullet-rust-gjk-pair-check/check.py": "ecd4e9dd07de5508dc14cc8111a86847faa86fd9245b0f81a93d3c300fe855e3",
+        "tools/bullet-rust-gjk-pair-check/measured_profiles.py": "c61340d380fc634c9a2148f07694c9c0a3f822c18414e064058ce0061bc1a7e8",
+        "tools/bullet-rust-gjk-pair-check/mutations.py": "a291052539ac00fcd7bd786bca7c09ebad71488480e30ac4bf2be97b122ec79a",
+        "tools/bullet-rust-gjk-pair-check/native-x64-provenance.json": "630f0fa5a7404b92ab4dfbd645e008554419aac413f524704c58f3c63b6dcefa",
+        "tools/bullet-rust-gjk-pair-check/test_capture.py": "2741346f823de39b120ced7cdcdaad287238f55194291619aa6c6c2457613038",
+        "tools/bullet-rust-gjk-pair-check/test_measured_profiles.py": "4e500294eadc254afc7b08da417aca643e6d58e2fbdec69d6475e84727fef423"
       }
     }
   ],

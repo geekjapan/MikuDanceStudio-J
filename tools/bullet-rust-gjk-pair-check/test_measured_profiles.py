@@ -454,7 +454,7 @@ class DynamicsC23RepairAdmissionTests(unittest.TestCase):
                 change(value)
                 with self.subTest(host=host, change=change), self.assertRaisesRegex(ValueError, 'schema'):
                     measured_profiles.load_manifest(SimpleNamespace(read_text=lambda: json.dumps(value)))
-                if value['schema_version'] == 14:
+                if value['schema_version'] == self.manifest['schema_version']:
                     with self.subTest(composed=host, change=change), self.assertRaisesRegex(ValueError, 'schema'):
                         measured_profiles.approved_source_map(value, host)
 
@@ -867,6 +867,61 @@ class FiniteMeasurementTests(unittest.TestCase):
             path = Path(directory) / 'manifest.json'
             path.write_text(json.dumps(value))
             return measured_profiles.load_manifest(path)
+
+    def test_windows_compiler_and_arm_kernel_observations_require_exact_provenance(self):
+        windows, arm = self.manifest['supplemental_measurements'][-2:]
+        previous_windows = self.manifest['profiles']['windows-x64']['measurements'][0]
+        previous_arm = self.manifest['supplemental_measurements'][0]
+        cases = [
+            (windows, previous_windows, 142768295526, 15507507106, '19.44.35229', '19.44.35230', '19.44.35231'),
+            (arm, previous_arm, 142768295408, 15506855957, '7.0.0-1017-azure', '7.0.0-1020-azure', '7.0.0-1021-azure'),
+        ]
+        for record, previous, job, artifact, old, exact, unknown in cases:
+            host = record['host']
+            self.assertEqual((record['run_id'], record['job_id'], record['artifact_id']),
+                             (46682737824, job, artifact))
+            normalize = measured_profiles.normalize_provenance
+            provenance = normalize(record['compiler_provenance'])
+            old_provenance = normalize(previous['compiler_provenance'])
+            self.assertEqual(provenance, old_provenance.replace(old, exact))
+            for text in [record['compiler_provenance'], provenance, provenance.replace('\n', '\r\n')]:
+                self.assertIs(measured_profiles.select_measurement(self.manifest, host, text), record)
+            self.assertIs(measured_profiles.select_measurement(self.manifest, host, old_provenance), previous)
+            for text in [provenance.replace(exact, unknown), provenance.replace('1.95.0', '1.95.1'),
+                         provenance.replace('\n', '\r\n', 1)]:
+                with self.subTest(host=host, provenance=text), \
+                        self.assertRaisesRegex(ValueError, 'compiler or toolchain') as error:
+                    measured_profiles.select_measurement(self.manifest, host, text)
+                self.assertIs(type(error.exception), ValueError)
+            other_host = arm['host'] if host == windows['host'] else windows['host']
+            with self.assertRaisesRegex(ValueError, 'compiler or toolchain'):
+                measured_profiles.select_measurement(self.manifest, other_host, provenance)
+
+    def test_both_supplemental_records_reject_coordinated_edits(self):
+        for index in [-2, -1]:
+            def record(value):
+                return value['supplemental_measurements'][index]
+
+            def change_provenance(value):
+                measurement = record(value)
+                provenance = measurement['compiler_provenance'].replace('22.1.2', '22.1.3')
+                measurement.update(compiler_provenance=provenance,
+                                   provenance_sha256=measured_profiles.sha(provenance.encode()))
+
+            def change_captured_closure(value):
+                measurement = record(value)
+                captured = measurement['captured_verification_sha256']
+                captured['tools/bullet-rust-gjk-pair-check/measured_profiles.py'] = '0' * 64
+                protected = measured_profiles.capture_protected_source_map_through_physics(
+                    value, measurement['host'], captured)
+                measurement['capture_source_map_sha256'] = measured_profiles.source_map_digest({**protected, **captured})
+
+            for change in [change_provenance, change_captured_closure,
+                           lambda v: record(v).update(source_before_sha256='1' * 64, source_after_sha256='1' * 64),
+                           lambda v: record(v).update(zip_sha256='2' * 64)]:
+                with self.subTest(index=index, change=change), \
+                        self.assertRaisesRegex(ValueError, 'immutable .* supplemental projection'):
+                    self.load_changed(change)
 
     def test_linux_kernel_diagnostic_rejects_every_other_provenance_change(self):
         known = self.manifest['supplemental_measurements'][2]['compiler_provenance']

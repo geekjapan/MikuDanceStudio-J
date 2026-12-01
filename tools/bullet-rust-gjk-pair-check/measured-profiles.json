@@ -1,5 +1,5 @@
 {
-  "schema_version": 14,
+  "schema_version": 15,
   "status": "reviewed-current-source-expectation-execution-pending",
   "frozen_fixtures": {
     "fallback-inputs.tsv": {
@@ -4056,6 +4056,56 @@
         "tools/bullet-rust-gjk-pair-check/native-x64-provenance.json": "630f0fa5a7404b92ab4dfbd645e008554419aac413f524704c58f3c63b6dcefa",
         "tools/bullet-rust-gjk-pair-check/test_capture.py": "2741346f823de39b120ced7cdcdaad287238f55194291619aa6c6c2457613038",
         "tools/bullet-rust-gjk-pair-check/test_measured_profiles.py": "d979613ec4b354c72bd17f27b00a9136355edb4aa454caf6c976c20ed37a2d07"
+      }
+    },
+    {
+      "host": "windows-x64",
+      "evidence_head": "ec015d52f0ecbf427b4a85465bae1ecac43b1d9b",
+      "run_id": 46682737824,
+      "job_id": 142768295526,
+      "artifact_id": 15507507106,
+      "zip_sha256": "130a46aea8081c87258fe43905936b6cbc2240c7d09bb96e08a9b32e9127342c",
+      "capture_source_map_sha256": "97a352d97d81a89e479581d29353dccf8d6d8df4be8ec8372df02d06de5f175d",
+      "source_before_sha256": "45b738c6b2d4072624b22d65d65e05b198dc726d76ff0aa94761fbc1a42d1702",
+      "source_after_sha256": "45b738c6b2d4072624b22d65d65e05b198dc726d76ff0aa94761fbc1a42d1702",
+      "provenance_sha256": "5eaea7330aced1e4a18e1435aa2f87889f577811321525fbe624a81edbda0051",
+      "compiler_provenance": "Windows-2022Server-10.0.20348-SP0\r\nusage: cl [ option... ] filename... [ /link linkoption... ]\r\nMicrosoft (R) C/C++ Optimizing Compiler Version 19.44.35230 for x64\r\nCopyright (C) Microsoft Corporation.  All rights reserved.\r\n\r\n\r\nrustc 1.95.0 (59807616e 2026-04-14)\r\nbinary: rustc\r\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\r\ncommit-date: 2026-04-14\r\nhost: x86_64-pc-windows-msvc\r\nrelease: 1.95.0\r\nLLVM version: 22.1.2\r\n",
+      "captured_verification_sha256": {
+        ".github/workflows/bullet-outer-gjk-host-capture.yml": "114fa75c201be2602cde39b9a6ef73409770f100d221518ed1e45ca08221767a",
+        "rust/crates/mds-bullet/tests/gjk_pair_data/native-x64.tsv": "8dd1bbcc577f1f50594d444e925c45a9eb7fe7bcf9f1b991db3f5b40cf2f66ad",
+        "rust/crates/mds-bullet/tests/pure_bullet/gjk_pair.rs": "3e0c6029a9a60d08fbb112ab69d790b03dd7ae5aca02bd525cc1b8dd4e9b9564",
+        "tools/bullet-rust-gjk-pair-check/README.md": "f67b521992be9676930417b07bbdf60e590859d7c7d34607872fb84a6e7f88d2",
+        "tools/bullet-rust-gjk-pair-check/check.py": "109e560cd34d148bfcde2cba832327af7b7255c5bd810ede92cde548e436b78b",
+        "tools/bullet-rust-gjk-pair-check/measured_profiles.py": "3d03104bdaadc6d1f63419d1f22d72a100294068edcc02c16438c2fc8808ee33",
+        "tools/bullet-rust-gjk-pair-check/mutations.py": "61d9cf572923b5d5007b4bfd576f657a68e8b5a121bee66877cfbd6d1536d132",
+        "tools/bullet-rust-gjk-pair-check/native-x64-provenance.json": "b5ea3c0fa1b625a37bb7e94c576deca0e4cee895b3dfedfe9e1a1823d0e170af",
+        "tools/bullet-rust-gjk-pair-check/test_capture.py": "4bf98fb11a8e65b08792ea5fbd812a6f4d8a455339bb40c70c734f526b6c5e3b",
+        "tools/bullet-rust-gjk-pair-check/test_measured_profiles.py": "1eddf11e2904d8d7a159a7c5ea1541e8e8bf55572de472617e923b056443cdbc"
+      }
+    },
+    {
+      "host": "linux-arm64",
+      "evidence_head": "ec015d52f0ecbf427b4a85465bae1ecac43b1d9b",
+      "run_id": 46682737824,
+      "job_id": 142768295408,
+      "artifact_id": 15506855957,
+      "zip_sha256": "03d8c87078e2b14a37656890285c3b6770b696efe48205fff505d9aa26f89019",
+      "capture_source_map_sha256": "415c326febfc42de225f953d491e241cad56a0a7bc876417acbd08bc4328a426",
+      "source_before_sha256": "7811eaee74eb12df339bb1e16422bc71d8301478b25a7d979f8abc043cb70ca4",
+      "source_after_sha256": "7811eaee74eb12df339bb1e16422bc71d8301478b25a7d979f8abc043cb70ca4",
+      "provenance_sha256": "f53f6ababcfe51af619635134fab2acb798e0d504a0280f53b79bc98b9de9447",
+      "compiler_provenance": "Linux-7.0.0-1020-azure-aarch64-with-glibc2.39\nUbuntu clang version 18.1.3 (1ubuntu1)\nTarget: aarch64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin\n\nrustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: aarch64-unknown-linux-gnu\nrelease: 1.95.0\nLLVM version: 22.1.2\n",
+      "captured_verification_sha256": {
+        ".github/workflows/bullet-outer-gjk-host-capture.yml": "023c602b42d5e3fbf605588ca4bb4ac7632d39aa9e63f7ef721925f237d1b585",
+        "rust/crates/mds-bullet/tests/gjk_pair_data/native-x64.tsv": "8dd1bbcc577f1f50594d444e925c45a9eb7fe7bcf9f1b991db3f5b40cf2f66ad",
+        "rust/crates/mds-bullet/tests/pure_bullet/gjk_pair.rs": "3e0c6029a9a60d08fbb112ab69d790b03dd7ae5aca02bd525cc1b8dd4e9b9564",
+        "tools/bullet-rust-gjk-pair-check/README.md": "e3e159d26fd19be414d5d46c5321775097345d6a8b8762c150a3d0f4a890f753",
+        "tools/bullet-rust-gjk-pair-check/check.py": "ecd4e9dd07de5508dc14cc8111a86847faa86fd9245b0f81a93d3c300fe855e3",
+        "tools/bullet-rust-gjk-pair-check/measured_profiles.py": "bc9f948e08824c080f24ab6bd399d1dab34cc861348538914dad8efbcc154b87",
+        "tools/bullet-rust-gjk-pair-check/mutations.py": "a291052539ac00fcd7bd786bca7c09ebad71488480e30ac4bf2be97b122ec79a",
+        "tools/bullet-rust-gjk-pair-check/native-x64-provenance.json": "630f0fa5a7404b92ab4dfbd645e008554419aac413f524704c58f3c63b6dcefa",
+        "tools/bullet-rust-gjk-pair-check/test_capture.py": "2741346f823de39b120ced7cdcdaad287238f55194291619aa6c6c2457613038",
+        "tools/bullet-rust-gjk-pair-check/test_measured_profiles.py": "eacbc1c13f51b8914b0dbba8087c93d66007cdd5861ca5da273a73fe19eda256"
       }
     }
   ],

@@ -281,3 +281,21 @@ Current verification still uses the checkout head. Complete normalized
 provenance selects the historical or supplemental record for the requested host.
 The discovery run failed at the compiler provenance guard. Compiled mutations
 and fresh exact-head host acceptance remain `UNRUN`.
+
+Schema 15 adds two supplemental observations from run `46682737824` at
+`ec015d52f0ecbf427b4a85465bae1ecac43b1d9b`.
+
+| Host | Provenance change | Job | Artifact |
+| --- | --- | --- | --- |
+| Windows x64 | MSVC `19.44.35229` to `19.44.35230` | `142768295526` | `15507507106` |
+| Linux ARM64 | Azure kernel `7.0.0-1017-azure` to `7.0.0-1020-azure` | `142768295408` | `15506855957` |
+
+Each record fixes the ZIP hash, complete compiler provenance, byte-identical
+source snapshots, and the 484-entry capture closure of 474 protected paths and
+ten verification paths. The ZIPs match all three canonical commands and all
+twelve stream identities per host. Native and observed bytes match, and Rust
+words match after the recorded line-ending handling. Each six-row fallback
+capture also matches the independent native replay. The full Rust baselines
+passed. Both hosted jobs failed at the provenance guard, and their compiled
+mutations were `UNRUN`. Complete normalized provenance still selects one exact
+record. Fresh final-head host acceptance remains pending.

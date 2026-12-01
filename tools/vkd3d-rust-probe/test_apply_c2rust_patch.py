@@ -231,6 +231,32 @@ class AppliedSourceEvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'PreprocError patch evidence requires the BlockName patch'):
                 apply_c2rust_patch.verify_tool(retained)
 
+    def test_stable_variadics_binds_its_delta_and_all_three_prior_patches(self):
+        before = 'new'
+        for filename, key, _ in apply_c2rust_patch.PRODUCT_PATCHES:
+            self.patch.with_name(filename).write_text(
+                'diff --git a/existing.rs b/existing.rs\n--- a/existing.rs\n+++ b/existing.rs\n'
+                f'@@ -1 +1 @@\n-{before}\n+{key}\n')
+            before = key
+        record = apply_c2rust_patch.apply(self.source, self.artifacts, stable_variadics_product=True)
+        for filename, key, _ in apply_c2rust_patch.PRODUCT_PATCHES:
+            self.assertEqual(record[key], apply_c2rust_patch.digest(self.patch.with_name(filename)))
+        self.assertEqual((self.source / 'existing.rs').read_text(), before + '\n')
+        apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)
+        tool = self.tool / 'bin/c2rust-transpile'
+        with patch.object(full_compiler, '__file__', str(self.root / 'helper.py')):
+            full_compiler.verify_cursor_tool(tool, stable_variadics_product=True)
+            stable_patch = self.patch.with_name(apply_c2rust_patch.STABLE_VARIADICS_PATCH)
+            stable_patch.write_bytes(stable_patch.read_bytes() + b'\n')
+            with self.assertRaisesRegex(ValueError, 'differs from reviewed StableVariadics product patch'):
+                full_compiler.verify_cursor_tool(tool)
+        retained = self.tool / 'source-evidence'
+        del record['preproc_error_patch_sha256']
+        (retained / 'c2rust-patch.json').write_text(json.dumps(record))
+        (retained / apply_c2rust_patch.PREPROC_ERROR_PATCH).unlink()
+        with self.assertRaisesRegex(ValueError, 'StableVariadics patch evidence requires the PreprocError patch'):
+            apply_c2rust_patch.verify_tool(self.tool)
+
     def test_base_tool_cannot_enable_block_name(self):
         apply_c2rust_patch.apply(self.source, self.artifacts)
         apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)

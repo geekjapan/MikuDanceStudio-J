@@ -1,8 +1,13 @@
 //! `Mme::render_into`, the window's path: the MME frame drawn on the caller's device into the
 //! caller's texture is the picture `Mme::render` reads back from a device of its own.
 
+use super::menu::{control, run};
 use super::{stage, vkd3d_lib};
 use mds_app::editor::Editor;
+use mds_app::record::png_path;
+use mds_app::ui::dialog::{AviFormat, AviSettings};
+use mds_app::ui::mme::{select, Row};
+use mds_app::viewport::{Viewport, WINDOW_SAMPLES};
 
 const SIZE: [u32; 2] = [160, 90];
 
@@ -202,4 +207,77 @@ fn the_window_texture_gets_the_frame_without_a_read_back() {
         "turning the empty map off restores the post effect"
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn hiding_still_applies_in_the_viewport_and_recording_after_remove() {
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    };
+    let lib = vkd3d_lib();
+    if let Err(e) = mds_shader::vkd3d::Vkd3d::open(&lib) {
+        eprintln!("SKIP: vkd3d-shader not loaded: {e} (not a pass)");
+        return;
+    }
+    let (mut editor, dir) = control("remove-render-visibility");
+    editor.mme.vkd3d = Some(lib);
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0), Row::Object(1)]);
+    run(&mut editor, "menu:mme-dialog-40013");
+    run(&mut editor, "menu:mme-dialog-40012");
+
+    let mut viewport = Viewport::new(gpu.device(), gpu.queue()).unwrap();
+    let mut draw = |editor: &Editor| {
+        let (texture, ..) = viewport.draw(editor, SIZE, WINDOW_SAMPLES).unwrap();
+        read(gpu.device(), gpu.queue(), texture)
+    };
+    assert!(editor.mme.active());
+    let hidden = draw(&editor);
+    assert!(hidden.chunks_exact(4).all(|p| p == [255; 4]));
+    assert_eq!(editor.mme.loaded(), 0);
+
+    let objects = mds_app::mme::live(&editor.doc);
+    for (object, assignment) in objects.iter().zip(&mut editor.mme.assignments) {
+        assert!(object.materials > 0);
+        assignment.shown = true;
+        assignment.subset_shows = (0..object.materials)
+            .map(|material| (material, false))
+            .collect();
+    }
+    assert!(editor.mme.active());
+    assert_eq!(draw(&editor), hidden);
+    let path = dir.join("hidden.avi");
+    let settings = AviSettings {
+        start_frame: 0,
+        end_frame: 0,
+        fps: 30.0,
+        width: SIZE[0] as i32,
+        height: SIZE[1] as i32,
+        include_wave: false,
+        format: AviFormat::PngSequence,
+    };
+    editor.start_recording(&settings, &path).unwrap();
+    editor.pump(0).unwrap();
+    editor.pump(33).unwrap();
+    assert!(editor.recording.is_none());
+    assert_eq!(
+        std::fs::read(png_path(&path, 0)).unwrap(),
+        mds_render::encode_png(SIZE[0], SIZE[1], &hidden)
+    );
+
+    run(&mut editor, "menu:mme-40006");
+    assert!(!editor.mme.active());
+    let shown = draw(&editor);
+    assert_ne!(shown, hidden);
+    for assignment in &mut editor.mme.assignments {
+        assignment
+            .subset_shows
+            .values_mut()
+            .for_each(|value| *value = true);
+    }
+    run(&mut editor, "menu:mme-40006");
+    assert!(!editor.mme.active());
+    assert_eq!(draw(&editor), shown);
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import apply_c2rust_patch
+import full_compiler
 
 
 class ApplyPatchTests(unittest.TestCase):
@@ -167,6 +168,49 @@ class AppliedSourceEvidenceTests(unittest.TestCase):
         apply_c2rust_patch.verify_tool(self.tool)
         (self.tool / 'source-evidence' / product.name).write_text('changed')
         with self.assertRaisesRegex(ValueError, 'MemberName product patch evidence differs'):
+            apply_c2rust_patch.verify_tool(self.tool)
+
+    def test_block_name_stack_binds_both_patches_and_final_destinations(self):
+        member = self.patch.with_name(apply_c2rust_patch.PRODUCT_PATCH)
+        member.write_text('diff --git a/existing.rs b/existing.rs\n--- a/existing.rs\n+++ b/existing.rs\n'
+                          '@@ -1 +1 @@\n-new\n+member\n')
+        block = self.patch.with_name(apply_c2rust_patch.BLOCK_NAME_PATCH)
+        block.write_text('diff --git a/existing.rs b/existing.rs\n--- a/existing.rs\n+++ b/existing.rs\n'
+                         '@@ -1 +1 @@\n-member\n+block\n'
+                         'diff --git a/block_name.rs b/block_name.rs\nnew file mode 100644\n'
+                         '--- /dev/null\n+++ b/block_name.rs\n@@ -0,0 +1 @@\n+block module\n')
+        record = apply_c2rust_patch.apply(self.source, self.artifacts, block_name_product=True)
+        self.assertEqual(record['member_name_patch_sha256'], apply_c2rust_patch.digest(member))
+        self.assertEqual(record['block_name_patch_sha256'], apply_c2rust_patch.digest(block))
+        self.assertEqual((self.source / 'existing.rs').read_bytes(), b'block\n')
+        self.assertEqual(set(record['modified_source_sha256']),
+                         {'existing.rs', 'closed_variadic.rs', 'block_name.rs'})
+        apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)
+        retained = self.artifacts / 'early-tool-identity'
+        tool = retained / 'bin/c2rust-transpile'
+        with patch.object(full_compiler, '__file__', str(self.root / 'helper.py')):
+            full_compiler.verify_cursor_tool(tool, member_name_product=True, block_name_product=True)
+            original = block.read_bytes()
+            block.write_bytes(original + b'\n')
+            with self.assertRaisesRegex(ValueError, 'differs from reviewed BlockName product patch'):
+                full_compiler.verify_cursor_tool(tool)
+            block.write_bytes(original)
+        (retained / 'source-evidence/c2rust-applied-source/block_name.rs').unlink()
+        with self.assertRaisesRegex(ValueError, 'missing patch destination block_name.rs'):
+            apply_c2rust_patch.verify_tool(retained)
+        retained_block = self.tool / 'source-evidence' / block.name
+        retained_block.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'BlockName product patch evidence differs'):
+            apply_c2rust_patch.verify_tool(self.tool)
+
+    def test_base_tool_cannot_enable_block_name(self):
+        apply_c2rust_patch.apply(self.source, self.artifacts)
+        apply_c2rust_patch.bind_tool(self.source, self.artifacts, self.tool)
+        with patch.object(full_compiler, '__file__', str(self.root / 'helper.py')):
+            with self.assertRaisesRegex(ValueError, 'differs from reviewed MemberName product patch'):
+                full_compiler.verify_cursor_tool(self.tool / 'bin/c2rust-transpile', block_name_product=True)
+        (self.tool / 'source-evidence' / apply_c2rust_patch.BLOCK_NAME_PATCH).write_bytes(b'unbound')
+        with self.assertRaisesRegex(ValueError, 'unbound BlockName product patch evidence'):
             apply_c2rust_patch.verify_tool(self.tool)
 
     def test_tool_receipt_binds_new_module_and_binaries(self):

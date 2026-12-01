@@ -334,6 +334,8 @@ def main():
     parser.add_argument("--all-unit-prototype", action="store_true")
     parser.add_argument("--lower-member-name-cb", action="store_true",
                         help="Translate all 24 units with the verified MemberName product compiler")
+    parser.add_argument("--lower-block-name", action="store_true",
+                        help="Translate all 24 units with the verified BlockName product compiler")
     parser.add_argument("--closed-format-facts", action="store_true", help="Hosted report-only all24 paired compiler extraction")
     parser.add_argument("--native-library", type=Path)
     parser.add_argument("--translation-only", action="store_true", help="Stop after translation and extern inventory")
@@ -347,11 +349,12 @@ def main():
     if args.all_unit_prototype and args.filter:
         parser.error("all-unit prototype cannot use a unit filter")
     transpiler = args.c2rust.resolve().with_name("c2rust-transpile")
-    if args.lower_member_name_cb:
+    if args.lower_member_name_cb or args.lower_block_name:
         if not args.all_unit_prototype or args.closed_format_facts:
-            parser.error("MemberName lowering requires the unfiltered all-unit prototype")
+            parser.error("product lowering requires the unfiltered all-unit prototype")
         from full_compiler import verify_cursor_tool
-        verify_cursor_tool(transpiler, member_name_product=True)
+        verify_cursor_tool(transpiler, member_name_product=args.lower_member_name_cb,
+                           block_name_product=args.lower_block_name)
     original = args.source.resolve()
     artifacts = args.artifacts.resolve()
     if artifacts == original or original in artifacts.parents:
@@ -407,11 +410,20 @@ def main():
         return
     output = artifacts / "rust"
     product_flags = ["--lower-member-name-cb"] if args.lower_member_name_cb else []
+    if args.lower_block_name:
+        from full_compiler import digest
+        product_flags.append("--lower-block-name")
+        result["transpiler_sha256"] = {"before": digest(transpiler)}
+        checkpoint()
     result["transpile"] = run([str(transpiler), "--fail-on-error", "--disable-rustfmt", "--edition", "2024",
                                "--emit-build-files", "--emit-variadic-inventory", *product_flags,
                                "--output-dir", str(output), str(database)],
                               artifacts / "transpile.log", cwd=source, timeout=args.timeout)
-    checkpoint()
+    try:
+        if args.lower_block_name:
+            result["transpiler_sha256"]["after"] = digest(transpiler)
+    finally:
+        checkpoint()
     if output.exists():
         shutil.copytree(output, artifacts / "rust-raw")
         result["raw_sha256"] = {str(p.relative_to(output)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -430,7 +442,9 @@ def main():
             result["translated_sources"].append(str(path.relative_to(source)))
     result["invalid_output_markers"] = [str(p) for p in output.rglob("*.rs")
                                         if re.search(r'\b(compile_error|unimplemented|todo)\s*!', p.read_text())]
+    tool_hashes = result.get("transpiler_sha256", {})
     result["complete_translation"] = (result["transpile"]["exit_code"] == 0
+                                      and tool_hashes.get("before") == tool_hashes.get("after")
                                       and not result["invalid_output_markers"]
                                       and len(result["translated_sources"]) == len(sources))
     checksum = list(output.rglob("checksum.rs"))

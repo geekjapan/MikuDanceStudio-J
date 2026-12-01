@@ -17,7 +17,7 @@ import validate
 
 class ProbeTests(unittest.TestCase):
     def test_closed_format_facts_refuses_filtered_or_lowering_modes(self):
-        for extra in (['--filter', 'spirv'], ['--all-unit-prototype'], ['--translation-only']):
+        for extra in (['--filter', 'spirv'], ['--all-unit-prototype'], ['--translation-only'], ['--lower-block-name']):
             with self.subTest(extra=extra), patch.object(sys, 'argv', ['probe', '--source', '/unused',
                     '--artifacts', '/unused-artifacts', '--c2rust', '/unused-tool', '--clang', '/unused-clang',
                     '--closed-format-facts', *extra]), contextlib.redirect_stderr(io.StringIO()):
@@ -52,6 +52,45 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(json.loads((artifacts / 'result.json').read_text())['status'], 'complete_coverage')
             self.assertFalse((artifacts / 'rust').exists())
             self.assertFalse((artifacts / 'rust-working').exists())
+
+    def test_combined_product_probe_requires_capabilities_and_passes_both_flags(self):
+        import full_compiler
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source_fixture(root)
+            for unit in full_compiler.UNITS:
+                path = source / unit
+                path.write_text('/* Copyright transport fixture. */\n')
+            c2rust = root / 'bin/c2rust'
+            transpiler = c2rust.resolve().with_name('c2rust-transpile')
+            transpiler.parent.mkdir()
+            flags = ['--lower-member-name-cb', '--lower-block-name']
+            for unit_count, swap_tool in ((23, False), (24, True), (24, False)):
+                with self.subTest(unit_count=unit_count, swap_tool=swap_tool):
+                    artifacts = root / f'translation-{unit_count}-{swap_tool}'
+                    transpiler.write_bytes(b'fixture transpiler')
+                    before = full_compiler.digest(transpiler)
+                    args = ['probe', '--source', str(source), '--artifacts', str(artifacts), '--c2rust', str(c2rust),
+                            '--clang', '/unused-clang', '--translation-only', '--all-unit-prototype', *flags]
+                    def run(argv, log, **kwargs):
+                        if argv[0] == str(transpiler):
+                            self.assertEqual([value for value in argv if value.startswith('--lower-')], flags)
+                            output = Path(argv[argv.index('--output-dir') + 1])
+                            output.mkdir()
+                            for unit in full_compiler.UNITS[:unit_count]:
+                                (output / (Path(unit).stem.replace('.', '_') + '.rs')).write_text('fn exported() {}\n')
+                            if swap_tool:
+                                transpiler.write_bytes(b'changed fixture transpiler')
+                        return {'command': argv, 'exit_code': 0}
+                    with patch.object(sys, 'argv', args), patch.object(probe, 'run', run), patch.object(
+                            full_compiler, 'verify_cursor_tool') as verify:
+                        probe.main()
+                    verify.assert_called_once_with(transpiler, member_name_product=True, block_name_product=True)
+                    result = json.loads((artifacts / 'result.json').read_text())
+                    self.assertEqual(result['transpiler_sha256'],
+                                     {'before': before, 'after': full_compiler.digest(transpiler)})
+                    self.assertEqual(len(result['translated_sources']), unit_count)
+                    self.assertEqual(result['complete_translation'], unit_count == 24 and not swap_tool)
 
     def result(self):
         return {"status": "success", "syntax": [{"exit_code": 0}],

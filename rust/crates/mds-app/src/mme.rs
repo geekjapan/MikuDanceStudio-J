@@ -247,14 +247,16 @@ impl Mme {
             .map_or(0, |r| r.host.effects().len())
     }
 
-    /// Whether a frame draws through MME: effects on and an object with an effect.
+    /// Whether an enabled MME frame has an effect assignment or hides an object or material.
     pub fn active(&self) -> bool {
         self.switches.enabled
             && !self.failed.get()
-            && self
-                .assignments
-                .iter()
-                .any(|a| !a.effect.is_empty() || a.subsets.values().any(|p| !p.is_empty()))
+            && self.assignments.iter().any(|a| {
+                !a.shown
+                    || !a.effect.is_empty()
+                    || a.subset_shows.values().any(|&shown| !shown)
+                    || a.subsets.values().any(|p| !p.is_empty())
+            })
     }
 
     /// Retain existing assignments and discover effects for newly registered objects.

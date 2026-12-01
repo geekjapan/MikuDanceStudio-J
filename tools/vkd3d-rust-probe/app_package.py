@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import sys
+import tomllib
 
 from check_shader_inputs import require
 from full_compiler import UNITS, digest, stable_env
@@ -111,8 +112,10 @@ def package(args, output, result):
     library_hash = digest(library)
     result['shared_library_sha256'] = library_hash
 
-    checked(['cargo', 'build', '--locked', '-p', 'mds-shader', '--bin', 'mds-shader'],
-        'cargo.log', cwd=ROOT / 'rust', timeout=900)
+    workspace = ROOT / 'rust'
+    toolchain = tomllib.loads((workspace / 'rust-toolchain.toml').read_text())['toolchain']['channel']
+    checked(['cargo', '+' + toolchain, 'build', '--locked', '-p', 'mds-shader', '--bin', 'mds-shader'],
+            'cargo.log', cwd=workspace, timeout=900)
     cli = stage / 'mds-shader'
     shutil.copy2(target / 'debug/mds-shader', cli)
     result['cli_sha256'] = digest(cli)

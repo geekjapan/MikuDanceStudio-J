@@ -683,18 +683,28 @@ pub mod dialog {
         Ok(())
     }
 
-    /// 40006 (`DlgSubsetExtractFlow`): the selected whole-object rows expand into a row per
-    /// material, or collapse when every one is expanded already.
+    /// 40006 (`DlgSubsetExtractFlow`): expand or collapse the models of the selected rows.
+    /// Rebuilding the row list clears the selection.
     fn subset_extract(ctx: &mut Ctx) -> Result<(), String> {
-        let objects = whole_objects();
         let models = ctx.editor.doc.pmm.models.len();
+        let objects: BTreeSet<_> = selected(true)
+            .into_iter()
+            .filter_map(subset_of)
+            .map(|(o, _)| o)
+            .filter(|&o| o < models)
+            .collect();
         state(|s| {
             let collapse = objects.iter().all(|o| s.expanded.contains(o));
-            for o in objects.into_iter().filter(|&o| o < models) {
-                match collapse {
+            let mut changed = false;
+            for o in objects {
+                changed |= match collapse {
                     true => s.expanded.remove(&o),
                     false => s.expanded.insert(o),
                 };
+            }
+            if changed {
+                s.selected.clear();
+                s.dirty = true;
             }
         });
         Ok(())

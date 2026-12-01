@@ -18,6 +18,8 @@ import subprocess
 import sys
 import time
 
+from full_compiler import digest
+
 
 def _diagnostic_read(path, limit):
     path = Path(path)
@@ -331,10 +333,12 @@ def translation_command(transpiler, output, database, product_flags=()):
             "--output-dir", str(output), str(database)]
 
 
-def check_paired_baseline(baseline, original, entries, inputs, headers, transpiler):
-    receipt = json.loads((baseline / "result.json").read_bytes())
+def check_paired_baseline(baseline, original, entries, inputs, headers, transpiler, *, transpiler_sha256=None):
+    from member_name_lowering import loads
+    receipt = loads((baseline / "result.json").read_bytes())
     if (receipt.get("source") != str(original) or receipt.get("complete_translation") is not True
             or receipt.get("translation_only") is not True or receipt.get("status") != "translation_only_success"
+            or "paired_source_root" in receipt
             or receipt.get("input_sha256") != inputs or receipt.get("header_sha256") != headers):
         raise ValueError("paired baseline source or translation receipt differs")
     step = receipt.get("transpile", {})
@@ -343,6 +347,9 @@ def check_paired_baseline(baseline, original, entries, inputs, headers, transpil
             or type(step.get("process_exit_code")) is not int or step["process_exit_code"] != 0
             or type(step.get("exit_code")) is not int or step["exit_code"] != 0):
         raise ValueError("paired baseline requires an ordinary successful compiler command")
+    if transpiler_sha256 is not None and receipt.get("transpiler_sha256") != {
+            "before": transpiler_sha256, "after": transpiler_sha256}:
+        raise ValueError("paired baseline transpiler bytes differ from the verified stable compiler")
     database = (baseline / "compile_commands.json").read_bytes()
     if database != (json.dumps(entries, indent=2) + "\n").encode():
         raise ValueError("paired baseline compilation database differs")
@@ -362,6 +369,10 @@ def main():
                         help="Translate all 24 units with the verified BlockName product compiler")
     parser.add_argument("--lower-preproc-error", action="store_true",
                         help="Translate all 24 units with the verified PreprocError product compiler")
+    parser.add_argument("--lower-stable-variadics", action="store_true",
+                        help="Translate all 24 units with the verified stable variadics compiler")
+    parser.add_argument("--stable-variadics-cmp-receipt", type=Path,
+                        help="Bind a previously verified CMP-normalized source tree")
     parser.add_argument("--paired-baseline", type=Path,
                         help="Compile from the same source paths and commands as a prior all-unit translation")
     parser.add_argument("--closed-format-facts", action="store_true", help="Hosted report-only all24 paired compiler extraction")
@@ -376,13 +387,24 @@ def main():
         parser.error("closed format facts require an unfiltered report-only phase")
     if args.all_unit_prototype and args.filter:
         parser.error("all-unit prototype cannot use a unit filter")
+    scoped_lowering = args.lower_member_name_cb or args.lower_block_name or args.lower_preproc_error
+    if args.lower_stable_variadics and (scoped_lowering or not (
+            args.all_unit_prototype and args.translation_only and args.paired_baseline)):
+        parser.error("stable variadics lowering requires exclusive paired all-unit translation-only output")
+    if args.stable_variadics_cmp_receipt and not args.lower_stable_variadics:
+        parser.error("CMP receipt requires stable variadics lowering")
     if args.lower_preproc_error and not (args.lower_member_name_cb and args.lower_block_name
                                          and args.translation_only and args.paired_baseline):
         parser.error("preproc error lowering requires both prior lowerings and paired translation-only output")
-    if args.paired_baseline and not (args.all_unit_prototype and args.translation_only and (args.lower_member_name_cb or args.lower_block_name)):
+    if args.paired_baseline and not (args.all_unit_prototype and args.translation_only and (scoped_lowering or args.lower_stable_variadics)):
         parser.error("paired baseline requires all-unit product translation")
     transpiler = args.c2rust.resolve().with_name("c2rust-transpile")
-    if args.lower_member_name_cb or args.lower_block_name:
+    stable_tool_hash = None
+    if args.lower_stable_variadics:
+        from full_compiler import verify_cursor_tool
+        verify_cursor_tool(transpiler, stable_variadics_product=True)
+        stable_tool_hash = digest(transpiler)
+    elif scoped_lowering:
         if not args.all_unit_prototype or args.closed_format_facts:
             parser.error("product lowering requires the unfiltered all-unit prototype")
         from full_compiler import verify_cursor_tool
@@ -428,7 +450,8 @@ def main():
                                                        for p in sorted(directory.rglob("*.h"))})
     if args.paired_baseline:
         database.write_bytes(check_paired_baseline(baseline, original, entries,
-                                                  result["input_sha256"], result["header_sha256"], transpiler))
+                                                  result["input_sha256"], result["header_sha256"], transpiler,
+                                                  transpiler_sha256=stable_tool_hash))
         result["paired_source_root"] = str(source)
     else:
         database.write_text(json.dumps(entries, indent=2) + "\n")
@@ -453,19 +476,38 @@ def main():
         checkpoint()
         return
     output = artifacts / "rust"
-    product_flags = ["--lower-member-name-cb"] if args.lower_member_name_cb else []
-    if args.lower_block_name:
-        from full_compiler import digest
-        product_flags.append("--lower-block-name")
-        if args.lower_preproc_error:
-            product_flags.append("--lower-preproc-error")
-        result["transpiler_sha256"] = {"before": digest(transpiler)}
+    product_flags = [flag for flag, enabled in (
+        ("--lower-member-name-cb", args.lower_member_name_cb),
+        ("--lower-block-name", args.lower_block_name),
+        ("--lower-preproc-error", args.lower_preproc_error),
+        ("--lower-stable-variadics", args.lower_stable_variadics),
+    ) if enabled]
+    cmp_receipt = None
+    if args.stable_variadics_cmp_receipt:
+        from cmp_input import verify_cmp_binding
+        cmp_receipt = args.stable_variadics_cmp_receipt.resolve()
+        bound_hash = digest(cmp_receipt)
+        verify_cmp_binding(cmp_receipt, original=original, source=source,
+                           transpiler=transpiler, clang=args.clang.resolve())
+        if digest(cmp_receipt) != bound_hash:
+            raise ValueError("CMP receipt changed during verification")
+        result["stable_variadics_cmp_receipt"] = str(cmp_receipt)
+        result["stable_variadics_cmp_receipt_sha256"] = bound_hash
+        product_flags.extend(("--stable-variadics-cmp-receipt", str(cmp_receipt)))
+    bind_tool_execution = args.lower_block_name or (args.all_unit_prototype and args.translation_only)
+    if bind_tool_execution:
+        before = digest(transpiler)
+        if stable_tool_hash is not None and before != stable_tool_hash:
+            raise ValueError("stable compiler changed before translation")
+        result["transpiler_sha256"] = {"before": before}
         checkpoint()
     result["transpile"] = run(translation_command(transpiler, output, database, product_flags),
                               artifacts / "transpile.log", cwd=source, timeout=args.timeout)
     try:
-        if args.lower_block_name:
+        if bind_tool_execution:
             result["transpiler_sha256"]["after"] = digest(transpiler)
+        if cmp_receipt is not None and digest(cmp_receipt) != bound_hash:
+            raise ValueError("verified CMP receipt changed during translation")
     finally:
         checkpoint()
     if output.exists():

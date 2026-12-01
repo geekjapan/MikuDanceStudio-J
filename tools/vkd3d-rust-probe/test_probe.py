@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import probe
 import validate
@@ -147,6 +147,79 @@ class ProbeTests(unittest.TestCase):
                                      {'before': before, 'after': full_compiler.digest(transpiler)})
                     self.assertEqual(len(result['translated_sources']), unit_count)
                     self.assertEqual(result['complete_translation'], unit_count == 24 and not swap_tool)
+
+    def test_stable_variadics_requires_paired_mode_and_is_exclusive(self):
+        args = ['probe', '--source', '/unused', '--artifacts', '/unused-artifacts',
+                '--c2rust', '/unused-tool', '--clang', '/unused-clang',
+                '--all-unit-prototype', '--translation-only', '--lower-stable-variadics']
+        paired = ['--paired-baseline', '/unused-baseline']
+        for extra in ([], *([*paired, flag] for flag in (
+                '--lower-member-name-cb', '--lower-block-name', '--lower-preproc-error'))):
+            with self.subTest(extra=extra), patch.object(sys, 'argv', [*args, *extra]), \
+                 contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    probe.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn('stable variadics lowering requires exclusive paired', stderr.getvalue())
+
+    def test_stable_variadics_binds_the_ordinary_compiler_and_optional_cmp_receipt(self):
+        import full_compiler
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = self.source_fixture(root)
+            for unit in full_compiler.UNITS:
+                (source / unit).write_text('/* Copyright transport fixture. */\n')
+            tool = root / 'bin/c2rust-transpile'
+            tool.parent.mkdir()
+            tool.write_bytes(b'fixture transpiler')
+            baseline = root / 'baseline'
+            receipt = root / 'receipt.json'
+            receipt.write_bytes(b'fixture receipt')
+            clang = '/unused-clang'
+            common = ['probe', '--source', str(source), '--c2rust', str(tool), '--clang', clang,
+                      '--all-unit-prototype', '--translation-only']
+            product = ['--paired-baseline', str(baseline), '--lower-stable-variadics']
+            cmp_flags = ['--stable-variadics-cmp-receipt', str(receipt)]
+            commands = []
+            def run(argv, log, **kwargs):
+                if argv[0] == str(tool):
+                    commands.append(argv)
+                    output = Path(argv[argv.index('--output-dir') + 1])
+                    output.mkdir()
+                    for unit in full_compiler.UNITS:
+                        (output / (Path(unit).stem.replace('.', '_') + '.rs')).touch()
+                return {'command': argv, 'exit_code': 0, 'process_exit_code': 0, 'timed_out': False}
+
+            validator = Mock()
+            with patch.object(probe, 'run', run), patch.object(full_compiler, 'verify_cursor_tool') as verify, \
+                 patch.dict(sys.modules, {'cmp_input': validator}):
+                with patch.object(sys, 'argv', [*common, '--artifacts', str(baseline)]):
+                    probe.main()
+                with patch.object(sys, 'argv', [*common, *product, '--artifacts', str(root / 'canonical')]):
+                    probe.main()
+                with patch.object(sys, 'argv', [*common, *product, *cmp_flags, '--artifacts', str(root / 'cmp')]):
+                    probe.main()
+                self.assertEqual(verify.call_count, 2)
+                verify.assert_called_with(tool, stable_variadics_product=True)
+                validator.verify_cmp_binding.assert_called_once_with(
+                    receipt, original=source, source=baseline / 'source', transpiler=tool, clang=Path(clang))
+                tool.write_bytes(b'replaced tool')
+                with patch.object(sys, 'argv', [*common, *product, '--artifacts', str(root / 'unpaired-tool')]):
+                    with self.assertRaisesRegex(ValueError, 'paired baseline transpiler bytes differ'):
+                        probe.main()
+            self.assertEqual(len(commands), 3)
+            self.assertNotIn('--lower-stable-variadics', commands[0])
+            self.assertEqual(commands[1][7:8], ['--lower-stable-variadics'])
+            self.assertEqual(commands[2][7:10], ['--lower-stable-variadics', *cmp_flags])
+            baseline_result = json.loads((baseline / 'result.json').read_text())
+            canonical = json.loads((root / 'canonical/result.json').read_text())
+            normalized = json.loads((root / 'cmp/result.json').read_text())
+            self.assertTrue(canonical['complete_translation'])
+            self.assertTrue(normalized['complete_translation'])
+            self.assertEqual(canonical['transpiler_sha256'], baseline_result['transpiler_sha256'])
+            self.assertNotIn('stable_variadics_cmp_receipt', canonical)
+            self.assertEqual(normalized['stable_variadics_cmp_receipt'], str(receipt))
+            self.assertEqual(normalized['stable_variadics_cmp_receipt_sha256'], full_compiler.digest(receipt))
 
     def result(self):
         return {"status": "success", "syntax": [{"exit_code": 0}],

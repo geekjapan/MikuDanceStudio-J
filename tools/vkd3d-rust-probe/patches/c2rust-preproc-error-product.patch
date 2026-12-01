@@ -69,8 +69,12 @@ diff --git a/c2rust-transpile/src/c_ast/preproc_error.rs b/c2rust-transpile/src/
 new file mode 100644
 --- /dev/null
 +++ b/c2rust-transpile/src/c_ast/preproc_error.rs
-@@ -0,0 +1,654 @@
+@@ -0,0 +1,928 @@
 +use super::*;
++
++const CALLBACK_TYPES: &str = "include/vkd3d_types.h";
++const CALLBACK_TYPES_HASH: &str =
++    "c3e55c06f6fbfe9523d3a35b0ecad474fcdc20fd8dfb077decf951e4659128d2";
 +
 +pub(crate) const TARGET: &str = "preproc_error_";
 +pub(crate) const VERROR: &str = "vkd3d_shader_verror";
@@ -189,6 +193,7 @@ new file mode 100644
 +                return Err(invalid!()());
 +            }
 +            let facts = self.bind(unit.0, unit.1)?.facts;
++            check_source(facts, &root.join(CALLBACK_TYPES), CALLBACK_TYPES_HASH)?;
 +            for (path, digest) in [
 +                (
 +                    "include/config.h",
@@ -336,6 +341,9 @@ new file mode 100644
 +                    function_definition(ast, facts, id, variadic, global).ok_or_else(invalid!())?;
 +                    permit.definitions.insert(id, name);
 +                }
++                match_debug_callback(ast, facts, voutput, &root.join(CALLBACK_TYPES)).ok_or(
++                    "preprocessor error log_callback or vfprintf ABI differs from native SysV",
++                )?;
 +                use Promoted::*;
 +                bind_helper_formats(
 +                    ast,
@@ -382,6 +390,192 @@ new file mode 100644
 +        }
 +        permits.try_into().map_err(|_| invalid!()())
 +    }
++}
++
++fn match_debug_callback(
++    ast: &TypedAstContext,
++    facts: &UnitFacts,
++    definition: CDeclId,
++    header: &Path,
++) -> Option<()> {
++    let (body, params, result, types) = function_definition(ast, facts, definition, false, false)?;
++    let [format, cursor] = params else {
++        return None;
++    };
++    let [format_type, cursor_type] = types else {
++        return None;
++    };
++    if !matches!(plain(ast, result)?, CTypeKind::Void) {
++        return None;
++    }
++    format_ptr(ast, *format_type)?;
++    let cursor_record = sysv_cursor_record(ast, *cursor_type)?;
++    let [branch] = compound(ast, body)? else {
++        return None;
++    };
++    let CStmtKind::If {
++        scrutinee,
++        true_variant,
++        false_variant: Some(fallback),
++    } = ast.c_stmts.get(branch)?.kind
++    else {
++        return None;
++    };
++    let read = |expression| implicit(ast, expression, CastKind::LValueToRValue);
++    let CExprKind::DeclRef(_, callback, LRValue::LValue) = ast.c_exprs.get(&read(scrutinee)?)?.kind
++    else {
++        return None;
++    };
++    let storage = ast.c_decls.get(&callback)?;
++    let CDeclKind::Variable {
++        ident,
++        typ,
++        has_static_duration: true,
++        has_thread_duration: false,
++        is_externally_visible: false,
++        is_defn: true,
++        attrs,
++        ..
++    } = &storage.kind
++    else {
++        return None;
++    };
++    if ident != "log_callback"
++        || !attrs.is_empty()
++        || ast.get_source_path(storage)? != facts.identity.source
++    {
++        return None;
++    }
++    let alias_path = original_type(ast, *typ).ok()?.path;
++    if !alias_path.iter().any(|id| {
++        let Some(CTypeKind::Typedef(id)) = ast.c_types.get(id).map(|node| &node.kind) else {
++            return false;
++        };
++        ast.c_decls.get(id).is_some_and(|decl| {
++            matches!(&decl.kind, CDeclKind::Typedef { name, .. } if name == "PFN_vkd3d_log")
++                && ast.get_source_path(decl) == Some(header)
++        })
++    }) {
++        return None;
++    }
++    let CTypeKind::Pointer(function) = plain(ast, *typ)? else {
++        return None;
++    };
++    let CTypeKind::Function(ret, parameters, false, false, true, CCallingConvention::C) =
++        plain(ast, *function)?
++    else {
++        return None;
++    };
++    let [callback_format, callback_cursor] = parameters.as_slice() else {
++        return None;
++    };
++    format_ptr(ast, *callback_format)?;
++    if !matches!(plain(ast, *ret)?, CTypeKind::Void)
++        || sysv_cursor_record(ast, *callback_cursor)? != cursor_record
++    {
++        return None;
++    }
++
++    let callback_call = expr_stmt(ast, true_variant)?;
++    let CExprKind::Call(ret, callee, arguments) = &ast.c_exprs.get(&callback_call)?.kind else {
++        return None;
++    };
++    let [callback_fmt, callback_args] = arguments.as_slice() else {
++        return None;
++    };
++    decl_ref(ast, read(*callee)?, callback)?;
++    decl_ref(ast, read(*callback_fmt)?, *format)?;
++    decl_ref(ast, read(*callback_args)?, *cursor)?;
++    if !matches!(plain(ast, *ret)?, CTypeKind::Void) {
++        return None;
++    }
++
++    let libc_call = expr_stmt(ast, fallback)?;
++    let forwarded = helper_call(ast, facts, libc_call, "vfprintf", definition, 3)?;
++    path_is(ast, forwarded[0], "stderr")?;
++    decl_ref(ast, read(forwarded[1])?, *format)?;
++    decl_ref(ast, read(forwarded[2])?, *cursor)?;
++    let id = external_declaration(facts, "vfprintf")?;
++    if facts.calls.get(&ast.unwrap_parens(libc_call))?.direct != Some(id.0) {
++        return None;
++    }
++    let CDeclKind::Function {
++        typ,
++        is_global: true,
++        body: None,
++        ..
++    } = ast.c_decls.get(&id)?.kind
++    else {
++        return None;
++    };
++    let CTypeKind::Function(ret, params, false, false, true, CCallingConvention::C) =
++        plain(ast, CQualTypeId::new(typ))?
++    else {
++        return None;
++    };
++    let [stream, fmt, args] = params.as_slice() else {
++        return None;
++    };
++    let (_, CTypeKind::Pointer(file)) = original(ast, *stream)? else {
++        return None;
++    };
++    struct_type(ast, *file, "_IO_FILE")?;
++    let (_, CTypeKind::Pointer(char_type)) = original(ast, *fmt)? else {
++        return None;
++    };
++    let (char_type, CTypeKind::Char) = original(ast, *char_type)? else {
++        return None;
++    };
++    (char_type.qualifiers.is_const
++        && !char_type.qualifiers.is_volatile
++        && matches!(plain(ast, *ret)?, CTypeKind::Int)
++        && sysv_cursor_record(ast, *args)? == cursor_record)
++        .then_some(())
++}
++
++fn sysv_cursor_record(ast: &TypedAstContext, cursor: CQualTypeId) -> Option<CDeclId> {
++    let record = struct_ptr(ast, cursor, "__va_list_tag")?;
++    if ast.record_evidence.get(&record)?.10 != Some((false, None, None, 24, 8)) {
++        return None;
++    }
++    let CDeclKind::Struct {
++        fields: Some(fields),
++        ..
++    } = &ast.c_decls.get(&record)?.kind
++    else {
++        return None;
++    };
++    if fields.len() != 4 {
++        return None;
++    }
++    for (field, (label, offset, width)) in fields.iter().zip([
++        ("gp_offset", 0, 32),
++        ("fp_offset", 32, 32),
++        ("overflow_arg_area", 64, 64),
++        ("reg_save_area", 128, 64),
++    ]) {
++        let CDeclKind::Field {
++            name,
++            typ,
++            bitfield_width: None,
++            platform_bit_offset,
++            platform_type_bitwidth,
++            manual_alignment: None,
++            ..
++        } = &ast.c_decls.get(field)?.kind
++        else {
++            return None;
++        };
++        if name != label || *platform_bit_offset != offset || *platform_type_bitwidth != width {
++            return None;
++        }
++        match (width, plain(ast, *typ)?) {
++            (32, CTypeKind::UInt) => {}
++            (64, CTypeKind::Pointer(q)) if matches!(plain(ast, *q)?, CTypeKind::Void) => {}
++            _ => return None,
++        }
++    }
++    Some(record)
 +}
 +
 +fn source_root(source: &Path) -> Option<&Path> {
@@ -557,7 +751,7 @@ new file mode 100644
 +    let overlay = std::env::var_os("PREPROC_REPLAY_OVERLAY").map(PathBuf::from);
 +    let db_dir = tempfile::tempdir().unwrap();
 +    let database = db_dir.path().join("compile_commands.json");
-+    let make_unit = |path: &str| {
++    let make_unit = |path: &str, shadow: Option<&Path>| {
 +        let source = root.join(path);
 +        let mut arguments = vec!["clang".to_owned()];
 +        if let Some(overlay) = &overlay {
@@ -606,6 +800,9 @@ new file mode 100644
 +                .map(String::from),
 +            );
 +        }
++        if let Some(shadow) = shadow {
++            arguments.extend(["-include".into(), shadow.to_str().unwrap().to_owned()]);
++        }
 +        arguments.extend(["-c".into(), source.to_string_lossy().into_owned()]);
 +        let row = serde_json::json!({"directory": root, "file": source, "arguments": arguments});
 +        std::fs::write(&database, serde_json::to_vec(&vec![row]).unwrap()).unwrap();
@@ -639,19 +836,23 @@ new file mode 100644
 +            widths: ast.target_c_widths,
 +        };
 +        let inputs = [
++            CALLBACK_TYPES,
 +            "include/config.h",
 +            "include/private/vkd3d_common.h",
 +            "include/private/vkd3d_memory.h",
 +            "libs/vkd3d-shader/vkd3d_shader_private.h",
 +            path,
 +        ];
-+        let sources = inputs
++        let mut sources: BTreeMap<_, _> = inputs
 +            .into_iter()
 +            .map(|p| {
 +                let path = root.join(p);
 +                (path.clone(), std::fs::read(path).unwrap())
 +            })
 +            .collect();
++        if let Some(shadow) = shadow {
++            sources.insert(shadow.to_owned(), std::fs::read(shadow).unwrap());
++        }
 +        (identity, ast, sources)
 +    };
 +    let paths = [
@@ -660,7 +861,7 @@ new file mode 100644
 +        "libs/vkd3d-common/debug.c",
 +        "libs/vkd3d-common/memory.c",
 +    ];
-+    let mut units = paths.map(make_unit);
++    let mut units = paths.map(|path| make_unit(path, None));
 +    let plan = ClosedVariadicPlan::capture(
 +        units
 +            .iter_mut()
@@ -682,6 +883,79 @@ new file mode 100644
 +        )
 +        .unwrap();
 +    assert_eq!(permits[0].calls.len(), 4);
++
++    let callback_header = root.join(CALLBACK_TYPES);
++    let original = std::fs::read_to_string(&callback_header).unwrap();
++    let changed = original.replace(
++        "void (*PFN_vkd3d_log)",
++        "void (__attribute__((ms_abi)) *PFN_vkd3d_log)",
++    );
++    assert_ne!(original, changed);
++    let shadow = db_dir.path().join("vkd3d_types.h");
++    std::fs::write(&shadow, &changed).unwrap();
++    let (changed_id, changed_ast, changed_sources) = make_unit(paths[2], Some(&shadow));
++    let native =
++        ClosedVariadicPlan::capture([(&changed_id, &changed_ast, changed_sources)]).unwrap();
++    let facts = native.bind(&changed_id, &changed_ast).unwrap().facts;
++    let voutput = native
++        .private_block_name_symbol(facts, DEBUG_VOUTPUT, &[])
++        .unwrap();
++    assert_eq!(facts.sources[&shadow], std::fs::read(&shadow).unwrap());
++    assert!(
++        check_source(facts, &shadow, CALLBACK_TYPES_HASH).is_err(),
++        "an unchanged on-disk snapshot of the mutant must fail the pinned header check"
++    );
++
++    assert!(
++        match_debug_callback(&changed_ast, facts, voutput, &shadow).is_none(),
++        "the native MS ABI callback must be rejected"
++    );
++    let c_callback = changed_ast
++        .c_decls
++        .values()
++        .find_map(|decl| match &decl.kind {
++            CDeclKind::Variable { ident, typ, .. } if ident == "log_callback" => Some(*typ),
++            _ => None,
++        })
++        .unwrap();
++    let CTypeKind::Pointer(signature) = changed_ast.resolve_type(c_callback.ctype).kind else {
++        panic!("expected native function-pointer callback");
++    };
++    assert!(
++        matches!(
++            changed_ast.resolve_type(signature.ctype).kind,
++            CTypeKind::Function(_, _, _, _, _, CCallingConvention::Win64)
++        ),
++        "Clang must import the altered ABI as Win64"
++    );
++
++    let wrong_linker = db_dir.path().join("vfprintf-alias.h");
++    std::fs::write(
++        &wrong_linker,
++        b"#include <stdio.h>\nextern __typeof__(vfprintf) vfprintf __asm__(\"other_vfprintf\");\n",
++    )
++    .unwrap();
++    let (aliased_id, aliased_ast, aliased_sources) = make_unit(paths[2], Some(&wrong_linker));
++    let aliased =
++        ClosedVariadicPlan::capture([(&aliased_id, &aliased_ast, aliased_sources)]).unwrap();
++    let facts = aliased.bind(&aliased_id, &aliased_ast).unwrap().facts;
++    let voutput = aliased
++        .private_block_name_symbol(facts, DEBUG_VOUTPUT, &[])
++        .unwrap();
++    assert!(
++        aliased_ast
++            .linker_names
++            .values()
++            .any(|name| name == "other_vfprintf"),
++        "Clang must import the altered linker symbol"
++    );
++    assert!(
++        match_debug_callback(&aliased_ast, facts, voutput, &callback_header).is_none(),
++        "the vfprintf linker alias must be rejected"
++    );
++
++    println!("PREPROC_REPLAY_REJECTED callback-ms-abi, vfprintf-linker-alias, and changed-header");
++
 +    let mut cfg = crate::test_config::config(c2rust_rust_tools::RustEdition::Edition2024);
 +    cfg.emit_c_decl_map = false;
 +    cfg.disable_rustfmt = true;
@@ -1120,7 +1394,7 @@ diff --git a/c2rust-transpile/src/translator/preproc_error.rs b/c2rust-transpile
 new file mode 100644
 --- /dev/null
 +++ b/c2rust-transpile/src/translator/preproc_error.rs
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,371 @@
 +use super::*;
 +use crate::c_ast::closed_plan::BLOCK_NAME_RESIZE;
 +use crate::c_ast::closed_plan::block_name::preproc_error::*;
@@ -1239,6 +1513,7 @@ new file mode 100644
 +        if self.owner == DEBUG_VOUTPUT
 +            && matches!(expr, Expr::Path(path) if path.path.is_ident("log_callback"))
 +        {
++            // Native intake proves the callback signature and cursor layout before this read.
 +            *expr = syn::parse_quote!(
 +                (&raw const log_callback)
 +                    .cast::<C2RustPreprocLogCallback>()

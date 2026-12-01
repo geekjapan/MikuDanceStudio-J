@@ -203,6 +203,14 @@ class ProbeTests(unittest.TestCase):
                 verify.assert_called_with(tool, stable_variadics_product=True)
                 validator.verify_cmp_binding.assert_called_once_with(
                     receipt, original=source, source=baseline / 'source', transpiler=tool, clang=Path(clang))
+                refused = root / 'refused'
+                validator.verify_cmp_binding.side_effect = ValueError('unapproved CMP receipt')
+                with patch.object(sys, 'argv', [*common, *product, *cmp_flags, '--artifacts', str(refused)]), \
+                     patch.object(probe, 'run') as blocked:
+                    with self.assertRaisesRegex(ValueError, 'unapproved CMP receipt'):
+                        probe.main()
+                    blocked.assert_not_called()
+                self.assertFalse(refused.exists())
                 tool.write_bytes(b'replaced tool')
                 with patch.object(sys, 'argv', [*common, *product, '--artifacts', str(root / 'unpaired-tool')]):
                     with self.assertRaisesRegex(ValueError, 'paired baseline transpiler bytes differ'):

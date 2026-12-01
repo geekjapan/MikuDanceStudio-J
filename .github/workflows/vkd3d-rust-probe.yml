@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [w3-shader-full-compiler-probe, w3-c2rust-win64-abi, w3-shader-variable-offset-fix, w3-shader-offset-harness-fix, w4-shader-format-report-graph, w6-shader-member-name-rust, w6-shader-block-name-rust, w6-shader-preproc-error-rust]
+    branches: [w3-shader-full-compiler-probe, w3-c2rust-win64-abi, w3-shader-variable-offset-fix, w3-shader-offset-harness-fix, w4-shader-format-report-graph, w6-shader-member-name-rust, w6-shader-block-name-rust, w6-shader-preproc-error-rust, w6-shader-stable-compiler-rust]
     paths:
       - .github/workflows/vkd3d-rust-probe.yml
       - tools/vkd3d-rust-probe/*.py
@@ -20,6 +20,8 @@ on:
       - tools/vkd3d-rust-probe/fixtures/cursor-witness/**
       - tools/vkd3d-rust-probe/fixtures/block-name-state/**
       - tools/vkd3d-rust-probe/fixtures/preproc-error-state/**
+      - tools/vkd3d-rust-probe/fixtures/stable-full/**
+      - tools/vkd3d-rust-probe/fixtures/stable-scan/**
       - tools/vkd3d/build.sh
 
 permissions:
@@ -33,9 +35,10 @@ env:
   C2RUST_REV: ac687698b6c13491dfec45c6a9ad9e8b4da35227
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
-  MDS_MEMBER_NAME_PRODUCT: ${{ (github.event_name == 'workflow_dispatch' && inputs.member-name-product) || github.ref_name == 'w6-shader-block-name-rust' || github.ref_name == 'w6-shader-preproc-error-rust' || (github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') }}
+  MDS_MEMBER_NAME_PRODUCT: ${{ github.ref_name != 'w6-shader-stable-compiler-rust' && ((github.event_name == 'workflow_dispatch' && inputs.member-name-product) || github.ref_name == 'w6-shader-block-name-rust' || github.ref_name == 'w6-shader-preproc-error-rust' || (github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust')) }}
   MDS_BLOCK_NAME_PRODUCT: ${{ github.ref_name == 'w6-shader-block-name-rust' || github.ref_name == 'w6-shader-preproc-error-rust' }}
   MDS_PREPROC_ERROR_PRODUCT: ${{ github.ref_name == 'w6-shader-preproc-error-rust' }}
+  MDS_STABLE_VARIADICS_PRODUCT: ${{ github.ref_name == 'w6-shader-stable-compiler-rust' }}
 
 defaults:
   run:
@@ -83,7 +86,7 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal
           rustc +1.95.0 --version
       - name: Acquire fixed Python helper inputs
-        if: env.MDS_MEMBER_NAME_PRODUCT != 'true'
+        if: env.MDS_MEMBER_NAME_PRODUCT != 'true' && env.MDS_STABLE_VARIADICS_PRODUCT != 'true'
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,7 +97,7 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/vkd3d-probe/logs/member-name-acquisition.log"
           cp "$RUNNER_TEMP/vkd3d-probe/helper-inputs/"*-api.json "$RUNNER_TEMP/vkd3d-probe/logs/"
       - name: Run Python helper tests
-        if: env.MDS_MEMBER_NAME_PRODUCT != 'true'
+        if: env.MDS_MEMBER_NAME_PRODUCT != 'true' && env.MDS_STABLE_VARIADICS_PRODUCT != 'true'
         timeout-minutes: 15
         env:
           MEMBER_NAME_ALL24: ${{ runner.temp }}/vkd3d-probe/helper-inputs/all24.zip
@@ -103,7 +106,7 @@ jobs:
           set -o pipefail
           python3 -m unittest discover -s tools/vkd3d-rust-probe -p 'test_*.py' 2>&1 | tee "$RUNNER_TEMP/vkd3d-probe/logs/python-helper-tests.log"
       - name: Run product helper tests
-        if: env.MDS_MEMBER_NAME_PRODUCT == 'true'
+        if: env.MDS_MEMBER_NAME_PRODUCT == 'true' || env.MDS_STABLE_VARIADICS_PRODUCT == 'true'
         timeout-minutes: 3
         env:
           PYTHONPATH: tools/vkd3d-rust-probe
@@ -114,6 +117,9 @@ jobs:
           fi
           if [[ "$MDS_PREPROC_ERROR_PRODUCT" == true ]]; then
             python3 -B -m unittest test_compare_preproc_error_output test_preproc_error_state
+          fi
+          if [[ "$MDS_STABLE_VARIADICS_PRODUCT" == true ]]; then
+            python3 -B -m unittest test_stable_full_acceptance test_stable_scan_acceptance
           fi
       - name: Prepare pinned patched vkd3d source and generated headers
         id: source
@@ -137,7 +143,9 @@ jobs:
           git -C "$RUNNER_TEMP/c2rust-src" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/c2rust-src" rev-parse HEAD)" = "$C2RUST_REV"
           patch_options=()
-          if [[ "$MDS_PREPROC_ERROR_PRODUCT" == true ]]; then
+          if [[ "$MDS_STABLE_VARIADICS_PRODUCT" == true ]]; then
+            patch_options+=(--stable-variadics-product)
+          elif [[ "$MDS_PREPROC_ERROR_PRODUCT" == true ]]; then
             patch_options+=(--preproc-error-product)
           elif [[ "$MDS_BLOCK_NAME_PRODUCT" == true ]]; then
             patch_options+=(--block-name-product)
@@ -203,7 +211,11 @@ jobs:
             cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
               -p c2rust-transpile --lib block_name
           fi
-          if [[ "$MDS_PREPROC_ERROR_PRODUCT" == true ]]; then
+          if [[ "$MDS_STABLE_VARIADICS_PRODUCT" == true ]]; then
+            cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
+              -p c2rust-transpile --lib stable_cmp_receipt_rejects_wrong_profile_digest_and_path
+          fi
+          if [[ "$MDS_PREPROC_ERROR_PRODUCT" == true || "$MDS_STABLE_VARIADICS_PRODUCT" == true ]]; then
             cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
               -p c2rust-transpile --lib preproc_compile_flags_are_closed
           fi
@@ -284,7 +296,7 @@ jobs:
   translate:
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.ref_name == 'w6-shader-preproc-error-rust' && 250 || github.ref_name == 'w6-shader-block-name-rust' && 200 || (github.event_name == 'workflow_dispatch' && inputs.member-name-product || github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') && 150 || 70 }}
+    timeout-minutes: ${{ github.ref_name == 'w6-shader-stable-compiler-rust' && 180 || github.ref_name == 'w6-shader-preproc-error-rust' && 250 || github.ref_name == 'w6-shader-block-name-rust' && 200 || (github.event_name == 'workflow_dispatch' && inputs.member-name-product || github.event_name == 'push' && github.ref_name == 'w6-shader-member-name-rust') && 150 || 70 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -351,7 +363,7 @@ jobs:
         run: |
           exec > >(tee "$RUNNER_TEMP/vkd3d-probe/evidence/probe.log") 2>&1
           probe_options=(--native-library "$RUNNER_TEMP/vkd3d-probe/prepared/linux-native/lib/libvkd3d-shader.so.1")
-          if [[ "$MDS_MEMBER_NAME_PRODUCT" == true ]]; then
+          if [[ "$MDS_MEMBER_NAME_PRODUCT" == true || "$MDS_STABLE_VARIADICS_PRODUCT" == true ]]; then
             probe_options=(--translation-only)
           fi
           python3 tools/vkd3d-rust-probe/probe.py \
@@ -497,8 +509,71 @@ jobs:
             --c2rust "$root/tool/bin/c2rust-transpile" \
             2>&1 | tee "$evidence/preproc-error-state.log"
           printf 'PreprocError focused runtime comparison passed. Full compiler acceptance remains open.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Translate the complete stable variadic compiler
+        if: env.MDS_STABLE_VARIADICS_PRODUCT == 'true'
+        timeout-minutes: 35
+        run: |
+          root="$RUNNER_TEMP/vkd3d-probe"
+          evidence="$root/evidence"
+          python3 -B tools/vkd3d-rust-probe/probe.py \
+            --source "$root/prepared/work-linux-native/vkd3d-2.1" \
+            --artifacts "$evidence/stable-variadics-product" \
+            --paired-baseline "$evidence/result" \
+            --c2rust "$root/tool/bin/c2rust" \
+            --clang /usr/bin/clang-18 --rust-toolchain 1.95.0 \
+            --all-unit-prototype --translation-only --lower-stable-variadics --timeout 1800
+      - name: Seed the offline stable Rust build dependencies
+        if: env.MDS_STABLE_VARIADICS_PRODUCT == 'true'
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: tools/vkd3d-rust-probe
+        run: |
+          root="$RUNNER_TEMP/vkd3d-probe"
+          evidence="$root/evidence"
+          product="$evidence/stable-variadics-product"
+          python3 - "$product" "$root/tool/bin/c2rust-transpile" <<'PY'
+          import sys
+          from pathlib import Path
+          from block_name_state import PROBE_FLAGS, translation_receipt
+          translation_receipt(Path(sys.argv[1]), Path(sys.argv[2]),
+              (*PROBE_FLAGS, '--lower-stable-variadics'), 'stable compiler candidate')
+          PY
+          cp -a "$product/rust-raw" "$root/stable-registry-seed"
+          CARGO_HOME="$root/stable-registry" cargo +1.95.0 fetch \
+            --manifest-path "$root/stable-registry-seed/Cargo.toml" \
+            --target x86_64-unknown-linux-gnu \
+            2>&1 | tee "$evidence/stable-variadics-fetch.log"
+          cp "$root/stable-registry-seed/Cargo.lock" "$evidence/stable-variadics-fetch.Cargo.lock"
+      - name: Build the complete stable Rust archive and compare with native C
+        if: env.MDS_STABLE_VARIADICS_PRODUCT == 'true'
+        timeout-minutes: 40
+        run: |
+          root="$RUNNER_TEMP/vkd3d-probe"
+          evidence="$root/evidence"
+          python3 -B tools/vkd3d-rust-probe/stable_full_acceptance.py \
+            --product "$evidence/stable-variadics-product" \
+            --tool "$root/tool/bin/c2rust-transpile" \
+            --clang /usr/bin/clang-18 --cargo-cache "$root/stable-registry" \
+            --artifacts "$evidence/stable-variadics-acceptance" \
+            2>&1 | tee "$evidence/stable-variadics-acceptance.log"
+          cmp "$evidence/stable-variadics-fetch.Cargo.lock" \
+            "$evidence/stable-variadics-acceptance/rust-crate/Cargo.lock"
+          python3 - "$evidence/stable-variadics-acceptance" <<'PY'
+          import hashlib, json, shutil, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          result = json.loads((root / 'result.json').read_text())
+          if result['status'] != 'success':
+              raise SystemExit('stable Rust acceptance did not complete')
+          archive = root / 'librust.a'
+          shutil.copy2(root / 'rust-target/x86_64-unknown-linux-gnu/release/librust.a', archive)
+          with archive.open('rb') as stream:
+              if hashlib.file_digest(stream, 'sha256').hexdigest() != result['rust_archive_sha256']:
+                  raise SystemExit('retained Rust archive differs from the audited archive')
+          PY
+          printf 'Stable Rust shader archive build and native runtime comparison passed on Linux x64.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Validate and summarize actual output
-        if: always() && env.MDS_MEMBER_NAME_PRODUCT != 'true'
+        if: always() && env.MDS_MEMBER_NAME_PRODUCT != 'true' && env.MDS_STABLE_VARIADICS_PRODUCT != 'true'
         run: |
           python3 tools/vkd3d-rust-probe/validate.py \
             "$RUNNER_TEMP/vkd3d-probe/evidence/result/result.json" \
@@ -513,5 +588,6 @@ jobs:
             !${{ runner.temp }}/vkd3d-probe/evidence/result/rust-target/
             !${{ runner.temp }}/vkd3d-probe/evidence/result/raw-target/
             !${{ runner.temp }}/vkd3d-probe/evidence/result/working-target/
+            !${{ runner.temp }}/vkd3d-probe/evidence/stable-variadics-acceptance/rust-target/
           retention-days: 7
           if-no-files-found: warn

@@ -73,8 +73,7 @@ class PackageShaderEvidenceTests(unittest.TestCase):
                                        '-o', driver, '-L', 'native=' + str((Path('/run') / gate.RUST_ARCHIVE).parent),
                                        '-l', 'static=rust', '-l', 'm', '-l', 'pthread', '-l', 'dl'],
                            'exit_code': 0, 'timed_out': False, 'custody_status': 'clean'}}}
-        case = {'native': {'command': [driver]}, 'rust': {'command': [driver]}}
-        self.write('matrix/result.json', {'cases': [case] * 48, 'negative_controls': [case] * 2})
+        (self.root / 'matrix').mkdir()
 
     def write(self, path, contents):
         destination = self.root / path
@@ -98,7 +97,8 @@ class PackageShaderEvidenceTests(unittest.TestCase):
         pins = self.seal()
         with patch.object(gate, 'validate_matrix', return_value=self.matrix) as checked:
             result = gate.verify_package_shader_archive(self.archive, **pins)
-            checked.assert_called_once_with(self.root / 'matrix', Path('/run') / gate.FIXED_NATIVE)
+            checked.assert_called_once_with(self.root / 'matrix', Path('/run') / gate.FIXED_NATIVE,
+                                            driver=Path('/run/shader-driver'))
         self.assertEqual(result['rust_archive_sha256'], pins['expected_archive_sha256'])
         self.archive.write_bytes(b'other archive')
         with self.assertRaisesRegex(ValueError, 'packaged Rust archive differs'):

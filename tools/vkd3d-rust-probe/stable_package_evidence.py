@@ -86,14 +86,10 @@ def verify_package_shader_archive(archive, *, expected_archive_sha256, cmp_root,
             and command[5:] == ['-o', driver, '-L', 'native=' + str((run_root / RUST_ARCHIVE).parent),
                                 '-l', 'static=rust', '-l', 'm', '-l', 'pthread', '-l', 'dl'],
             'frozen GCC driver link does not bind the normalized Rust archive')
-    historical = read_json(root / 'matrix/result.json')
-    require(all(case[mode]['command'][0] == driver
-                for case in historical['cases'] + historical['negative_controls'] for mode in ('native', 'rust')),
-            'frozen GCC matrix did not execute the retained linked driver')
     require(report['immutable_native'] == files[FIXED_NATIVE] == NATIVE_IDENTITY,
             'retained immutable GCC library differs from the frozen native digest')
     require(report['immutable_driver'] == files['shader-driver']
-            and report['matrix'] == validate_matrix(root / 'matrix', run_root / FIXED_NATIVE),
+            and report['matrix'] == validate_matrix(root / 'matrix', run_root / FIXED_NATIVE, driver=Path(driver)),
             'frozen GCC parity is missing or differs from the retained matrix')
     require(file_identity(archive)['sha256'] == archive_hash
             and file_identity(root / MANIFEST)['sha256'] == manifest_sha256

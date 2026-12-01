@@ -459,6 +459,54 @@ fn the_offscreen_tab_edits_the_targets_overrides() {
 }
 
 #[test]
+fn main_set_replaces_whole_effects_and_shows_only_selected_rows() {
+    let (mut editor, dir) = control("main-set");
+    let file = dir.join("mmegold/anime.fx");
+    let effect = file.to_string_lossy().into_owned();
+    let object = &mut editor.mme.assignments[0];
+    let whole = object.effect.clone();
+    object.shown = false;
+    object.subsets.insert(1, whole.clone());
+    object.subset_shows = [(0, false), (1, false)].into();
+    let other = editor.mme.assignments[1].clone();
+    editor.mme.default = whole.clone();
+
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    select(&[Row::Subset(0, 0)]);
+    answer(Some(file.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
+    let object = &editor.mme.assignments[0];
+    assert_eq!(object.effect, whole);
+    assert_eq!(
+        object.subsets,
+        [(0, effect.clone()), (1, whole.clone())].into()
+    );
+    assert_eq!(object.subset_shows, [(0, true), (1, false)].into());
+    assert!(!object.shown);
+
+    select(&[Row::Object(0)]);
+    answer(Some(file.clone()));
+    run(&mut editor, "menu:mme-dialog-40007");
+    let object = &editor.mme.assignments[0];
+    assert_eq!(object.effect, effect);
+    assert!(object.subsets.is_empty());
+    assert!(object.shown);
+    assert_eq!(object.subset_shows, [(0, true), (1, false)].into());
+
+    select(&[Row::Object(0), Row::Subset(0, 1)]);
+    let mut status = String::new();
+    dialog::drop_files(&mut ctx(&mut editor, &mut status), &[file]).unwrap();
+    let object = &editor.mme.assignments[0];
+    assert_eq!(object.subsets, [(1, effect)].into());
+    assert!(object.subset_shown(1));
+    assert_eq!(editor.mme.assignments[1], other);
+    assert_eq!(editor.mme.default, whole);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn main_remove_clears_selected_effects_and_preserves_visibility() {
     let (mut editor, dir) = control("main-remove");
     let effect = dir.join("mmegold/anime.fx").to_string_lossy().into_owned();

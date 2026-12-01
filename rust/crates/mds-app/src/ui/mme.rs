@@ -582,14 +582,17 @@ pub mod dialog {
                 Row::Object(o) => {
                     let a = &mut mme.assignments[o];
                     a.effect = effect.to_string();
-                    if effect.is_empty() {
-                        a.subsets.clear();
-                    } else {
+                    a.subsets.clear();
+                    if !effect.is_empty() {
                         a.shown = true;
                     }
                 }
                 Row::Subset(o, s) => {
-                    mme.assignments[o].subsets.insert(s, effect.to_string());
+                    let a = &mut mme.assignments[o];
+                    a.subsets.insert(s, effect.to_string());
+                    if !effect.is_empty() {
+                        a.subset_shows.insert(s, true);
+                    }
                 }
             }
         }

@@ -1,0 +1,4 @@
+   Compiling mds-render v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-render)
+   Compiling mds-mmert v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-mmert)
+   Compiling mds-app v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.25s

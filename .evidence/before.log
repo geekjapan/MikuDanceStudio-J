@@ -1,0 +1,132 @@
+   Compiling cfg-if v1.0.5
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libm v0.2.16
+   Compiling bitflags v2.13.2
+   Compiling cfg_aliases v0.2.2
+   Compiling objc2 v0.6.5
+   Compiling autocfg v1.5.1
+   Compiling objc2-encode v4.1.0
+   Compiling foldhash v0.2.0
+   Compiling thiserror v2.0.21
+   Compiling equivalent v1.0.3
+   Compiling zerocopy v0.8.63
+   Compiling rustc-hash v1.1.0
+   Compiling encoding_rs v0.8.35
+   Compiling foldhash v0.1.5
+   Compiling libc v0.2.191
+   Compiling naga v30.0.1
+   Compiling hashbrown v0.17.1
+   Compiling hashbrown v0.15.5
+   Compiling spirv v0.4.0+sdk-1.4.341.0
+   Compiling bit-vec v0.9.1
+   Compiling parking_lot_core v0.9.12
+   Compiling log v0.4.34
+   Compiling fixedbitset v0.5.7
+   Compiling unicode-width v0.2.2
+   Compiling bit-set v0.10.0
+   Compiling num-traits v0.2.19
+   Compiling static_assertions v1.1.0
+   Compiling indexmap v2.14.2
+   Compiling codespan-reporting v0.13.1
+   Compiling once_cell v1.21.4
+   Compiling arrayvec v0.7.8
+   Compiling raw-window-handle v0.6.2
+   Compiling scopeguard v1.2.0
+   Compiling smallvec v1.16.4
+   Compiling wgpu-hal v30.0.1
+   Compiling lock_api v0.4.14
+   Compiling simd-adler32 v0.3.10
+   Compiling libloading v0.8.9
+   Compiling profiling v1.0.18
+   Compiling crc32fast v1.5.3
+   Compiling adler2 v2.0.1
+   Compiling wgpu-core v30.0.1
+   Compiling litrs v1.0.1
+   Compiling miniz_oxide v0.9.1
+   Compiling syn v3.0.9
+   Compiling syn v2.0.119
+   Compiling wgpu v30.0.1
+   Compiling mds-crtmath v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-crtmath)
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling zune-core v0.5.3
+   Compiling document-features v0.2.12
+   Compiling pxfm v0.1.30
+   Compiling zune-jpeg v0.5.15
+   Compiling mds-formats v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-formats)
+   Compiling petgraph v0.8.3
+   Compiling mds-math v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-math)
+   Compiling parking_lot v0.12.5
+   Compiling objc2-core-foundation v0.3.2
+   Compiling block2 v0.6.2
+   Compiling flate2 v1.1.10
+   Compiling byteorder-lite v0.1.0
+   Compiling pollster v1.0.1
+   Compiling rspirv v0.13.0+sdk-1.4.341.0
+   Compiling libloading v0.9.0
+   Compiling mds-bullet v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-bullet)
+   Compiling weezl v0.1.12
+   Compiling png v0.18.1
+   Compiling mds-pose v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-pose)
+   Compiling mds-fx v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-fx)
+   Compiling mds-skin v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-skin)
+   Compiling mds-accessory v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-accessory)
+   Compiling mds-scene v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-scene)
+   Compiling objc2-foundation v0.3.2
+   Compiling thiserror-impl v2.0.21
+   Compiling bytemuck_derive v1.12.1
+   Compiling objc2-core-graphics v0.3.2
+   Compiling mds-mme v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-mme)
+   Compiling mds-physics v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-physics)
+   Compiling naga-types v30.0.1
+   Compiling moxcms v0.8.1
+   Compiling zerocopy-derive v0.8.63
+   Compiling bytemuck v1.25.2
+   Compiling wgpu-types v30.0.1
+   Compiling objc2-metal v0.3.2
+   Compiling image v0.25.10
+   Compiling objc2-quartz-core v0.3.2
+   Compiling raw-window-metal v1.1.0
+   Compiling half v2.7.1
+   Compiling wgpu-naga-bridge v30.0.1
+   Compiling wgpu-core-deps-apple v30.0.1
+   Compiling mds-shader v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-shader)
+   Compiling mds-render v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-render)
+   Compiling mds-mmert v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-mmert)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.40s
+     Running tests/mmegold.rs (rust/target/debug/deps/mmegold-d838faf9fe24e3ad)
+
+running 1 test
+test scenes_match_the_cpp_probes_and_images has been running for over 60 seconds
+inputs: 4571 values, 3668 bit-equal, 4569 within 1e-5, 36 MOUSEPOSITION values not compared
+  ray-0: ray-mmd/ray.fx MaterialPower (SPECULARPOWER): rust [0.1], probe [5.0] [known: a scene effect binds the stale device material of the host's last draw (5, chain8's power); the runtime has no device material and binds none (0.1)]
+  ray-30: ray-mmd/ray.fx MaterialPower (SPECULARPOWER): rust [0.1], probe [5.0] [known: a scene effect binds the stale device material of the host's last draw (5, chain8's power); the runtime has no device material and binds none (0.1)]
+pixels (4, at least 0.995 of the pixels):
+  image           pixels  within 4  max    mean  flat  masked  before  gated
+  objects-0       212978   0.99768  255   0.405     0   17422   17422  yes
+  objects-30      212978   0.99768  255   0.405     0   17422   17422  yes
+  post-0          212978   0.99997    7   0.001     0   17422   17422  yes
+  post-30         212978   0.99997    7   0.001     0   17422   17422  yes
+  offscreen-0     212978   1.00000    0   0.000     0   17422   17422  yes
+  offscreen-30    212978   1.00000    0   0.000     0   17422   17422  yes
+  timeofday-0     212978   1.00000    0   0.000     0   17422   17422  yes
+  timeofday-30    212978   1.00000    0   0.000     0   17422   17422  yes
+  main-0          212978   0.99768  255   0.314     0   17422   17422  yes
+  main-30         212978   0.99768  255   0.314     0   17422   17422  yes
+  control-0       212978   0.99725  255   0.319     0   17422   18764  yes
+  control-15      212978   0.99716  191   0.273     0   17422   18734  yes
+  control-30      212978   0.99738  127   0.194     0   17422   18826  yes
+  anime-0         212978   0.99768  255   0.314     0   17422   17422  yes
+  anime-3         212978   0.99768  255   0.314     0   17422   17422  yes
+  anime-4         212978   0.99768  255   0.314     0   17422   17422  yes
+  anime-9         212978   0.99768  255   0.314     0   17422   17422  yes
+  anime-30        212978   0.99768  255   0.314     0   17422   17422  yes
+  ray-0           212978   0.98725  223   1.810     0   17422   17422  no (fails)
+  ray-30          212978   0.98725  223   1.810     0   17422   17422  no (fails)
+scenes that meet the rule: ["anime", "control", "main", "objects", "offscreen", "post", "timeofday"]
+test scenes_match_the_cpp_probes_and_images ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 144.86s
+

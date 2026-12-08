@@ -1,0 +1,3 @@
+   Compiling mds-mmert v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-mmert)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.25s
+  Executable tests/host.rs (rust/target/debug/deps/host-f339a95294dc3fe1)

@@ -1,0 +1,24 @@
+    Blocking waiting for file lock on artifact directory
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.99s
+     Running tests/host.rs (rust/target/debug/deps/host-f339a95294dc3fe1)
+
+running 6 tests
+
+thread 'a_posed_model_draws_in_its_pose' (8992846) panicked at crates/mds-mmert/tests/host.rs:88:5:
+moved 74.0733 pixels left
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test a_posed_model_draws_in_its_pose ... FAILED
+test a_pmd_model_and_an_accessory_draw_through_their_effect ... ok
+test subsets_without_an_effect_draw_with_the_standard_shading ... ok
+test background_picture_and_grid_follow_view_flags_through_postprocessing ... ok
+test a_host_drawn_model_hides_an_effect_model_behind_it ... ok
+test an_accessory_effect_hides_only_its_selected_material ... ok
+
+failures:
+
+failures:
+    a_posed_model_draws_in_its_pose
+
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+
+error: test failed, to rerun pass `-p mds-mmert --test host`

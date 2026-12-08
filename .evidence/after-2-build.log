@@ -1,0 +1,6 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling mds-render v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-render)
+   Compiling mds-mmert v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-mmert)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.62s
+  Executable tests/host.rs (rust/target/debug/deps/host-f339a95294dc3fe1)
+  Executable tests/mmegold.rs (rust/target/debug/deps/mmegold-d838faf9fe24e3ad)

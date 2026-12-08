@@ -917,11 +917,17 @@ impl Editor {
     ) -> Result<View<'_>, String> {
         let l = self.light_while(frame, playing)?;
         let ([r, g, b], [x, y, z]) = (l.color, l.direction);
+        let [w, h] = size;
+        let picture =
+            self.assets.picture.as_ref().map(|image| {
+                scene::picture_in(&self.doc.pmm, image, [0.0, 0.0, w as f32, h as f32])
+            });
         Ok(View {
             camera: &self.camera,
             view_offset: self.camera_offset,
             shadow_map: self.shadow_map,
             shadow_map_display: self.shadow_map_display,
+            picture,
             light: [r, g, b, x, y, z],
             frame,
             elapsed,

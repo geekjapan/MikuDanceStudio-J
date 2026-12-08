@@ -17,6 +17,13 @@ mod common;
 const W: u32 = 640;
 const H: u32 = 360;
 
+// The model-only tests use coverage and centroids that exclude the host grid.
+fn model_test_pmm(fixtures: &std::path::Path) -> Pmm {
+    let mut pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    pmm.view.ground_grid = 0;
+    pmm
+}
+
 /// The mean x of the pixels that are not the corner's colour.
 fn mean_x(px: &[u8]) -> f32 {
     let bg = &px[..3];
@@ -33,7 +40,7 @@ fn a_posed_model_draws_in_its_pose() {
     let Some(gpu) = common::gpu() else { return };
     let Some(vk) = common::vkd3d() else { return };
     let fixtures = common::fixtures();
-    let pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let pmm = model_test_pmm(&fixtures);
     let pmx = Pmx::read(&std::fs::read(fixtures.join("chain8.pmx")).unwrap()).unwrap();
     let mut host = Host::new((W, H));
     host.add(&gpu, "chain8.pmx", Source::Pmx(&pmx), 1.0, |_| None)
@@ -62,6 +69,7 @@ fn a_posed_model_draws_in_its_pose() {
             view_offset: [0.0; 2],
             shadow_map: Default::default(),
             shadow_map_display: false,
+            picture: None,
             light,
             frame: 0,
             elapsed: 0.0,
@@ -95,7 +103,7 @@ fn draw_with_objects_fx(
     poses: &[mds_pose::model::Model],
 ) -> Vec<u8> {
     let fixtures = common::fixtures();
-    let pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let pmm = model_test_pmm(&fixtures);
     let c = evaluate_camera(&pmm.camera, 0.0, CameraMode::Playback).unwrap();
     let camera = Camera {
         target: c.position,
@@ -117,6 +125,7 @@ fn draw_with_objects_fx(
         view_offset: [0.0; 2],
         shadow_map: Default::default(),
         shadow_map_display: false,
+        picture: None,
         light: evaluate_light(&pmm.light, 0.0, LightMode::Playback).unwrap(),
         frame: 0,
         elapsed: 0.0,
@@ -147,7 +156,7 @@ fn a_pmd_model_and_an_accessory_draw_through_their_effect() {
     host.add(&gpu, "chain8.pmd", Source::Pmd(&pmd), 1.0, |_| None)
         .unwrap();
     // The PMM's model slot, so the pose is found.
-    let pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let pmm = model_test_pmm(&fixtures);
     let mut posed = mds_pose::model::Model::from_pmd(pmm.models[0].slot, &pmd).unwrap();
     for b in &mut posed.bones {
         b.mat_init = Mat4::IDENTITY;
@@ -194,6 +203,7 @@ fn draw_scene(
         view_offset: [0.0; 2],
         shadow_map: Default::default(),
         shadow_map_display: false,
+        picture: None,
         light: evaluate_light(&pmm.light, 0.0, LightMode::Playback).unwrap(),
         frame: 0,
         elapsed: 0.0,
@@ -241,7 +251,7 @@ fn a_host_drawn_model_hides_an_effect_model_behind_it() {
     let Some(gpu) = common::gpu() else { return };
     let Some(vk) = common::vkd3d() else { return };
     let fixtures = common::fixtures();
-    let mut pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let mut pmm = model_test_pmm(&fixtures);
     let pmx = Pmx::read(&std::fs::read(fixtures.join("chain8.pmx")).unwrap()).unwrap();
     let mut b = pmm.models[0].clone();
     b.slot = pmm.models[0].slot + 1;
@@ -415,7 +425,7 @@ fn subsets_without_an_effect_draw_with_the_standard_shading() {
     let Some(gpu) = common::gpu() else { return };
     let Some(vk) = common::vkd3d() else { return };
     let fixtures = common::fixtures();
-    let pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let pmm = model_test_pmm(&fixtures);
     let mut pmx = Pmx::read(&std::fs::read(fixtures.join("chain8.pmx")).unwrap()).unwrap();
     // Its one material split in two halves of its faces.
     let mut second = pmx.materials[0].clone();
@@ -467,7 +477,7 @@ fn an_accessory_effect_hides_only_its_selected_material() {
     let gpu = common::gpu().expect("GPU required for accessory subset regression");
     let vk = common::vkd3d().expect("vkd3d required for accessory subset regression");
     let fixtures = common::fixtures();
-    let mut pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let mut pmm = model_test_pmm(&fixtures);
     pmm.models.clear();
     pmm.accessories = vec![mds_formats::pmm::Accessory {
         list_name: mds_formats::text::FixedSjis {
@@ -643,4 +653,65 @@ Material B { 0;1;0;1;; 1; 0;0;0;; 0;0;0;; }
         "zero accessory material alpha must not write depth"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn background_picture_and_grid_follow_view_flags_through_postprocessing() {
+    let Some(gpu) = common::gpu() else { return };
+    let Some(vk) = common::vkd3d() else { return };
+    let fixtures = common::fixtures().join("mmegold");
+    let mut pmm = Pmm::read(&std::fs::read(fixtures.join("post.pmm")).unwrap()).unwrap();
+    let c = evaluate_camera(&pmm.camera, 0.0, CameraMode::Playback).unwrap();
+    let camera = Camera {
+        target: c.position,
+        rotation: c.rotation,
+        distance: c.distance,
+        fov_deg: c.fov,
+        orthographic: false,
+    };
+    let mut host = Host::new((W, H));
+    host.add(&gpu, &pmm.models[0].path.text, Source::Missing, 1.0, |_| {
+        None
+    })
+    .unwrap();
+    let image = std::sync::Arc::new(mds_render::Image::new(1, 1, vec![96, 32, 16, 255]));
+    let mut draw = |pmm: &Pmm, assignments: &[Assignment]| {
+        let f = Frame {
+            pmm,
+            poses: &[],
+            camera: &camera.into(),
+            view_offset: [0.0; 2],
+            shadow_map: Default::default(),
+            shadow_map_display: false,
+            picture: Some(mds_render::Picture {
+                image: &image,
+                rect: [-1.0, -1.0, W as f32, H as f32],
+            }),
+            light: evaluate_light(&pmm.light, 0.0, LightMode::Playback).unwrap(),
+            frame: 0,
+            elapsed: 0.0,
+            size: (W, H),
+            assignments,
+            offscreen: &Default::default(),
+            resolve: &|p| fixtures.join(p),
+        };
+        let mut log = Vec::new();
+        let skipped = host.render(&gpu, &vk, &f, &mut log);
+        assert!(skipped.is_empty(), "{skipped:?} {log:?}");
+        host.target().unwrap().read(&gpu).unwrap()
+    };
+    pmm.appearance.black_background = 1;
+    pmm.picture.enabled = 0;
+    pmm.view.ground_grid = 0;
+    assert!(draw(&pmm, &[]).chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+
+    let post = [effect("post.fx")];
+    pmm.picture.enabled = 1;
+    let picture = draw(&pmm, &post);
+    assert_eq!(&picture[..4], &[96, 32, 16, 255]);
+    assert_eq!(covered(&picture), 0);
+    pmm.view.ground_grid = 1;
+    let grid = draw(&pmm, &post);
+    assert_eq!(&grid[..4], &picture[..4]);
+    assert!(covered(&grid) > 1000);
 }

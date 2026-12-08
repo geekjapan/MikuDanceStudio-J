@@ -1,0 +1,4 @@
+   Compiling mds-render v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-render)
+   Compiling mds-mmert v0.1.0 (/Users/geekjapan/dev/projects/MikuDanceStudio-J/.codex/worktrees/mme-host-primitives/rust/crates/mds-mmert)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.35s
+  Executable tests/mmegold.rs (rust/target/debug/deps/mmegold-d838faf9fe24e3ad)

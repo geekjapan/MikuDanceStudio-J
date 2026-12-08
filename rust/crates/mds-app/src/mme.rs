@@ -51,6 +51,7 @@ pub struct View<'a> {
     pub view_offset: [f32; 2],
     pub shadow_map: mds_render::ShadowMapSize,
     pub shadow_map_display: bool,
+    pub picture: Option<mds_render::Picture<'a>>,
     /// `[r, g, b, x, y, z]`: the light color and the direction it travels.
     pub light: [f32; 6],
     pub frame: u32,
@@ -392,6 +393,7 @@ impl Mme {
             view_offset: view.view_offset,
             shadow_map: view.shadow_map,
             shadow_map_display: view.shadow_map_display,
+            picture: view.picture,
             light: view.light,
             frame: view.frame,
             elapsed: view.elapsed,

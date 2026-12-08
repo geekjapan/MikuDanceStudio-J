@@ -113,7 +113,18 @@ pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
     let mut mme = Mme::autoload(&doc, Some(&request.pmm));
     if mme.active() {
         mme.backbuffer = Some(MME_BACKBUFFER);
-        return run_mme(&mut doc, &mme, &mut physics, &request.frames, write);
+        let picture = assets
+            .picture
+            .as_ref()
+            .map(|image| scene::picture_in(&doc.pmm, image, [l, t, r, b]));
+        return run_mme(
+            &mut doc,
+            &mme,
+            &mut physics,
+            &request.frames,
+            picture,
+            write,
+        );
     }
     let mut at = 0;
     for &frame in &request.frames {
@@ -148,6 +159,7 @@ fn run_mme(
     mme: &Mme,
     physics: &mut PhysicsScene,
     frames: &[u32],
+    picture: Option<mds_render::Picture<'_>>,
     write: impl Fn(u32, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let last = *frames.last().ok_or("no frames")?;
@@ -162,6 +174,7 @@ fn run_mme(
             view_offset: prepared.offset,
             shadow_map: Default::default(),
             shadow_map_display: false,
+            picture,
             light,
             frame,
             elapsed,

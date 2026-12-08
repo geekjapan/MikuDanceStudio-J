@@ -41,6 +41,12 @@ struct Pipelines {
     shadow: wgpu::RenderPipeline,
 }
 
+struct BackgroundPipelines {
+    picture: wgpu::RenderPipeline,
+    line: wgpu::RenderPipeline,
+    plane: wgpu::RenderPipeline,
+}
+
 /// Render pipelines in one [`Pipelines`] set.
 const PIPELINES_PER_SET: usize = 9;
 
@@ -118,6 +124,7 @@ pub struct Renderer {
     /// The segments of the ground grid and the axes ([`grid_vertices`]).
     grid: wgpu::Buffer,
     pipelines: HashMap<u32, Pipelines>,
+    background_pipelines: HashMap<(wgpu::TextureFormat, wgpu::TextureFormat), BackgroundPipelines>,
     pipelines_created: usize,
     models: HashMap<Key, Prepared>,
     /// The last background picture: the image it was made from, its uniform and bind group.
@@ -233,6 +240,7 @@ impl Renderer {
             shadow_map,
             shadow_map_size,
             pipelines: HashMap::new(),
+            background_pipelines: HashMap::new(),
             pipelines_created: 0,
             models: HashMap::new(),
             picture: None,
@@ -282,6 +290,79 @@ impl Renderer {
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         self.upload(frame, stage);
         let encoder = self.encode(target, frame, stage, frame.pixel_offset, sample_count);
+        self.queue.submit([encoder.finish()]);
+        finish(error_scope)
+    }
+
+    /// Replays the background picture and ground geometry into an effect's bound targets.
+    /// The picture leaves depth untouched. The grid and the transparent ground plane write depth.
+    pub fn draw_background(
+        &mut self,
+        color: &wgpu::Texture,
+        depth: &wgpu::Texture,
+        frame: &Frame,
+        stage: &Stage,
+    ) -> Result<(), String> {
+        let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        self.upload_picture(stage.picture);
+        let formats = (color.format(), depth.format());
+        if !self.background_pipelines.contains_key(&formats) {
+            let pipelines = self.build_background_pipelines(formats);
+            self.background_pipelines.insert(formats, pipelines);
+        }
+        let pipelines = &self.background_pipelines[&formats];
+        self.queue.write_buffer(
+            &self.scene_buf,
+            0,
+            &scene_data(frame, stage, frame.pixel_offset),
+        );
+        let color = color.create_view(&wgpu::TextureViewDescriptor {
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let depth = depth.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("MME background draws"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: formats.1.has_stencil_aspect().then_some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.scene_group, &[]);
+            if let (Some(_), Some((_, _, group))) = (&stage.picture, &self.picture) {
+                pass.set_pipeline(&pipelines.picture);
+                pass.set_bind_group(1, group, &[]);
+                pass.draw(0..6, 0..1);
+            }
+            if stage.grid {
+                pass.set_pipeline(&pipelines.line);
+                pass.set_vertex_buffer(0, self.grid.slice(..));
+                pass.draw(0..grid_vertex_count(), 0..1);
+                pass.set_pipeline(&pipelines.plane);
+                pass.draw(0..6, 0..1);
+            }
+        }
         self.queue.submit([encoder.finish()]);
         finish(error_scope)
     }
@@ -487,32 +568,7 @@ impl Renderer {
                 .collect();
             p.alpha = skin.materials.iter().map(|m| diffuse(m)[3]).collect();
         }
-        if let Some(pic) = &stage.picture {
-            if !self
-                .picture
-                .as_ref()
-                .is_some_and(|(img, _, _)| Arc::ptr_eq(img, pic.image))
-            {
-                let (w, h) = PICTURE_TEXTURE;
-                let view = texture(
-                    &self.device,
-                    &self.queue,
-                    &pic.image.resized(w, h).mip_chain(),
-                );
-                let (buf, group) = self
-                    .material_groups(
-                        vec![[view, self.white.clone(), self.toon.clone()]],
-                        &self.picture_sampler,
-                    )
-                    .pop()
-                    .expect("one group");
-                self.picture = Some((pic.image.clone(), buf, group));
-            }
-            let (_, buf, _) = self.picture.as_ref().expect("set above");
-            let mut u = pic.rect.to_vec();
-            u.resize((MATERIAL_BYTES / 4) as usize, 0.0);
-            self.queue.write_buffer(buf, 0, &bytes(&u));
-        }
+        self.upload_picture(stage.picture);
         let accessory_keys = Self::accessory_keys(stage);
         for (a, key) in stage.accessories.iter().zip(&accessory_keys) {
             if !self.models.contains_key(key) {
@@ -767,55 +823,161 @@ impl Renderer {
         }
     }
 
+    fn upload_picture(&mut self, picture: Option<crate::Picture<'_>>) {
+        if let Some(pic) = picture {
+            if !self
+                .picture
+                .as_ref()
+                .is_some_and(|(img, _, _)| Arc::ptr_eq(img, pic.image))
+            {
+                let (w, h) = PICTURE_TEXTURE;
+                let view = texture(
+                    &self.device,
+                    &self.queue,
+                    &pic.image.resized(w, h).mip_chain(),
+                );
+                let (buf, group) = self
+                    .material_groups(
+                        vec![[view, self.white.clone(), self.toon.clone()]],
+                        &self.picture_sampler,
+                    )
+                    .pop()
+                    .expect("one group");
+                self.picture = Some((pic.image.clone(), buf, group));
+            }
+            let (_, buf, _) = self.picture.as_ref().expect("set above");
+            let mut u = pic.rect.to_vec();
+            u.resize((MATERIAL_BYTES / 4) as usize, 0.0);
+            self.queue.write_buffer(buf, 0, &bytes(&u));
+        }
+    }
+
+    fn build_pipeline(
+        &self,
+        layout: &wgpu::PipelineLayout,
+        (vs, stride, attrs): (&str, u64, &[wgpu::VertexAttribute]),
+        (fs, target): (&str, wgpu::ColorTargetState),
+        cull: Option<wgpu::Face>,
+        depth: wgpu::DepthStencilState,
+        samples: u32,
+    ) -> wgpu::RenderPipeline {
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(vs),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    // A stride of 0: no vertex buffer (the picture quad).
+                    buffers: &[(stride > 0).then_some(wgpu::VertexBufferLayout {
+                        array_stride: stride,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: attrs,
+                    })][..usize::from(stride > 0)],
+                },
+                // PMX front faces are clockwise.
+                primitive: wgpu::PrimitiveState {
+                    front_face: wgpu::FrontFace::Cw,
+                    cull_mode: cull,
+                    ..Default::default()
+                },
+                depth_stencil: Some(depth),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(target)],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    fn build_background_pipelines(
+        &self,
+        (color, depth): (wgpu::TextureFormat, wgpu::TextureFormat),
+    ) -> BackgroundPipelines {
+        let scene_only = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&self.scene_layout)],
+                immediate_size: 0,
+            });
+        let depth = |write| wgpu::DepthStencilState {
+            format: depth,
+            depth_compare: Some(if write {
+                wgpu::CompareFunction::LessEqual
+            } else {
+                wgpu::CompareFunction::Always
+            }),
+            depth_write_enabled: Some(write),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let target = |write_mask| wgpu::ColorTargetState {
+            format: color,
+            blend: None,
+            write_mask,
+        };
+        BackgroundPipelines {
+            picture: self.build_pipeline(
+                &self.layout,
+                ("vs_picture", 0, &[]),
+                ("fs_picture", target(wgpu::ColorWrites::ALL)),
+                None,
+                depth(false),
+                1,
+            ),
+            line: self.build_pipeline(
+                &scene_only,
+                ("vs_line", LINE_STRIDE, &LINE_ATTRS),
+                ("fs_edge", target(wgpu::ColorWrites::ALL)),
+                None,
+                depth(true),
+                1,
+            ),
+            plane: self.build_pipeline(
+                &scene_only,
+                ("vs_ground_plane", 0, &[]),
+                ("fs_edge", target(wgpu::ColorWrites::empty())),
+                Some(wgpu::Face::Back),
+                depth(true),
+                1,
+            ),
+        }
+    }
+
     fn build_pipelines(&self, samples: u32) -> Pipelines {
         let body_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let edge_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4Bgra];
         let pipeline_in = |layout: &wgpu::PipelineLayout,
                            vs: &str,
                            fs: &str,
-                           (stride, attrs): (u64, &[wgpu::VertexAttribute]),
-                           cull: Option<wgpu::Face>,
-                           blend: Option<wgpu::BlendState>,
-                           depth: wgpu::DepthStencilState| {
-            self.device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(vs),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: &self.shader,
-                        entry_point: Some(vs),
-                        compilation_options: Default::default(),
-                        // A stride of 0: no vertex buffer (the picture quad).
-                        buffers: &[(stride > 0).then_some(wgpu::VertexBufferLayout {
-                            array_stride: stride,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: attrs,
-                        })][..usize::from(stride > 0)],
+                           vertices: (u64, &[wgpu::VertexAttribute]),
+                           cull,
+                           blend,
+                           depth| {
+            self.build_pipeline(
+                layout,
+                (vs, vertices.0, vertices.1),
+                (
+                    fs,
+                    wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
                     },
-                    // PMX front faces are clockwise.
-                    primitive: wgpu::PrimitiveState {
-                        front_face: wgpu::FrontFace::Cw,
-                        cull_mode: cull,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(depth),
-                    multisample: wgpu::MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &self.shader,
-                        entry_point: Some(fs),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: COLOR_FORMAT,
-                            blend,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+                ),
+                cull,
+                depth,
+                samples,
+            )
         };
         let pipeline = |vs: &str,
                         fs: &str,
@@ -880,14 +1042,13 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             });
-        let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2];
         Pipelines {
             shadow,
             line: pipeline_in(
                 &scene_only,
                 "vs_line",
                 "fs_edge",
-                (LINE_STRIDE, &line_attrs[..]),
+                (LINE_STRIDE, &LINE_ATTRS),
                 None,
                 None,
                 opaque(),
@@ -1148,6 +1309,8 @@ const SCENE_BYTES: u64 = 3 * 64 + 10 * 16;
 
 /// Bytes per vertex of the grid: the segment's two ends, the color and the corner.
 const LINE_STRIDE: u64 = 48;
+const LINE_ATTRS: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2];
 
 /// The ground grid: lines 5 units apart from -50 to 50 along x and z (golden2 `perspective-0.png`:
 /// the farthest line is z = -50), drawn 0.1 above the ground (the lines of the orthographic

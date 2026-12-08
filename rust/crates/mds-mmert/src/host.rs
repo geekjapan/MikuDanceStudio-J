@@ -21,7 +21,7 @@
 //!   effects draw; their depth goes into the target's depth stencil with MME's matrices, so an
 //!   effect object behind them is hidden as in MMEffect, where both share one depth buffer.
 //!
-//! Not ported: the background picture and the projected ground shadow under the effect objects;
+//! Not ported: the projected ground shadow under the effect objects;
 //! the host's edge pass of a subset whose effect has no edge technique (`mds-render` draws the
 //! edge with the object). The models are skinned by `mds-render` for the host's draws and here
 //! for the effects' and the depth's: `mds-render` takes no skinned vertices.
@@ -73,6 +73,7 @@ pub struct Frame<'a> {
     pub view_offset: [f32; 2],
     pub shadow_map: mds_render::ShadowMapSize,
     pub shadow_map_display: bool,
+    pub picture: Option<mds_render::Picture<'a>>,
     /// `[r, g, b, x, y, z]`: the light color and the direction it travels.
     pub light: [f32; 6],
     pub frame: u32,
@@ -164,6 +165,18 @@ struct Item {
 struct Standard {
     renderer: Renderer,
     scratch: Option<wgpu::Texture>,
+}
+
+impl Standard {
+    fn get<'a>(standard: &'a mut Option<Self>, gpu: &Gpu) -> Result<&'a mut Self, String> {
+        Ok(match standard {
+            Some(s) => s,
+            None => standard.insert(Self {
+                renderer: Renderer::new(&gpu.device, &gpu.queue)?,
+                scratch: None,
+            }),
+        })
+    }
 }
 
 pub struct Host {
@@ -263,6 +276,29 @@ struct Drawn<'a> {
     frame_world: Mat,
     self_shadow: bool,
     f: &'a Frame<'a>,
+}
+
+fn render_frame<'a>(
+    f: &Frame,
+    target: &Target,
+    models: &'a [(&'a Mesh, Option<&'a Pose>)],
+    pixel_offset: [f32; 2],
+) -> mds_render::Frame<'a> {
+    let [r, g, b, x, y, z] = f.light;
+    mds_render::Frame {
+        width: target.color.width(),
+        height: target.color.height(),
+        view: f.camera.view_with_offset(f.view_offset, f.size.0, f.size.1),
+        light: Light {
+            color: [r, g, b],
+            direction: [x, y, z],
+        },
+        background: [0; 4],
+        toon: true,
+        models,
+        samples: &[[0.0, 0.0]],
+        pixel_offset,
+    }
 }
 
 /// What one object draws into one target: the subsets the host draws, and each effect with the
@@ -527,11 +563,14 @@ impl Host {
         f: &Frame,
         log: &mut Vec<String>,
     ) -> Vec<String> {
-        let Some((scene, frame_world, inverse)) =
+        let Some((mut scene, frame_world, inverse)) =
             scene(f.camera, f.view_offset, f.light, f.frame, f.elapsed, f.size)
         else {
             return vec!["camera matrix".into()];
         };
+        if f.pmm.appearance.black_background != 0 {
+            scene.background = 0xFF00_0000;
+        }
         if self
             .target
             .as_ref()
@@ -646,8 +685,8 @@ impl Host {
             }
         }
 
-        // The scene: a post effect draws the objects at its ScriptExternal; without one the
-        // objects draw into the back buffer after the host's clear.
+        // Replay the host background and objects at ScriptExternal, or after the device clear
+        // on the main turn when there is no post effect.
         let target = self.target.take().expect("target created above");
         target.clear_turn(gpu, Some(scene.background), 1.0, true);
         let mut plans = Vec::new();
@@ -671,6 +710,7 @@ impl Host {
             plans.push(self.plan(gpu, vk, o, draws, log));
         }
         if posts.is_empty() {
+            skipped.extend(self.draw_background(gpu, &target, f).err());
             skipped.extend(self.draw_plans(gpu, &target, &plans, &drawn, &base, None));
         }
         for (owner, p) in posts {
@@ -692,6 +732,7 @@ impl Host {
             let r = post
                 .effect
                 .frame_with_scene(gpu, &target, &input, &mut |_, t| {
+                    inner.extend(self.draw_background(gpu, t, f).err());
                     inner.extend(self.draw_plans(gpu, t, &plans, &drawn, &base, None));
                 });
             self.effects.insert(p, post);
@@ -848,6 +889,22 @@ impl Host {
         skipped
     }
 
+    /// Replay the draw-type-0 records before the object walk, on the current base turn.
+    fn draw_background(&mut self, gpu: &Gpu, target: &Target, f: &Frame) -> Result<(), String> {
+        let stage = Stage {
+            grid: f.pmm.view.ground_grid != 0,
+            picture: f.picture.filter(|_| f.pmm.picture.enabled != 0),
+            ..Default::default()
+        };
+        if !stage.grid && stage.picture.is_none() {
+            return Ok(());
+        }
+        let frame = render_frame(f, target, &[], mds_render::PIXEL_OFFSET_D3D9);
+        Standard::get(&mut self.standard, gpu)?
+            .renderer
+            .draw_background(&target.color, &target.depth, &frame, &stage)
+    }
+
     /// The host's own draw of the subsets `list` gives (object, subsets) into `target`:
     /// `mds-render` on a transparent scratch texture, composited over the target, so a target
     /// the effect cleared keeps its color. The projection is the frame's in every target, as the
@@ -916,25 +973,12 @@ impl Host {
             }
         }
         let (w, h) = (target.color.width(), target.color.height());
-        let [r, g, b, x, y, z] = f.light;
-        let frame = mds_render::Frame {
-            width: w,
-            height: h,
-            view: f.camera.view_with_offset(f.view_offset, f.size.0, f.size.1),
-            light: Light {
-                color: [r, g, b],
-                direction: [x, y, z],
-            },
-            background: [0; 4],
-            toon: true,
-            models: &models,
-            samples: &[[0.0, 0.0]],
-            pixel_offset: if display {
-                [0.0; 2]
-            } else {
-                mds_render::PIXEL_OFFSET_D3D9
-            },
+        let pixel_offset = if display {
+            [0.0; 2]
+        } else {
+            mds_render::PIXEL_OFFSET_D3D9
         };
+        let frame = render_frame(f, target, &models, pixel_offset);
         let stage = Stage {
             accessories: &accessories,
             shadow_map: f.shadow_map,
@@ -942,13 +986,7 @@ impl Host {
             grid: false,
             ..mds_render::scene::stage_at(f.pmm, f.frame)
         };
-        let standard = match &mut self.standard {
-            Some(s) => s,
-            None => self.standard.insert(Standard {
-                renderer: Renderer::new(&gpu.device, &gpu.queue)?,
-                scratch: None,
-            }),
-        };
+        let standard = Standard::get(&mut self.standard, gpu)?;
         if standard
             .scratch
             .as_ref()

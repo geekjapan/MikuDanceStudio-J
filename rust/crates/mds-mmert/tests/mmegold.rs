@@ -344,6 +344,7 @@ impl Staged {
             view_offset: [0.0; 2],
             shadow_map: Default::default(),
             shadow_map_display: false,
+            picture: None,
             light,
             frame,
             elapsed,

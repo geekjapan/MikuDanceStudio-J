@@ -397,6 +397,18 @@ fn vs_line(v: LineIn) -> EdgeOut {
     return o;
 }
 
+// The transparent ground quad follows the grid. It leaves color unchanged and writes depth.
+@vertex
+fn vs_ground_plane(@builtin(vertex_index) i: u32) -> EdgeOut {
+    let k = array<u32, 6>(0u, 2u, 1u, 1u, 2u, 3u)[i];
+    let x = f32(k & 1u) * 100.0 - 50.0;
+    let z = f32(k >> 1u) * 100.0 - 50.0;
+    var o: EdgeOut;
+    o.clip = shifted(scene.view_proj * vec4<f32>(x, 0.0, z, 1.0));
+    o.color = vec4<f32>(0.0);
+    return o;
+}
+
 // The self-shadow map display: a quad in output pixels (`scene.display`), the map's depth in gray.
 @vertex
 fn vs_display(@builtin(vertex_index) k: u32) -> PictureOut {

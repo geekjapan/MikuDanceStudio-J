@@ -211,24 +211,13 @@ pub fn with_stage_lit<R>(
         })
         .collect();
     let [width, height] = shot.size;
-    let picture = assets.picture.as_ref().map(|image| {
-        let viewport = shot
-            .picture_viewport
-            .unwrap_or([0.0, 0.0, width as f32, height as f32]);
-        let p = &pmm.picture;
-        let quad = PictureQuad::in_viewport(
-            image.width,
-            image.height,
-            p.scale,
-            p.offset,
-            viewport,
-            pmm.settings.render_width as u32,
-        );
-        Picture {
-            image,
-            rect: quad.rect,
-        }
-    });
+    let viewport = shot
+        .picture_viewport
+        .unwrap_or([0.0, 0.0, width as f32, height as f32]);
+    let picture = assets
+        .picture
+        .as_ref()
+        .map(|image| picture_in(pmm, image, viewport));
     let stage = Stage {
         accessories: &accessories,
         picture,
@@ -248,6 +237,27 @@ pub fn with_stage_lit<R>(
         pixel_offset: PIXEL_OFFSET_D3D9,
     };
     Ok(draw(&frame, &stage))
+}
+
+/// The loaded background picture, placed in the current viewport.
+pub(crate) fn picture_in<'a>(
+    pmm: &mds_formats::pmm::Pmm,
+    image: &'a Arc<Image>,
+    viewport: [f32; 4],
+) -> Picture<'a> {
+    let p = &pmm.picture;
+    let quad = PictureQuad::in_viewport(
+        image.width,
+        image.height,
+        p.scale,
+        p.offset,
+        viewport,
+        pmm.settings.render_width as u32,
+    );
+    Picture {
+        image,
+        rect: quad.rect,
+    }
 }
 
 /// The camera of the PMM camera track at `frame`.

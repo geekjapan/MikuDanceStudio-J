@@ -1,0 +1,33 @@
+[package]
+name = "mds-vkd3d-shader"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+build = false
+description = "Rust port of the vkd3d 2.1 shader compiler for Linux ARM64 GNU"
+license = "LGPL-2.1-or-later"
+
+[lib]
+name = "vkd3d_shader"
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+c2rust-bitfields = { version = "=0.22.1", path = "vendor/c2rust-bitfields" }
+libc = "=0.2.191"
+
+[workspace]
+members = ["vendor/c2rust-bitfields", "vendor/c2rust-bitfields-derive"]
+resolver = "3"
+
+[workspace.package]
+version = "0.22.1"
+authors = ["The C2Rust Project Developers <c2rust@immunant.com>"]
+edition = "2021"
+rust-version = "1.70"
+homepage = "https://c2rust.com/"
+repository = "https://github.com/immunant/c2rust/"
+license = "BSD-3-Clause"
+keywords = ["transpiler", "migration", "translation", "c"]
+categories = ["development-tools", "development-tools::ffi", "command-line-utilities"]

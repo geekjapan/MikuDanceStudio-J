@@ -110,6 +110,7 @@ impl Gpu {
             return Ok(None);
         };
         let info = adapter.get_info();
+        eprintln!("ACTUAL_DIAGNOSTIC_ADAPTER {info:?}");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("mds-render"),
             ..Default::default()

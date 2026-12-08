@@ -39,7 +39,7 @@ struct Material {
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
-@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(1) var shadow_map: texture_2d<f32>;
 @group(1) @binding(0) var<uniform> mat: Material;
 @group(1) @binding(1) var tex: texture_2d<f32>;
 @group(1) @binding(2) var sphere: texture_2d<f32>;
@@ -121,7 +121,7 @@ fn center_uv(uv: vec2<f32>) -> vec2<f32> {
 // The shadow map at a texel, clamped to its edge.
 fn map_depth(texel: vec2<i32>) -> f32 {
     let n = i32(scene.self_shadow.w) - 1;
-    return textureLoad(shadow_map, clamp(texel, vec2<i32>(0), vec2<i32>(n)), 0);
+    return textureLoad(shadow_map, clamp(texel, vec2<i32>(0), vec2<i32>(n)), 0).r;
 }
 
 fn lit_fraction(world: vec3<f32>) -> f32 {
@@ -164,8 +164,7 @@ fn center_world(world: vec3<f32>) -> vec3<f32> {
     return world - dpdx(world) * o.x - dpdy(world) * o.y;
 }
 
-@fragment
-fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+fn original_fs_main(i: VsOut) -> vec4<f32> {
     let lit = lit_fraction(center_world(i.world));
     // Without self-shadow (toon 1) the normal is used as interpolated, not renormalized.
     var n = i.normal;
@@ -233,8 +232,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 // diffuse part `diffuse * La * N.L`, which the shadow takes away. Fitted to golden2
 // `selfshadow-0.png` and `selfshadow-30.png` (shadow_floor.x: 97 lit, 92 in shadow); other
 // emissive and diffuse values are extrapolated.
-@fragment
-fn fs_accessory(i: VsOut) -> @location(0) vec4<f32> {
+fn original_fs_accessory(i: VsOut) -> vec4<f32> {
     let lit = lit_fraction(center_world(i.world));
     let n = normalize(i.normal);
     let uv = center_uv(i.uv);
@@ -286,8 +284,7 @@ fn vs_picture(@builtin(vertex_index) k: u32) -> PictureOut {
 // log2(long / samples) + 0.38. Fitted to golden2 `background-0.png` (the 1024 x 1024 texture
 // drawn 286.6 x 161.7 pixels: two samples along v). A CPU model of the sampling puts a single
 // trilinear sample, at any LOD, below 0.986 within 4 on the picture's pixels.
-@fragment
-fn fs_picture(i: PictureOut) -> @location(0) vec4<f32> {
+fn original_fs_picture(i: PictureOut) -> vec4<f32> {
     let uv = center_uv(i.uv);
     let size = vec2<f32>(textureDimensions(tex));
     let dx = dpdx(i.uv);
@@ -320,19 +317,22 @@ fn vs_edge(v: EdgeIn) -> EdgeOut {
     return o;
 }
 
-@fragment
-fn fs_edge(i: EdgeOut) -> @location(0) vec4<f32> {
+fn original_fs_edge(i: EdgeOut) -> vec4<f32> {
     return i.color;
 }
 
 // The self-shadow map: depth seen from the light. Direct3D 9 puts texel centers on integer
 // coordinates, so the map is shifted half a texel right and down, as `PIXEL_OFFSET_D3D9` shifts
 // the picture.
+struct ShadowColorOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) original_clip: vec4<f32>,
+}
 @vertex
-fn vs_shadow(v: VsIn) -> @builtin(position) vec4<f32> {
+fn vs_shadow(v: VsIn) -> ShadowColorOut {
     let c = scene.light_view_proj * vec4<f32>(v.position, 1.0);
     let shift = 1.0 / scene.self_shadow.w;
-    return vec4<f32>(c.x + shift * c.w, c.y - shift * c.w, c.z, c.w);
+    return ShadowColorOut(vec4<f32>(c.x + shift * c.w, c.y - shift * c.w, c.z, c.w), c);
 }
 
 // Ground shadow: the model flattened onto y = 0 along the light, then lifted to the plane height,
@@ -350,8 +350,7 @@ fn vs_ground_shadow_edge(v: EdgeIn) -> @builtin(position) vec4<f32> {
     return ground_shadow_clip(v.position);
 }
 
-@fragment
-fn fs_ground_shadow() -> @location(0) vec4<f32> {
+fn original_fs_ground_shadow() -> vec4<f32> {
     return scene.ground_shadow;
 }
 
@@ -410,10 +409,85 @@ fn vs_display(@builtin(vertex_index) k: u32) -> PictureOut {
     return o;
 }
 
-@fragment
-fn fs_display(i: PictureOut) -> @location(0) vec4<f32> {
+fn original_fs_display(i: PictureOut) -> vec4<f32> {
     let n = i32(scene.self_shadow.w);
     let texel = clamp(vec2<i32>(i.uv * scene.self_shadow.w), vec2<i32>(0), vec2<i32>(n - 1));
-    let depth = textureLoad(shadow_map, texel, 0);
+    let depth = textureLoad(shadow_map, texel, 0).r;
     return vec4<f32>(depth, depth, depth, 1.0);
+}
+
+// Unshippable experiment. MRT follows the actual depth winner, with diagnostic blending disabled.
+struct DiagnosticOutput {
+    @location(0) color: vec4<f32>,
+    @location(1) field: vec4<f32>,
+}
+fn shadow_record(i: VsOut, color: vec4<f32>, kind: f32) -> DiagnosticOutput {
+    let world = center_world(i.world);
+    let c = scene.light_view_proj * vec4<f32>(world, 1.0);
+    let p = c.xyz / c.w;
+    let uv = vec2<f32>(1.0 + p.x, 1.0 - p.y) * 0.5;
+    let t = uv * scene.self_shadow.w - 0.5;
+    let f = fract(t);
+    let xy = vec2<i32>(floor(t));
+    let raw = vec4<f32>(map_depth(xy), map_depth(xy + vec2<i32>(1,0)), map_depth(xy + vec2<i32>(0,1)), map_depth(xy + vec2<i32>(1,1)));
+    let stages = vec2<f32>(mix(raw.x,raw.y,f.x), mix(raw.z,raw.w,f.x));
+    let depth = mix(stages.x,stages.y,f.y);
+    var k = scene.self_shadow.y;
+    if scene.self_shadow.z == 1.0 { k *= uv.y; }
+    let pre = max(p.z-depth,0.0)*k-0.3;
+    var field: vec4<f32>;
+    switch u32(scene.ground_shadow_plane.w) {
+        case 0u: { field = vec4<f32>(kind,mat.ambient.w,mat.params.z,mat.diffuse.a); }
+        case 1u: { field = vec4<f32>(world,1.0); }
+        case 2u: { field = c; }
+        case 3u: { field = vec4<f32>(p.z,uv,depth); }
+        case 4u: { field = vec4<f32>(t,f); }
+        case 5u: { field = vec4<f32>(vec2<f32>(xy),i.clip.z,i.clip.w); }
+        case 6u: { field = raw; }
+        case 7u: { field = vec4<f32>(stages,k,pre); }
+        case 8u: { field = vec4<f32>(1.0-clamp(pre,0.0,1.0),lit_fraction(world),0.0,1.0); }
+        default: { field = color; }
+    }
+    return DiagnosticOutput(color,field);
+}
+
+@fragment
+fn fs_main(i: VsOut) -> DiagnosticOutput {
+let color = original_fs_main(i);
+return shadow_record(i,color,1.0);
+}
+
+@fragment
+fn fs_accessory(i: VsOut) -> DiagnosticOutput {
+let color = original_fs_accessory(i);
+return shadow_record(i,color,2.0);
+}
+
+@fragment
+fn fs_picture(i: PictureOut) -> DiagnosticOutput {
+let color = original_fs_picture(i);
+return DiagnosticOutput(color,vec4<f32>(3.0,0.0,0.0,1.0));
+}
+
+@fragment
+fn fs_edge(i: EdgeOut) -> DiagnosticOutput {
+let color = original_fs_edge(i);
+return DiagnosticOutput(color,vec4<f32>(4.0,0.0,0.0,1.0));
+}
+
+@fragment
+fn fs_ground_shadow() -> DiagnosticOutput {
+let color = original_fs_ground_shadow();
+return DiagnosticOutput(color,vec4<f32>(5.0,0.0,0.0,1.0));
+}
+
+@fragment
+fn fs_display(i: PictureOut) -> DiagnosticOutput {
+let color = original_fs_display(i);
+return DiagnosticOutput(color,vec4<f32>(6.0,0.0,0.0,1.0));
+}
+
+@fragment
+fn fs_shadow_color(i: ShadowColorOut) -> @location(0) f32 {
+    return i.original_clip.z / i.original_clip.w;
 }

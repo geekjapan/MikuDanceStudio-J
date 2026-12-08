@@ -123,6 +123,8 @@ pub struct Renderer {
     /// The last background picture: the image it was made from, its uniform and bind group.
     picture: Option<(Arc<Image>, wgpu::Buffer, wgpu::BindGroup)>,
     targets: Option<Targets>,
+    diagnostic: Option<wgpu::Texture>,
+    shadow_depth_control: Option<wgpu::Texture>,
 }
 
 impl Renderer {
@@ -147,7 +149,7 @@ impl Renderer {
                 entry(
                     1,
                     wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -237,6 +239,8 @@ impl Renderer {
             models: HashMap::new(),
             picture: None,
             targets: None,
+            diagnostic: None,
+            shadow_depth_control: None,
         };
         match pollster::block_on(error_scope.pop()) {
             Some(e) => Err(format!("wgpu: {e}")),
@@ -329,7 +333,7 @@ impl Renderer {
 
         let to_linear = srgb_to_linear_table();
         let mut sum = vec![0f32; (width * height * 4) as usize];
-        for sample in frame.samples {
+        for (sample_index, sample) in frame.samples.iter().enumerate() {
             let shift = [
                 frame.pixel_offset[0] - sample[0],
                 frame.pixel_offset[1] - sample[1],
@@ -381,6 +385,26 @@ impl Renderer {
                 }
             }
             read_buf.unmap();
+            if let Ok(dir) = std::env::var("MDS_DIAG_DIR") {
+                let dir = std::path::Path::new(&dir);
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                diagnostic_readback(
+                    &self.device,
+                    &self.queue,
+                    self.diagnostic.as_ref().unwrap(),
+                    16,
+                    &dir.join(format!("sample-{sample_index}-fields.bin")),
+                )?;
+                if std::env::var("MDS_DIAG_GROUP").as_deref() == Ok("0") {
+                    diagnostic_readback(
+                        &self.device,
+                        &self.queue,
+                        self.shadow_map.texture(),
+                        4,
+                        &dir.join(format!("sample-{sample_index}-shadow.bin")),
+                    )?;
+                }
+            }
         }
         finish(error_scope)?;
         let n = frame.samples.len() as f32;
@@ -419,7 +443,7 @@ impl Renderer {
             fov: frame.view.edge_fov,
             self_shadow: stage.self_shadow.is_some_and(|s| s.shades()),
         };
-        for (&(mesh, pose), key) in frame.models.iter().zip(&keys) {
+        for (model_index, (&(mesh, pose), key)) in frame.models.iter().zip(&keys).enumerate() {
             let skin = mesh.skinned(pose, &edge_view);
             let stride = skin.stride();
             let body: Vec<f32> = skin
@@ -464,7 +488,12 @@ impl Renderer {
                 ];
                 let u = [
                     diffuse(m).as_slice(),
-                    &[m.ambient[0], m.ambient[1], m.ambient[2], 1.0],
+                    &[
+                        m.ambient[0],
+                        m.ambient[1],
+                        m.ambient[2],
+                        (model_index * 1000 + k + 1) as f32,
+                    ],
                     &[
                         m.specular[0],
                         m.specular[1],
@@ -807,11 +836,18 @@ impl Renderer {
                         module: &self.shader,
                         entry_point: Some(fs),
                         compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: COLOR_FORMAT,
-                            blend,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
+                        targets: &[
+                            Some(wgpu::ColorTargetState {
+                                format: COLOR_FORMAT,
+                                blend,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            }),
+                            Some(wgpu::ColorTargetState {
+                                format: wgpu::TextureFormat::Rgba32Float,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            }),
+                        ],
                     }),
                     multiview_mask: None,
                     cache: None,
@@ -876,7 +912,16 @@ impl Renderer {
                     bias: Default::default(),
                 }),
                 multisample: Default::default(),
-                fragment: None,
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("fs_shadow_color"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::R32Float,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
                 multiview_mask: None,
                 cache: None,
             });
@@ -957,6 +1002,25 @@ impl Renderer {
     ) -> wgpu::CommandEncoder {
         let (width, height) = (frame.width, frame.height);
         self.ensure((width, height), samples);
+        self.diagnostic = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("unshippable diagnostic MRT"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        }));
+        let diagnostic_view = self
+            .diagnostic
+            .as_ref()
+            .unwrap()
+            .create_view(&Default::default());
         if stage.shadow_map != self.shadow_map_size {
             (self.shadow_map, self.scene_group) = shadow_map(
                 &self.device,
@@ -977,11 +1041,40 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if self_shadow_map(stage).is_some() {
+            self.shadow_depth_control =
+                Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("control unchanged Depth32 winner"),
+                    size: self.shadow_map.texture().size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: SHADOW_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                }));
+            let shadow_depth_view = self
+                .shadow_depth_control
+                .as_ref()
+                .unwrap()
+                .create_view(&Default::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("self-shadow map"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.shadow_map,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &shadow_depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -1010,15 +1103,26 @@ impl Renderer {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mds-render"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
-                        store,
-                    },
-                })],
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                            store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &diagnostic_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
                     depth_ops: Some(wgpu::Operations {
@@ -1281,7 +1385,14 @@ fn scene_data(frame: &Frame, stage: &Stage, shift: [f32; 2]) -> Vec<u8> {
         frame.pixel_offset[0] - shift[0],
         frame.pixel_offset[1] - shift[1],
     ];
-    scene.extend([GROUND_SHADOW_HEIGHT, sample[0], sample[1], 0.0]);
+    scene.extend([
+        GROUND_SHADOW_HEIGHT,
+        sample[0],
+        sample[1],
+        std::env::var("MDS_DIAG_GROUP")
+            .ok()
+            .map_or(0.0, |v| v.parse::<f32>().unwrap()),
+    ]);
     let map_size = stage.shadow_map.texels() as f32;
     match self_shadow_map(stage) {
         Some(s) => {
@@ -1356,8 +1467,10 @@ fn shadow_map(
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: SHADOW_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         })
         .create_view(&Default::default());
@@ -1433,4 +1546,56 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 fn bind_entry(binding: u32, resource: wgpu::BindingResource) -> wgpu::BindGroupEntry {
     wgpu::BindGroupEntry { binding, resource }
+}
+
+fn diagnostic_readback(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    bpp: u32,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let size = texture.size();
+    let row = size.width * bpp;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("diagnostic readback"),
+        size: u64::from(padded * size.height),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(size.height),
+            },
+        },
+        size,
+    );
+    queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| e.to_string())?;
+    rx.recv()
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let mapped = slice.get_mapped_range().map_err(|e| e.to_string())?;
+    let data: Vec<u8> = mapped
+        .chunks(padded as usize)
+        .flat_map(|r| r[..row as usize].iter().copied())
+        .collect();
+    std::fs::write(path, data).map_err(|e| e.to_string())?;
+    drop(mapped);
+    buffer.unmap();
+    Ok(())
 }

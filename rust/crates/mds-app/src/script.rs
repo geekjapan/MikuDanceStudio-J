@@ -247,6 +247,22 @@ impl Host for Session {
             Command::SetFrame(frame) => self.editor.seek(frame),
             Command::StepFrame { forward } => self.editor.step_frame(forward),
             Command::LoadMotion(data) => self.load_motion(data, false),
+            Command::LoadBackgroundPicture { .. } | Command::LoadBackgroundMovie { .. } => {
+                use crate::scene::MediaIssue;
+                use mds_media::movie::MovieError;
+                self.editor.apply_reporting(command, |error| {
+                    let issue = match error {
+                        mds_doc::Error::BackgroundPicture(e) => MediaIssue::Picture(e.to_string()),
+                        // 旧版がフレームを開けなかったときのスクリプト診断。
+                        mds_doc::Error::BackgroundMovie(MovieError::Unsupported(_)) => {
+                            MediaIssue::Movie(MovieError::Frame)
+                        }
+                        mds_doc::Error::BackgroundMovie(e) => MediaIssue::Movie(e),
+                        _ => return error.to_string(),
+                    };
+                    media_message(issue, self.english)
+                })
+            }
             Command::LoadPose(_) if self.editor.doc.pmm.settings.options[0] != 0 => {
                 Err("menu item 202 is disabled".into())
             }
@@ -473,8 +489,11 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
     check_trace_targets(steps)?;
     let mut read = |name: &str| std::fs::read(resolve(root, out, name)).ok();
     let mut doc = Document::startup();
-    // 非表示ウィンドウの背景配置に使うビューポート。script4 の Windows 計測値。
-    doc.edit.viewport = Some(crate::viewport::media_viewport([0, 0, 2280, 1280]));
+    // 旧版のクライアント幅 2544、サイドバー 250、余白 9。
+    // RefreshMainWindowViewport は 16:9 に収めた高さを偶数にする。
+    let width = 2544 - 250 - 9;
+    let height = (width * 9 / 16) & !1;
+    doc.edit.viewport = Some(crate::viewport::media_viewport([0, 0, width, height]));
     let editor = Editor::new(doc, Some(root.join("Untitled.pmm")))?;
     let mut runner = Runner::with_host(Session {
         editor,

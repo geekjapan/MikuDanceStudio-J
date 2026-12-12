@@ -44,6 +44,10 @@ The other 512 are object class. The only `Warning` the loader logs is
 | `ray-mmd/Skybox` | 24 |
 
 
+現行の Rust 版で再採取する方法と旧版との比較手順は
+[検証用ツールの説明](../../../../tools/oracle/fx/README.md)を参照。
+このディレクトリには上記の C++ 版の記録を保存している。
+
 ## Files
 
 - `ray-mmd/<relative path>.plan.txt`: one plan per corpus effect, 515 files.

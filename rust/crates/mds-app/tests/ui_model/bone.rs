@@ -72,13 +72,6 @@ fn chain8() -> Editor {
     e
 }
 
-fn selected_bones(e: &Editor) -> Vec<usize> {
-    let m = e.doc.selected_model().unwrap();
-    (0..m.bone_pose.len())
-        .filter(|&i| m.bone_pose[i].flags[2] != 0)
-        .collect()
-}
-
 /// Radios 490 to 493 store 0, 1, 4, 3 in `timeline.edit_mode` (`command_panel_toggles.cpp:612` to
 /// `:650`: bone, box, move, rotate); the keys C, X and Z set bone-or-none, rotate (3) and move
 /// (4) (`key_ladder.cpp:99`, `:259`, `:290`). None of them marks the scene modified.

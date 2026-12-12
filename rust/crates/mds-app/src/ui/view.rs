@@ -3,8 +3,8 @@
 //! boxes (551, 552, 557), the frame volume slider 534, and the V, Shift+V, Alt+Enter and Esc keys
 //! (`src/app/key_ladder.cpp:68` and `:79`, `src/app/pump_edit_keys.cpp:298`).
 //!
-//! The display options live in egui's memory as a [`ViewOptions`] (see [`options`]). Nothing
-//! draws from them yet: `mds-render` has no grid, axes, info overlay, wire frame or edge switch,
+//! The display options live in egui's memory as a [`ViewOptions`] (see [`options`]).
+//! The viewport uses the AA switch. Grid, axes, info overlay and wire frame are pending,
 //! and the window shell shows one window. The ones the PMM stores are seeded from it whenever a
 //! document is opened; the menus here do not write them back (`Command::SetViewOption` and
 //! `SetFpsLimit` exist), so a save does not keep them.
@@ -16,8 +16,7 @@
 //! `command_view_menu.cpp:550`: the slider 0 to 200 sets the selected model's edge scale as it
 //! moves) and the edge color (286, `command_view_menu.cpp:1464`: the color picker in a window).
 //!
-//! The size limit of 212 is `EditState::max_texture_size`, which the shell has to set from its
-//! device; it is `None`, so nothing is refused, until it does.
+//! The window sets `EditState::max_texture_size` from the device for menu 212.
 
 use super::edit::{self, Form};
 use super::help;
@@ -79,6 +78,7 @@ impl ViewOptions {
         let p = &editor.doc.pmm;
         let mut o = previous.cloned().unwrap_or_else(|| ViewOptions {
             ground_shadow_gray: 1.0,
+            antialias: true,
             mipmap: true,
             frame_normalization: 100,
             ..ViewOptions::default()
@@ -359,7 +359,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     ui.add_enabled_ui(!camera, |ui| item(ui, ctx, "menu:253", None));
     item(ui, ctx, "menu:286", None);
     ui.separator();
-    item(ui, ctx, "menu:277", Some(o.antialias));
+    let available = ctx.viewport.as_ref().is_none_or(|v| v.supports_antialias());
+    ui.add_enabled_ui(available, |ui| {
+        item(ui, ctx, "menu:277", Some(available && o.antialias))
+    });
     ui.separator();
     item(ui, ctx, "menu:298", Some(o.mipmap));
     ui.separator();
@@ -394,7 +397,8 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     if let Some(real) = ui.input(|i| i.viewport().fullscreen) {
         with(&egui, ctx.editor, |o| o.fullscreen = real);
     }
-    let esc = !egui.egui_wants_keyboard_input()
+    let esc = super::viewport_active(ui.ctx())
+        && !egui.egui_wants_keyboard_input()
         && ui.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none());
     if esc && with(&egui, ctx.editor, |o| o.fullscreen) {
         ctx.run("key:Esc@fullscreen");

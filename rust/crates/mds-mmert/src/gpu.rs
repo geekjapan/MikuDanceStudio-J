@@ -2,7 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
+#[derive(Clone)]
 pub struct Gpu {
+    capabilities: Option<wgpu::Adapter>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     /// `name|backend`, the key the hash test records under.
@@ -12,13 +14,14 @@ pub struct Gpu {
     pub features: wgpu::Features,
 }
 
-/// The optional features the runtime uses when the adapter has them.
-const WANTED: wgpu::Features = wgpu::Features::FLOAT32_FILTERABLE
-    .union(wgpu::Features::TEXTURE_COMPRESSION_BC)
-    .union(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
-    .union(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
-
 impl Gpu {
+    /// アダプターが対応している機能だけをヘッドレス実行と画面描画で共有する。
+    pub const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::FLOAT32_FILTERABLE
+        .union(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+        .union(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        .union(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+        .union(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
+
     /// `Ok(None)` when the host has no adapter.
     pub fn new() -> Result<Option<Gpu>, String> {
         let backends = if cfg!(target_os = "macos") {
@@ -37,7 +40,7 @@ impl Gpu {
             return Ok(None);
         };
         let info = adapter.get_info();
-        let features = adapter.features() & WANTED;
+        let features = adapter.features() & Self::OPTIONAL_FEATURES;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("mds-mmert"),
             required_features: features,
@@ -51,6 +54,7 @@ impl Gpu {
             sink.lock().unwrap().push(e.to_string());
         }));
         Ok(Some(Gpu {
+            capabilities: Some(adapter),
             device,
             queue,
             adapter: format!("{}|{:?}", info.name, info.backend),
@@ -65,12 +69,31 @@ impl Gpu {
     /// [`Gpu::scoped`] reports only what its scopes catch.
     pub fn from_device(device: &wgpu::Device, queue: &wgpu::Queue, adapter: &str) -> Gpu {
         Gpu {
+            capabilities: None,
             device: device.clone(),
             queue: queue.clone(),
             adapter: adapter.to_string(),
             errors: Arc::new(Mutex::new(Vec::new())),
-            features: device.features() & WANTED,
+            features: device.features() & Self::OPTIONAL_FEATURES,
         }
+    }
+
+    /// 呼び出し側のデバイスを作成したアダプターで描画形式の対応状況を調べる。
+    pub fn with_adapter(mut self, adapter: &wgpu::Adapter) -> Self {
+        self.capabilities = Some(adapter.clone());
+        self
+    }
+
+    pub fn format_features(&self, format: wgpu::TextureFormat) -> wgpu::TextureFormatFeatures {
+        if let Some(adapter) = &self.capabilities {
+            if self
+                .features
+                .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+            {
+                return adapter.get_texture_format_features(format);
+            }
+        }
+        format.guaranteed_format_features(self.features)
     }
 
     /// Runs `f` inside validation and internal error scopes and returns its value with every

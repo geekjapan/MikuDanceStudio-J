@@ -10,6 +10,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("--mds-mesh-dump") => dump::run_mesh(&args[1..]),
         Some("--mds-script") => mds_app::script::run(&args[1..]),
         Some("--mds-trace") => dump::run_trace(&args[1..]),
         Some("--frame-dump") => frame_dump(&args[1..], dump::Mode::Continuous),
@@ -20,7 +21,7 @@ fn main() -> ExitCode {
             frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels4096))
         }
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-script <script> <out-dir>".into())
+            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-script <script> <out-dir>".into())
         }
         pmm => window::run(pmm.map(Into::into)),
     };

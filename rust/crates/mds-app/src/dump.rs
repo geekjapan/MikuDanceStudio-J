@@ -16,6 +16,8 @@
 //! MME は描画の後にアニメーションテクスチャを更新する。読み込み時の描画で最初の画像を選ぶ。
 //! 連続出力はフレーム 0 から毎回描画し、指定出力は保存位置での初回描画後に指定フレームだけ描画する。
 
+mod mesh;
+pub use mesh::run_mesh;
 mod trace;
 pub use trace::run_trace;
 

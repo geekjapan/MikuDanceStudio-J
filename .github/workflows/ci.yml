@@ -38,6 +38,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
             extension: ''
     env:
+      CXX: 'false'
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: '0'
     defaults:
@@ -52,7 +53,6 @@ jobs:
         run: |
           sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y --no-install-recommends clang pkg-config libasound2-dev libudev-dev libwayland-dev
-          echo 'CXX=clang++' >> "$GITHUB_ENV"
       - name: Install the repository Rust toolchain and target
         working-directory: rust
         run: |
@@ -104,7 +104,7 @@ jobs:
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --lib mme::tests:: -- --test-threads=1
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-mmert --lib model::tests::toon_resolution_keeps_shared_names_out_of_the_model_directory -- --exact --test-threads=1
           run_cpu_tests 2 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-physics --test l2_parity --test mmd_dynamics -- --test-threads=1
-          CXX=false run_cpu_tests 3 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-bullet -p mds-bullet-sys --test world --test mmd_abi --test handles -- --test-threads=1
+          run_cpu_tests 3 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-bullet -p mds-bullet-sys --test world --test mmd_abi --test handles -- --test-threads=1
       - name: Build the Rust workspace
         working-directory: rust
         run: cargo build --locked --release --workspace --target ${{ matrix.target }}
@@ -124,7 +124,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      CXX: clang++
+      CXX: 'false'
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: '0'
       RUST_TEST_NOCAPTURE: '1'

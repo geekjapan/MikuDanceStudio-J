@@ -524,3 +524,48 @@ fn shader_dialog_stops_native_output_even_on_a_subset() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// ScriptExternal の前と後で平面テクスチャのキューブ面を指定すると、旧版では
+/// 処理を止めるダイアログではなく、一度だけログを出して効果を無効にする。
+#[test]
+fn script_failure_is_latched_but_keeps_the_native_dump_and_bound_parameters() {
+    let Some(dir) = control_scene("run-failed") else {
+        return;
+    };
+    stage("post", &dir, Path::new(""));
+    let fx = dir.join("mmegold/post.fx");
+    let source = fs::read_to_string(&fx).unwrap();
+    for (name, index) in [("Work", 0), ("Small", 7)] {
+        let cmd = format!("RenderColorTarget0={name}");
+        let modified = source
+            .replace(&format!("texture2D {name} :"), &format!("texture {name} :"))
+            .replace(&format!("{cmd};"), &format!("{cmd}[0];"));
+        fs::write(&fx, modified).unwrap();
+        let result = run(&dir.join("post.pmm"), &dir, &["0", "1"]);
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{err}");
+        assert_eq!(
+            err.matches(&format!(
+                "Error: invalid render target: {cmd}  (technique: Post)"
+            ))
+            .count(),
+            1,
+            "{err}"
+        );
+        let expected = format!("Error: script run failed, effect disabled (runFailed latch): script command, command {index} (RenderColorTarget0), hr=0x00000001");
+        assert_eq!(err.matches(&expected).count(), 1, "{err}");
+        for frame in 0..=1 {
+            let probe = fs::read_to_string(dir.join(format!("post-{frame}.mme.txt"))).unwrap();
+            assert!(
+                probe.contains("effect mmegold/post.fx class 1 order 2 errors 1"),
+                "{probe}"
+            );
+            assert!(
+                probe.contains("param ViewportSize VIEWPORTPIXELSIZE 1 3 1x2x0 640 360"),
+                "{probe}"
+            );
+            assert!(dir.join(format!("post-{frame}.png")).is_file());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -94,6 +94,7 @@ pub struct Loaded {
     pub file: PathBuf,
     pub stamp: Option<SystemTime>,
     pub effect: Effect,
+    log_size: usize,
     pub owner: usize,
 }
 
@@ -501,6 +502,7 @@ impl Host {
                     binding,
                     file: file.to_path_buf(),
                     stamp: stamp(file),
+                    log_size: effect.sas.log.len(),
                     effect,
                     owner,
                 });
@@ -888,6 +890,14 @@ impl Host {
         }
         for l in &mut self.effects {
             l.effect.tick_animes(gpu, scene.time);
+            // MmeFlushSasLogDelta。実行エラーはログにだけ追加し、出力は続ける。
+            let sas = &l.effect.sas;
+            if sas.log.len() > l.log_size {
+                report
+                    .log
+                    .push(sas.log[l.log_size..].replace(&sas.path, &l.file.to_string_lossy()));
+                l.log_size = sas.log.len();
+            }
         }
         for item in &mut self.objects {
             if let Kind::Model(shape) = &mut item.kind {
@@ -955,6 +965,9 @@ impl Host {
             return false;
         };
         let sas = &self.effects[e].effect.sas;
+        if sas.run_failed {
+            return false;
+        }
         let tex = (m.has_texture, m.sphere_mode > 0, m.toon);
         mds_mme::plan::select(sas, PASS_OBJECT, s as i32, tex.0, tex.1, tex.2)
             .0

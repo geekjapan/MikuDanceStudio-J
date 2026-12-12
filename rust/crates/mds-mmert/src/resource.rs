@@ -261,10 +261,22 @@ fn decode_hdr(mut bytes: &[u8]) -> Result<image::Rgba32FImage, String> {
     let scales: [f64; 256] = std::array::from_fn(|e| 2.0_f64.powi(e as i32 - 136));
     let mut pos = 0;
     let mut previous = None;
+    let width = meta.width as usize;
+    let marker = [2, 2, (width >> 8) as u8, width as u8];
     for row in image.rows_mut() {
-        let [r, g, b, e] =
-            oxideav_hdr::rle::decode_scanline(bytes, &mut pos, meta.width as usize, &mut previous)
-                .map_err(|e| e.to_string())?;
+        let planar = (8..32768).contains(&width) && bytes[pos..].starts_with(&marker);
+        let mut channels = oxideav_hdr::rle::decode_scanline(bytes, &mut pos, width, &mut previous)
+            .map_err(|e| e.to_string())?;
+        // D3DX9 consumes the first RGBE tuple while probing for planar RLE.
+        // On the flat and old-RLE paths it starts writing at the next tuple.
+        // Use zero RGBE for the unwritten last pixel of each scanline.
+        if !planar {
+            for lane in &mut channels {
+                lane.copy_within(1.., 0);
+                lane[width - 1] = 0;
+            }
+        }
+        let [r, g, b, e] = channels;
         for (x, pixel) in row.enumerate() {
             let scale = scales[usize::from(e[x])];
             let [r, g, b] = [r[x], g[x], b[x]].map(|v| ((f64::from(v) + 0.5) * scale) as f32);
@@ -627,6 +639,25 @@ mod tests {
             assert_eq!(pixel.0.map(f32::to_bits), rgba, "pixel {i}");
         }
         assert!(decode_hdr(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn legacy_rgbe_consumes_a_probe_pixel_per_row() {
+        // 先頭画素、旧形式の連長符号、次の行の境界を別々に確認する。
+        let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n".to_vec();
+        hdr.extend([10, 0, 0, 136, 20, 0, 0, 136, 30, 0, 0, 136, 40, 0, 0, 136]);
+        hdr.extend([50, 0, 0, 136, 60, 0, 0, 136, 1, 1, 1, 2]);
+        let image = decode_hdr(&hdr).unwrap();
+        let red = image.pixels().map(|p| p[0]).collect::<Vec<_>>();
+        let tail = f32::from_bits(0x1000);
+        assert_eq!(red, [20.5, 30.5, 40.5, tail, 60.5, 60.5, 60.5, tail]);
+        assert!(decode_hdr(&hdr[..hdr.len() - 1]).is_err());
+        let mut single = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n".to_vec();
+        single.extend([128, 64, 32, 130]);
+        assert_eq!(
+            decode_hdr(&single).unwrap()[(0, 0)].0,
+            [tail, tail, tail, 1.0]
+        );
     }
 
     #[test]

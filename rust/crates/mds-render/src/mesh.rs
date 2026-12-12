@@ -249,6 +249,26 @@ impl Mesh {
         }
     }
 
+    /// Measure the same edge hull that is used by the vertex pass.
+    pub fn edge_probe(&self, pose: Option<&Pose>, view: &crate::View) -> crate::probe::EdgeProbe {
+        let mut bones = [Mat4::IDENTITY; 2];
+        if let Some(pose) = pose {
+            for (bone, &skin) in bones.iter_mut().zip(&pose.skin) {
+                *bone = Mat4(skin);
+            }
+        }
+        self.skin.edge_probe(
+            &bones,
+            &mds_skin::View {
+                world: Mat4(*view.edge_world.as_flattened().first_chunk().unwrap()),
+                camera_position: view.edge_origin,
+                camera_fov: view.edge_fov,
+                edge_scale: self.edge_scale,
+                self_shadow: false,
+            },
+        )
+    }
+
     /// The skin after the material morphs and the vertex pass of `pose` (`None`: the bind pose).
     /// A pose that is shorter or longer than the model's bone and morph tables is padded with the
     /// identity and zero weights, or cut.

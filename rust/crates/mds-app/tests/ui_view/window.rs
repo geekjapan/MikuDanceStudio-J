@@ -67,3 +67,23 @@ fn mmconfig_preserves_legacy_paths_and_other_fields() {
     assert_eq!(fs::read(&path).unwrap(), b"broken header");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn wav_volume_survives_restart_without_a_separate_window() {
+    use mds_app::ui::view;
+    let dir = std::env::temp_dir().join(format!("mds-volume-{}", std::process::id()));
+    let path = dir.join("Data/mmconfig.ini");
+    let (mut rig, config) = start(&dir);
+    for position in [27, 100, 1, 0] {
+        rig.with_ctx(|ctx| view::set_frame_volume(ctx, position))
+            .unwrap();
+        config.save(&rig.editor).unwrap();
+        let bytes = fs::read_to_string(&path).unwrap();
+        let value = 100 - position;
+        assert_eq!(bytes.lines().nth(25).unwrap(), value.to_string());
+        let (again, _) = start(&dir);
+        assert_eq!(again.options().frame_normalization, value);
+        assert!(!again.options().separate_window && !again.options().low_power);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

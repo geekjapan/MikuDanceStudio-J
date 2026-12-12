@@ -147,6 +147,15 @@ impl Editor {
             .and_then(Path::parent)
             .unwrap_or(Path::new("."))
             .to_path_buf();
+        Self::build_in(doc, path, running, dir)
+    }
+
+    pub(crate) fn build_in(
+        doc: Document,
+        path: Option<PathBuf>,
+        running: bool,
+        dir: PathBuf,
+    ) -> Result<Editor, String> {
         let read = |p: &str| read_model(&dir, p);
         let physics = match running {
             true => PhysicsScene::open_running(&doc.pmm, read)?,
@@ -156,7 +165,7 @@ impl Editor {
         let frame =
             doc.prepare_camera_frame(mds_doc::camera_anchors(&doc, &physics.scene.models), false);
         Ok(Editor {
-            mme: Mme::autoload(&doc, path.as_deref()),
+            mme: Mme::autoload_in(&doc, path.as_deref(), &dir).0,
             last_reload_ms: 0,
             assets: Assets::load(&doc, &dir)?,
             wave: wave_of(&doc, &dir),
@@ -366,8 +375,12 @@ impl Editor {
         if let Some(w) = wave {
             audio::stop();
             self.wave = None;
-            if self.doc.pmm.wave.enabled != 0 {
-                self.wave = Some(Arc::new(w.map_err(|e| format!("WAV: {e:?}"))?));
+            match w {
+                Ok(wave) => self.wave = Some(Arc::new(wave)),
+                Err(mds_media::wav::Reject::NotPcm) => {
+                    return Err("WAVE: WAVE(PCM)ファイルではありません".into());
+                }
+                Err(_) => {}
             }
         }
         if new_scene {
@@ -377,13 +390,18 @@ impl Editor {
         }
         let now = Files::of(&self.doc);
         if bodies {
-            // `CommitPhysicsEdits` puts the edited bodies into the world: it is built again from
-            // the edited PMDs.
+            // Rebuild the world with the edited model's current records.
             for (m, f) in self.doc.pmm.models.iter().zip(&self.doc.models) {
-                if let ModelFile::Pmd(pmd) = f {
-                    let bytes = pmd.write().map_err(|e| e.to_string())?;
-                    self.loaded.insert(m.path.text.clone(), bytes);
+                if m.slot != self.doc.pmm.selected_model_slot {
+                    continue;
                 }
+                let bytes = match f {
+                    ModelFile::Pmd(pmd) => pmd.write(),
+                    ModelFile::Pmx(pmx) => pmx.write(),
+                    ModelFile::Missing => continue,
+                }
+                .map_err(|e| e.to_string())?;
+                self.loaded.insert(m.path.text.clone(), bytes);
             }
         }
         if now.models != files.models || bodies {
@@ -612,7 +630,10 @@ impl Editor {
             }
             text.push(b);
         }
-        std::fs::write(&txt, text).map_err(|e| format!("{}: {e}", txt.display()))?;
+        file::write_atomic(&txt, |writer| {
+            use std::io::Write;
+            writer.write_all(&text).map_err(|e| e.to_string())
+        })?;
         Ok(run.outcome.map(|_| ()))
     }
 
@@ -668,7 +689,14 @@ impl Editor {
 
     /// One window pass at wall-clock `now_ms`; see the module doc.
     pub fn pump(&mut self, now_ms: u64) -> Result<(), String> {
-        let result = self.pump_inner(now_ms);
+        let dt = self
+            .last_pump_ms
+            .map_or(0.0, |t| now_ms.saturating_sub(t) as f32 * 0.001);
+        self.pump_with_delta(now_ms, dt)
+    }
+
+    pub(crate) fn pump_with_delta(&mut self, now_ms: u64, dt: f32) -> Result<(), String> {
+        let result = self.pump_inner(now_ms, dt);
         self.sync_physics_pose();
         if result.is_ok() {
             self.refresh_camera();
@@ -676,10 +704,7 @@ impl Editor {
         result
     }
 
-    fn pump_inner(&mut self, now_ms: u64) -> Result<(), String> {
-        let dt = self
-            .last_pump_ms
-            .map_or(0.0, |t| now_ms.saturating_sub(t) as f32 * 0.001);
+    fn pump_inner(&mut self, now_ms: u64, dt: f32) -> Result<(), String> {
         self.last_pump_ms = Some(now_ms);
         let gate = self.render_gate();
         if self.mme.switches.auto_reload && now_ms >= self.last_reload_ms + 100 {

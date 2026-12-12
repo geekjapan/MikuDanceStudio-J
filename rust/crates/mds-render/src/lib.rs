@@ -54,6 +54,7 @@ mod accessory;
 mod mesh;
 pub mod picture;
 mod png;
+pub mod probe;
 mod renderer;
 pub mod scene;
 mod texture;
@@ -187,8 +188,8 @@ pub struct Stage<'a> {
 }
 
 /// The size of the self-shadow map, square. The app's default is 2048 (the render target of the
-/// `shadow` lines of the golden2 probes); its shadow panel also offers 4096, which no golden image
-/// covers.
+/// `shadow` lines of the golden2 probes); its shadow panel also offers 4096, captured in the
+/// `selfshadow4096` golden images.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowMapSize {
     #[default]

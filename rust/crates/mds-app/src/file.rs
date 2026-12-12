@@ -51,6 +51,17 @@ pub(crate) fn write_atomic(
     Ok(())
 }
 
+/// 逐次書き込み用。既存ファイルが別名で参照されていても、元の内容を切り詰めない。
+pub(crate) fn create_output(out: &Path) -> std::io::Result<File> {
+    let (temporary, file) = temporary_output(out)?;
+    if let Err(e) = std::fs::rename(&temporary, out) {
+        drop(file);
+        let _ = std::fs::remove_file(temporary);
+        return Err(e);
+    }
+    Ok(file)
+}
+
 // Skip names left by an interrupted run or selected by another caller.
 fn temporary_output(out: &Path) -> std::io::Result<(PathBuf, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);

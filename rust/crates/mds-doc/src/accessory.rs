@@ -164,13 +164,9 @@ fn place(
     Ok(slot)
 }
 
-/// `LoadWaveFile`: a RIFF WAVE file sets the path and enables the wave;
-/// anything else clears both.
-// ponytail: only the RIFF/WAVE header is checked; `WaveLoadFile` also needs
-// a PCM `fmt ` and a `data` chunk. Port its parser when a script loads a
-// broken WAV.
+/// 波形を読み込めなかったときは、直前のファイル名と有効フラグも消える。
 pub(crate) fn load_wave(p: &mut Pmm, path: &str, data: &[u8]) {
-    let ok = data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WAVE";
+    let ok = mds_media::wav::Wave::validate(data).is_ok();
     p.wave.enabled = u8::from(ok);
     p.wave.path = fixed(if ok { path } else { "" });
 }

@@ -25,6 +25,50 @@ const MATERIAL_BYTES: u64 = 80;
 /// (one mesh can be drawn twice with two poses).
 type Key = (u64, u32);
 
+/// 効果に置き換えられず、標準描画に残った材質ごとのパス。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MaterialPasses {
+    pub body: bool,
+    pub edge: bool,
+}
+
+/// MME が割り当てごとに選んだ標準描画。並びは Frame.models と Stage.accessories に対応する。
+/// 影マップは zplot の出力を深度に写したもの。指定のないときは通常の描画と同じ。
+#[derive(Clone, Copy, Default)]
+pub struct StandardDraw<'a> {
+    pub models: &'a [&'a [MaterialPasses]],
+    pub accessories: &'a [&'a [MaterialPasses]],
+    pub shadow_map: Option<&'a wgpu::TextureView>,
+}
+
+/// モデル読込中に作成・転送できなかったリソース。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelResource {
+    Vertices,
+    EdgeVertices,
+    Indices,
+    IndexData,
+    Materials,
+}
+
+#[derive(Debug)]
+pub struct ModelUploadError {
+    pub resource: ModelResource,
+    pub cause: wgpu::Error,
+}
+
+impl std::fmt::Display for ModelUploadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "wgpu: model {:?}: {}", self.resource, self.cause)
+    }
+}
+
+impl std::error::Error for ModelUploadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
 struct Pipelines {
     body: wgpu::RenderPipeline,
     body_two_sided: wgpu::RenderPipeline,
@@ -292,13 +336,25 @@ impl Renderer {
         stage: &Stage,
         sample_count: u32,
     ) -> Result<(), String> {
+        self.render_selected(target, frame, stage, sample_count, StandardDraw::default())
+    }
+
+    /// MME が材質ごとに本体と輪郭を別々に描画する場合の標準パス。
+    pub fn render_selected(
+        &mut self,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        stage: &Stage,
+        sample_count: u32,
+        draw: StandardDraw<'_>,
+    ) -> Result<(), String> {
         check(frame)?;
         if !matches!(sample_count, 1 | 2 | 4 | 8) {
             return Err(format!("unsupported sample count {sample_count}"));
         }
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        self.upload(frame, stage);
-        let encoder = self.encode(target, frame, stage, None, sample_count, None);
+        self.upload(frame, stage).map_err(|e| e.to_string())?;
+        let encoder = self.encode(target, frame, stage, (None, sample_count), draw, None);
         self.queue.submit([encoder.finish()]);
         finish(error_scope)
     }
@@ -317,7 +373,7 @@ impl Renderer {
         }
         let (width, height) = (frame.width, frame.height);
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        self.upload(frame, stage);
+        self.upload(frame, stage).map_err(|e| e.to_string())?;
 
         let size = wgpu::Extent3d {
             width,
@@ -348,7 +404,14 @@ impl Renderer {
         let mut sum = vec![0f32; (width * height * 4) as usize];
         for sample in frame.samples {
             let shift = sample_shift(frame.pixel_offset, *sample);
-            let mut encoder = self.encode(&target_view, frame, stage, Some(shift), 1, None);
+            let mut encoder = self.encode(
+                &target_view,
+                frame,
+                stage,
+                (Some(shift), 1),
+                StandardDraw::default(),
+                None,
+            );
             encoder.copy_texture_to_buffer(
                 target.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -412,7 +475,7 @@ impl Renderer {
     pub(crate) fn observe(&mut self, frame: &Frame, stage: &Stage) -> Result<Vec<Draw>, String> {
         check(frame)?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        self.upload(frame, stage);
+        self.upload(frame, stage).map_err(|e| e.to_string())?;
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("draw observer"),
             size: wgpu::Extent3d {
@@ -429,29 +492,39 @@ impl Renderer {
         });
         let view = target.create_view(&Default::default());
         let mut draws = Vec::new();
-        let encoder = self.encode(&view, frame, stage, None, 1, Some(&mut draws));
+        let encoder = self.encode(
+            &view,
+            frame,
+            stage,
+            (None, 1),
+            StandardDraw::default(),
+            Some(&mut draws),
+        );
         self.queue.submit([encoder.finish()]);
         finish(scope)?;
         Ok(draws)
     }
 
+    fn next_key(seen: &mut HashMap<u64, u32>, id: u64) -> Key {
+        let n = seen.entry(id).or_default();
+        let key = (id, *n);
+        *n += 1;
+        key
+    }
+
     /// The keys of the models of `frame`, in order.
     fn keys(frame: &Frame) -> Vec<Key> {
-        let mut seen: HashMap<u64, u32> = HashMap::new();
+        let mut seen = HashMap::new();
         frame
             .models
             .iter()
-            .map(|(mesh, _)| {
-                let n = seen.entry(mesh.id).or_default();
-                *n += 1;
-                (mesh.id, *n - 1)
-            })
+            .map(|(mesh, _)| Self::next_key(&mut seen, mesh.id))
             .collect()
     }
 
     /// Creates the buffers of the models that are new, writes this frame's vertices and material
     /// values into all of them, and drops the models the frame does not list.
-    fn upload(&mut self, frame: &Frame, stage: &Stage) {
+    fn upload(&mut self, frame: &Frame, stage: &Stage) -> Result<(), ModelUploadError> {
         let keys = Self::keys(frame);
         let edge_view = EdgeView {
             world: frame.view.edge_world.concat().try_into().expect("4 x 4"),
@@ -460,6 +533,10 @@ impl Renderer {
             self_shadow: stage.self_shadow.is_some_and(|s| s.shades()),
         };
         for (&(mesh, pose), key) in frame.models.iter().zip(&keys) {
+            if !self.models.contains_key(key) {
+                let prepared = self.prepare(mesh)?;
+                self.models.insert(*key, prepared);
+            }
             let skin = mesh.skinned(pose, &edge_view);
             let stride = skin.stride();
             let body: Vec<f32> = skin
@@ -485,10 +562,6 @@ impl Renderer {
                     m.diffuse[3],
                 ]
             };
-            if !self.models.contains_key(key) {
-                let prepared = self.prepare(mesh);
-                self.models.insert(*key, prepared);
-            }
             let p = self.models.get_mut(key).expect("inserted above");
             self.queue.write_buffer(&p.vertices, 0, &bytes(&body));
             self.queue.write_buffer(&p.edge_vertices, 0, &edge_data);
@@ -624,6 +697,7 @@ impl Renderer {
         }
         self.models
             .retain(|k, _| keys.contains(k) || accessory_keys.contains(k));
+        Ok(())
     }
 
     // AviBgOverlayRefresh の StretchRect。デコードしたフレームだけを転送し、
@@ -801,37 +875,98 @@ impl Renderer {
             .collect()
     }
 
-    /// Buffers for `mesh`, with the sizes its vertex count and material count fix; the contents
-    /// come with the first upload.
-    fn prepare(&self, mesh: &Mesh) -> Prepared {
-        let device = &self.device;
-        let index_data: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
-        let indices = empty_buffer(device, wgpu::BufferUsages::INDEX, index_data.len() as u64);
-        self.queue.write_buffer(&indices, 0, &index_data);
-        let vertices = mesh.vertex_count() as u64;
-        let mut uploaded = HashMap::new();
-        let views = mesh
-            .materials
-            .iter()
-            .map(|m| {
-                let t = &m.textures;
-                let sphere = t.sphere.as_ref().map(|(img, _)| img.clone());
-                [
-                    self.view_of(&mut uploaded, &t.texture, &self.white),
-                    self.view_of(&mut uploaded, &sphere, &self.white),
-                    self.view_of(&mut uploaded, &t.toon, &self.toon),
-                ]
-            })
-            .collect();
-        Prepared {
-            vertices: empty_buffer(device, wgpu::BufferUsages::VERTEX, vertices * BODY_STRIDE),
-            edge_vertices: empty_buffer(device, wgpu::BufferUsages::VERTEX, vertices * EDGE_STRIDE),
+    /// 読み込んだメッシュを最初の描画と同じバッファで準備する。
+    /// 途中で失敗した場合は、それまでのシーンのバッファを保持する。
+    pub fn prepare_models<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = &'a Mesh>,
+    ) -> Result<(), ModelUploadError> {
+        let mut ready = Vec::new();
+        let mut seen = HashMap::new();
+        for mesh in meshes {
+            let key = Self::next_key(&mut seen, mesh.id);
+            if !self.models.contains_key(&key) {
+                ready.push((key, self.prepare(mesh)?));
+            }
+        }
+        self.models
+            .retain(|(id, n), _| seen.get(id).is_some_and(|count| n < count));
+        self.models.extend(ready);
+        Ok(())
+    }
+
+    // wgpu は確保に失敗してもハンドルを返す。書き込みやキャッシュへの登録の前に確認する。
+    fn model_resource<T>(
+        &self,
+        resource: ModelResource,
+        create: impl FnOnce() -> T,
+    ) -> Result<T, ModelUploadError> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let value = create();
+        let validation = pollster::block_on(validation.pop());
+        let internal = pollster::block_on(internal.pop());
+        let memory = pollster::block_on(memory.pop());
+        match memory.or(internal).or(validation) {
+            Some(cause) => Err(ModelUploadError { resource, cause }),
+            None => Ok(value),
+        }
+    }
+
+    fn prepare(&self, mesh: &Mesh) -> Result<Prepared, ModelUploadError> {
+        let count = mesh.vertex_count() as u64;
+        let vertices = self.model_resource(ModelResource::Vertices, || {
+            empty_buffer(
+                &self.device,
+                wgpu::BufferUsages::VERTEX,
+                count * BODY_STRIDE,
+            )
+        })?;
+        let edge_vertices = self.model_resource(ModelResource::EdgeVertices, || {
+            empty_buffer(
+                &self.device,
+                wgpu::BufferUsages::VERTEX,
+                count * EDGE_STRIDE,
+            )
+        })?;
+        let indices = self.model_resource(ModelResource::Indices, || {
+            empty_buffer(
+                &self.device,
+                wgpu::BufferUsages::INDEX,
+                mesh.indices.len() as u64 * 4,
+            )
+        })?;
+        self.model_resource(ModelResource::IndexData, || {
+            let data: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
+            self.queue.write_buffer(&indices, 0, &data);
+        })?;
+        let materials = self.model_resource(ModelResource::Materials, || {
+            let mut uploaded = HashMap::new();
+            let views = mesh
+                .materials
+                .iter()
+                .map(|m| {
+                    let t = &m.textures;
+                    let sphere = t.sphere.as_ref().map(|(img, _)| img.clone());
+                    [
+                        self.view_of(&mut uploaded, &t.texture, &self.white),
+                        self.view_of(&mut uploaded, &sphere, &self.white),
+                        self.view_of(&mut uploaded, &t.toon, &self.toon),
+                    ]
+                })
+                .collect();
+            self.material_groups(views, &self.repeat)
+        })?;
+        Ok(Prepared {
+            vertices,
+            edge_vertices,
             indices,
-            materials: self.material_groups(views, &self.repeat),
+            materials,
             edge_drawn: Vec::new(),
             alpha: Vec::new(),
             ranges: Vec::new(),
-        }
+        })
     }
 
     /// The pipelines for `samples` and the depth and multisample targets for `size`, built if the
@@ -1082,8 +1217,8 @@ impl Renderer {
         target: &wgpu::TextureView,
         frame: &Frame,
         stage: &Stage,
-        sample_shift: Option<[f32; 2]>,
-        samples: u32,
+        (sample_shift, samples): (Option<[f32; 2]>, u32),
+        draw: StandardDraw<'_>,
         mut observer: Option<&mut Vec<Draw>>,
     ) -> wgpu::CommandEncoder {
         let world = frame.view.edge_world;
@@ -1124,7 +1259,10 @@ impl Renderer {
             None => (target, None, wgpu::StoreOp::Store),
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if self_shadow_map(stage).is_some() {
+        let projected = draw
+            .shadow_map
+            .map(|map| scene_group(&self.device, &self.scene_layout, &self.scene_buf, map));
+        if projected.is_none() && self_shadow_map(stage).is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("self-shadow map"),
                 color_attachments: &[],
@@ -1184,7 +1322,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.scene_group, &[]);
+            pass.set_bind_group(0, projected.as_ref().unwrap_or(&self.scene_group), &[]);
             if let (Some(_), Some((_, _, group))) = (&stage.picture, &self.picture) {
                 pass.set_pipeline(&pipelines.picture);
                 pass.set_bind_group(1, group, &[]);
@@ -1232,6 +1370,9 @@ impl Renderer {
             // Native draw order: all bodies precede the edge pass, including
             // when two different models overlap in the same frame.
             for kind in [Kind::Body, Kind::Edge] {
+                if kind == Kind::Edge && stage.suppress_outlines {
+                    continue;
+                }
                 for (index, (&(mesh, _), key)) in
                     frame.models.iter().zip(Self::keys(frame)).enumerate()
                 {
@@ -1247,13 +1388,23 @@ impl Renderer {
                         &res.edge_vertices
                     };
                     pass.set_vertex_buffer(0, vertices.slice(..));
-                    for ((m, (_, group)), (&alpha, &has_edge)) in mesh
+                    for (subset, ((m, (_, group)), (&alpha, &has_edge))) in mesh
                         .materials
                         .iter()
                         .zip(&res.materials)
                         .zip(res.alpha.iter().zip(&res.edge_drawn))
+                        .enumerate()
                     {
-                        if m.count == 0 {
+                        let enabled = draw.models.get(index).is_none_or(|row| {
+                            row.get(subset).is_some_and(|pass| {
+                                if kind == Kind::Body {
+                                    pass.body
+                                } else {
+                                    pass.edge
+                                }
+                            })
+                        });
+                        if m.count == 0 || !enabled {
                             continue;
                         }
                         let fixed = stage.self_shadow.is_none();
@@ -1287,7 +1438,12 @@ impl Renderer {
                     }
                 }
             }
-            for (a, key) in stage.accessories.iter().zip(Self::accessory_keys(stage)) {
+            for (index, (a, key)) in stage
+                .accessories
+                .iter()
+                .zip(Self::accessory_keys(stage))
+                .enumerate()
+            {
                 if !a.state.visible {
                     continue;
                 }
@@ -1299,10 +1455,18 @@ impl Renderer {
                 });
                 pass.set_index_buffer(res.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, res.vertices.slice(..));
-                for ((&(start, count), (_, group)), &alpha) in
-                    res.ranges.iter().zip(&res.materials).zip(&res.alpha)
+                for (subset, ((&(start, count), (_, group)), &alpha)) in res
+                    .ranges
+                    .iter()
+                    .zip(&res.materials)
+                    .zip(&res.alpha)
+                    .enumerate()
                 {
-                    if count > 0 && alpha > 0.0 {
+                    let enabled = draw
+                        .accessories
+                        .get(index)
+                        .is_none_or(|row| row.get(subset).is_some_and(|pass| pass.body));
+                    if enabled && count > 0 && alpha > 0.0 {
                         pass.set_bind_group(1, group, &[]);
                         pass.draw_indexed(start..start + count, 0, 0..1);
                         note(None, Kind::Other, start, count / 3, &|| {
@@ -1578,15 +1742,24 @@ fn shadow_map(
             view_formats: &[],
         })
         .create_view(&Default::default());
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let group = scene_group(device, scene_layout, scene_buf, &map);
+    (map, group)
+}
+
+fn scene_group(
+    device: &wgpu::Device,
+    scene_layout: &wgpu::BindGroupLayout,
+    scene_buf: &wgpu::Buffer,
+    map: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: scene_layout,
         entries: &[
             bind_entry(0, scene_buf.as_entire_binding()),
-            bind_entry(1, wgpu::BindingResource::TextureView(&map)),
+            bind_entry(1, wgpu::BindingResource::TextureView(map)),
         ],
-    });
-    (map, group)
+    })
 }
 
 fn empty_buffer(device: &wgpu::Device, usage: wgpu::BufferUsages, size: u64) -> wgpu::Buffer {

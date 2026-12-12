@@ -22,6 +22,18 @@ from check_shader_inputs import source_identity, sha, include_recipe, literal_in
 
 
 class NativeProfileTest(unittest.TestCase):
+    def test_reviewed_recipe_and_patch_inventory(self):
+        reference = json.loads(Path(__file__).with_name('native-profile-reference.json').read_text())
+        contract = reference['producer_contract']
+        root = Path(__file__).parent.parent / 'vkd3d'
+        self.assertEqual(sha(root / 'build.sh'), contract['recipe_sha256'])
+        patches = sorted((root / 'patches').glob('*.patch'))
+        self.assertEqual({path.name: sha(path) for path in patches}, contract['patches'])
+        self.assertEqual(sha(patches[0]), reference['patch_sha256'])
+        changed = {line.split()[1][2:] for path in patches[1:]
+                   for line in path.read_text().splitlines() if line.startswith('--- a/')}
+        self.assertEqual(changed, set(contract['patched_sources']))
+
     def test_frozen_reference_and_generated_difference(self):
         reference = json.loads(Path(__file__).with_name('native-profile-reference.json').read_text())
         def content(name):
@@ -43,6 +55,27 @@ class NativeProfileTest(unittest.TestCase):
             reference['include_recipe'] = include_recipe((root / 'Makefile').read_text())
             reference['literal_include_graph'] = literal_include_graph(root, reference['production_units'])
             self.assertTrue(source_identity(root, reference)['identical_source_profile'])
+            fresh = copy.deepcopy(reference)
+            fresh['finite_record_compile_recipe'] = fresh['include_recipe']
+            changes = fresh['producer_contract']['patched_sources']
+            with patch.object(collector, 'producer_identity') as verify:
+                for name in changes:
+                    (root / name).write_text('reviewed')
+                    changes[name] = sha(root / name)
+                result = source_identity(root, fresh, build_record=root.parent)
+                verify.assert_called_once()
+                self.assertFalse(result['identical_source_profile'])
+                self.assertEqual(set(result['handwritten_source_differences']), set(changes))
+                with self.assertRaisesRegex(RuntimeError, 'non-generated reference source differs'):
+                    source_identity(root, fresh)
+                for name in changes:
+                    for value in ('unknown', content(name)):
+                        (root / name).write_text(value)
+                        with self.assertRaisesRegex(RuntimeError, 'non-generated reference source differs'):
+                            source_identity(root, fresh, build_record=root.parent)
+                    (root / name).write_text('reviewed')
+                for name in changes:
+                    (root / name).write_text(content(name))
             for name in reference['source_files']:
                 with self.subTest(changed=name):
                     path = root / name

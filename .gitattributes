@@ -9,3 +9,7 @@ src/**/*.inc text eol=lf
 tools/ui_inventory/* text eol=lf
 tests/fixtures/rust/camera-reload/*.txt text eol=lf
 tests/fixtures/rust/camera-reload/*.tsv text eol=lf
+# Windows のチェックアウトでもネイティブプロファイルの SHA-256 を保持する。
+tools/vkd3d/build.sh text eol=lf
+tools/vkd3d/patches/*.patch text eol=lf
+tools/vkd3d-rust-probe/shader_matrix.py text eol=lf

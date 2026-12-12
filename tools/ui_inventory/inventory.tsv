@@ -401,13 +401,13 @@ drop:oni	drop		Drop a .oni file on the window to load it	src/window/ui_dropfiles
 menu:mme-40005	menu	特效配置(&M)	Effect Mapping(&M)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:364	mme	ui::mme::open_mapping
 menu:mme-40006	menu	使用特效(&E) Ctrl+Shift+E	Enable Effect(&E) Ctrl+Shift+E	third_party/mmeffect/src/mmeffect/mme_ui.cpp:367	mme	ui::mme::toggle_effects
 menu:mme-40001	menu	自动更新(&O)	Auto Reload(&O)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:331	mme	ui::mme::toggle_auto_reload
-menu:mme-40022	menu	自动保存配置文件(&S)	Auto Save Mapping File(&S)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:383	mme	
+menu:mme-40022	menu	自动保存配置文件(&S)	Auto Save Mapping File(&S)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:383	mme	ui::mme::toggle_auto_save
 menu:mme-40004	menu	全部更新(&R)	Reload All(&R)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:361	mme	ui::mme::reload_all
 menu:mme-40002	menu	日志窗口(&L)	Log Window(&L)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:339	mme	ui::mme::open_log
 menu:mme-40003	menu	MMEffect版本信息(&A)	About MMEffect(&A)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:342	mme	ui::mme::open_about
 key:Ctrl+Shift+E	key	使用特效(&E) Ctrl+Shift+E	Toggle the effects (posts menu 40006)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:237	mme	ui::mme::toggle_effects
 dlg:IDD_MME_LOG	dialog	MMEffect Log	MMEffect Log	third_party/mmeffect/src/mmeffect/mme_ui.cpp:593	mme	ui::mme::pass
-dlg:IDD_MME_MAPPING	dialog	エフェクトファイル割り当て	Map Effect File	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:2089	mme-dialog	
+dlg:IDD_MME_MAPPING	dialog	エフェクトファイル割り当て	Map Effect File	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:2089	mme-dialog	ui::mme::open_mapping
 menu:mme-dialog-40009	menu	导入设定(&O)	Open(&O)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1877	mme-dialog	ui::mme::dialog::open_emm
 menu:mme-dialog-40010	menu	保存设定(&S)	Save(&S)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1891	mme-dialog	ui::mme::dialog::save_emm
 menu:mme-dialog-40016	menu	模型为单位导入设定(&M)	Open by Model(&M)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1903	mme-dialog	ui::mme::dialog::open_emd
@@ -419,7 +419,7 @@ menu:mme-dialog-40013	menu	不显示/显示(&H)	Hide/Show(&H)	third_party/mmeffe
 menu:mme-dialog-40008	menu	重置为默认设定(&R)	Reset with default(&R)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1874	mme-dialog	ui::mme::dialog::reset_default
 menu:mme-dialog-40006	menu	子集展开(&E)	Subset-Extract(&E)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1861	mme-dialog	ui::mme::dialog::subset_extract
 menu:mme-dialog-40014	menu	反编译特效文件(&D)	Disassemble Effect(&D)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1989	mme-dialog	ui::mme::dialog::disassemble
-menu:mme-dialog-40028	menu	跳过设备验证(&S)	Skip Device Validation(&S)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1992	mme-dialog	
+menu:mme-dialog-40028	menu	跳过设备验证(&S)	Skip Device Validation(&S)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1992	mme-dialog	ui::mme::toggle_skip_validation
 ctl:mme-dialog-1	button	确定	OK	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1983	mme-dialog	ui::mme::dialog::close
 ctl:mme-dialog-2	button	取消	Cancel	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1975	mme-dialog	ui::mme::dialog::cancel
 ctl:mme-dialog-1002	tab	<tab 1002>	<tab 1002>	~third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1746	mme-dialog	ui::mme::dialog::show

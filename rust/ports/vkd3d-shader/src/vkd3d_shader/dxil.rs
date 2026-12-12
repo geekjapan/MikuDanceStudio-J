@@ -6684,9 +6684,9 @@ unsafe extern "C" fn sm6_value_is_dx_intrinsic_dcl(mut r#fn: *const sm6_value) -
                 .as_ptr(),
         );
     }
-    return (*r#fn).u.function.is_prototype as ::core::ffi::c_int != 0
+    return (*crate::required(r#fn)).u.function.is_prototype as ::core::ffi::c_int != 0
         && strncmp(
-            (*r#fn).u.function.name,
+            (*crate::required(r#fn)).u.function.name,
             b"dx.op.\0".as_ptr() as *const ::core::ffi::c_char,
             6 as size_t,
         ) == 0;
@@ -10195,7 +10195,8 @@ unsafe extern "C" fn sm6_parser_globals_init(mut sm6: *mut sm6_parser) -> vkd3d_
         i = i.wrapping_add(1);
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_INDEXABLE_TEMP.0
             && !(*crate::required(ins)).declaration.indexable_temp.initialiser.is_null()
         {

@@ -6023,8 +6023,8 @@ unsafe extern "C" fn vsir_program_scan(
         vsir_program_trace(program);
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
-        ret = vkd3d_shader_scan_instruction(&raw mut context, ins);
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ret = vkd3d_shader_scan_instruction(&raw mut context, current_instruction);
         if ret < 0 as ::core::ffi::c_int {
             break;
         }

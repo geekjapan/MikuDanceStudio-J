@@ -7287,8 +7287,8 @@ pub unsafe extern "C" fn d3d_asm_compile(
     indent = 0 as ::core::ffi::c_uint;
     it = vsir_program_iterator(&raw mut (*program).instructions);
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
-        match (*crate::required(ins)).opcode {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        match (*current_instruction).opcode {
             vkd3d_shader_opcode::VSIR_OP_ELSE
             | vkd3d_shader_opcode::VSIR_OP_ENDIF
             | vkd3d_shader_opcode::VSIR_OP_ENDLOOP
@@ -7321,8 +7321,8 @@ pub unsafe extern "C" fn d3d_asm_compile(
             );
             i = i.wrapping_add(1);
         }
-        shader_dump_instruction(&raw mut compiler, ins);
-        match (*crate::required(ins)).opcode {
+        shader_dump_instruction(&raw mut compiler, current_instruction);
+        match (*current_instruction).opcode {
             vkd3d_shader_opcode::VSIR_OP_ELSE
             | vkd3d_shader_opcode::VSIR_OP_IF
             | vkd3d_shader_opcode::VSIR_OP_IFC

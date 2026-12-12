@@ -1443,7 +1443,6 @@ name = "mds-physics"
 version = "0.1.0"
 dependencies = [
  "mds-bullet-core",
- "mds-bullet-sys",
  "mds-crtmath",
  "mds-formats",
  "mds-math",

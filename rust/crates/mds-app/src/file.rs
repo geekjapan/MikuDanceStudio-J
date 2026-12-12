@@ -5,7 +5,10 @@
 
 use crate::scene::read_model;
 use mds_doc::Document;
-use std::path::Path;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A PMM and the model files it names; model paths resolve against `dir` as
 /// [`read_model`] does. Rejects a negative current frame, as `SceneSession::Load` does.
@@ -27,6 +30,44 @@ pub fn read(path: &Path) -> Result<Document, String> {
 pub fn write(doc: &Document, path: &Path) -> Result<(), String> {
     let bytes = doc.save().map_err(|e| e.to_string())?;
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Replaces an output after its full contents have been written in the same directory.
+pub(crate) fn write_atomic(
+    out: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<(), String>,
+) -> Result<(), String> {
+    let (temporary, file) = temporary_output(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut writer = BufWriter::new(file);
+    let written = write(&mut writer)
+        .and_then(|()| writer.flush().map_err(|e| e.to_string()))
+        .and_then(|()| writer.get_ref().sync_all().map_err(|e| e.to_string()));
+    drop(writer);
+    let result = written.and_then(|()| std::fs::rename(&temporary, out).map_err(|e| e.to_string()));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(temporary);
+        return Err(format!("{}: {e}", out.display()));
+    }
+    Ok(())
+}
+
+// Skip names left by an interrupted run or selected by another caller.
+fn temporary_output(out: &Path) -> std::io::Result<(PathBuf, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
+        // Do not append to a valid name that already reaches the filesystem's
+        // component length limit. Keep the temporary on the same filesystem.
+        let path = out.with_file_name(format!(".mds-{}-{suffix}.tmp", std::process::id()));
+        if path == out {
+            continue;
+        }
+        match File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// An OK/Cancel question the C++ asks before it drops the scene (`MB_OKCANCEL`, English texts).

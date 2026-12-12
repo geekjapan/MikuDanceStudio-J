@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check
 import controls
+import hosts
 import mutations
 
 
@@ -23,6 +24,70 @@ class Replay(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.work = Path(directory.name).resolve()
+
+    def test_captured_hosts_only(self):
+        for system, machine in (("linux", "x86_64"), ("win32", "AMD64")):
+            self.assertEqual(hosts.profile(system, machine), "x64")
+        for system, machine in (("darwin", "arm64"), ("linux", "aarch64")):
+            self.assertEqual(hosts.profile(system, machine), "arm64")
+        for system, machine in (("win32", "ARM64"), ("darwin", "x86_64"), ("linux", "i686")):
+            with self.assertRaises(ValueError):
+                hosts.profile(system, machine)
+
+    def test_archive_selection_and_damage(self):
+        captures = hosts.stage(self.work)
+        items = [r for capture in captures.values() for r in capture["archives"]]
+        self.assertEqual(len({entry["artifact"] for entry in items}), 15)
+        (self.work / f"{items[0]['artifact']}.zip").write_bytes(b"invalid")
+        with self.assertRaisesRegex(ValueError, "ZIP"):
+            hosts.verify_archives(self.work, self.work, check.ROOT / check.TESTS, captures)
+        (self.work / "source.json").write_bytes((hosts.DATA / "source.json").read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "目録"):
+            hosts.stage(self.work, self.work)
+
+    def test_changed_record_rejected(self):
+        (self.work / "source.json").write_bytes((hosts.DATA / "source.json").read_bytes())
+        (self.work / "factors-msvc.tsv.gz").write_bytes(gzip.compress(b"0\n"))
+        with self.assertRaisesRegex(ValueError, "計測内容"):
+            hosts.stage(self.work, self.work)
+
+    def test_query_outputs_are_compared_in_full(self):
+        check.stage_traces(self.work)
+        hosts.stage(self.work)
+        for arch in ("x64", "arm64"):
+            paths = hosts.query_paths(self.work, arch)
+            for name, (_, data) in paths.items():
+                actual = self.work / (name + "-actual.tsv")
+                actual.write_bytes(data.read_bytes().replace(b"\n", b"\r\n"))
+            self.assertEqual(sum(v["lines"] for v in hosts.verify_actual(self.work, arch).values()),
+                             15268)
+            actual.write_bytes(actual.read_bytes()[:-2])
+            with self.assertRaises(ValueError):
+                hosts.verify_actual(self.work, arch)
+        for x64, arm in zip(hosts.query_paths(self.work, "x64").values(),
+                            hosts.query_paths(self.work, "arm64").values()):
+            self.assertEqual(x64[0], arm[0])
+            self.assertNotEqual(x64[1].read_bytes(), arm[1].read_bytes())
+
+    def test_joint_fixture_restored_after_failure(self):
+        tests = self.work / "tests"
+        (tests / "solver_data").mkdir(parents=True)
+        (tests / "pure_bullet").mkdir()
+        files = {tests / "solver_data/native-x86_64.tsv": b"old",
+                 tests / "solver_data/factors.tsv": b"factors",
+                 tests / "pure_bullet/joint_solver.rs": b"assert_eq!(row_events, 20_580);\r\n"}
+        for path, data in files.items():
+            path.write_bytes(data)
+        (self.work / "joint-msvc.tsv").write_bytes(b"new")
+        (self.work / "factors-msvc.tsv").write_bytes(b"new factors")
+        with self.assertRaisesRegex(RuntimeError, "中断"):
+            with hosts.msvc_joint(self.work, tests):
+                self.assertEqual((tests / "solver_data/native-x86_64.tsv").read_bytes(), b"new")
+                self.assertEqual((tests / "solver_data/factors.tsv").read_bytes(), b"new factors")
+                self.assertIn(b"20_640", (tests / "pure_bullet/joint_solver.rs").read_bytes())
+                raise RuntimeError("中断")
+        for path, data in files.items():
+            self.assertEqual(path.read_bytes(), data)
 
     def test_full_selection(self):
         self.assertEqual(len(check.required_tests(False)), 97)

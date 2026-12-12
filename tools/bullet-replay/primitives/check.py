@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import controls
+import hosts
 import mutations
 
 BULLET = Path("rust/crates/mds-bullet")
@@ -145,14 +146,14 @@ def check_results(stdout, required):
     return sorted(passed)
 
 
-def run_tests(exe, env, args, logfile, *, full=False):
+def run_tests(exe, env, args, logfile, *, full=False, required=None):
     result = subprocess.run([exe, "--format=pretty", "--color=never", *args], env=env,
                             timeout=180, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     logfile.write_bytes(result.stdout)
     if result.returncode or b"test result: ok." not in result.stdout:
         sys.stderr.buffer.write(result.stdout[-4096:])
         raise RuntimeError(f"試験失敗 ({logfile})")
-    passed = check_results(result.stdout, required_tests(full))
+    passed = check_results(result.stdout, required if required is not None else required_tests(full))
     print(logfile.name, len(passed), flush=True)
     return passed
 
@@ -166,11 +167,27 @@ def trace_env(work, env):
     return result
 
 
+def host_tests(work, env, arch, exe, out, crt):
+    prefixes = tuple(name.replace("-", "_") + "::" for name in hosts.QUERIES)
+    names = {name for name in required_tests(False) if name.startswith(prefixes)}
+    passed = run_tests(exe, hosts.query_env(work, env, arch), ["--exact", *sorted(names)],
+                       out / "queries.log", required=names)
+    result = {"profile": arch, "tests": passed, "queries": hosts.verify_actual(work, arch)}
+    if arch == "x64":
+        with hosts.msvc_joint(work, work / TESTS):
+            msvc = compile_tests(work, env, crt)
+            result["msvc_joint"] = run_tests(msvc, env, ["--exact", *sorted(hosts.JOINT_TESTS)],
+                                             out / "msvc-joint.log", required=hosts.JOINT_TESTS)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--reference-zip", type=Path,
                         help="試験前に元の GitHub Actions の ZIP と比較する")
+    parser.add_argument("--host-archives", type=Path,
+                        help="4 系統の旧計測 ZIP 15 個を置いたディレクトリと照合する")
     parser.add_argument("--mutations", nargs="?", const="all", choices=["all", *mutations.TESTS],
                         help="Linux x64 で意図した変更を比較試験が検出するか確認する")
     args = parser.parse_args()
@@ -178,6 +195,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     report = out / "primitives.json"
     report.unlink(missing_ok=True)
+    arch = hosts.profile(sys.platform, platform.machine())
     full = sys.platform == "linux" and platform.machine() == "x86_64"
     if args.mutations and not full:
         parser.error("--mutations は Linux x64 の記録を使用します")
@@ -188,6 +206,9 @@ def main():
         records = stage_traces(work)
         if args.reference_zip:
             verify_archive(args.reference_zip, work, records)
+        captures = hosts.stage(work)
+        if args.host_archives:
+            hosts.verify_archives(args.host_archives, work, ROOT / TESTS, captures)
         stage_sources(work, full)
         crt = work / "libmds_crtmath.rlib"
         subprocess.run([*RUSTC, "--crate-name", "mds_crtmath", "--crate-type", "rlib",
@@ -214,6 +235,8 @@ def main():
             exe = compile_tests(work, env, crt)
             run_tests(exe, env, ["--skip", "replay_linux_x64_trace"], out / "restored-fixtures.log")
             run_tests(exe, trace_env(work, env), filters, out / "restored-full.log", full=True)
+        summary["host_archives_checked"] = bool(args.host_archives)
+        summary["host_measurements"] = host_tests(work, env, arch, exe, out, crt)
         report.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
 

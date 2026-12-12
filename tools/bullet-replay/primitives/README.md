@@ -10,7 +10,7 @@ python3 -I -B tools/bullet-replay/primitives/check.py --out-dir out/primitive
 ```
 
 成功すると `primitives.json` に実行した試験名、参照コミットとホストが残る。検査開始時に前の集計を取り除き、全工程を通った時だけ書き戻す。
-`fixtures.log` で実行を確認できる。Linux x64 では `full.log` も確認する。
+`fixtures.log` で実行を確認できる。全環境で `queries.log` を、x64 では `msvc-joint.log` を、Linux x64 では `full.log` も確認する。
 
 ## 比較する演算
 
@@ -44,6 +44,34 @@ python3 -I -B tools/bullet-replay/primitives/check.py --out-dir out/primitive
 | simplex | 29,940 | 29,940 | 有限入力での単体の更新 |
 | support | 3,377 | 3,377 | サポート点 |
 | 合計 | 80,474 | 87,596 | |
+
+## Windows、Linux、macOS の全件比較
+
+4 ホストでサポート点 3,377 行、GJK EPA 6,810 行、混合形状 5,081 行を毎回比較する。
+`queries.log` には既存の補助試験を含めて 6 件の結果が残る。Rust が出力した 15,268 行を別途比較し、改行を LF にそろえた SHA-256 を `primitives.json` に記録する。
+このうち Linux x64 の全行は前表の 3 系統と共通であり、試験件数を集計する際には二重に数えない。
+
+- 旧 Windows x64 と Linux x64 の値、旧 Linux ARM64 と macOS ARM64 の値は、それぞれの組の中で改行を除き全バイト一致した。共通の入力を使い、CPU ごとに実測した出力と照らす。NaN の符号やゼロの符号はそろえない。
+- ジョイントはコンパイラによって入力の生成順が異なる。Linux x64 と Windows x64 では固定試験後に MSVC で生成した入力を使い、係数 64 件とジョイント 518 件を再生する。結果は `msvc-joint.log` に残る。変更するのは試験用の一時コピーの入力と期待値、SIMD 行の期待回数だけで、比較処理はそのまま使う。
+- MSVC の `WIN32` 定義の有無による 2 構成の出力は同一だった。設定時の行は 4,138、SIMD 行は 20,640。Linux x64 で生成した入力はそれぞれ 4,114、20,580。旧ジョイントのホスト別計測はこの 3 設定だけで、ARM64 は既存の固定試験を使う。
+
+| 検証対象 | 旧 GitHub Actions の実行 | ZIP の数 |
+| --- | --- | ---: |
+| サポート点 | [40437694907](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/40437694907) | 4 |
+| GJK EPA | [40440687833](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/40440687833) | 4 |
+| 混合形状 | [46704413468](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/46704413468) | 4 |
+| ジョイント | [40426010709](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/40426010709) | 3 |
+
+`hosts/source.json` は旧コミット、成果物 ID、ZIP の SHA-256、追加した 5 記録の寸法と SHA-256 を保持する。
+ダウンロード済みの ZIP を `12700485450.zip` のように成果物 ID で命名し、次の方法で再確認できる。ZIP 内のプログラムは実行しない。
+
+```sh
+python3 -I -B tools/bullet-replay/primitives/check.py --out-dir out/host-check --host-archives out/archives
+```
+
+このオプションでは元 ZIP の全バイトをハッシュで確認した後、旧 C++、旧 Rust と観測版が出力した TSV を照合する。
+GJK EPA では生入力の試験と符号付きゼロを反転した試験も、混合形状では固定範囲とフォールバック 6 件も照合する。
+古いコンパイラや旧 CI カーネルを再現する作業は含まない。
 
 ## 休止解除と符号付きゼロ
 

@@ -236,7 +236,7 @@ ctl:530	checkbox	<kPhysicsFrameCheckbox>	<kPhysicsFrameCheckbox>	src/window/comm
 ctl:531	checkbox	<kCameraRefBoneCheckbox>	<kCameraRefBoneCheckbox>	src/window/command_frame_register.cpp:560	camera-panel	ui::camera_panel::toggle_reference
 ctl:532	button	>.	>.	src/window/command_frame_register.cpp:582	timeline	ui::timeline::next_keyframe
 ctl:533	button	.<	.<	src/window/command_frame_register.cpp:585	timeline	ui::timeline::previous_keyframe
-ctl:534	slider	<kFrameVolumeSlider>	<kFrameVolumeSlider>	src/window/command_frame_register.cpp:590	view	
+ctl:534	slider	<kFrameVolumeSlider>	<kFrameVolumeSlider>	src/window/command_frame_register.cpp:590	view	ui::view::set_frame_volume
 ctl:535	toggle	追従	track	src/window/command_frame_register.cpp:594	camera-panel	ui::camera_panel::toggle_follow
 ctl:536	button	モデル編	To model|camera	src/window/command_frame_register.cpp:636	model-panel	ui::model_panel::mode_toggle
 ctl:537	button	X	X	src/window/command_frame_register.cpp:655	camera-panel	ui::camera_panel::reset_x

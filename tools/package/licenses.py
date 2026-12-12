@@ -4,7 +4,7 @@ besides mds-app (Bullet 2.75, vkd3d-shader, the AOCL-LibM notice of mds-crtmath,
 standard library), and the license files of every third-party crate in mds-app's dependency
 graph, for the three package targets (docs/PACKAGING.md).
 
-Usage: licenses.py [--fetch]
+Usage: licenses.py [--fetch | --check]
 
 The crates come from `cargo metadata` (features default + dxopenni, normal and build edges, the
 targets of TARGETS). A crate's texts are the license files in its package; for a crate whose
@@ -197,8 +197,9 @@ def rust_std(root):
 
 def main():
     do_fetch = sys.argv[1:] == ["--fetch"]
-    if sys.argv[1:] not in ([], ["--fetch"]):
-        die("usage: licenses.py [--fetch]")
+    check = sys.argv[1:] == ["--check"]
+    if sys.argv[1:] not in ([], ["--fetch"], ["--check"]):
+        die("usage: licenses.py [--fetch | --check]")
     crates = graph()
     texts = {}  # sha256 -> (bytes, [crate file names])
     rows, missing = [], []
@@ -225,10 +226,20 @@ def main():
     with tempfile.TemporaryDirectory(prefix=".licenses-", dir=OUT.parent) as tmp:
         staged = Path(tmp)
         write(staged, rows, texts)
-        for g in GENERATED:
-            t = OUT / g
-            shutil.rmtree(t) if t.is_dir() else t.unlink(missing_ok=True)
-            shutil.move(staged / g, t)
+        if check:
+            def files(root):
+                return {p.relative_to(root): p.read_bytes() for p in root.rglob("*")
+                        if p.is_file() and p.relative_to(root).parts[0] in GENERATED}
+            expected, actual = files(staged), files(OUT)
+            changed = sorted(p for p in expected.keys() | actual.keys()
+                             if expected.get(p) != actual.get(p))
+            if changed:
+                die("stale licenses: " + ", ".join(map(str, changed)))
+        else:
+            for g in GENERATED:
+                t = OUT / g
+                shutil.rmtree(t) if t.is_dir() else t.unlink(missing_ok=True)
+                shutil.move(staged / g, t)
     print(f"licenses.py: {len(rows)} crates, {len(texts)} distinct texts, "
           f"{sum(r[4] == 'fetched' for r in rows)} from repositories")
 

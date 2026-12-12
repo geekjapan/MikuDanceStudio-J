@@ -52,6 +52,22 @@ class LicenseGeneration(unittest.TestCase):
             self.assertEqual((out / "fetched/dispatch-0.2.0/NOTE").read_text(), "evidence gap")
             self.assertEqual(list(Path(tmp).glob(".licenses-*")), [])
 
+    def test_check_detects_stale_text_without_changing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "licenses"
+            (out / "mingw-runtime").mkdir(parents=True)
+            with patch.object(licenses, "OUT", out), patch.object(licenses, "graph", return_value=[]), \
+                    patch.object(licenses, "vkd3d", side_effect=lambda p: (p / "vkd3d").mkdir()), \
+                    patch.object(licenses, "rust_std", side_effect=lambda p: (p / "rust").mkdir()), \
+                    patch("sys.argv", ["licenses.py"]) as args:
+                licenses.main()
+                args.append("--check")
+                licenses.main()
+                (out / "FORK.md").write_bytes(b"old notice")
+                with self.assertRaisesRegex(SystemExit, "FORK.md"):
+                    licenses.main()
+                self.assertEqual((out / "FORK.md").read_bytes(), b"old notice")
+
     def test_missing_rust_docs_has_setup_instruction(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(licenses.subprocess, "run", return_value=SimpleNamespace(stdout=tmp)):

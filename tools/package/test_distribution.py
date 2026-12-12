@@ -1,0 +1,109 @@
+"""配布物からの起動検査が、出力欠落や GPU 以外の障害を見落とさないかを調べる。"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import smoke
+
+
+class Distribution(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.exe = self.root / "mds-app"
+
+    def test_only_exact_missing_adapter_message_allows_optional_render(self):
+        for code, message, optional, skip in (
+                (1, "mds-app: no wgpu adapter\n", True, True),
+                (1, "mds-app: no wgpu adapter\n", False, False),
+                (1, "mds-app: no wgpu adapter\nfatal\n", True, False),
+                (1, "mds-app: missing shader DLL\n", True, False),
+                (2, "mds-app: no wgpu adapter\n", True, False)):
+            response = subprocess.CompletedProcess([], code, "", message)
+            with self.subTest(message=message, code=code, optional=optional), \
+                    patch.object(smoke.subprocess, "run", return_value=response):
+                if skip:
+                    self.assertIsNone(smoke.run(self.exe, self.root, allow_no_adapter=optional))
+                else:
+                    with self.assertRaises(RuntimeError):
+                        smoke.run(self.exe, self.root, allow_no_adapter=optional)
+
+    def test_environment_cannot_supply_shader_or_viewport(self):
+        response = subprocess.CompletedProcess([], 0, "", "")
+        with patch.dict(os.environ, {"MDS_VKD3D_LIB": "other", "MDS_FRAME_DUMP_PICTURE_VIEWPORT": "bad",
+                                     "MDS_APP_SCREENSHOT": "other.png", "MDS_APP_SAVE_AS": "other.pmm"}), \
+                patch.object(smoke.subprocess, "run", return_value=response) as run:
+            smoke.run(self.exe, self.root, "--mds-trace")
+            options = run.call_args.kwargs
+            self.assertNotIn("MDS_VKD3D_LIB", options["env"])
+            self.assertNotIn("MDS_FRAME_DUMP_PICTURE_VIEWPORT", options["env"])
+            self.assertNotIn("MDS_APP_SCREENSHOT", options["env"])
+            self.assertNotIn("MDS_APP_SAVE_AS", options["env"])
+            self.assertEqual(options["cwd"], self.root)
+            self.assertEqual(run.call_args.args[0][0], self.exe)
+
+    def test_editor_saves_in_the_fixture_directory_and_checks_the_reloaded_scene(self):
+        smoke.prepare(self.root)
+        response = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(smoke.subprocess, "run", return_value=response) as run:
+            smoke.run(self.exe, self.root, "scene/swing600.pmm", gui=True)
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["MDS_APP_SCREENSHOT"], "out/window.png")
+            self.assertEqual(env["MDS_APP_SAVE_AS"], "scene/saved.pmm")
+            (self.root / "out/saved.trace").write_bytes(b"incomplete")
+            with patch.object(smoke.compare, "read_png") as image, self.assertRaisesRegex(ValueError, "differs"):
+                smoke.editor(self.exe, self.root)
+            image.assert_called_once_with(self.root / "out/window.png", size=(1280, 720))
+            self.assertEqual(run.call_args.args[0], [self.exe, "--mds-trace", "scene/saved.pmm",
+                                                     "out/saved.trace", "600"])
+
+    def test_mesh_and_trace_require_reference_bytes(self):
+        a = self.root / "trace"
+        b = self.root / "reference"
+        b.write_bytes(b"1\r\n")
+        with self.assertRaises(FileNotFoundError):
+            smoke.require_equal(a, b)
+        a.write_bytes(b"0\n")
+        with self.assertRaisesRegex(ValueError, "differs"):
+            smoke.require_equal(a, b)
+        a.write_bytes(b"1\n")
+        smoke.require_equal(a, b)
+
+    def test_disabled_runtime_must_cause_failure_without_output_change(self):
+        smoke.prepare(self.root)
+        self.assertIn(b"Pmd0 = anime.fx", (self.root / "mme/anime.emm").read_bytes())
+        library = self.root / "libvkd3d-shader.so.1"
+        library.write_bytes(b"compiler")
+
+        def command(exe, cwd, option, scene, out, *extra, expected=0):
+            if option == "--mds-mesh-dump":
+                for path in extra:
+                    name = Path(path).name + ".txt"
+                    (cwd / out / name).write_bytes((smoke.FIXTURES / "accessory/dump" / name)
+                                                  .read_bytes().replace(b"\r\n", b"\n"))
+            elif scene == "scene/swing600.pmm" and not expected:
+                (cwd / out).write_bytes((smoke.FIXTURES / "l2/swing600-600.trace")
+                                        .read_bytes().replace(b"\r\n", b"\n"))
+            elif scene == "mme/anime.pmm":
+                if not expected:
+                    self.assertTrue(library.is_file())
+                    (cwd / out).write_bytes(b"mds-trace 1 L2\n0 bone 0\n1 bone 0\n")
+                else:
+                    self.assertFalse(library.exists())
+                    (cwd / out).write_bytes(b"corrupt")
+                    return "MME: vkd3d-shader: unavailable"
+            return ""
+
+        with patch.object(smoke, "run", side_effect=command), self.assertRaisesRegex(ValueError, "shader"):
+            smoke.diagnostics(self.exe, "linux-amd64", self.root)
+        self.assertEqual(library.read_bytes(), b"compiler")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -598,7 +598,7 @@ impl Editor {
     /// when `dropped`; [`Document::lip_sync`]), then the frame the load moved to in the live
     /// models, as a seek. Both callers set `SceneModified` after the load, whatever it did
     /// (`command_file_menu.cpp:1169`, `ui_dropfiles.cpp:261`). The `.txt` it writes beside the VSQ
-    /// ([`mds_vsq::txt_path`]) is a text-mode file, with CRLF lines on Windows. The inner `Err` is
+    /// ([`mds_vsq::txt_file`]) is a text-mode file, with CRLF lines on Windows. The inner `Err` is
     /// a load that stopped, whose message box is the caller's.
     pub fn lip_sync(
         &mut self,
@@ -617,8 +617,7 @@ impl Editor {
         self.physics.seek(frame);
         self.refresh_camera();
         let run = run.map_err(|e| e.to_string())?;
-        let name = path.to_string_lossy();
-        let txt = mds_vsq::txt_path(&name).ok_or("a VSQ path without .vsq")?;
+        let txt = mds_vsq::txt_file(path).ok_or("a VSQ path without .vsq")?;
         let mut text = Vec::with_capacity(run.txt.len());
         for &b in &run.txt {
             if cfg!(windows) && b == b'\n' {
@@ -626,7 +625,7 @@ impl Editor {
             }
             text.push(b);
         }
-        std::fs::write(&txt, text).map_err(|e| format!("{txt}: {e}"))?;
+        std::fs::write(&txt, text).map_err(|e| format!("{}: {e}", txt.display()))?;
         Ok(run.outcome.map(|_| ()))
     }
 

@@ -107,9 +107,11 @@ pub fn scan_data_chunk(bytes: &[u8], from: usize) -> Option<DataChunk> {
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    bytes
-        .get(at..at + 2)
-        .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+    // WaveLoadFile の fread は短い読み取りでもゼロ初期化した tag の下位バイトを書く。
+    u16::from_le_bytes([
+        bytes.get(at).copied().unwrap_or(0),
+        bytes.get(at + 1).copied().unwrap_or(0),
+    ])
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {

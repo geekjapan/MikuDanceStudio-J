@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 mds-accessory = { path = "../mds-accessory" }
 mds-formats = { path = "../mds-formats" }
+mds-math = { path = "../mds-math" }
 mds-pose = { path = "../mds-pose" }
 mds-scene = { path = "../mds-scene" }
 mds-skin = { path = "../mds-skin" }

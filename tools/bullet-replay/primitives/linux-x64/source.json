@@ -236,5 +236,35 @@
       "lines": 518,
       "bytes": 4790286
     }
+  },
+  "signed_zero": {
+    "diagnostic": "ccd3a2f83e1fe5b66edff17d899e97f89a11ef4e937a361f638dfdd351214867",
+    "native": "75dec0c9f781456c3217fa21e352ee1723df26002b2a97ca555987e8d944e4ee"
+  },
+  "wake": {
+    "islands/observer.tsv": {
+      "source_sha256": "4d431f3b247d7edcb43c5948b3734b3a63a3df8d8d48ca531bd5142c11cb1f4d",
+      "sha256": "d73c3cb0c1b5834c602ff5c9b76e73db2b69e382cfc7d1bfc87e91d5b36d2885",
+      "bytes": 7112499,
+      "lines": 9934
+    },
+    "islands/wake-focused-inputs.tsv": {
+      "source_sha256": "6ea3b8614c7f0a7df30d67b812eb20ce8783ef158f1d29542eb82bed49d26a8f",
+      "sha256": "6ea3b8614c7f0a7df30d67b812eb20ce8783ef158f1d29542eb82bed49d26a8f",
+      "bytes": 5198,
+      "lines": 56
+    },
+    "islands/wake-focused-native.tsv": {
+      "source_sha256": "887a31ebf6d267dbb1de17d84d21093f4dab605b22302737f79e8ee9fa0d3c64",
+      "sha256": "887a31ebf6d267dbb1de17d84d21093f4dab605b22302737f79e8ee9fa0d3c64",
+      "bytes": 16316,
+      "lines": 168
+    },
+    "islands/wake-focused-observer.tsv": {
+      "source_sha256": "933fb5dd6ee74adfb2639b9e5f45f203349c687253caddf75ede9988b83ca07a",
+      "sha256": "063d1bdec60afd5c814f3f6184cf15faf35a00c42a7cbe271373aa4da6f4a8e6",
+      "bytes": 8142,
+      "lines": 152
+    }
   }
 }

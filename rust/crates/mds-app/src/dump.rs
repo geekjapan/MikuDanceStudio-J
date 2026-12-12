@@ -412,6 +412,9 @@ fn run_mme(
         let mut stage = mds_render::scene::stage_at(&doc.pmm, frame);
         if !matches!(mode, Mode::Continuous) {
             stage.self_shadow = requested_shadow(doc, playback.unwrap_or(0));
+            if playback.is_none() {
+                stage = crate::mme::edit_stage(doc, stage);
+            }
         }
         assets.with_background(
             doc,

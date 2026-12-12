@@ -310,6 +310,21 @@ fn tab_enters_the_edit_groups_from_buttons_and_combos() {
 }
 
 #[test]
+fn tab_keeps_a_typed_frame_beyond_the_slider_range() {
+    let mut p = Panel::new("timeline");
+    let current = p.fields()[0];
+    for (number, reverse) in [(100_000, false), (9_999_999, true)] {
+        p.focus(current);
+        p.tab(false);
+        p.draw(vec![Event::Text(number.to_string())]);
+        p.tab(reverse);
+        p.draw(vec![]);
+        assert_eq!(p.focused(), Some(current));
+        assert_eq!(p.editor.current_frame(), number);
+    }
+}
+
+#[test]
 fn tab_does_not_leave_frame_morph_or_shadow_edits() {
     for (name, count) in [("timeline", 2), ("morph-panel", 4), ("shadow-panel", 1)] {
         let mut p = Panel::new(name);

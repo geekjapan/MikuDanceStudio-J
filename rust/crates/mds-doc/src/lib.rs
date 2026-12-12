@@ -217,6 +217,10 @@ pub enum Command {
     /// follow the camera, light, self-shadow, gravity and accessories follow
     /// their keys.
     SetFrame(u32),
+    /// 418/419 and the arrow keys snapshot the frame being left.
+    StepFrame {
+        forward: bool,
+    },
     ResetViewPreset {
         preset: CameraViewPreset,
         playing: bool,
@@ -341,8 +345,12 @@ pub enum Command {
     PasteToSelectedBone,
     /// The delete button (423) and the Delete key (`DeleteMarkedKeyframes`).
     DeleteSelectedKeys,
+    /// Ctrl+Z and Ctrl+X use the selected model's history.
     Undo,
     Redo,
+    /// 400/401 (also the script clicks) can differ after a frame change.
+    UndoButton,
+    RedoButton,
     NewScene,
     /// "Load motion" (menu 209), `LoadVmdMotion` (`src/model/vmd_load.cpp`,
     /// VA 0x00434B60) with the file bytes: in camera mode onto the camera,
@@ -461,9 +469,8 @@ pub enum Command {
     /// 297-340, [`mds_ops::scale_frame_range`]), then the seek.
     ScaleFrames(mds_ops::RangeScale),
     /// A click on the frame strip of the timeline ([`Document::click_frame`]):
-    /// unlike [`Command::SetFrame`] (the frame edit and the step buttons,
-    /// which clear the bone selection), it clears the edited marks and keeps
-    /// the selection.
+    /// clears the edited marks and keeps the bone selection. Both
+    /// [`Command::SetFrame`] and [`Command::StepFrame`] clear that selection.
     ClickFrame(u32),
     /// The edit-mode radios 490..493 and keys C, X, Z
     /// (`command_panel_toggles.cpp` 612-650, `key_ladder.cpp` 99, 259, 290):
@@ -828,6 +835,8 @@ impl Command {
                 | C::DeleteSelectedKeys
                 | C::Undo
                 | C::Redo
+                | C::UndoButton
+                | C::RedoButton
                 // command_impl.cpp 441, 363; add_model.cpp 70;
                 // render/accessory.cpp 615.
                 | C::LoadMotion(_)
@@ -1260,6 +1269,22 @@ impl Document {
         self.pmm.models.iter().position(|m| m.slot == slot)
     }
 
+    /// `key_ladder.cpp` checks the dirty bits, while Click(400/401)
+    /// checks the state of the controls set by RefreshFrameContext.
+    pub fn history_enabled(&self, command: &Command) -> bool {
+        let Some(i) = self.active().filter(|_| !self.camera_mode()) else {
+            return false;
+        };
+        let h = &self.edit.models[i].history;
+        match command {
+            Command::Undo => h.undo_dirty,
+            Command::Redo => h.redo_dirty,
+            Command::UndoButton => h.undo_button,
+            Command::RedoButton => h.redo_button,
+            _ => false,
+        }
+    }
+
     fn active_model(&self) -> Result<usize, Error> {
         self.active().ok_or(not("no model in the selected slot"))
     }
@@ -1280,16 +1305,21 @@ impl Document {
         *last = (*last).max(max);
     }
 
-    /// `RefreshAfterFrameApply` (`src/window/ui_frame_step.cpp`) after the
-    /// current frame changed.
-    fn apply_frame(&mut self, pose: &mut CameraPoseProvider<'_>) -> Result<(), Error> {
-        let frame = self.frame();
+    /// Both frame edits and steps call SnapshotAndClearBoneSelection.
+    /// Only the edit has already updated the current frame at that point.
+    fn apply_frame(
+        &mut self,
+        target: u32,
+        snapshot: u32,
+        pose: &mut CameraPoseProvider<'_>,
+    ) -> Result<(), Error> {
         for (m, e) in self.pmm.models.iter_mut().zip(&mut self.edit.models) {
             if m.bone_pose.iter().any(|p| p.flags[2] != 0) {
-                model::push_frame_change(m, &mut e.history, frame);
+                model::push_frame_change(m, &mut e.history, snapshot);
                 m.bone_pose.iter_mut().for_each(|p| p.flags[2] = 0);
             }
         }
+        self.pmm.timeline.current_frame = target as i32;
         self.seek_frame(pose)
     }
 
@@ -1349,9 +1379,11 @@ impl Document {
             Command::PasteBonePose { .. } => {
                 model_mode && !self.edit.bone_pose_clipboard.is_empty()
             }
-            Command::LoadPose(_) | Command::Undo | Command::Redo => {
-                model_mode && self.active().is_some()
-            }
+            Command::LoadPose(_)
+            | Command::Undo
+            | Command::Redo
+            | Command::UndoButton
+            | Command::RedoButton => model_mode && self.active().is_some(),
             Command::CenterPositionBias(_) => model_mode,
             Command::SetPhysicsMode(m) => (1..=3).contains(m),
             Command::RegisterKinectCapture { .. } => model_mode && self.active().is_some(),
@@ -1400,9 +1432,14 @@ impl Document {
 
         match cmd {
             Command::SelectModel(slot) => {
-                if !self.pmm.models.iter().any(|m| m.slot == slot) {
-                    return Err(not("no model in that slot"));
-                }
+                let i = self
+                    .pmm
+                    .models
+                    .iter()
+                    .position(|m| m.slot == slot)
+                    .ok_or(not("no model in that slot"))?;
+                // ApplyModelComboSelection does this even for the same slot.
+                self.edit.models[i].history.sync_buttons();
                 let old = self.pmm.selected_model_slot;
                 self.pmm.selected_model_slot = slot;
                 if self.camera_mode() {
@@ -1513,9 +1550,19 @@ impl Document {
                 }
                 self.edit.physics_reset_pending = true;
             }
-            Command::SetFrame(f) => {
-                self.pmm.timeline.current_frame = f as i32;
-                self.apply_frame(pose)?;
+            Command::SetFrame(f) => self.apply_frame(f, f, pose)?,
+            Command::StepFrame { forward } => {
+                let target = if forward {
+                    frame.wrapping_add(1)
+                } else {
+                    frame.saturating_sub(1)
+                };
+                // Frame 0 still goes through the complete refresh on a back step.
+                self.apply_frame(target, frame, pose)?;
+                let mode3 = self.pmm.physics.playback_mode == 3;
+                if forward || mode3 {
+                    self.edit.physics_reset_pending = mode3;
+                }
             }
             Command::SetGravityChannel(ch, v) => {
                 let p = &mut self.pmm.physics;
@@ -1833,31 +1880,28 @@ impl Document {
                 }
                 self.refresh_context();
             }
-            Command::Undo | Command::Redo => {
+            Command::Undo | Command::Redo | Command::UndoButton | Command::RedoButton => {
                 if self.camera_mode() {
                     return Err(not("undo is model mode only"));
                 }
                 let i = self.active_model()?;
+                let undo = matches!(cmd, Command::Undo | Command::UndoButton);
+                if !self.history_enabled(&cmd) {
+                    return Err(not(if undo {
+                        "nothing to undo"
+                    } else {
+                        "nothing to redo"
+                    }));
+                }
                 let h = &mut self.edit.models[i].history;
                 let m = &mut self.pmm.models[i];
-                let to = if cmd == Command::Undo {
-                    if !h.undo_dirty {
-                        return Err(not("nothing to undo"));
-                    }
-                    h.undo(m)
-                } else {
-                    if !h.redo_dirty {
-                        return Err(not("nothing to redo"));
-                    }
-                    h.redo(m)
-                };
+                let to = if undo { h.undo(m) } else { h.redo(m) };
                 if let Some(f) = to {
                     self.pmm.timeline.current_frame = f as i32;
                 }
                 // `RedoKeyframeEdit` seeks unless the entry it redid is a pose.
                 let h = &self.edit.models[i].history;
-                if cmd == Command::Redo && !matches!(h.undo[h.cursor], history::Entry::BonePose(_))
-                {
+                if !undo && !matches!(h.undo[h.cursor], history::Entry::BonePose(_)) {
                     self.refresh_context();
                 }
             }

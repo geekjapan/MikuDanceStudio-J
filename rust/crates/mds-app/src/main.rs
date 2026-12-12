@@ -4,7 +4,7 @@
 mod window;
 
 use mds_app::dump;
-use mds_render::Gpu;
+use mds_render::{Gpu, ShadowMapSize};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -12,9 +12,15 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("--mds-script") => mds_app::script::run(&args[1..]),
         Some("--mds-trace") => dump::run_trace(&args[1..]),
-        Some("--frame-dump") => frame_dump(&args[1..]),
+        Some("--frame-dump") => frame_dump(&args[1..], dump::Mode::Continuous),
+        Some("--mds-frame-dump") => {
+            frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels2048))
+        }
+        Some("--mds-frame-dump-4096") => {
+            frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels4096))
+        }
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [<pmm>] | --frame-dump <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-script <script> <out-dir>".into())
+            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-script <script> <out-dir>".into())
         }
         pmm => window::run(pmm.map(Into::into)),
     };
@@ -32,11 +38,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn frame_dump(args: &[String]) -> Result<(), String> {
+fn frame_dump(args: &[String], mode: dump::Mode) -> Result<(), String> {
     let mut request = dump::parse(args)?;
     if let Some(v) = std::env::var_os("MDS_FRAME_DUMP_PICTURE_VIEWPORT") {
         request.picture_viewport = Some(dump::parse_viewport(&v.to_string_lossy())?);
     }
     let gpu = Gpu::new()?.ok_or("no wgpu adapter")?;
-    dump::run(&gpu, &request)
+    dump::run_mode(&gpu, &request, mode)
 }

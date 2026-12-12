@@ -272,7 +272,7 @@ pub fn with_stage_lit<R>(
             .camera
             .view_with_offset(shot.view_offset, width, height),
         light,
-        background: BACKGROUND,
+        background: scene::clear_color(pmm),
         toon: true,
         models: &drawn,
         samples: shot.samples,

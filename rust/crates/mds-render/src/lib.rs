@@ -171,6 +171,8 @@ pub struct Stage<'a> {
     pub ground_shadow: Option<GroundShadow>,
     /// Self-shadow (modes 1 and 2), or `None` (mode 0).
     pub self_shadow: Option<SelfShadow>,
+    /// 描画するモデルごとの加算指定。Frame::models と同順で、未指定なら通常合成。
+    pub additive_models: &'a [bool],
     /// The accessories, in draw order; [`scene::accessory_at`] places one.
     pub accessories: &'a [AccessoryDraw<'a>],
     /// The background picture, drawn behind everything.
@@ -228,6 +230,7 @@ impl Stage<'_> {
                 mode: 2,
                 distance: 0.0,
             }),
+            additive_models: &[],
             accessories: &[],
             picture: None,
             movie: None,

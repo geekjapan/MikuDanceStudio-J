@@ -371,6 +371,12 @@ fn a_recording_through_the_pump_registers_its_keys() {
     assert!(fake.state().stopped);
     let m = rig.editor.doc.selected_model().unwrap();
     assert!(m.selection.max_frame >= 12);
+    // 停止時のシーク後、登録を終えた現在フレームをもう一度シークする。
+    assert_eq!(m.bone_pose[1].translation, [10., 20., 30.]);
+    assert_eq!(
+        rig.editor.physics.scene.models[0].bones[1].trans,
+        [10., 20., 30.]
+    );
     let got = keys(&rig);
     // センター, 上半身 and 首 (1.40 adds the neck); the other five bones keep their keys.
     for bone in [1usize, 2, 3] {
@@ -607,4 +613,178 @@ fn oni_drop_in_camera_mode_keeps_the_running_session() {
     assert_eq!(rig.status, "Please select model!");
     assert!(!sensor.state().stopped);
     assert!(rig.state().kinect);
+}
+
+/// 旧 ModelStandardPoseSetup のセンター移動と DisableKinect の SeekModelFrame。
+#[test]
+fn live_center_and_seek_match_the_selected_frame() {
+    for version in [Version::V130, Version::V140, Version::V150] {
+        for mirror in [false, true] {
+            for tracking in [false, true] {
+                for (sample, joint) in [
+                    [900., 1800., 2700.],
+                    [900., -999., 2700.],
+                    [-123.5, 67., -98.],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    for frame in [0, 17] {
+                        check_center(version, mirror, tracking, sample, joint, frame);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_center(
+    version: Version,
+    mirror: bool,
+    tracking: bool,
+    sample: usize,
+    joint: [f32; 3],
+    frame: i32,
+) {
+    let mut rig = Rig::model_mode();
+    let doc = &mut rig.editor.doc;
+    doc.pmm.timeline.current_frame = frame;
+    let m = &mut doc.pmm.models[0];
+    let k = m.bone_keys.get_mut(1).unwrap();
+    k.position = [3., -4., 5.];
+    k.rotation = [1., 0., 0., 0.];
+    m.bone_pose[1].translation = [9., 8., 7.];
+    m.bone_pose[1].rotation = [0., 1., 0., 0.];
+    let flags = m.bone_pose[1].flags;
+    rig.editor.physics.scene.models[0].apply_pmm(m).unwrap();
+    let initial_keys = keys(&rig);
+    let undo = rig.editor.doc.history_enabled(&Command::Undo);
+    let fake = rig.start(version);
+    fake.state().tracking = tracking;
+    fake.state().joints[0] = joint;
+    mocap::update(&rig.egui, |s| s.mirror = mirror);
+    rig.pass(0);
+    let mut line = format!(
+        "POSE {} {} {} {sample} {frame}",
+        version.code(),
+        mirror as u8,
+        tracking as u8
+    );
+    for stopped in [false, true] {
+        if stopped {
+            rig.run("menu:291").unwrap();
+        }
+        let saved = &rig.editor.doc.pmm.models[0].bone_pose[1];
+        let live = &rig.editor.physics.scene.models[0].bones[1];
+        assert_eq!(saved.translation, live.trans);
+        assert_eq!(saved.rotation, live.rot_quat);
+        assert_eq!(saved.flags, flags);
+        assert_eq!(keys(&rig), initial_keys);
+        assert_eq!(rig.editor.doc.history_enabled(&Command::Undo), undo);
+        assert!(!rig.editor.modified);
+        if stopped {
+            assert_eq!(live.trans, [3., -4., 5.]);
+            assert_eq!(live.rot_quat, [1., 0., 0., 0.]);
+        } else {
+            let mut pos = [9., 8., 7.];
+            if tracking && sample != 1 {
+                pos = joint.map(|x| (x as f64 * (1.0 / 90.0)) as f32);
+                if !mirror {
+                    pos[0] = -pos[0];
+                }
+            }
+            assert_eq!(live.trans, pos);
+            assert_eq!(
+                live.rot_quat,
+                if tracking {
+                    [0., 0., 0., 1.]
+                } else {
+                    [0., 1., 0., 0.]
+                }
+            );
+        }
+        for x in live.trans.into_iter().chain(live.rot_quat) {
+            line.push_str(&format!(" {:08x}", x.to_bits()));
+        }
+    }
+    println!("{line}");
+}
+
+#[test]
+fn only_the_standard_components_are_written_even_after_an_edit() {
+    let mut rig = Rig::model_mode();
+    let fake = rig.start(Version::V150);
+    fake.state().joints[0] = [900., 1800., 2700.];
+    rig.pass(0);
+    let scene = &mut rig.editor.physics.scene.models[0];
+    scene.bones[0].trans = [5., 6., 7.];
+    scene.bones[2].trans = [8., 9., 10.];
+    scene.bones[2].rot_quat = [1., 0., 0., 0.];
+    rig.editor.doc.pmm.models[0].bone_pose[1].translation = [4., 3., 2.];
+    scene.bones[1].trans = [4., 3., 2.];
+    fake.state().joints[0] = [0., -999., 0.];
+    mocap::update(&rig.egui, |s| s.fps = 0);
+    rig.pass(1);
+    let scene = &rig.editor.physics.scene.models[0];
+    assert_eq!(scene.bones[0].trans, [5., 6., 7.]);
+    assert_eq!(scene.bones[2].trans, [8., 9., 10.]);
+    assert_eq!(
+        scene.bones[2].rot_quat,
+        rig.editor.doc.pmm.models[0].bone_pose[2].rotation
+    );
+    assert_ne!(scene.bones[2].rot_quat, [1., 0., 0., 0.]);
+    assert_eq!(scene.bones[1].trans, [4., 3., 2.]);
+    assert_eq!(
+        rig.editor.doc.pmm.models[0].bone_pose[1].translation,
+        [4., 3., 2.]
+    );
+}
+
+/// 停止時はカメラモードでも選択スロットのモデルだけを戻す。
+#[test]
+fn camera_stop_seeks_only_the_selected_slot() {
+    let mut rig = Rig::model_mode();
+    rig.editor
+        .apply(Command::LoadModel {
+            path: "other.pmx".into(),
+            data: std::fs::read(fixtures().join("chain8.pmx")).unwrap(),
+        })
+        .unwrap();
+    let slot = rig.editor.doc.pmm.selected_model_slot;
+    let fake = rig.start(Version::V130);
+    fake.state().joints[0] = [900., 1800., 2700.];
+    rig.pass(0);
+    rig.editor.apply(Command::SelectCameraMode).unwrap();
+    for m in &mut rig.editor.doc.pmm.models {
+        m.bone_pose[1].translation = [7., 8., 9.];
+    }
+    for m in &mut rig.editor.physics.scene.models {
+        m.bones[1].trans = [7., 8., 9.];
+    }
+    rig.pass(1);
+    assert!(rig
+        .editor
+        .doc
+        .pmm
+        .models
+        .iter()
+        .all(|m| m.bone_pose[1].translation == [7., 8., 9.]));
+    rig.run("menu:291").unwrap();
+    for m in &rig.editor.doc.pmm.models {
+        let expected = if m.slot == slot {
+            m.bone_keys.get(1).unwrap().position
+        } else {
+            [7., 8., 9.]
+        };
+        assert_eq!(m.bone_pose[1].translation, expected);
+        let live = rig
+            .editor
+            .physics
+            .scene
+            .models
+            .iter()
+            .find(|l| l.slot == m.slot)
+            .unwrap();
+        assert_eq!(live.bones[1].trans, expected);
+    }
 }

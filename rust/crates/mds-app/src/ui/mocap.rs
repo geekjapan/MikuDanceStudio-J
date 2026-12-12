@@ -23,10 +23,8 @@
 //!   C++ draws cells of its sprite sheet. 赤人表示は DLL の深度テクスチャを
 //!   読み取り、旧版の右上の表示領域と UV で描く。画像がないときは描画しない。
 //!
-//! Not done here, for want of a document command: the pump computes the standard pose every frame
-//! but does not put it on the model (the C++ writes `trans` and `rotQuat` of the standard bones
-//! without an undo entry or the edited mark, which [`Command::DragBonePose`] sets), and
-//! `DisableKinect`'s `SeekModelFrame` has nothing to undo while no pose is written.
+//! 標準姿勢はモデルと表示用の骨へ直接反映し、編集フラグ・履歴・キーには触れない。
+//! 停止時は選択スロットを現在フレームへ戻し、録画時だけキー登録後に再評価する。
 //!
 //! Windows の実デバイスと DxOpenNI.dll での動作は未検証。
 
@@ -123,8 +121,6 @@ struct Live {
     texture: Option<egui::TextureHandle>,
     /// The Kinect fields of each model, by slot (`currentJoints`, `skeletonHistory`, the trace).
     captures: BTreeMap<u8, Capture>,
-    /// The selected model's bones as the pump left them, with its slot.
-    bones: Option<(u8, Vec<Bone>)>,
 }
 
 #[derive(Clone, Default)]
@@ -245,7 +241,6 @@ pub fn start_session(
         session,
         texture: None,
         captures: BTreeMap::new(),
-        bones: None,
     };
     if let Some(slot) = selected {
         live.captures
@@ -266,6 +261,9 @@ fn stop_session(ctx: &mut Ctx) {
     };
     if let Some(live) = device(&egui).with(Option::take) {
         live.sensor.stop();
+        ctx.editor
+            .doc
+            .seek_after_kinect(&mut ctx.editor.physics.scene.models);
         ctx.editor.doc.pmm.view.fps_limit = live.session.stop();
     }
     update(&egui, |s| {
@@ -423,18 +421,38 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
 }
 
-/// The selected model's bones and IK chains as `ModelStandardPoseSetup` reads them: the PMM
-/// names (Shift-JIS, which PMX bones also get on load), the bind height of the live model, the
-/// saved pose.
-fn standard_bones(ctx: &Ctx) -> Option<(u8, Vec<Bone>, Vec<IkChain>)> {
-    let m = ctx.editor.doc.selected_model()?;
+/// PMM と描画用のモデルは選択スロットで対応付ける。
+fn selected_models<'a>(
+    ctx: &'a mut Ctx<'_>,
+) -> Option<(
+    &'a mut mds_formats::pmm::Model,
+    &'a mut mds_pose::model::Model,
+)> {
+    let slot = ctx.editor.doc.selected_model()?.slot;
+    let m = ctx
+        .editor
+        .doc
+        .pmm
+        .models
+        .iter_mut()
+        .find(|m| m.slot == slot)?;
     let live = ctx
         .editor
         .physics
         .scene
         .models
-        .iter()
-        .find(|p| p.slot == m.slot)?;
+        .iter_mut()
+        .find(|p| p.slot == slot)?;
+    Some((m, live))
+}
+
+/// The selected model's bones and IK chains as `ModelStandardPoseSetup` reads them: the PMM
+/// names (Shift-JIS, which PMX bones also get on load), the bind height of the live model, the
+/// saved pose.
+fn standard_bones(
+    m: &mds_formats::pmm::Model,
+    live: &mds_pose::model::Model,
+) -> (Vec<Bone>, Vec<IkChain>) {
     let bones = m
         .bone_names
         .iter()
@@ -462,7 +480,7 @@ fn standard_bones(ctx: &Ctx) -> Option<(u8, Vec<Bone>, Vec<IkChain>)> {
             })
         })
         .collect();
-    Some((m.slot, bones, ik))
+    (bones, ik)
 }
 
 /// One window pass of the Kinect: the frame-rate counter, `WM_TIMER` 101, the tracking probe
@@ -494,7 +512,6 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
 
     let dev = device(&egui);
     let st = state(&egui);
-    let bones = st.kinect.then(|| standard_bones(ctx)).flatten();
     let frame = ctx.editor.current_frame();
     let (finished, depth) = dev.with(|d| {
         let Some(live) = d else {
@@ -512,12 +529,9 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             }
         }
         let mut finished = None;
-        if let Some((slot, fresh, ik)) = bones {
-            let carried = live
-                .bones
-                .take()
-                .filter(|(s, b)| *s == slot && b.len() == fresh.len());
-            let mut bones = carried.map_or(fresh, |(_, b)| b);
+        if let Some((saved, scene)) = selected_models(ctx) {
+            let slot = saved.slot;
+            let (mut bones, ik) = standard_bones(saved, scene);
             let version = live.session.version.code();
             let capture = live
                 .captures
@@ -525,7 +539,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 .or_insert_with(|| Capture::new(version));
             let samples = capture.trace().len() as u32;
             let sensor = &mut live.sensor;
-            let pump = capture.pump(
+            let pump = capture.pump_with_pose(
                 PumpInput {
                     tracking: st.tracking,
                     model_mode: model,
@@ -539,10 +553,21 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 |id, slot| sensor.joint(id, slot),
                 &mut bones,
                 &ik,
+                |index, translation, rotation| {
+                    let pose = &mut saved.bone_pose[index];
+                    let bone = &mut scene.bones[index];
+                    if let Some(t) = translation {
+                        pose.translation = t;
+                        bone.trans = t;
+                    }
+                    if let Some(q) = rotation {
+                        pose.rotation = q;
+                        bone.rot_quat = q;
+                    }
+                },
             );
             st.stage = pump.stage;
             finished = pump.finished.map(|keys| (samples, keys));
-            live.bones = Some((slot, bones));
         }
         let depth = if st.red_man && !frame_step && finished.is_none() {
             live.sensor.depth_image().map(|image| {

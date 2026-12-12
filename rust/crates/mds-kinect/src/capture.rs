@@ -134,6 +134,17 @@ impl Capture {
         bones: &mut [Bone],
         ik: &[IkChain],
     ) -> bool {
+        self.setup_with_pose(options, bones, ik, |_, _, _| {})
+    }
+
+    /// 旧版が実際に書く成分だけを呼出側へ渡す。失跡時の位置などはそのまま残す。
+    pub(crate) fn setup_with_pose(
+        &mut self,
+        options: SetupOptions,
+        bones: &mut [Bone],
+        ik: &[IkChain],
+        mut write: impl FnMut(usize, Option<[f32; 3]>, Option<[f32; 4]>),
+    ) -> bool {
         let SetupOptions {
             record,
             mirror,
@@ -197,7 +208,7 @@ impl Capture {
         let identity = [0.0, 0.0, 0.0, 1.0];
 
         let mut center_pos = [0.0f32; 3];
-        for bone in bones.iter_mut() {
+        for (index, bone) in bones.iter_mut().enumerate() {
             let n = &bone.name;
             let (at, q) = if names::matches(n, names::CENTER) {
                 let center = joints[TrackedJoint::Center];
@@ -210,6 +221,11 @@ impl Capture {
                     }
                 }
                 bone.rotation = identity;
+                write(
+                    index,
+                    (center[1] != LOST).then_some(bone.translation),
+                    Some(identity),
+                );
                 put(slot::CENTER, &bone.translation);
                 center_pos = bone.translation;
                 continue;
@@ -287,8 +303,10 @@ impl Capture {
                         bone.translation[0] = -bone.translation[0];
                     }
                     bone.rotation = if mirror { foot } else { flip(foot) };
+                    write(index, Some(bone.translation), Some(bone.rotation));
                 } else if lost_bone {
                     bone.translation = center_pos;
+                    write(index, Some(bone.translation), None);
                 }
                 let at = if left_bone {
                     slot::LEFT_LEG_IK
@@ -303,6 +321,7 @@ impl Capture {
                 continue;
             };
             bone.rotation = q;
+            write(index, None, Some(q));
             put(at, &[q[3], q[0], q[1], q[2]]);
         }
         was_recording
@@ -350,6 +369,43 @@ mod tests {
             bind_y: -1.0,
             translation: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn ankle_loss_preserves_rotation_and_only_resets_position_when_requested() {
+        for lost_bone in [false, true] {
+            let mut c = Capture::new(15);
+            c.joints[TrackedJoint::Center] = [90., 180., 270.];
+            c.joints[TrackedJoint::LeftAnkle] = [0., LOST, 0.];
+            c.joints[TrackedJoint::RightAnkle] = [90., 0., 90.];
+            let mut bones = [
+                bone(names::CENTER),
+                bone(names::LEFT_LEG_IK),
+                bone(names::RIGHT_LEG_IK),
+            ];
+            bones[1].rotation = [0., 1., 0., 0.];
+            let mut writes = Vec::new();
+            c.setup_with_pose(
+                SetupOptions {
+                    mirror: true,
+                    lost_bone,
+                    record: false,
+                },
+                &mut bones,
+                &[],
+                |i, t, r| writes.push((i, t, r)),
+            );
+            assert_eq!(bones[1].rotation, [0., 1., 0., 0.]);
+            assert_eq!(writes[0].0, 0);
+            assert_eq!(writes.len(), if lost_bone { 3 } else { 2 });
+            if lost_bone {
+                assert_eq!(writes[1], (1, Some([1., 2., 3.]), None));
+            }
+            assert_eq!(
+                writes.last(),
+                Some(&(2, Some(bones[2].translation), Some(bones[2].rotation)))
+            );
         }
     }
 

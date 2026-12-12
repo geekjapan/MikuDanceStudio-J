@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use super::activation::{ActivationState, DeactivationSettings};
+use super::activation::ActivationState;
 use super::body::RigidBody;
 use super::dbvt::{Aabb, DbvtPolicy};
 use super::dbvt_broadphase::DbvtBroadphase;
+use super::discrete_dynamics_world::DynamicsCollision;
 use super::dispatcher::{CollisionDispatcher, DispatcherManifold};
 use super::islands::IslandObject;
 use super::math::{Transform, Vec3};
@@ -69,33 +70,6 @@ impl DiscreteCollisionWorld {
                 .map(move |pair| pair.proxies.map(|key| broadphase.owner(key))),
             self.dispatcher.manifolds_mut(),
         )
-    }
-
-    pub(crate) fn prepare_dynamics_step(&mut self, dt: f32) {
-        self.objects.save_kinematic_state(dt);
-        self.objects.apply_gravity();
-    }
-
-    pub(crate) fn predict_dynamics_motion(&mut self, dt: f32) {
-        self.objects.predict_unconstraint_motion(dt);
-    }
-
-    pub(crate) fn finish_dynamics_substep(&mut self, dt: f32, remainder: f32) {
-        self.objects.integrate_transforms(dt);
-        self.objects
-            .update_activation_state(dt, DeactivationSettings::default());
-        self.objects.synchronize_motion_states(remainder, false);
-    }
-
-    pub(crate) fn finish_dynamics_step(&mut self, remainder: f32, synchronize: bool) {
-        if synchronize {
-            self.objects.synchronize_motion_states(remainder, false);
-        }
-        self.objects.clear_forces();
-    }
-
-    pub(crate) fn set_dynamics_gravity(&mut self, gravity: Vec3) -> Result<(), InvalidArgument> {
-        self.objects.set_gravity(gravity)
     }
 
     pub fn create_body(&mut self, desc: BodyDesc) -> Result<BodyHandle, InvalidArgument> {
@@ -198,6 +172,20 @@ impl DiscreteCollisionWorld {
             self.broadphase
                 .destroy_proxy(key, |live| self.dispatcher.release(live));
         }
+    }
+}
+
+impl DynamicsCollision for DiscreteCollisionWorld {
+    fn objects_mut(&mut self) -> &mut WorldObjects {
+        &mut self.objects
+    }
+
+    fn detect(&mut self) {
+        self.perform_discrete_collision_detection();
+    }
+
+    fn dynamics_parts(&mut self) -> DynamicsParts<'_, impl Iterator<Item = [usize; 2]> + '_> {
+        self.dynamics_parts()
     }
 }
 

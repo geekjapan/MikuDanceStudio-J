@@ -1,10 +1,8 @@
-/* C ABI for the physics of the C++ app, object for object as it builds them:
- * the world of SceneConstruct (src/physics/scene_create.cpp), the bodies and
- * joints of CreateRigidBody and CreatePhysJoint (src/physics/physics_create.cpp),
- * and the body writes of src/physics/physics_frame.cpp. Matrices are D3DX
- * row-vector 4x4 in memory order (basis rows of Bullet = matrix columns).
- * The world owns its bodies and joints. Functions return MDS_BT_OK or a
- * negative MDS_BT_ERR_* code of mds_bt.h and never let an exception escape. */
+/* Rust C ABI for the MMD world, bodies and joints. See commit 95dda436
+ * for the original scene_create, physics_create and physics_frame code.
+ * Matrices use D3DX row-vector 4x4 memory order (basis rows = matrix columns).
+ * The world owns its bodies and joints. Calls on it must be serialized.
+ * Status codes are defined in mds_bt.h. */
 #ifndef MDS_MMD_H
 #define MDS_MMD_H
 

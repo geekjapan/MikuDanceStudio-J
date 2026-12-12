@@ -19,6 +19,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 RELOCATION = None
 BASE = '3cf0711d38f94e6be5c5d06129257d1c963f973a'
+# 実験当時の同じ描画器と計測コードを使い、製品に候補シェーダーを組み込まない。
+CANDIDATE = '280e9cc052a776a1fdfcc28bb57881fb14dba5be'
 SHADER = 'rust/crates/mds-render/src/shader.wgsl'
 NAMES = ['accessory-0', 'accessory-30', 'background-0', 'groundshadow-0', 'groundshadow-30',
          'perspective-0', 'perspective-30', 'selfshadow-0', 'selfshadow-30', 'skin-0', 'skin-30']
@@ -329,7 +331,7 @@ ALLOWLIST = {SHADER, '.github/workflows/renderer-msaa-center-probe.yml',
 
 def verify(manifest):
     require(manifest['schema'] == 1 and manifest['base'] == BASE, 'experiment base/schema')
-    require(re.fullmatch('[0-9a-f]{40}', manifest['candidate_commit']), 'candidate commit identity')
+    require(manifest['candidate_commit'] == CANDIDATE, 'candidate commit identity')
     checked_file(manifest['candidate_archive'])
     with tarfile.open(artifact_path(manifest['candidate_archive']['path'])) as tar:
         require(tar.pax_headers.get('comment') == manifest['candidate_commit'], 'candidate archive commit identity')
@@ -452,7 +454,7 @@ def run(out, build_root):
         retained_libraries.append(file_id(retained) | {'original_path': str(library)})
     retained_icd = host_files/icds[0].name
     shutil.copy2(icds[0], retained_icd)
-    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    revision = CANDIDATE
     git_delta = command(out, 'git-delta', ['git', 'diff', '--name-only', BASE, revision], ROOT, env)
     require(git_delta['status'] == 0, 'git delta command failed')
     changed = Path(git_delta['stdout']['path']).read_text().splitlines()

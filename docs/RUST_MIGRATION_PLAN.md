@@ -202,7 +202,7 @@ Each live lane runs at the PR head on this Mac, in Docker, or on the Windows hos
 - [ ] Edit the entry point in `src/main/` to accept `--mds-trace`.
 - [ ] Create `src/tools/trace_mode.cpp`.
 - [ ] Create `tools/oracle/math_vectors.cpp`.
-- [ ] Create `tools/oracle/fx_reflect.cpp`.
+- [ ] Create `tools/oracle/fx/src/bin/fx_reflect.rs`.
 - [ ] Create `tools/oracle/startup_time.ps1`.
 - [ ] Create `tests/trace_format_test.cpp`.
 - [ ] Edit `CMakeLists.txt`.

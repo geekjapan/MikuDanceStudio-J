@@ -43,11 +43,12 @@ pub fn scan(src: &str, i: usize) -> (Kind, usize) {
         return (Kind::Ident, j);
     }
     if c.is_ascii_digit() || (c == b'.' && i + 1 < len && b[i + 1].is_ascii_digit()) {
+        let hex = src[i..].starts_with("0x");
         let mut j = i + 1;
         while j < len {
             let d = b[j];
             let exp_sign =
-                (d == b'+' || d == b'-') && matches!(b[j - 1], b'e' | b'E' | b'p' | b'P');
+                !hex && (d == b'+' || d == b'-') && matches!(b[j - 1], b'e' | b'E' | b'p' | b'P');
             if is_ident_char(d) || d == b'.' || exp_sign {
                 j += 1;
             } else {
@@ -122,7 +123,7 @@ pub struct Token {
     pub line: u32,
     /// For `Kind::Str`: the unescaped contents, all joined pieces together.
     pub value: String,
-    /// For a joined `Kind::Str`: the raw source text of the single joined literal.
+    /// Spelling for a joined string literal or an expanded numeric type.
     pub raw: Option<String>,
     /// Newlines that sat between the joined pieces.
     pub gap_newlines: u32,
@@ -263,7 +264,118 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             }
         }
     }
+    normalize_types(src, &mut toks)?;
     Ok(toks)
+}
+
+fn normalize_types(src: &str, tokens: &mut Vec<Token>) -> Result<(), LexError> {
+    let mut i = 0;
+    let mut merged = false;
+    while i < tokens.len() {
+        let token = &tokens[i];
+        let text = token.text(src);
+        if token.kind == Kind::Ident {
+            if let Some(dims) = text.strip_prefix("half").filter(|s| numeric_dimensions(s)) {
+                tokens[i].raw = Some(format!("float{dims}"));
+            } else if matches!(text, "vector" | "matrix")
+                && tokens.get(i + 1).is_some_and(|t| t.text(src) == "<")
+            {
+                let (name, last) = template_type(src, &tokens[..i], &tokens[i..])?;
+                let last = i + last;
+                tokens[i].raw = Some(name);
+                tokens[i].end = tokens[last].end;
+                tokens[i].gap_newlines = tokens[last].line - tokens[i].line;
+                i = last;
+                merged = true;
+            }
+        }
+        i += 1;
+    }
+    if merged {
+        let mut end = 0;
+        tokens.retain(|t| {
+            if t.start < end {
+                return false;
+            }
+            end = t.end;
+            true
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn numeric_dimensions(suffix: &str) -> bool {
+    matches!(
+        suffix.as_bytes(),
+        [] | [b'1'..=b'4'] | [b'1'..=b'4', b'x', b'1'..=b'4']
+    )
+}
+
+fn template_type(
+    src: &str,
+    prefix: &[Token],
+    tokens: &[Token],
+) -> Result<(String, usize), LexError> {
+    let matrix = tokens[0].text(src) == "matrix";
+    let syntax = || LexError {
+        line: tokens[0].line,
+        message: "error X3000: invalid numeric type".into(),
+    };
+    let mut name = match tokens.get(2).ok_or_else(syntax)?.text(src) {
+        "half" => "float",
+        "dword" => "uint",
+        ty @ ("float" | "int" | "uint" | "bool" | "double") => ty,
+        _ => return Err(syntax()),
+    }
+    .to_owned();
+    let mut i = 3;
+    for dimension in 0..=usize::from(matrix) {
+        if tokens.get(i).ok_or_else(syntax)?.text(src) != "," {
+            return Err(syntax());
+        }
+        i += 1;
+        let first = i;
+        while let Some(t) = tokens.get(i) {
+            if matches!(t.text(src), "," | ">" | ";" | "<") {
+                break;
+            }
+            i += 1;
+        }
+        let end = tokens.get(i).ok_or_else(syntax)?.start;
+        let expr = &src[tokens[first].start..end];
+        let n = crate::numeric::fold_with(expr, &mut |name| {
+            let start = prefix.windows(4).rposition(|decl| {
+                decl[0].text(src) == "const"
+                    && matches!(decl[1].text(src), "int" | "uint" | "dword")
+                    && decl[2].text(src) == name
+                    && decl[3].text(src) == "="
+            })? + 4;
+            let init = &prefix[start..];
+            let stop = init.iter().find(|t| t.text(src) == ";")?;
+            crate::numeric::fold(&src[init.first()?.start..stop.start])
+        })
+        .ok_or_else(syntax)?
+        .int();
+        if !(1..=4).contains(&n) {
+            return Err(LexError {
+                line: tokens[0].line,
+                message: if matrix {
+                    "error X3053: matrix dimensions must be between 1 and 4"
+                } else {
+                    "error X3052: vector dimension must be between 1 and 4"
+                }
+                .into(),
+            });
+        }
+        if dimension != 0 {
+            name.push('x');
+        }
+        name.push_str(&n.to_string());
+    }
+    if tokens[i].text(src) != ">" {
+        return Err(syntax());
+    }
+    Ok((name, i))
 }
 
 #[cfg(test)]

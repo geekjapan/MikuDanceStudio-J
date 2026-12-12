@@ -1,0 +1,9 @@
+{
+  "first-four": [
+    [
+      "src/core/box_box.rs",
+      "    Some(cull(&positions, first).map(|i| points[i]).to_vec())\n",
+      "    Some({ let _ = (&positions, first); [0, 1, 2, 3] }.map(|i| points[i]).to_vec())\n"
+    ]
+  ]
+}

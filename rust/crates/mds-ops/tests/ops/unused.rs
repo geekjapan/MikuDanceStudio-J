@@ -205,3 +205,131 @@ fn camera_mode_and_missing_model_are_refused() {
     p.selected_model_slot = 9;
     assert_eq!(remove_unused_keys(&mut p, &f), Err(Error::NoModel));
 }
+
+// tests/model_key_reduction_test.cpp の x64 版と同じ最終二枠を使う。
+const B: u32 = 599_998;
+const M: u32 = 19_998;
+const D: u32 = 998;
+
+fn tail_keys() -> mds_formats::pmm::Pmm {
+    let mut p = swing600();
+    select(&mut p, 1);
+    let m = &mut p.models[1];
+    m.ik_bones = vec![0, 1];
+    m.ik_pose = vec![0; 2];
+    m.selector_bones = vec![-1, 0];
+    m.selector_pose = vec![[0; 4]; 2];
+    m.bone_keys = pool(B + 2, 2, &[&[(B, 10), (B + 1, 20)]], |t, a, b| BoneKey {
+        allocated: 0xa5,
+        ..bone_key(t, a, b)
+    });
+    m.morph_keys = pool(M + 2, 4, &[&[(M, 10), (M + 1, 20)]], |t, a, b| {
+        let mut key = morph_key(t, a, b);
+        key.allocated = 0xa5;
+        key
+    });
+    m.display_keys = pool(D + 2, 1, &[&[(D, 10), (D + 1, 20)]], |t, a, b| DisplayKey {
+        allocated: 0xa5,
+        ik_enabled: vec![0, 0],
+        selectors: vec![[0, 0], [-1, 0x12345678]],
+        ..display_key(t, a, b)
+    });
+    p
+}
+
+#[track_caller]
+fn check_tail_marks(mut p: mds_formats::pmm::Pmm, kind: u8, expected: [u8; 3]) {
+    let mut f = facts(&p, 1);
+    f.bones[0].kind = kind;
+    assert_eq!(
+        mark_unused_keys(&mut p, &f),
+        Ok(expected.map(u32::from).into_iter().sum())
+    );
+    let m = &p.models[1];
+    assert_eq!(
+        [
+            m.bone_keys.get(B).unwrap().allocated,
+            m.morph_keys.get(M).unwrap().allocated,
+            m.display_keys.get(D).unwrap().allocated,
+        ],
+        expected
+    );
+    assert_eq!(
+        [
+            marks_of(&m.bone_keys, |k| k.allocated),
+            marks_of(&m.morph_keys, |k| k.allocated),
+            marks_of(&m.display_keys, |k| k.allocated),
+        ],
+        expected.map(u32::from)
+    );
+    assert_valid(&p);
+}
+
+#[test]
+fn all_seven_pose_components_and_morph_weights_compare_with_both_neighbours() {
+    let base = tail_keys();
+    check_tail_marks(base.clone(), 0, [1, 1, 1]);
+    for i in [0, B, B + 1] {
+        for c in 0..7 {
+            // 最小の非正規化数でも、比較対象が一つだけ異なれば残す。
+            for value in [f32::NAN, f32::from_bits(1)] {
+                let mut p = base.clone();
+                let key = p.models[1].bone_keys.get_mut(i).unwrap();
+                if c < 3 {
+                    key.position[c] = value;
+                } else {
+                    key.rotation[c - 3] = value;
+                }
+                check_tail_marks(p, 0, [0, 1, 1]);
+            }
+        }
+    }
+    for i in [0, M, M + 1] {
+        let mut p = base.clone();
+        p.models[1].morph_keys.get_mut(i).unwrap().value = f32::NAN;
+        check_tail_marks(p, 0, [1, 0, 1]);
+    }
+    let mut p = base.clone();
+    p.models[1].bone_keys.get_mut(B).unwrap().position[0] = -0.0;
+    p.models[1].morph_keys.get_mut(M).unwrap().value = -0.0;
+    check_tail_marks(p, 0, [1, 1, 1]);
+    let mut p = base.clone();
+    for i in [0, B, B + 1] {
+        p.models[1].bone_keys.get_mut(i).unwrap().rotation[3] = f32::INFINITY;
+    }
+    for i in [0, M, M + 1] {
+        p.models[1].morph_keys.get_mut(i).unwrap().value = f32::NEG_INFINITY;
+    }
+    check_tail_marks(p, 0, [1, 1, 1]);
+    let mut p = base.clone();
+    p.models[1].bone_keys.get_mut(B).unwrap().rotation[3] = -1.0;
+    check_tail_marks(p, 0, [0, 1, 1]);
+    for kind in [6, 7] {
+        check_tail_marks(base.clone(), kind, [0, 1, 1]);
+    }
+    let mut p = base;
+    let key = p.models[1].bone_keys.get_mut(B).unwrap();
+    key.interpolation[7] = 127;
+    key.physics_disabled = 1;
+    check_tail_marks(p, 0, [1, 1, 1]);
+}
+
+#[test]
+fn display_track_compares_the_second_ik_flag_and_each_parent_index() {
+    let base = tail_keys();
+    for i in [0, D, D + 1] {
+        for change in 0..3 {
+            let mut p = base.clone();
+            let key = p.models[1].display_keys.get_mut(i).unwrap();
+            match change {
+                0 => key.ik_enabled[1] = 0xff,
+                1 => key.selectors[1][0] = i32::MAX,
+                _ => key.selectors[1][1] = -123,
+            }
+            check_tail_marks(p, 0, [1, 1, 0]);
+        }
+    }
+    let mut p = base;
+    p.models[1].display_keys.get_mut(D).unwrap().visible = 0;
+    check_tail_marks(p, 0, [1, 1, 0]);
+}

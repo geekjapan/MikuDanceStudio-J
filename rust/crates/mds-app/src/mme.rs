@@ -275,9 +275,10 @@ impl Mme {
         self.objects = live.iter().map(key).collect();
         for (a, l) in self.assignments.iter_mut().zip(&live) {
             if a.effect.is_empty() {
-                let object = crate::scene::resolve(&self.dir, &l.path);
+                let app = self.diagnostic_dir.as_deref();
+                let object = crate::scene::effect_source(&self.dir, &l.path, app);
                 a.effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
-                    effect_file(Path::new(""), p).is_file()
+                    effect_file(app.unwrap_or(&self.dir), p).is_file()
                 });
             }
         }
@@ -525,9 +526,28 @@ impl Mme {
         view: &View,
         texture: &wgpu::Texture,
     ) -> Result<(), String> {
+        self.render_into_with_stage(
+            (device, queue),
+            doc,
+            physics,
+            view,
+            texture,
+            stage_at(&doc.pmm, view.frame),
+        )
+    }
+
+    pub(crate) fn render_into_with_stage(
+        &self,
+        device: (&wgpu::Device, &wgpu::Queue),
+        doc: &Document,
+        physics: &PhysicsScene,
+        view: &View,
+        texture: &wgpu::Texture,
+        stage: Stage<'_>,
+    ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
-        let rt = self.runtime_on(&mut slot, doc, view.size, Some((device, queue)))?;
-        self.frame(rt, doc, physics, view, stage_at(&doc.pmm, view.frame));
+        let rt = self.runtime_on(&mut slot, doc, view.size, Some(device))?;
+        self.frame(rt, doc, physics, view, stage);
         let Runtime { gpu, host, .. } = rt;
         host.output_into(gpu, texture)
     }

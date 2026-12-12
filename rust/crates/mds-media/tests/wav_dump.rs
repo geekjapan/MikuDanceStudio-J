@@ -1,7 +1,7 @@
 //! C++ 版で採取したチャンク、波形、シーク位置を WAV ごとに調べる。
 //! 採取元と再実行手順は tests/fixtures/rust/media/README.md に記載。
 
-use mds_media::wav::{scan_data_chunk, Reject, Wave, CB_SIZE};
+use mds_media::wav::{scan_data_chunk, DataChunk, Reject, Wave, CB_SIZE};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -45,6 +45,21 @@ fn frame_seeks(text: &str, name: &str) -> Vec<(i32, i32)> {
             (f.parse().unwrap(), o.parse().unwrap())
         })
         .collect()
+}
+
+/// tests/wave_data_chunk_test.cpp と同じ位置からサイズ欄までを調べる。
+#[test]
+fn scan_finds_the_offset_before_any_pcm_and_rejects_short_headers() {
+    assert_eq!(
+        scan_data_chunk(b"otherdata\x10\0\0\0", 0),
+        Some(DataChunk {
+            size: 16,
+            offset: 13
+        })
+    );
+    for bytes in [b"dat".as_slice(), b"data\x01\x02", b"data\xff\xff\xff\xff"] {
+        assert_eq!(scan_data_chunk(bytes, 0), None, "{bytes:?}");
+    }
 }
 
 #[test]

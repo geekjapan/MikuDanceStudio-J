@@ -73,6 +73,7 @@ pub fn stage_at(pmm: &Pmm, frame: u32) -> Stage<'static> {
     Stage {
         accessories: &[],
         picture: None,
+        movie: None,
         shadow_map: Default::default(),
         grid: pmm.view.ground_grid != 0,
         shadow_map_display: None,

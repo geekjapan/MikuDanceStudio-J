@@ -33,15 +33,19 @@ fn select_all_follows_the_mode_of_the_menu() {
 }
 
 #[test]
-fn nothing_runs_while_playing() {
+fn editing_menus_and_model_keys_are_blocked_while_playing() {
     let mut e = open("swing600.pmm");
     run(&mut e, "ctl:408").unwrap();
     for id in [
         "menu:217", "menu:255", "key:J", "menu:302", "menu:300", "menu:222", "menu:219", "key:D",
-        "menu:242", "menu:251", "key:R", "menu:252", "menu:250", "key:F",
+        "menu:242", "menu:251", "key:R", "menu:252", "menu:250",
     ] {
         assert_eq!(run(&mut e, id), Err(format!("{id}: not while playing")));
     }
+    // F は通常再生中も有効。コピー済みのキーがなければ何もしない。
+    let before = e.doc.save().unwrap();
+    run(&mut e, "key:F").unwrap();
+    assert!(e.doc.save().unwrap() == before);
 }
 
 #[test]

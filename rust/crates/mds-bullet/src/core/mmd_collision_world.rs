@@ -55,6 +55,12 @@ impl MmdCollisionWorld {
         Ok(body)
     }
 
+    pub(crate) fn remove_body(&mut self, body: BodyHandle) -> Result<(), InvalidArgument> {
+        let index = self.objects.remove_mmd_body(body)?;
+        self.collision.unregister_proxy(index);
+        Ok(())
+    }
+
     pub(crate) fn create_joint(
         &mut self,
         desc: JointDesc,
@@ -208,19 +214,22 @@ impl MmdCollisionState {
         });
     }
 
-    fn unregister_last_proxy(&mut self) {
-        if let Some(key) = self.proxy_by_body.pop() {
-            let dispatcher = &mut self.dispatcher;
-            // Native cleanProxyFromPairs releases in cache order before swap-removal.
-            self.sweep.for_each_algorithm(|keys, algorithm| {
-                if keys.contains(&key) {
-                    if let Some(live) = *algorithm {
-                        dispatcher.release(live);
-                        *algorithm = None;
-                    }
+    fn unregister_proxy(&mut self, index: usize) {
+        let key = self.proxy_by_body.swap_remove(index);
+        let dispatcher = &mut self.dispatcher;
+        // Native cleanProxyFromPairs releases in cache order before swap-removal.
+        self.sweep.for_each_algorithm(|keys, algorithm| {
+            if keys.contains(&key) {
+                if let Some(live) = *algorithm {
+                    dispatcher.release(live);
+                    *algorithm = None;
                 }
-            });
-            self.sweep.remove(key, |live| dispatcher.release(live));
+            }
+        });
+        self.sweep.remove(key, |live| dispatcher.release(live));
+        if let Some(&moved) = self.proxy_by_body.get(index) {
+            self.sweep.set_owner(moved, index);
+            dispatcher.move_body(self.proxy_by_body.len(), index);
         }
     }
 }
@@ -228,7 +237,8 @@ impl MmdCollisionState {
 impl Drop for MmdCollisionWorld {
     fn drop(&mut self) {
         while !self.collision.proxy_by_body.is_empty() {
-            self.collision.unregister_last_proxy();
+            self.collision
+                .unregister_proxy(self.collision.proxy_by_body.len() - 1);
         }
     }
 }

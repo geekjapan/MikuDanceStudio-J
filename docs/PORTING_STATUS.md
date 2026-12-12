@@ -1,5 +1,7 @@
 # 移植与验证状态
 
+本文记录旧版 C++ 的验证结果。Rust 版见[对照测试](RUST_TEST_PARITY.md)和 [MME 验证范围](RUST_MME_TEST_PARITY.md)。
+
 更新：2026-10-24。行为基准是 MikuMikuDanceE v9.32 x64；二进制身份与验证规则见 [x64 重建基准](X64_RECONSTRUCTION.md)。项目没有全库严格等价证明，也不声称取得原作者源码。
 
 ## 当前实现
@@ -33,7 +35,7 @@
 
 失败项均为 `mme_d3dx_runtime`：`CreateDevice(NULLREF)=0x8876086C`，HAL/NULLREF 的原生能力查询均为 `0x8876086A`；7 个 GPU 相关用例因设备不可用跳过。没有将本轮完整测试记为全绿。在隔离副本重新引入旧的表头跳过和英文名字段读取后，两架构的两项专项均失败；恢复正确实现后均通过。分组用例检查生产 writer 的文件字节，不代替模型加载器与原版 GUI 的工程往返 A/B。
 
-测试数量与环境可能随版本变化。复现构建和测试使用 [发布说明](RELEASES.md#reproduce-the-release-build)；D3D9 曾在部分会话状态下不可用，调查见 [运行时记录](reconstruction/d3dx_runtime_failure.md)。
+测试数量与环境可能随版本变化。D3D9 曾在部分会话状态下不可用，调查见 [运行时记录](reconstruction/d3dx_runtime_failure.md)。
 
 同日 Track/模型切换修正后，本地 x64/x86 Release 完整构建完成。新增相机矩阵回归覆盖 19 个场景，修复前两架构均失败，修复后均通过。与原版 x64 机器码对照的七个固定场景，最终 World×View 差值均为 0。完整 CTest 为 x64 42 通过/9 跳过/1 失败（52 项）、x86 41 通过/9 跳过/1 失败（51 项）；失败仍为 `mme_d3dx_runtime` 的原生设备创建错误 `0x8876086C`，9 项因设备不可用跳过。矩阵专项不依赖 GPU，未代替完整 GUI/图像对照。
 

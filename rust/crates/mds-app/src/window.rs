@@ -5,6 +5,7 @@
 
 use eframe::{egui, egui_wgpu};
 use mds_app::editor::Editor;
+use mds_app::ui::view::window::WindowConfig;
 use mds_app::ui::{self, Ctx, Place, AREAS};
 use mds_app::viewport::WindowViewport;
 use std::path::PathBuf;
@@ -31,11 +32,11 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             install_cjk_font(&cc.egui_ctx);
-            if let Some(root) = std::env::current_exe()
+            let root = std::env::current_exe()
                 .ok()
-                .and_then(|p| p.parent().map(PathBuf::from))
-            {
-                ui::help::set_english(&cc.egui_ctx, ui::help::startup_english(&root));
+                .and_then(|p| p.parent().map(PathBuf::from));
+            if let Some(root) = &root {
+                ui::help::set_english(&cc.egui_ctx, ui::help::startup_english(root));
             }
             // The passes run on this thread, which owns the sound (`mds_app::audio`).
             #[cfg(feature = "audio")]
@@ -54,7 +55,12 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
             if screenshot.is_some() && pmm.is_some() && editor.path.is_none() {
                 return Err(status.into());
             }
+            // 自動撮影は主画面を撮り、対話時の別窓設定を変更しない。
+            let config = root
+                .filter(|_| screenshot.is_none())
+                .map(|dir| WindowConfig::load(&dir, &cc.egui_ctx, &editor));
             Ok(Box::new(App {
+                config,
                 max_texture_size: [max; 2],
                 viewport,
                 status,
@@ -120,6 +126,7 @@ fn install_cjk_font(ctx: &egui::Context) {
 }
 
 struct App {
+    config: Option<WindowConfig>,
     editor: Editor,
     /// The device's largest texture, which bounds the render size (menu 212).
     max_texture_size: [i32; 2],
@@ -185,6 +192,14 @@ impl Screenshot {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        if let Some(config) = &self.config {
+            if let Err(e) = config.save(&self.editor) {
+                eprintln!("mds-app: mmconfig.ini: {e}");
+            }
+        }
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let wait = self
             .editor

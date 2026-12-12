@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -31,11 +32,30 @@ def png(path,pixels,width=2,height=1):
 class Checks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.c = r.contract(r.ROOT)
+        # 旧版の記録は 3cf0711d のファイル構成・呼び出し数を前提に検証する。
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.base = Path(scratch.name)
+        for name in r.FROZEN:
+            data = subprocess.check_output(['git', 'show', f'{r.BASE}:{name}'], cwd=r.ROOT)
+            path = cls.base / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        cls.c = r.contract(cls.base)
 
     def reject(self,fn,*args):
         with self.assertRaises((ValueError,KeyError,IndexError,TypeError,OSError,UnicodeError)):
             fn(*args)
+
+    def test_historical_output(self):
+        fixtures = Path(__file__).with_name('fixtures')
+        origin = r.load_json((fixtures/'origin.json').read_bytes())
+        cargo = (fixtures/'cargo-terminal.jsonl').read_bytes()
+        binary = r.cargo_binary(cargo, origin['cargo_source'], origin['cargo_target'])
+        self.assertTrue(binary.endswith('golden2-eb773bfbea353661'))
+        log = '\n'.join((fixtures/name).read_text(encoding='utf-8')
+                        for name in ('canonical.stdout', 'canonical.stderr'))
+        self.assertEqual(len(r.golden_log(log,101,self.c)),14)
 
     def test_source_contract(self):
         self.assertEqual(sum(self.c['calls'].values()),28)
@@ -52,7 +72,7 @@ class Checks(unittest.TestCase):
             for name in r.FROZEN:
                 dest = base/name
                 dest.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copy2(r.ROOT/name,dest)
+                shutil.copy2(self.base/name,dest)
             observer = Path(__file__).with_name('observer.rs').read_bytes()
             for observed in (False,True):
                 dest = root/str(observed)

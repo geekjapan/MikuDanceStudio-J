@@ -7,8 +7,9 @@
 //! behavior, quirks included: the search cursor shared by the three pools,
 //! stale fields of freed records, the raw frame offset in the max-frame bump
 //! of a bone key, and the writes through link `0` when a deleted key ended its
-//! track. `tests/keypool_replay.rs` replays the `tools/keypool_check`
-//! operation sequences and compares every pool state with the C++ harness.
+//! track. `tests/keypool_replay.rs` replays the operation sequences from
+//! the original C++ dump. `examples/keypool_check.rs` explores the same
+//! commands breadth-first and checks the pool links after each edit.
 //!
 //! The pools must satisfy `KeyPool::validate_tracks` (a loaded file should be
 //! checked once). On a pool that does not, an operation returns

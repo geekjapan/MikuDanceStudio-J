@@ -26,7 +26,9 @@ pub type BoneUndo = Option<Vec<(u32, Option<BoneKey>)>>;
 /// `AppendBoneKeyToUndo`: the first capture of an index wins.
 type Touch<'a, K> = &'a mut dyn FnMut(&KeyPool<K>, u32);
 
-fn capture(map: &mut BTreeMap<u32, Option<BoneKey>>) -> impl FnMut(&KeyPool<BoneKey>, u32) + '_ {
+pub(crate) fn capture(
+    map: &mut BTreeMap<u32, Option<BoneKey>>,
+) -> impl FnMut(&KeyPool<BoneKey>, u32) + '_ {
     |pool, i| {
         map.entry(i).or_insert_with(|| pool.get(i).cloned());
     }

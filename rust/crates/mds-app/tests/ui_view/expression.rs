@@ -169,6 +169,21 @@ fn the_lip_sync_saves_what_the_cpp_saved() {
     assert!(rig.editor.modified);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn lip_sync_preserves_the_original_cp932_file_name() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut rig = lips();
+    let original = vsq("cp932", "basic.vsq");
+    let path = original.with_file_name(std::ffi::OsStr::from_bytes(b"\x89\xb9\x90\xba.vsq"));
+    std::fs::rename(&original, &path).unwrap();
+    rig.with_ctx(|ctx| expression::lip_sync(ctx, &path, false))
+        .unwrap();
+    assert_eq!(dump(&path), expected("basic.txt"));
+    assert!(rig.editor.doc.save().unwrap() == expected("menu.pmm"));
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 /// The live models hold the keys the load registered, and the physics world is at the frame the
 /// load moved to.
 #[test]

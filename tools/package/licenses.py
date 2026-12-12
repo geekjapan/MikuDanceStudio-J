@@ -4,7 +4,7 @@ besides mds-app (Bullet 2.75, vkd3d-shader, the AOCL-LibM notice of mds-crtmath,
 standard library), and the license files of every third-party crate in mds-app's dependency
 graph, for the three package targets (docs/PACKAGING.md).
 
-Usage: licenses.py [--fetch]
+Usage: licenses.py [--fetch | --check]
 
 The crates come from `cargo metadata` (features default + dxopenni, normal and build edges, the
 targets of TARGETS). A crate's texts are the license files in its package; for a crate whose
@@ -44,12 +44,16 @@ def die(msg):
 
 
 def graph():
+    # Cargo 1.95 は macOS で複数の --filter-platform を同時に指定すると停止する。
+    # 各対象の依存関係をたどってから統合し、同じ crate の異なる依存先を取りこぼさない。
+    third = {p["id"]: p for target in TARGETS for p in target_crates(target)}
+    return sorted(third.values(), key=lambda p: (p["name"], p["version"]))
+
+
+def target_crates(target):
     cmd = ["cargo", "metadata", "--format-version", "1", "--locked", "--features",
-           "mds-app/dxopenni"]
-    for t in TARGETS:
-        cmd += ["--filter-platform", t]
-    meta = json.loads(subprocess.run(cmd, cwd=REPO / "rust", check=True,
-                                     capture_output=True, text=True).stdout)
+           "mds-app/dxopenni", "--filter-platform", target]
+    meta = json.loads(subprocess.check_output(cmd, cwd=REPO / "rust"))
     pkgs = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     seen, stack = set(), [next(i for i, p in pkgs.items() if p["name"] == "mds-app")]
@@ -59,8 +63,7 @@ def graph():
             seen.add(i)
             stack += [d["pkg"] for d in nodes[i]["deps"]
                       if any(k["kind"] in (None, "build") for k in d["dep_kinds"])]
-    third = [pkgs[i] for i in seen if pkgs[i]["source"]]
-    return sorted(third, key=lambda p: (p["name"], p["version"]))
+    return [pkgs[i] for i in seen if pkgs[i]["source"]]
 
 
 def package_files(p):
@@ -185,7 +188,7 @@ def crtmath(root):
 
 def rust_std(root):
     sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=REPO / "rust", check=True,
-                             capture_output=True, text=True).stdout.strip()
+                             stdout=subprocess.PIPE, text=True).stdout.strip()
     doc = Path(sysroot) / "share/doc/rust"
     if not (doc / "COPYRIGHT-library.html").is_file() or not (doc / "licenses").is_dir():
         die(f"Rust license documentation missing in {doc}; "
@@ -197,8 +200,9 @@ def rust_std(root):
 
 def main():
     do_fetch = sys.argv[1:] == ["--fetch"]
-    if sys.argv[1:] not in ([], ["--fetch"]):
-        die("usage: licenses.py [--fetch]")
+    check = sys.argv[1:] == ["--check"]
+    if sys.argv[1:] not in ([], ["--fetch"], ["--check"]):
+        die("usage: licenses.py [--fetch | --check]")
     crates = graph()
     texts = {}  # sha256 -> (bytes, [crate file names])
     rows, missing = [], []
@@ -225,10 +229,20 @@ def main():
     with tempfile.TemporaryDirectory(prefix=".licenses-", dir=OUT.parent) as tmp:
         staged = Path(tmp)
         write(staged, rows, texts)
-        for g in GENERATED:
-            t = OUT / g
-            shutil.rmtree(t) if t.is_dir() else t.unlink(missing_ok=True)
-            shutil.move(staged / g, t)
+        if check:
+            def files(root):
+                return {p.relative_to(root): p.read_bytes() for p in root.rglob("*")
+                        if p.is_file() and p.relative_to(root).parts[0] in GENERATED}
+            expected, actual = files(staged), files(OUT)
+            changed = sorted(p for p in expected.keys() | actual.keys()
+                             if expected.get(p) != actual.get(p))
+            if changed:
+                die("stale licenses: " + ", ".join(map(str, changed)))
+        else:
+            for g in GENERATED:
+                t = OUT / g
+                shutil.rmtree(t) if t.is_dir() else t.unlink(missing_ok=True)
+                shutil.move(staged / g, t)
     print(f"licenses.py: {len(rows)} crates, {len(texts)} distinct texts, "
           f"{sum(r[4] == 'fetched' for r in rows)} from repositories")
 
@@ -259,8 +273,8 @@ def write(out, rows, texts):
         "| Path | What |\n|---|---|\n"
         "| `LICENSE`, `LICENSE-MIT`, `FORK.md` | The repository's files, unchanged. `FORK.md` "
         "says which paths are MIT and which are license pending. |\n"
-        "| `bullet-2.75/` | Bullet 2.75 (`recipes/bullet275`), linked into mds-app through "
-        "mds-bullet-sys. |\n"
+        "| `bullet-2.75/` | Bullet 2.75, translated to Rust in "
+        "mds-bullet-core. |\n"
         "| `vkd3d/` | vkd3d-shader 2.1, the library beside mds-app: its LICENSE, COPYING, "
         "AUTHORS, the applied patches, and where its source is (`SOURCE.md`). |\n"
         "| `mingw-runtime/` | Windows package: the MinGW-w64 runtime DLLs beside the vkd3d-shader "

@@ -133,8 +133,9 @@ def metadata(target):
         f"{cmd} [scene.pmm]\n"
         f"{cmd} --frame-dump scene.pmm out 0 3\n"
         f"{cmd} --mds-trace scene.pmm trace.txt 2\n"
+        f"{cmd} --mds-script edit.txt out\n"
         f"{cmd} --mds-mesh-dump scene.pmm out cube.x\n\n"
-        f"フォルダー全体を展開してください。メッシュの出力先フォルダーは事前に作成します。\n"
+        f"フォルダー全体を展開してください。出力先フォルダーは事前に作成します。\n"
         f"MME には同梱の {product.library} が必要です。\n"
         f"{windows}動作環境は PACKAGING.md、使用許諾と保留部分は licenses/FORK.md を参照してください。\n"
     ).encode("utf-8")

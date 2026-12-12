@@ -57,6 +57,8 @@ python3 -I tools/package/smoke.py "$MDS_PACKAGE_OUT"/*-linux-amd64.tar.gz --targ
 4. `--mds-mesh-dump` でテキスト形式とバイナリ形式の X ファイルを読み、`accessory/dump/` の記録と照合します。
 5. `mmegold/anime.pmm` の MME トレースを 2 フレーム生成します。検証用コピーのシェーダーライブラリを一時的に外し、起動したアプリが読み込み失敗を返して既存の出力を保護することを確認します。
 6. `--frame-dump` で `swing600-golden.pmm` の 0、150、300、599 フレームを出力します。`compare.py` が地面線とボーン軸を除外し、RGB の最大差が 4 以内の画素が 99.99% 以上、全画素の最大差が 48 以内であることを確認します。`--mds-frame-dump` では MME の 0、3 フレームを PNG として読み戻します。
+7. `--mds-msaa-probe`、`--mds-edge-probe`、`--mds-ground-probe` のレポートを `golden2/` の記録と照合します。`--mds-frame-dump-4096` では `selfshadow.pmm` の 0、30 フレームを描画して読み戻します。セルフシャドウのない `groundshadow.pmm` では、先頭の PNG を書いた後に終了コード 1 で停止し、次の PNG は存在しないことを確かめます。
+8. `--mds-script` で構文エラー時にファイルを保存しないことを確認します。続いて `script2/multiply-camera.txt` のカメラ編集を実行し、PMM、VMD、自動生成の EMM、保存ステップと SHA-256 を記録した `manifest.tsv` を Windows 版の記録と照合します。EMM は実行ファイルのあるディレクトリの絶対パスだけを置換します。スクリプト内の相対入力は実行ファイルがある場所を基準にします。出力先ディレクトリは事前に作成します。
 
 Linux CI は Vulkan のソフトウェア描画を使える状態にし、PNG 検査と GUI での保存・再読込を必須とします。以下の手順で仮想画面にエディターを開き、再生後の画面を 1280×720 の PNG に、シーンを別の PMM に保存します。保存した PMM を読み直し、600 フレームのトレースを改めて照合します。Xvfb と xauth が必要です。
 
@@ -65,7 +67,7 @@ xvfb-run -a -s '-screen 0 1280x960x24' python3 -I tools/package/smoke.py \
   "$MDS_PACKAGE_OUT"/*-linux-amd64.tar.gz --target linux-amd64 --gui
 ```
 
-Windows と macOS の CI は `--allow-no-adapter` を指定し、アプリが終了コード 1 と `mds-app: no wgpu adapter` だけを返した場合に限り PNG 検査を未実施として記録します。トレース、メッシュ、MME の検査はどの環境でも必須です。エディターの手動操作、実機の Kinect、MME 画像の画素一致はこの検査の対象外です。
+Windows と macOS の CI は `--allow-no-adapter` を指定し、アプリが終了コード 1 と `mds-app: no wgpu adapter` だけを返した場合に限り PNG 検査を未実施として記録します。アダプターがない場合は描画診断も未実施です。トレース、メッシュ、MME の読み込み、スクリプト編集はどの環境でも必須です。エディターの手動操作、実機の Kinect、MME 画像の画素一致はこの検査の対象外です。
 
 従来の `smoke.sh` は Linux では新しい Debian コンテナ、macOS ではホストで描画を検証します。`smoke.ps1` は Windows のコンソールセッションで動作します。どちらも `swing600.pmm`、`swing600-golden.pmm`、`mmegold/anime.pmm` を描画します。
 

@@ -63,6 +63,25 @@ class Distribution(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], [self.exe, "--mds-trace", "scene/saved.pmm",
                                                      "out/saved.trace", "600"])
 
+    def test_script_syntax_errors_cannot_leave_early_saves(self):
+        def command(exe, cwd, flag, script, out, expected):
+            self.assertEqual((flag, script, expected), ("--mds-script", "invalid.txt", 1))
+            (cwd / out / "early.pmm").write_bytes(b"unexpected")
+
+        with patch.object(smoke, "run", side_effect=command), self.assertRaisesRegex(ValueError, "earlier saves"):
+            smoke.script(self.exe, self.root)
+
+    def test_script_compares_generated_files_to_the_saved_manifest(self):
+        def command(exe, cwd, flag, script, out, expected=0):
+            if expected:
+                return
+            for path in (smoke.FIXTURES / "script2/expected/multiply-camera").iterdir():
+                (cwd / out / path.name).write_bytes(path.read_bytes())
+            (cwd / out / "multiplied.pmm").write_bytes(b"damaged")
+
+        with patch.object(smoke, "run", side_effect=command), self.assertRaisesRegex(ValueError, "multiplied.pmm"):
+            smoke.script(self.exe, self.root)
+
     def test_mesh_and_trace_require_reference_bytes(self):
         a = self.root / "trace"
         b = self.root / "reference"

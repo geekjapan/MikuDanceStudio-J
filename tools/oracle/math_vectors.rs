@@ -250,6 +250,7 @@ fn d3dx(seed: u64) {
 #[link(name = "ucrtbase", kind = "raw-dylib")]
 unsafe extern "C" {
     fn _set_FMA3_enable(enable: i32) -> i32;
+    fn strtoull(s: *const i8, end: *mut *mut i8, base: i32) -> u64;
     safe fn sinf(x: f32) -> f32;
     safe fn cosf(x: f32) -> f32;
     safe fn tanf(x: f32) -> f32;
@@ -308,16 +309,6 @@ fn header(mode: &str) {
     );
 }
 
-fn parse_seed(s: &str) -> Option<u64> {
-    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).ok()
-    } else if s.starts_with('0') {
-        u64::from_str_radix(s, 8).ok()
-    } else {
-        s.parse().ok()
-    }
-}
-
 fn run() -> Option<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next()?;
@@ -325,7 +316,11 @@ fn run() -> Option<()> {
         "d3dx" => {
             let seed = match args.next().as_deref() {
                 None => 0x4d44_5331,
-                Some("--seed") => parse_seed(&args.next()?)?,
+                Some("--seed") => {
+                    let arg = std::ffi::CString::new(args.next()?).ok()?;
+                    // 旧版と同じ符号、基数、桁あふれを扱う。引数は NUL 終端で、終端位置は不要。
+                    unsafe { strtoull(arg.as_ptr(), std::ptr::null_mut(), 0) }
+                }
                 _ => return None,
             };
             if args.next().is_some() {

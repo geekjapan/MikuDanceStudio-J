@@ -41,6 +41,13 @@ digest powf 1 3fc5715692c774e3
             self.assertEqual(run.stdout, expected.encode())
             self.assertEqual(len(run.stderr.splitlines()), 3)
 
+    def test_decimal_prefix_matches_legacy_cli(self):
+        run = subprocess.run(
+            [self.exe, "--func", "sinf", "--blocks", "1x", "2", "--threads", "0"],
+            capture_output=True, check=True,
+        )
+        self.assertEqual(run.stdout.splitlines()[1:], [b"digest sinf 1 cfcb21a4e8e622f4"])
+
     def test_last_block_has_only_nans(self):
         lines = subprocess.run(
             [self.exe, "--blocks", "4095", "4096"], capture_output=True, check=True
@@ -82,6 +89,12 @@ class WindowsVectors(unittest.TestCase):
         self.assertIn(b"# seed=0x1\n", one)
         initial = (self.fixtures / "d3dx-vectors.txt").read_bytes().splitlines()
         self.assertNotEqual(one.splitlines()[5], initial[5])
+
+    def test_unsigned_seed_conversion(self):
+        limit = subprocess.check_output([self.exe, "d3dx", "--seed", "0xffffffffffffffff"])
+        self.assertIn(b"# seed=0xffffffffffffffff\n", limit)
+        for seed in ["-1", "18446744073709551616"]:
+            self.assertEqual(subprocess.check_output([self.exe, "d3dx", "--seed", seed]), limit)
 
     def test_ucrt(self):
         # Wine の UCRT と Windows の UCRT は一部の数学関数が異なる。

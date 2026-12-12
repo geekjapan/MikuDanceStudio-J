@@ -3,6 +3,10 @@ use std::ops::Range;
 use std::thread;
 use std::time::Instant;
 
+#[path = "cli_number.rs"]
+mod cli_number;
+use cli_number::number;
+
 #[path = "../../rust/crates/mds-crtmath/src/digest.rs"]
 mod digest;
 pub use digest::Func;
@@ -26,10 +30,8 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--func" => opts.only = Some(args.next()?),
-                "--blocks" => {
-                    opts.blocks = args.next()?.parse().ok()?..args.next()?.parse().ok()?
-                }
-                "--threads" => opts.threads = args.next()?.parse().ok()?,
+                "--blocks" => opts.blocks = number(&args.next()?, 10)..number(&args.next()?, 10),
+                "--threads" => opts.threads = number(&args.next()?, 10) as usize,
                 "--no-fma3" if crt => opts.no_fma3 = true,
                 _ => return None,
             }

@@ -217,7 +217,6 @@ impl Fx {
             .iter()
             .filter(|g| !g.modifiers.iter().any(|m| m == "static"))
             .map(|g| {
-                let column_major = g.modifiers.iter().any(|m| m == "column_major");
                 // `float2 K[6][9]` is one array of 54 elements.
                 let elements = if g.array.is_empty() {
                     0
@@ -227,7 +226,9 @@ impl Fx {
                         .map(|d| fold(d).map_or(0, |v| v.int().max(0) as u32))
                         .product()
                 };
-                let mut desc = shape(&g.ty, column_major);
+                // D3DX reports top-level effect matrices as MATRIX_ROWS even when HLSL
+                // packs the shader's constants column-major.
+                let mut desc = shape(&g.ty, false);
                 desc.elements = elements;
                 let data = match &g.initializer {
                     Some(Initializer::Value(v)) => data(v, &desc),

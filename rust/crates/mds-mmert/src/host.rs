@@ -45,7 +45,7 @@ use crate::bind::{look_at_lh, mul, perspective_lh, Mat, DRAW_EDGE, DRAW_OBJECT};
 use crate::control::{Controls, Object};
 use crate::emm::Assignment;
 use crate::model::STRIDE;
-use crate::scene::{turn_draw, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
+use crate::scene::{turn_binding, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
 use crate::{DrawInput, Effect, Gpu, Model, Scene, Target};
 
 /// MMEffect `SasMmdPass`: the draw modes `plan::select` takes.
@@ -89,10 +89,19 @@ pub struct Frame<'a> {
 
 /// A loaded effect and the object (an index into the objects) it is assigned to.
 pub struct Loaded {
+    id: usize,
+    binding: Binding,
     pub file: PathBuf,
     pub stamp: Option<SystemTime>,
     pub effect: Effect,
     pub owner: usize,
+}
+
+/// A material binding is scoped to the render turn, object, and material subset.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Binding {
+    turn: Option<(usize, usize)>, // the declaring effect's stable id and resource index
+    subset: i32,
 }
 
 /// An `OFFSCREENRENDERTARGET` of a loaded effect: a tab of the mapping dialog
@@ -172,6 +181,7 @@ pub struct Host {
     objects: Vec<Item>,
     /// The assigned effects, then those the offscreen turns load.
     effects: Vec<Loaded>,
+    next_effect: usize,
     standard: Option<Standard>,
     blit: Option<Blit>,
     depth: Option<Depth>,
@@ -280,6 +290,7 @@ impl Host {
             backbuffer,
             objects: Vec::new(),
             effects: Vec::new(),
+            next_effect: 0,
             standard: None,
             blit: None,
             depth: None,
@@ -365,7 +376,17 @@ impl Host {
     /// next frame. Returns how many.
     pub fn reload_changed(&mut self) -> usize {
         let before = self.effects.len();
-        self.effects.retain(|l| stamp(&l.file) == l.stamp);
+        let mut removed = std::collections::HashSet::new();
+        self.effects.retain(|l| {
+            let changed = stamp(&l.file) != l.stamp
+                || l.binding
+                    .turn
+                    .is_some_and(|(owner, _)| removed.contains(&owner));
+            if changed {
+                removed.insert(l.id);
+            }
+            !changed
+        });
         before - self.effects.len()
     }
 
@@ -387,21 +408,35 @@ impl Host {
         vk: &Vkd3d,
         file: &Path,
         owner: usize,
+        binding: Binding,
         log: &mut Vec<String>,
     ) -> Option<usize> {
-        if let Some(i) = self.effects.iter().position(|l| l.file == file) {
+        if let Some(i) = self
+            .effects
+            .iter()
+            .position(|l| l.file == file && l.owner == owner && l.binding == binding)
+        {
             return Some(i);
         }
         // The effect's includes and textures may sit anywhere above it (`..\ray.conf`), so the
         // root it resolves below is the file system's.
         let root = file.ancestors().last().unwrap_or(Path::new("/"));
-        log.push(format!("Loading effect file: {}", file.display()));
+        let first = !self.effects.iter().any(|l| l.file == file);
+        if first {
+            log.push(format!("Loading effect file: {}", file.display()));
+        }
         match Effect::load(gpu, vk, file, root, self.backbuffer) {
             Ok(effect) => {
                 if effect.sas.has_errors {
                     log.push(effect.sas.log.clone());
                 }
+                if first {
+                    log.push("done.\n\n".to_owned());
+                }
+                self.next_effect += 1;
                 self.effects.push(Loaded {
+                    id: self.next_effect,
+                    binding,
                     file: file.to_path_buf(),
                     stamp: stamp(file),
                     effect,
@@ -557,10 +592,13 @@ impl Host {
         let mut assigned: Vec<(usize, usize)> = Vec::new();
         for o in 0..self.objects.len() {
             let a = assignment(o);
-            let files = std::iter::once(&a.effect).chain(a.subsets.values());
-            for p in files.filter(|p| !p.is_empty()) {
+            let files =
+                std::iter::once((-1, &a.effect)).chain(a.subsets.iter().map(|(&s, p)| (s, p)));
+            for (subset, p) in files.filter(|(_, p)| !p.is_empty()) {
                 let file = (f.resolve)(p);
-                if let Some(e) = self.effect_for(gpu, vk, &file, o, log) {
+                if let Some(e) =
+                    self.effect_for(gpu, vk, &file, o, Binding { turn: None, subset }, log)
+                {
                     if !assigned.contains(&(o, e)) {
                         assigned.push((o, e));
                     }
@@ -639,10 +677,11 @@ impl Host {
                         resolve: f.resolve,
                     };
                     let res = &self.effects[c].effect.sas.resources[r];
+                    let turn = Some((self.effects[c].id, r));
                     let draws = (0..model.materials.len())
-                        .map(|s| turn_draw(res, &obj, Some(s as i32)))
+                        .map(|s| turn_binding(res, &obj, Some(s as i32)))
                         .collect();
-                    plans.push(self.plan(gpu, vk, o, draws, log));
+                    plans.push(self.plan(gpu, vk, o, turn, draws, log));
                 }
                 skipped.extend(self.draw_plans(gpu, &turn, &plans, &drawn, &base, Some(owner)));
             }
@@ -661,16 +700,20 @@ impl Host {
             let draws = (0..model.materials.len() as i32)
                 .map(|s| {
                     if !a.subset_shown(s) {
-                        return TurnDraw::Hide;
+                        return (TurnDraw::Hide, -1);
                     }
                     let p = a.subsets.get(&s).filter(|p| !p.is_empty());
-                    match p.unwrap_or(&a.effect) {
-                        p if p.is_empty() => TurnDraw::Host,
-                        p => TurnDraw::Effect((f.resolve)(p)),
-                    }
+                    let subset = if p.is_some() { s } else { -1 };
+                    let file = p.unwrap_or(&a.effect);
+                    let draw = if file.is_empty() {
+                        TurnDraw::Host
+                    } else {
+                        TurnDraw::Effect((f.resolve)(file))
+                    };
+                    (draw, subset)
                 })
                 .collect();
-            plans.push(self.plan(gpu, vk, o, draws, log));
+            plans.push(self.plan(gpu, vk, o, None, draws, log));
         }
         if posts.is_empty() {
             skipped.extend(self.draw_plans(gpu, &target, &plans, &drawn, &base, None));
@@ -751,7 +794,8 @@ impl Host {
         gpu: &Gpu,
         vk: &Vkd3d,
         o: usize,
-        draws: Vec<TurnDraw>,
+        turn: Option<(usize, usize)>,
+        draws: Vec<(TurnDraw, i32)>,
         log: &mut Vec<String>,
     ) -> Plan {
         let n = draws.len();
@@ -760,23 +804,25 @@ impl Host {
             host: vec![false; n],
             effects: Vec::new(),
         };
-        for (s, d) in draws.into_iter().enumerate() {
+        for (s, (d, subset)) in draws.into_iter().enumerate() {
             match d {
                 TurnDraw::Hide => {}
                 TurnDraw::Host => plan.host[s] = true,
-                TurnDraw::Effect(file) => match self.effect_for(gpu, vk, &file, o, log) {
-                    Some(e) if self.has_technique(e, o, s) => {
-                        match plan.effects.iter_mut().find(|(x, _)| *x == e) {
-                            Some((_, mask)) => mask[s] = true,
-                            None => {
-                                let mut mask = vec![false; n];
-                                mask[s] = true;
-                                plan.effects.push((e, mask));
+                TurnDraw::Effect(file) => {
+                    match self.effect_for(gpu, vk, &file, o, Binding { turn, subset }, log) {
+                        Some(e) if self.has_technique(e, o, s) => {
+                            match plan.effects.iter_mut().find(|(x, _)| *x == e) {
+                                Some((_, mask)) => mask[s] = true,
+                                None => {
+                                    let mut mask = vec![false; n];
+                                    mask[s] = true;
+                                    plan.effects.push((e, mask));
+                                }
                             }
                         }
+                        _ => plan.host[s] = true,
                     }
-                    _ => plan.host[s] = true,
-                },
+                }
             }
         }
         plan

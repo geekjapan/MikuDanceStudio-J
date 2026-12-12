@@ -220,7 +220,7 @@ pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
-    let presses: Vec<_> = ui.input(|i| {
+    let mut presses: Vec<_> = ui.input(|i| {
         i.events
             .iter()
             .filter_map(|e| match e {
@@ -230,20 +230,39 @@ pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
                     repeat: false,
                     modifiers,
                     ..
-                } => chord(*key, *modifiers),
+                } => match key {
+                    // Enter tests Alt only. Ctrl+Z and Ctrl+V share the
+                    // modifier snapshot with Enter and F in the same pass.
+                    Key::Enter | Key::F | Key::P if !modifiers.alt => Some(key.name().to_owned()),
+                    _ => chord(*key, *modifiers),
+                },
                 _ => None,
             })
             .collect()
     });
-    let mode = match ctx.editor.doc.pmm.settings.options[0] {
-        0 => "model-mode",
-        _ => "camera-mode",
-    };
+    // key_ladder.cpp dispatches a snapshot, independently of key arrival
+    // order. Paste comes before P/F, then redo and undo before registration.
+    presses.sort_by_key(|k| match k.as_str() {
+        "P" => 1,
+        "F" => 2,
+        "Ctrl+X" | "X" => 3,
+        "Ctrl+Z" | "Z" => 4,
+        "Enter" => 5,
+        "A" => 6,
+        "S" => 7,
+        "D" => 8,
+        _ => 0,
+    });
     for chord in presses {
+        let mode = match ctx.editor.doc.pmm.settings.options[0] {
+            0 => "model-mode",
+            _ => "camera-mode",
+        };
         let plain = format!("key:{chord}");
         let moded = format!("{plain}@{mode}");
-        if let Some(a) = [plain, moded].iter().find_map(|id| actions::find(id)) {
-            ctx.run(a.id);
+        // P may have started or stopped playback earlier in this pass.
+        if let Some(id) = [plain, moded].iter().find(|id| actions::enabled(ctx, id)) {
+            ctx.run(id);
         }
     }
 }

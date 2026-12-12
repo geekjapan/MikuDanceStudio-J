@@ -180,36 +180,19 @@ fn table(out: &mut impl Write, threads: usize) -> io::Result<bool> {
     Ok(valid)
 }
 
-// MSVC strtoul has a 32-bit unsigned long. The original passes no end
-// pointer: an absent digit yields zero and a trailing suffix is ignored.
-fn number(arg: &str, base: u32) -> u32 {
-    let s = arg.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
-    let negative = s.starts_with('-');
-    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
-    let (radix, digits) = if base != 0 {
-        (base, digits)
-    } else if let Some(hex) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        (16, hex)
-    } else if digits.starts_with('0') {
-        (8, digits)
-    } else {
-        (10, digits)
-    };
-    let mut value = 0u32;
-    for digit in digits.chars().map_while(|c| c.to_digit(radix)) {
-        let Some(next) = value.checked_mul(radix).and_then(|v| v.checked_add(digit)) else {
-            return u32::MAX;
-        };
-        value = next;
+// The original passes no end pointer. Use the host C runtime so signs,
+// numeric prefixes, overflow and the width of unsigned long match the capture.
+fn number(arg: &str, base: i32) -> u32 {
+    unsafe extern "C" {
+        fn strtoul(
+            s: *const std::ffi::c_char,
+            end: *mut *mut std::ffi::c_char,
+            base: i32,
+        ) -> std::ffi::c_ulong;
     }
-    if negative {
-        value.wrapping_neg()
-    } else {
-        value
-    }
+    let s = std::ffi::CString::new(arg).expect("command-line argument contains no NUL");
+    // SAFETY: s remains NUL-terminated and live, and a null end pointer is permitted.
+    unsafe { strtoul(s.as_ptr(), std::ptr::null_mut(), base) as u32 }
 }
 
 fn run(args: &[String]) -> io::Result<ExitCode> {

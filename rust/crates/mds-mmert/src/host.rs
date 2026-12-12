@@ -1236,11 +1236,13 @@ impl Host {
         let f = drawn.f;
         let n_models = f.pmm.models.len();
         let mut models = Vec::new();
+        let mut additive_models = Vec::new();
         let mut accessories = Vec::new();
         for &(o, mask) in list {
             match &self.objects[o].kind {
                 Kind::Model(shape) => {
                     let mesh = shape.partial.get(mask).unwrap_or(&shape.mesh);
+                    additive_models.push(f.pmm.models[o].post_load == 1);
                     models.push((mesh, drawn.poses[o].as_ref()));
                 }
                 Kind::Accessory(shape) => {
@@ -1277,6 +1279,7 @@ impl Host {
             },
         };
         let stage = Stage {
+            additive_models: &additive_models,
             accessories: &accessories,
             shadow_map: f.shadow_map,
             shadow_map_display: display.then_some([0.0, 0.0, w as f32, h as f32]),

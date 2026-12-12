@@ -524,3 +524,24 @@ fn perspective_0() {
 fn perspective_30() {
     gate("perspective", 30);
 }
+
+#[test]
+fn the_cube_adds_to_the_background_only_while_enabled() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut p = pmm("accessory");
+    let mut draw = |flag| {
+        p.accessories[0].state.additive = flag;
+        render_at(&gpu, &p, 0, ShadowMapSize::default()).0
+    };
+    let normal = draw(0);
+    let sum = draw(1);
+    let changed = normal
+        .chunks_exact(4)
+        .zip(sum.chunks_exact(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .inspect(|(a, b)| assert!((0..3).all(|c| a[c] <= b[c])))
+        .count();
+    assert!(changed > 100, "{changed}");
+    assert_eq!(draw(2), normal);
+    assert_eq!(draw(0), normal);
+}

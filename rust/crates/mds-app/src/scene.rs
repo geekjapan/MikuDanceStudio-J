@@ -287,9 +287,15 @@ pub(crate) fn with_stage_at<R>(
     let pmm = &doc.pmm;
     let models = &shot.physics.scene.models;
     let mut poses = Vec::with_capacity(pmm.models.len());
-    for pair in posed_meshes(doc, assets, shot.physics) {
+    let mut additive_models = Vec::with_capacity(pmm.models.len());
+    for (record, pair) in pmm
+        .models
+        .iter()
+        .zip(posed_meshes(doc, assets, shot.physics))
+    {
         let (model, mesh) = pair?;
         if model.visible != 0 {
+            additive_models.push(record.post_load == 1);
             poses.push((mesh, scene::pose_of(model)));
         }
     }
@@ -313,6 +319,7 @@ pub(crate) fn with_stage_at<R>(
         .collect();
     let [width, height] = shot.size;
     let stage = Stage {
+        additive_models: &additive_models,
         accessories: &accessories,
         ..scene::stage_at(pmm, shot.frame)
     };

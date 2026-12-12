@@ -28,6 +28,10 @@ type Key = (u64, u32);
 struct Pipelines {
     body: wgpu::RenderPipeline,
     body_two_sided: wgpu::RenderPipeline,
+    additive: wgpu::RenderPipeline,
+    additive_rear: wgpu::RenderPipeline,
+    additive_two_sided: wgpu::RenderPipeline,
+    accessory_additive: wgpu::RenderPipeline,
     edge_fixed: wgpu::RenderPipeline,
     edge_effect: wgpu::RenderPipeline,
     /// The ground shadow of the edge hull.
@@ -44,7 +48,7 @@ struct Pipelines {
 }
 
 /// Render pipelines in one [`Pipelines`] set.
-const PIPELINES_PER_SET: usize = 10;
+const PIPELINES_PER_SET: usize = 14;
 
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -947,8 +951,22 @@ impl Renderer {
                 immediate_size: 0,
             });
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
+        // 加算分は背景を隠さない。MME がこの面を合成するときも元の被覆率を使う。
+        let additive = Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        });
         let body_layout = (BODY_STRIDE, &body_attrs[..]);
         let opaque = || depth_state(true, Default::default());
+        let surface = |fs, cull, blend| pipeline("vs_main", fs, body_layout, cull, blend, opaque());
         let edge = |compare| {
             pipeline(
                 "vs_edge",
@@ -1027,15 +1045,11 @@ impl Renderer {
                 None,
                 depth_state(false, Default::default()),
             ),
-            body: pipeline(
-                "vs_main",
-                "fs_main",
-                body_layout,
-                Some(wgpu::Face::Back),
-                alpha,
-                opaque(),
-            ),
-            body_two_sided: pipeline("vs_main", "fs_main", body_layout, None, alpha, opaque()),
+            body: surface("fs_main", Some(wgpu::Face::Back), alpha),
+            body_two_sided: surface("fs_main", None, alpha),
+            additive: surface("fs_main", Some(wgpu::Face::Back), additive),
+            additive_rear: surface("fs_main", Some(wgpu::Face::Front), additive),
+            additive_two_sided: surface("fs_main", None, additive),
             // RenderModelsFixed は輪郭を描く直前だけ LESS に変更する。
             // RenderModelsEffect は本体の LESSEQUAL を保つ。
             edge_fixed: edge(wgpu::CompareFunction::Less),
@@ -1048,14 +1062,8 @@ impl Renderer {
                 alpha,
                 depth_state(true, shadow_stencil),
             ),
-            accessory: pipeline(
-                "vs_main",
-                "fs_accessory",
-                body_layout,
-                Some(wgpu::Face::Back),
-                alpha,
-                opaque(),
-            ),
+            accessory: surface("fs_accessory", Some(wgpu::Face::Back), alpha),
+            accessory_additive: surface("fs_accessory", Some(wgpu::Face::Back), additive),
             picture: pipeline(
                 "vs_picture",
                 "fs_picture",
@@ -1229,6 +1237,10 @@ impl Renderer {
                 {
                     let res = &self.models[&key];
                     pass.set_index_buffer(res.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    let additive = stage.additive_models.get(index).copied().unwrap_or(false);
+                    if additive && kind == Kind::Edge {
+                        continue;
+                    }
                     let vertices = if kind == Kind::Body {
                         &res.vertices
                     } else {
@@ -1244,7 +1256,15 @@ impl Renderer {
                         if m.count == 0 {
                             continue;
                         }
+                        let fixed = stage.self_shadow.is_none();
                         let pipeline = match kind {
+                            Kind::Body if additive && alpha > 0.0 => {
+                                if !fixed && m.effect_two_sided {
+                                    &pipelines.additive_two_sided
+                                } else {
+                                    &pipelines.additive
+                                }
+                            }
                             Kind::Body if alpha > 0.0 && m.flags & FLAG_DOUBLE_SIDED != 0 => {
                                 &pipelines.body_two_sided
                             }
@@ -1255,19 +1275,28 @@ impl Renderer {
                             Kind::Edge if has_edge => &pipelines.edge_effect,
                             _ => continue,
                         };
-                        pass.set_pipeline(pipeline);
-                        pass.set_bind_group(1, group, &[]);
-                        pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
-                        note(Some(index), kind, m.start, m.count / 3, &|| world);
+                        // 固定機能で半透明の加算を行う材質は裏面、表面の順に描く。
+                        let rear =
+                            (additive && fixed && alpha < 1.0).then_some(&pipelines.additive_rear);
+                        for pipe in rear.into_iter().chain([pipeline]) {
+                            pass.set_pipeline(pipe);
+                            pass.set_bind_group(1, group, &[]);
+                            pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
+                            note(Some(index), kind, m.start, m.count / 3, &|| world);
+                        }
                     }
                 }
             }
-            pass.set_pipeline(&pipelines.accessory);
             for (a, key) in stage.accessories.iter().zip(Self::accessory_keys(stage)) {
                 if !a.state.visible {
                     continue;
                 }
                 let res = &self.models[&key];
+                pass.set_pipeline(if a.state.additive_blend {
+                    &pipelines.accessory_additive
+                } else {
+                    &pipelines.accessory
+                });
                 pass.set_index_buffer(res.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, res.vertices.slice(..));
                 for ((&(start, count), (_, group)), &alpha) in

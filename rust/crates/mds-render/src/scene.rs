@@ -71,6 +71,7 @@ pub fn clear_color(pmm: &Pmm) -> [u8; 4] {
 /// The [`Stage`] of the PMM at `frame`.
 pub fn stage_at(pmm: &Pmm, frame: u32) -> Stage<'static> {
     Stage {
+        additive_models: &[],
         accessories: &[],
         picture: None,
         movie: None,
@@ -104,7 +105,7 @@ pub fn accessory_at(
         parent_model: a.parent_model,
         parent_bone: a.parent_bone,
         shadow_enabled: a.shadow_enabled != 0,
-        additive_blend: accessory.state.additive != 0,
+        additive_blend: accessory.state.additive == 1,
         opacity: a.opacity,
     };
     let parent = parent_model_slot(state.parent_model)

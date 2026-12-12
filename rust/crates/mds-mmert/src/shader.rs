@@ -498,9 +498,105 @@ fn view_dim(dim: naga::ImageDimension, arrayed: bool) -> wgpu::TextureViewDimens
     }
 }
 
+/// 固定 VS と組み合わせた PS にも、出力 COLOR0.a に対する D3D9 の検査がある。
+/// vkd3d が生成する入口関数の最後の return の直前で不合格の画素を破棄する。
+fn test_alpha(module: &mut naga::Module, epi: usize, test: crate::state::AlphaTest) {
+    use naga::{
+        BinaryOperator as Op, Block, Expression as E, MathFunction as Math, Statement as S,
+    };
+    use wgpu::CompareFunction as C;
+    let op = match test.func {
+        C::Always => return,
+        C::Less => Some(Op::Less),
+        C::LessEqual => Some(Op::LessEqual),
+        C::Greater => Some(Op::Greater),
+        C::GreaterEqual => Some(Op::GreaterEqual),
+        C::Equal => Some(Op::Equal),
+        C::NotEqual => Some(Op::NotEqual),
+        C::Never => None,
+    };
+    let f = &mut module.entry_points[epi].function;
+    let Some(result) = &f.result else { return };
+    let color0 = |b: &Option<Binding>| matches!(b, Some(Binding::Location { location: 0, .. }));
+    let (index, ty) = match &module.types[result.ty].inner {
+        TypeInner::Struct { members, .. } => {
+            let Some((i, m)) = members.iter().enumerate().find(|(_, m)| color0(&m.binding)) else {
+                return;
+            };
+            (Some(i as u32), m.ty)
+        }
+        _ if color0(&result.binding) => (None, result.ty),
+        _ => return,
+    };
+    if !matches!(
+        module.types[ty].inner,
+        TypeInner::Vector {
+            size: naga::VectorSize::Quad,
+            ..
+        }
+    ) {
+        return;
+    }
+    let mut out = Block::new();
+    for (st, span) in std::mem::take(&mut f.body).span_into_iter() {
+        let S::Return { value: Some(v) } = st else {
+            out.push(st, span);
+            continue;
+        };
+        let Some(op) = op else {
+            out.push(S::Kill, span);
+            continue;
+        };
+        let mut add = |expr| f.expressions.append(expr, span);
+        let scale = add(E::Literal(naga::Literal::F32(255.0)));
+        let reference = add(E::Literal(naga::Literal::F32(test.reference as f32)));
+        let color = index.map(|index| add(E::AccessIndex { base: v, index }));
+        let alpha = add(E::AccessIndex {
+            base: color.unwrap_or(v),
+            index: 3,
+        });
+        let math = |fun, arg| E::Math {
+            fun,
+            arg,
+            arg1: None,
+            arg2: None,
+            arg3: None,
+        };
+        let clamped = add(math(Math::Saturate, alpha));
+        let scaled = add(E::Binary {
+            op: Op::Multiply,
+            left: clamped,
+            right: scale,
+        });
+        let value = add(math(Math::Round, scaled));
+        let condition = add(E::Binary {
+            op,
+            left: value,
+            right: reference,
+        });
+        out.push(
+            S::Emit(naga::Range::new_from_bounds(
+                color.unwrap_or(alpha),
+                condition,
+            )),
+            span,
+        );
+        out.push(
+            S::If {
+                condition,
+                accept: Block::new(),
+                reject: Block::from_vec(vec![S::Kill]),
+            },
+            span,
+        );
+        out.push(st, span);
+    }
+    f.body = out;
+}
+
 /// Compiles `entry` of `fx` for `stage` and rewrites it as the module doc says.
 pub fn compile(vk: &Vkd3d, fx: &Effect, entry: &Entry, stage: Stage) -> Result<Shader, String> {
-    compile_for_effect(vk, fx, entry, stage, false, &mut None)
+    compile_for_effect(vk, fx, entry, stage, false, None, &mut None)
 }
 
 // HLSL のコンパイル失敗はエフェクト読み込み時のダイアログになる。
@@ -511,6 +607,7 @@ pub(crate) fn compile_for_effect(
     entry: &Entry,
     stage: Stage,
     buffer: bool,
+    alpha: Option<crate::state::AlphaTest>,
     hlsl_error: &mut Option<String>,
 ) -> Result<Shader, String> {
     let name = format!("{}_{}", entry.profile, entry.function);
@@ -670,6 +767,9 @@ pub(crate) fn compile_for_effect(
         slots.push(Slot::ClipOffset);
     }
     if stage == Stage::Fragment {
+        if let Some(test) = alpha {
+            test_alpha(&mut module, epi, test);
+        }
         for l in &mut inputs {
             l.components = 4;
         }

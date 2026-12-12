@@ -116,8 +116,9 @@ fn refresh_selectors(
 
 /// `CopyIkDisplayFlags` then `RefreshIkSelectors`.
 fn apply_display(model: &mut Model, flags_idx: u32, refresh: [u32; 4], with_forward: bool) {
-    let flags = &key(&model.display_keys, flags_idx).ik_enabled;
-    for (ik, &on) in model.iks.iter_mut().zip(flags) {
+    let display = key(&model.display_keys, flags_idx);
+    model.visible = display.visible;
+    for (ik, &on) in model.iks.iter_mut().zip(&display.ik_enabled) {
         ik.enabled = u8::from(on == 1);
     }
     refresh_selectors(

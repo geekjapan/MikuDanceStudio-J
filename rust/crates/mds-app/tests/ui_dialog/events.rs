@@ -469,3 +469,90 @@ fn enter_on_order_buttons_moves_the_selected_row_without_renaming() {
         assert_eq!(rig.shown(), Some("IDD_ACCESSORY_ORDER"));
     }
 }
+
+#[test]
+fn ground_shadow_edit_keeps_the_slider_and_the_projected_material_separate() {
+    let bytes = std::fs::read(fixtures().join("golden2/groundshadow.pmm")).unwrap();
+    let open = |bytes: &[u8]| {
+        let doc = mds_app::file::load(bytes, &fixtures()).unwrap();
+        Editor::new(doc, Some(fixtures().join("groundshadow.pmm"))).unwrap()
+    };
+    let mut rig = Rig::new(open(&bytes));
+    let original = rig.saved();
+    rig.run("dlg:IDD_GROUND_SHADOW_COLOR").unwrap();
+    let value = |r: &Rig| view::options(&r.egui, &r.editor).ground_shadow_gray;
+    assert_eq!(value(&rig), 0.0);
+    draw(&mut rig, vec![]);
+    let nodes = draw(&mut rig, vec![]);
+    let id = |role| nodes.iter().find(|(_, n)| n.role() == role).unwrap().0;
+    let slider = id(Role::Slider);
+    let field = id(Role::TextInput);
+    for position in [0, 1, 29, 50, 100, 199, 200] {
+        draw(
+            &mut rig,
+            vec![request(
+                slider,
+                Action::SetValue,
+                Some(ActionData::NumericValue(f64::from(position))),
+            )],
+        );
+        let nodes = draw(&mut rig, vec![]);
+        let edit = &nodes.iter().find(|(id, _)| *id == field).unwrap().1;
+        let expected = f64::from(position) / 100.0;
+        assert_eq!(edit.value().unwrap(), format!("{expected:.2}"));
+        assert_eq!(value(&rig), expected as f32);
+        assert!(rig.saved() == original);
+    }
+    for (text, expected) in [
+        ("1.2345678", 1.23456),
+        ("-0.25", -0.25),
+        ("  .75x", 0.75),
+        ("1e-2", 0.01),
+        ("abc", 0.0),
+        ("2.5", 2.5),
+    ] {
+        let previous = value(&rig);
+        draw(&mut rig, vec![request(field, Action::Focus, None)]);
+        draw(
+            &mut rig,
+            vec![
+                key_event(Key::A, Modifiers::CTRL | Modifiers::COMMAND),
+                Event::Text(text.into()),
+            ],
+        );
+        assert_eq!(value(&rig), previous);
+        press(&mut rig, Key::Enter);
+        assert_eq!(value(&rig), expected, "{text}");
+        rig.run("menu:248").unwrap();
+        let nodes = draw(&mut rig, vec![]);
+        let bar = &nodes.iter().find(|(id, _)| *id == slider).unwrap().1;
+        assert_eq!(bar.numeric_value(), Some(200.0));
+        assert!(rig.saved() == original);
+    }
+    draw(&mut rig, vec![request(field, Action::Focus, None)]);
+    draw(&mut rig, vec![Event::Text("9".into())]);
+    draw(&mut rig, vec![request(slider, Action::Focus, None)]);
+    assert_eq!(value(&rig), 2.5);
+    assert!(!rig.editor.modified);
+    let Some(gpu) = mds_render::Gpu::new().unwrap() else {
+        eprintln!("SKIP: no wgpu adapter");
+        return;
+    };
+    let pixels = |e: &Editor| {
+        e.with_stage([320, 180], &[[0., 0.]], |frame, stage| {
+            assert_eq!(
+                stage.ground_shadow.unwrap().ambient,
+                e.doc.pmm.physics.projected_shadow_ambient
+            );
+            mds_render::render_frame_with(&gpu, frame, stage)
+        })
+        .unwrap()
+        .unwrap()
+    };
+    let before = pixels(&open(&bytes));
+    assert!(before == pixels(&rig.editor));
+    assert!(before == pixels(&open(&rig.saved())));
+    assert_eq!(rig.editor.doc.pmm.physics.projected_shadow_ambient, 0.5);
+    rig.editor.doc.pmm.physics.projected_shadow_ambient = 2.0;
+    assert!(before != pixels(&open(&rig.saved())));
+}

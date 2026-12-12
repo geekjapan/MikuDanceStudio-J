@@ -41,7 +41,7 @@ use mds_render::{AccessoryDraw, AccessoryMesh, CameraFrame, Light, Mesh, Pose, R
 use mds_shader::vkd3d::Vkd3d;
 use mds_skin::Skin;
 
-use crate::bind::{look_at_lh, mul, perspective_lh, Mat, DRAW_EDGE, DRAW_OBJECT};
+use crate::bind::{look_at_lh, mul, perspective_lh, Mat, DRAW_OBJECT};
 use crate::control::{Controls, Object};
 use crate::emm::Assignment;
 use crate::model::STRIDE;
@@ -50,6 +50,7 @@ use crate::{DrawInput, Effect, Gpu, LoadError, Model, Scene, Target};
 
 /// MMEffect `SasMmdPass`: the draw modes `plan::select` takes.
 const PASS_OBJECT: i32 = 0;
+const PASS_OBJECT_SS: i32 = 1;
 const PASS_EDGE: i32 = 3;
 
 /// The multisampling of the host's own draws: WebGPU guarantees 4 for their formats.
@@ -353,11 +354,46 @@ struct Drawn<'a> {
     f: &'a Frame<'a>,
 }
 
+impl Drawn<'_> {
+    // RenderModelsEffect と RenderAccessoriesEffectRange は対象ごとに固定描画へ戻る。
+    // 距離は影の範囲を変えるが、MME の手法を選ぶ条件には入らない。
+    fn object_pass(&self, o: usize) -> i32 {
+        if self.stage.self_shadow.is_none_or(|shadow| shadow.mode == 0) {
+            return PASS_OBJECT;
+        }
+        let models = &self.f.pmm.models;
+        let enabled = if let Some(model) = models.get(o) {
+            model.toon == 1
+        } else {
+            let index = o - models.len();
+            // ArmFrameStep はモデルだけを送り、アクセサリーは最初の再生ステップからキーを使う。
+            if self.f.frame == 0 {
+                self.f
+                    .pmm
+                    .accessories
+                    .get(index)
+                    .is_some_and(|a| a.state.shadow == 1)
+            } else {
+                self.accessories
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|(state, _)| state.shadow_enabled)
+            }
+        };
+        if enabled {
+            PASS_OBJECT_SS
+        } else {
+            PASS_OBJECT
+        }
+    }
+}
+
 /// What one object draws into one target: the subsets the host draws, and each effect with the
 /// subsets it draws.
 #[derive(Clone)]
 struct Plan {
     o: usize,
+    object_pass: i32,
     host: Vec<bool>,
     effects: Vec<(usize, Vec<bool>)>,
 }
@@ -885,7 +921,7 @@ impl Host {
                     let draws = (0..model.materials.len())
                         .map(|s| turn_binding(res, &obj, Some(s as i32)))
                         .collect();
-                    let plan = self.plan(gpu, vk, o, turn, draws, &mut report);
+                    let plan = self.plan((gpu, vk), &drawn, o, turn, draws, &mut report);
                     if visible && model_visible(o) {
                         plans.push(plan);
                     }
@@ -932,7 +968,7 @@ impl Host {
                     (draw, subset)
                 })
                 .collect();
-            plans.push(self.plan(gpu, vk, o, None, draws, &mut report));
+            plans.push(self.plan((gpu, vk), &drawn, o, None, draws, &mut report));
         }
         if posts.is_empty() {
             skipped.extend(self.draw_plans(gpu, &target, &plans, &drawn, &base, None));
@@ -1030,16 +1066,18 @@ impl Host {
     /// for a null binding or technique, `callbacks.cpp:236-281`).
     fn plan(
         &mut self,
-        gpu: &Gpu,
-        vk: &Vkd3d,
+        (gpu, vk): (&Gpu, &Vkd3d),
+        drawn: &Drawn,
         o: usize,
         turn: Option<(usize, usize)>,
         draws: Vec<(TurnDraw, i32)>,
         report: &mut FrameReport,
     ) -> Plan {
         let n = draws.len();
+        let object_pass = drawn.object_pass(o);
         let mut plan = Plan {
             o,
+            object_pass,
             host: vec![false; n],
             effects: Vec::new(),
         };
@@ -1049,7 +1087,9 @@ impl Host {
                 TurnDraw::Host => plan.host[s] = true,
                 TurnDraw::Effect(file) => {
                     match self.effect_for(gpu, vk, &file, o, Binding { turn, subset }, report) {
-                        Some(e) if self.has_technique(e, o, s) => {
+                        Some(e) if !self.effects[e].effect.sas.run_failed => {
+                            // 本体の手法がない場合もパラメーター束縛と輪郭は独立している。
+                            plan.host[s] = !self.has_technique(e, o, s, object_pass);
                             match plan.effects.iter_mut().find(|(x, _)| *x == e) {
                                 Some((_, mask)) => mask[s] = true,
                                 None => {
@@ -1068,7 +1108,7 @@ impl Host {
     }
 
     /// Whether effect `e` has an object technique for subset `s` of object `o`.
-    fn has_technique(&self, e: usize, o: usize, s: usize) -> bool {
+    fn has_technique(&self, e: usize, o: usize, s: usize, mode: i32) -> bool {
         let Some(m) = self.objects[o]
             .model
             .as_ref()
@@ -1076,14 +1116,7 @@ impl Host {
         else {
             return false;
         };
-        let sas = &self.effects[e].effect.sas;
-        if sas.run_failed {
-            return false;
-        }
-        let tex = (m.has_texture, m.sphere_mode > 0, m.toon);
-        mds_mme::plan::select(sas, PASS_OBJECT, s as i32, tex.0, tex.1, tex.2)
-            .0
-            .is_some()
+        select_technique(&self.effects[e].effect, mode, s, m).is_some()
     }
 
     /// The draws of `plans` into `target`: the host's subsets, their depth when an effect draws
@@ -1137,7 +1170,15 @@ impl Host {
                 };
                 let effect = &mut self.effects[*e].effect;
                 let item = &self.objects[p.o];
-                skipped.extend(draw_object(gpu, effect, item, &|s| mask[s], target, &input));
+                skipped.extend(draw_object(
+                    gpu,
+                    effect,
+                    item,
+                    p.object_pass,
+                    &|s| mask[s],
+                    target,
+                    &input,
+                ));
             }
         }
         skipped
@@ -1471,12 +1512,32 @@ fn load(
     Ok((Some(model), Kind::Model(Box::new(shape))))
 }
 
+// material_bind.cpp の選択表は object と object_ss だけに 8 通りの Use* 値を持つ。
+fn select_technique(
+    effect: &Effect,
+    mode: i32,
+    subset: usize,
+    material: &crate::model::Material,
+) -> Option<usize> {
+    let object = matches!(mode, PASS_OBJECT | PASS_OBJECT_SS);
+    mds_mme::plan::select(
+        &effect.sas,
+        mode,
+        subset as i32,
+        object && material.has_texture,
+        object && material.sphere_mode > 0,
+        object && material.toon,
+    )
+    .0
+}
+
 /// The object and edge passes of `item` with `effect` into `target`, over the subsets `subset`
 /// admits.
 fn draw_object(
     gpu: &Gpu,
     effect: &mut Effect,
     item: &Item,
+    object_pass: i32,
     subset: &dyn Fn(usize) -> bool,
     target: &Target,
     input: &DrawInput,
@@ -1485,7 +1546,9 @@ fn draw_object(
     let Some(model) = &item.model else {
         return skipped;
     };
-    for (mode, draw_type) in [(PASS_OBJECT, DRAW_OBJECT), (PASS_EDGE, DRAW_EDGE)] {
+    for mode in [object_pass, PASS_EDGE] {
+        // RenderSnapshot の draw_type は MmdPass の番号に 1 を加えた値。
+        let draw_type = (mode + 1) as u8;
         for (s, m) in model.materials.iter().enumerate() {
             if !subset(s) || (mode == PASS_EDGE && !m.edge) {
                 continue;
@@ -1498,16 +1561,7 @@ fn draw_object(
             // Every host draw binds the effect's parameters, whether a technique takes it or not
             // (MmeApplyModelRenderSnapshot).
             effect.bind(&input);
-            // Only the object passes select by the material's Use* state.
-            let object = mode == PASS_OBJECT;
-            let (Some(h), _) = mds_mme::plan::select(
-                &effect.sas,
-                mode,
-                s as i32,
-                object && m.has_texture,
-                object && m.sphere_mode > 0,
-                object && m.toon,
-            ) else {
+            let Some(h) = select_technique(effect, mode, s, m) else {
                 continue;
             };
             let Some(tech) = effect.sas.techniques.iter().position(|t| t.fx == h) else {

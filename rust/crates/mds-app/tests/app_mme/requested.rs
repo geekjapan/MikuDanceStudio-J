@@ -107,11 +107,7 @@ fn first_requested_frame_uses_the_texture_at_the_saved_cursor() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn effect_and_standard_materials_use_the_saved_shadow_before_playback() {
-    let Some(dir) = effect_scene("shadow") else {
-        return;
-    };
+fn shadow_project(dir: &Path, owner: &str, fx: &Path) -> Pmm {
     let root = fixtures();
     fs::copy(root.join("chain8.pmd"), dir.join("chain8.pmd")).unwrap();
     fs::copy(
@@ -119,13 +115,20 @@ fn effect_and_standard_materials_use_the_saved_shadow_before_playback() {
         dir.join("shadow_floor.x"),
     )
     .unwrap();
-    let fx = root.join("mme/effects/objects.fx");
     let mapping = format!(
-        "[Info]\nVersion = 3\n[Object]\nPmd0 = chain8.pmx\nPmd1 = chain8.pmd\nAcs0 = shadow_floor.x\n[Effect]\nDefault = none\nPmd0 = {}\n",
+        "[Info]\nVersion = 3\n[Object]\nPmd0 = chain8.pmx\nPmd1 = chain8.pmd\nAcs0 = shadow_floor.x\n[Effect]\nDefault = none\n{owner} = {}\n",
         fx.display()
     );
     fs::write(dir.join("shadow.emm"), mapping).unwrap();
-    let mut pmm = Pmm::read(&fs::read(root.join("golden2/selfshadow.pmm")).unwrap()).unwrap();
+    Pmm::read(&fs::read(root.join("golden2/selfshadow.pmm")).unwrap()).unwrap()
+}
+
+#[test]
+fn effect_and_standard_materials_use_the_saved_shadow_before_playback() {
+    let Some(dir) = effect_scene("shadow") else {
+        return;
+    };
+    let mut pmm = shadow_project(&dir, "Pmd0", &fixtures().join("mme/effects/objects.fx"));
     let next = pmm.self_shadow.heads()[0].next;
     pmm.self_shadow.get_mut(next).unwrap().mode = 0;
     let mut images = Vec::new();
@@ -142,6 +145,150 @@ fn effect_and_standard_materials_use_the_saved_shadow_before_playback() {
     }
     assert!(images[0] != images[2]);
     assert!(images[1] == images[2] && images[1] == images[3]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn shadow_probe(dir: &Path, pmm: &Pmm, frames: &[&str]) {
+    fs::write(dir.join("shadow.pmm"), pmm.write().unwrap()).unwrap();
+    let run = render(dir, "--mds-mme-dump", "shadow", frames);
+    assert!(run.status.success(), "{run:?}");
+}
+
+fn check_index(dir: &Path, frame: u32, param: &str, expected: i32) {
+    let probe = fs::read_to_string(dir.join(format!("shadow-{frame}.mme.txt"))).unwrap();
+    let expected = format!("param {param} - 0 2 1x1x0 {expected}");
+    assert!(
+        probe.lines().any(|s| s == expected),
+        "expected {expected} in {probe}"
+    );
+}
+
+#[test]
+fn self_shadow_runs_the_object_ss_loop_for_each_toon_model() {
+    let Some(dir) = effect_scene("object-ss") else {
+        return;
+    };
+    let fx = fixtures().join("mme/effects/objects.fx");
+    for (i, owner) in ["Pmd0", "Pmd1"].into_iter().enumerate() {
+        let mut pmm = shadow_project(&dir, owner, &fx);
+        for (toon, index) in [(1, 1), (0, 0), (2, 0)] {
+            pmm.models[i].toon = toon;
+            shadow_probe(&dir, &pmm, &["0"]);
+            check_index(&dir, 0, "Idx", index);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn self_shadow_switches_passes_between_load_and_playback() {
+    let Some(dir) = effect_scene("shadow-pass") else {
+        return;
+    };
+    let fx = dir.join("passes.fx");
+    fs::write(&fx, include_bytes!("object-ss.fx")).unwrap();
+    let mut pmm = shadow_project(&dir, "Pmd0", &fx);
+    pmm.view.ground_grid = 0;
+    pmm.settings.options[0] = 1;
+    pmm.appearance.follow_camera = 1;
+    let next = pmm.self_shadow.heads()[0].next;
+    let key = pmm.self_shadow.get_mut(next).unwrap();
+    key.frame = 2;
+    key.mode = 0;
+    for (edit, plain) in [(1, 1), (2, -1)] {
+        pmm.timeline.edit_mode = edit;
+        shadow_probe(&dir, &pmm, &["0", "2"]);
+        check_index(&dir, 0, "Plain", plain);
+        check_index(&dir, 0, "Lit", 1);
+        check_index(&dir, 2, "Plain", 1);
+        for (frame, color) in [(0, [0, 255, 0]), (2, [255, 0, 0])] {
+            let pixels = read_png(&dir.join(format!("shadow-{frame}.png")));
+            assert!(
+                pixels.chunks_exact(4).any(|p| p[..3] == color),
+                "frame {frame}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn self_shadow_uses_the_saved_accessory_then_its_keys() {
+    let Some(dir) = effect_scene("shadow-accessory") else {
+        return;
+    };
+    let fx = dir.join("passes.fx");
+    fs::write(&fx, include_bytes!("object-ss.fx")).unwrap();
+    let mut pmm = shadow_project(&dir, "Acs0", &fx);
+    pmm.timeline.edit_mode = 2;
+    for (saved, key, first, second) in [(1, 0, "Lit", "Plain"), (0, 1, "Plain", "Lit")] {
+        pmm.accessories[0].state.shadow = saved;
+        pmm.accessories[0].keys.heads_mut()[0].shadow = key;
+        shadow_probe(&dir, &pmm, &["0", "1"]);
+        check_index(&dir, 0, first, 1);
+        check_index(&dir, 0, second, -1);
+        check_index(&dir, 1, second, 1);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn self_shadow_without_a_matching_technique_still_binds_the_edge() {
+    let Some(dir) = effect_scene("shadow-edge") else {
+        return;
+    };
+    let fx = dir.join("edge.fx");
+    let source = include_str!("object-ss.fx").replace("object_ss", "edge");
+    fs::write(&fx, source).unwrap();
+    let mut pmm = shadow_project(&dir, "Pmd0", &fx);
+    pmm.timeline.edit_mode = 2;
+    shadow_probe(&dir, &pmm, &["0"]);
+    check_index(&dir, 0, "Plain", -1);
+    check_index(&dir, 0, "Lit", 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn self_shadow_in_the_window_follows_edit_mode_without_changing_the_project() {
+    let Some(dir) = effect_scene("shadow-window") else {
+        return;
+    };
+    let fx = dir.join("passes.fx");
+    fs::write(&fx, include_bytes!("object-ss.fx")).unwrap();
+    let mut pmm = shadow_project(&dir, "Pmd0", &fx);
+    pmm.view.ground_grid = 0;
+    pmm.timeline.edit_mode = 1;
+    let file = dir.join("shadow.pmm");
+    fs::write(&file, pmm.write().unwrap()).unwrap();
+    let mut editor = mds_app::editor::Editor::open(&file).unwrap();
+    editor.mme.vkd3d = Some(vkd3d_lib());
+    let gpu = mds_render::Gpu::new().unwrap().unwrap();
+    let (device, queue) = (gpu.device(), gpu.queue());
+    let mut window = mds_app::viewport::Viewport::new(device, queue).unwrap();
+    let mut check = |editor: &mds_app::editor::Editor, color: [u8; 3]| {
+        let before = editor.doc.pmm.write().unwrap();
+        let (texture, _, _) = window.draw(editor, [W, H], 4).unwrap();
+        let pixels = super::window::read(device, queue, texture);
+        assert!(pixels.chunks_exact(4).any(|p| p[..3] == color), "{color:?}");
+        assert!(editor.doc.pmm.write().unwrap() == before);
+    };
+    check(&editor, [255, 0, 0]);
+    editor.toggle_play(0).unwrap();
+    check(&editor, [0, 255, 0]);
+    editor.toggle_play(0).unwrap();
+    check(&editor, [255, 0, 0]);
+    editor.apply(mds_doc::Command::SetEditMode(2)).unwrap();
+    check(&editor, [0, 255, 0]);
+    let saved = dir.join("saved.pmm");
+    editor.save_as(&saved).unwrap();
+    let restored = mds_app::editor::Editor::open(&saved).unwrap();
+    assert_eq!(restored.doc.pmm.self_shadow_mode, pmm.self_shadow_mode);
+    assert_eq!(restored.doc.pmm.models[0].toon, pmm.models[0].toon);
+    assert_eq!(
+        restored.doc.pmm.accessories[0].state.shadow,
+        pmm.accessories[0].state.shadow
+    );
+    assert!(restored.mme.active());
     fs::remove_dir_all(dir).unwrap();
 }
 

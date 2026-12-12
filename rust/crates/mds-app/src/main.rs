@@ -23,7 +23,7 @@ fn main() -> ExitCode {
             frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels4096))
         }
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>...".into())
+            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>...".into())
         }
         pmm => window::run(pmm.map(Into::into)),
     };
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 }
 
 fn frame_dump(args: &[String], mode: dump::Mode) -> Result<(), String> {
-    let mut request = dump::parse(args)?;
+    let mut request = dump::parse_mode(args, mode)?;
     if let Some(v) = std::env::var_os("MDS_FRAME_DUMP_PICTURE_VIEWPORT") {
         request.picture_viewport = Some(dump::parse_viewport(&v.to_string_lossy())?);
     }

@@ -114,3 +114,54 @@ fn failed_probes_do_not_replace_the_report_or_input() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn incorrect_probe_arguments_name_the_right_command_and_destination() {
+    for kind in ["msaa", "edge", "ground"] {
+        let flag = format!("--mds-{kind}-probe");
+        let result = command(&flag).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            message.contains(&format!("{flag} <pmm> <out>")),
+            "{message}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_diagnostics_reject_a_256_unit_input_before_replacing_outputs() {
+    let dir = std::env::temp_dir().join(format!("mds-long-input-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let suffix = "星🌟.pmm";
+    let padding = 256 - dir.join(suffix).to_str().unwrap().encode_utf16().count();
+    let pmm = dir.join(format!("{}{suffix}", "a".repeat(padding)));
+    let root = fixtures();
+    for model in ["chain8_ik.pmx", "chain8.pmx", "chain8.pmd", "morph4.pmx"] {
+        std::fs::copy(root.join(model), dir.join(model)).unwrap();
+    }
+    std::fs::copy(root.join("swing600.pmm"), &pmm).unwrap();
+    let report = dir.join("report.txt");
+    for (flag, args) in [
+        ("--mds-msaa-probe", &[][..]),
+        ("--mds-edge-probe", &["0"]),
+        ("--mds-ground-probe", &["0"]),
+        ("--mds-trace", &["1"]),
+    ] {
+        std::fs::write(&report, b"old").unwrap();
+        let result = command(flag)
+            .arg(&pmm)
+            .arg(&report)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{flag} {result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("too long"),
+            "{flag} {result:?}"
+        );
+        assert_eq!(std::fs::read(&report).unwrap(), b"old");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

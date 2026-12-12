@@ -16,6 +16,7 @@
 //! MME は描画の後にアニメーションテクスチャを更新する。読み込み時の描画で最初の画像を選ぶ。
 //! 連続出力はフレーム 0 から毎回描画し、指定出力は保存位置での初回描画後に指定フレームだけ描画する。
 
+mod paths;
 mod probe;
 pub use probe::{run_msaa_probe, run_probe, Probe};
 mod mesh;
@@ -71,7 +72,13 @@ fn decimal(text: &str) -> Option<u32> {
 
 /// The arguments after `--frame-dump`.
 pub fn parse(args: &[String]) -> Result<Request, String> {
-    let usage = "usage: mds-app --frame-dump <pmm> <out-dir> <frame>...";
+    parse_frames(
+        args,
+        "usage: mds-app --frame-dump <pmm> <out-dir> <frame>...",
+    )
+}
+
+fn parse_frames(args: &[String], usage: &str) -> Result<Request, String> {
     let [pmm, out, frames @ ..] = args else {
         return Err(usage.into());
     };
@@ -92,6 +99,19 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         frames,
         picture_viewport: None,
     })
+}
+
+pub fn parse_mode(args: &[String], mode: Mode) -> Result<Request, String> {
+    let usage = match mode {
+        Mode::Continuous => return parse(args),
+        Mode::Requested(ShadowMapSize::Texels4096) => {
+            "usage: mds-app --mds-frame-dump-4096 <pmm> <out-dir> <frame>..."
+        }
+        Mode::Requested(_) => "usage: mds-app --mds-frame-dump <pmm> <out-dir> <frame>...",
+    };
+    let mut request = parse_frames(args, usage)?;
+    (request.pmm, request.out) = paths::prepare(&request.pmm, &request.out, paths::Output::Images)?;
+    Ok(request)
 }
 
 /// With effects, the Rust dump renders every frame like the C++ MME dump.

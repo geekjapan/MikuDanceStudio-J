@@ -268,7 +268,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     ui.horizontal(|ui| {
         button(ui, ctx, "ctl:438", "register");
         button(ui, ctx, "ctl:437", "delete");
-        button(ui, ctx, "ctl:442", "OP");
+        button(ui, ctx, "ctl:442", super::help::pick(ui.ctx(), "外", "OP"));
     });
     let m = &ctx.editor.doc.pmm.models[i];
     let flags = [

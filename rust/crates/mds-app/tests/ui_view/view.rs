@@ -508,3 +508,95 @@ fn antialias_is_enabled_at_startup() {
     rig.run("menu:277").unwrap();
     assert!(!rig.options().antialias);
 }
+
+/// command_view_menu.cpp:1367, mic_window.cpp:144。実際のメニュー操作から
+/// egui がウィンドウごとに受け取る描画先と最前面指定までを確認する。
+#[test]
+fn topmost_only_changes_the_separate_viewport() {
+    use egui::{ViewportCommand, ViewportEvent, ViewportId, WindowLevel};
+    use std::{cell::Cell, rc::Rc};
+    let mut rig = Rig::new();
+    let egui = rig.egui.clone().unwrap();
+    egui.set_embed_viewports(false);
+    let close = Rc::new(Cell::new(false));
+    let closing = close.clone();
+    let level = Rc::new(Cell::new(None));
+    let child = level.clone();
+    let child_size = Rc::new(Cell::new(None));
+    let size = child_size.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut window| {
+        assert_ne!(window.ids.this, ViewportId::ROOT);
+        assert_eq!(window.ids.parent, ViewportId::ROOT);
+        child.set(window.builder.window_level);
+        size.set(window.builder.inner_size);
+        let mut input = egui::RawInput {
+            viewport_id: window.ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(
+                Default::default(),
+                egui::vec2(640., 480.),
+            )),
+            ..Default::default()
+        };
+        let info = input.viewports.entry(window.ids.this).or_default();
+        info.inner_rect = input.screen_rect;
+        if closing.get() {
+            info.events.push(ViewportEvent::Close);
+        }
+        let mut output = ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
+    });
+
+    let normal = Some(WindowLevel::Normal);
+    let top = Some(WindowLevel::AlwaysOnTop);
+    for (i, (action, separate, checked, expected)) in [
+        ("", false, false, None),
+        ("menu:281", false, true, None),
+        ("menu:281", false, false, None),
+        ("menu:280", true, false, normal),
+        ("menu:281", true, true, top),
+        ("menu:281", true, false, normal),
+        ("menu:280", false, false, None),
+        ("menu:281", false, true, None),
+        ("menu:280", true, true, top),
+        ("menu:290", true, true, None),
+        ("key:Esc@fullscreen", true, true, top),
+        ("close", false, true, top),
+        ("", false, true, None),
+        ("menu:280", true, true, top),
+        ("menu:280", false, true, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        level.set(None);
+        close.set(action == "close");
+        if action.starts_with("menu:") || action.starts_with("key:") {
+            rig.run(action).unwrap();
+        }
+        let mut output = egui.run_ui(Default::default(), |ui| {
+            rig.with_ctx(|ctx| mds_app::ui::viewport::show(ui, ctx));
+        });
+        output.textures_delta.clear();
+        let root = &output.viewport_output[&ViewportId::ROOT];
+        assert!(
+            !root
+                .commands
+                .iter()
+                .any(|c| matches!(c, ViewportCommand::WindowLevel(_))),
+            "{i}: {action}"
+        );
+        assert_eq!(level.get(), expected, "{i}: {action}");
+        if action == "menu:280" && separate {
+            let width = if i == 3 { 770. } else { 640. };
+            assert_eq!(child_size.get(), Some(egui::vec2(width, 480.)));
+        }
+        let o = rig.options();
+        assert_eq!(
+            (o.separate_window, o.on_top),
+            (separate, checked),
+            "{i}: {action}"
+        );
+        assert!(!rig.editor.modified);
+    }
+}

@@ -23,7 +23,7 @@ use super::help;
 use super::Ctx;
 use crate::actions::Action;
 use crate::editor::Editor;
-use egui::{Id, ViewportCommand, WindowLevel};
+use egui::{Id, ViewportCommand};
 use mds_doc::Command;
 
 /// The View menu's switches.
@@ -63,7 +63,7 @@ pub struct ViewOptions {
     pub wireframe: bool,
     /// `FullscreenMode` (menu 290, Alt+Enter, Esc).
     pub fullscreen: bool,
-    /// The panel column in its own window (menu 280). The shell has no second window yet.
+    /// 描画と視点操作を別窓に移す（メニュー 280）。
     pub separate_window: bool,
     /// Menu 281: that window above the others.
     pub on_top: bool,
@@ -182,7 +182,7 @@ const ACTIONS: &[Action] = &[
     Action::run("menu:299", flip!(low_power), false),
     Action::run("ctl:552", flip!(low_power), false),
     Action::run("menu:280", flip!(separate_window), false),
-    Action::run("menu:281", toggle_on_top, false),
+    Action::run("menu:281", flip!(on_top), false),
     Action::run("menu:290", toggle_fullscreen, false),
     Action::run("key:Alt+Enter", toggle_fullscreen, false),
     Action::run("key:Esc@fullscreen", leave_fullscreen, false),
@@ -255,21 +255,9 @@ pub fn set_outline_color(ctx: &mut Ctx, rgb: [u8; 3]) -> Result<(), String> {
     ctx.editor.apply(Command::SetOutlineColor(rgb))
 }
 
-/// Menu 281 sets `HWND_TOPMOST` on the separate window, which the shell lacks: it applies to the
-/// main window instead.
-fn toggle_on_top(ctx: &mut Ctx) -> Result<(), String> {
-    let on = update(ctx, |o| {
-        o.on_top = !o.on_top;
-        o.on_top
-    })?;
-    send(
-        ctx,
-        ViewportCommand::WindowLevel(match on {
-            true => WindowLevel::AlwaysOnTop,
-            false => WindowLevel::Normal,
-        }),
-    );
-    Ok(())
+/// MicWndProc の WM_CLOSE は 280 のチェックだけを外す。
+pub(super) fn close_separate_window(egui: &egui::Context, editor: &Editor) {
+    with(egui, editor, |o| o.separate_window = false);
 }
 
 fn send(ctx: &Ctx, cmd: ViewportCommand) {

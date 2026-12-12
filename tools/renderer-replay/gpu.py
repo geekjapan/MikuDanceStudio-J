@@ -82,7 +82,9 @@ def observer(root, observed):
     if not observed:
         return
     text = (ROOT / sample.RENDERER).read_text(encoding="utf-8")
-    shadow = text.index("        if self_shadow_map(stage).is_some() {\n")
+    guard = "        if projected.is_none() && self_shadow_map(stage).is_some() {\n"
+    require(text.count(guard) == 1, "標準シャドウマップを生成する分岐を確認してください")
+    shadow = text.index(guard)
     scope = text[shadow:text.index("        {\n            let mut pass = encoder.begin_render_pass", shadow)]
     require(scope.count("pass.draw") == 1 and "pass.set_pipeline(&pipelines.shadow);" in scope,
             "シャドウマップの描画箇所が変化した")
@@ -99,7 +101,7 @@ def observer(root, observed):
         ("        self.queue.write_buffer(&index_buf, 0, &index_data);\n        let mut uploaded = HashMap::new();\n",
          "        let prepared: &Vec<(u32, u32)> = &ranges;\n        draws::prepare(&index_data, prepared);\n"),
         (scope[:draw], "                        draws::draw(index, mesh, m);\n"),
-        ("        if self_shadow_map(stage).is_some() {\n", "            draws::begin(self, frame, stage, shift, samples);\n"),
+        (guard, "            draws::begin(self, frame, stage, shift, samples);\n"),
     ])
     patch(root, sample.RENDERER, additions)
     module = root / sample.MODULE

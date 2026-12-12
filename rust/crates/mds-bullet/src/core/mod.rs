@@ -34,6 +34,8 @@ pub mod dbvt;
 pub mod dbvt_broadphase;
 #[allow(dead_code)]
 pub mod discrete_collision_world;
+#[allow(dead_code)]
+pub mod discrete_dynamics_world;
 
 pub mod dispatcher;
 pub mod gjk_epa;
@@ -42,6 +44,8 @@ pub mod islands;
 pub mod joint_coordinates;
 pub mod joint_rows;
 pub mod math;
+#[allow(dead_code)]
+pub(crate) mod mmd_collision_world;
 pub mod pair_cache;
 pub mod shape;
 pub mod simplex;

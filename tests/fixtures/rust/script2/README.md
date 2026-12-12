@@ -8,6 +8,25 @@ regenerating steps are those of `../script/README.md`; this file adds the
 commands. `pmm1/` holds the PMM 0001 scripts (its own README), and
 `../physscen/` the playback and physics scenarios.
 
+## 範囲を変更した後の Undo と Redo
+
+`range-undo.txt` は旧 Windows 版の `--mds-script` で採取した。
+`chain8_ik.pmx` と `swing600.vmd` に表示キーを追加し、フレーム 1〜300 を 0.01 倍にする。
+複数のキーが同じ移動先になっても、Undo 1 回で削除前のボーンキーとフレーム 28 に戻る。
+表示キーには縮小後の値が残る。Redo 後のボーン登録を戻し、縮小を戻してから 1.5 倍の操作に分岐する。
+
+採取時の実行ファイルの SHA-256 は
+`e15deb6f5aa7d86af247cf8716f8847f4b7496689a48e79b3071dfca7badba8e`。
+Wine 9 での出力は `expected/range-undo/` にあり、6 回の保存の行番号と
+PMM、EMM の SHA-256 は同ディレクトリの `manifest.tsv` にある。
+EMM 内の実行ファイルの親パスはホストごとに置き換えて比較する。
+
+```sh
+cd rust
+cargo test --locked -p mds-doc --test commands --test script -- range
+cargo test --locked -p mds-app --test script_cli -- windows_script_outputs
+```
+
 ## Commands
 
 | Command | Menu or button | Dialog, as the runner fills it |

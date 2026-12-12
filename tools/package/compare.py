@@ -15,10 +15,11 @@ W, H = 640, 360
 TOLERANCE, MIN_CLOSE, MAX_DIFF = 4, 0.9999, 48
 
 
-def read_png(path):
+def read_png(path, size=(W, H)):
     """8-bit RGBA, not interlaced: the PNGs mds-app and the C++ app write."""
     data = Path(path).read_bytes()
-    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path}: not a PNG"
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path}: not a PNG")
     pos, idat, ihdr = 8, b"", None
     while pos < len(data):
         n, kind = struct.unpack(">I4s", data[pos:pos + 8])
@@ -29,11 +30,16 @@ def read_png(path):
             idat += body
         pos += 12 + n
     w, h, depth, color, _, _, interlace = ihdr
-    assert (w, h, depth, color, interlace) == (W, H, 8, 6, 0), f"{path}: {ihdr}"
-    raw, stride, bpp = zlib.decompress(idat), W * 4, 4
+    if (w, h) != size or (depth, color, interlace) != (8, 6, 0):
+        raise ValueError(f"{path}: {ihdr}")
+    raw, stride, bpp = zlib.decompress(idat), w * 4, 4
+    if len(raw) != (stride + 1) * h:
+        raise ValueError(f"{path}: invalid pixel data length")
     out, prev = bytearray(), bytearray(stride)
-    for y in range(H):
+    for y in range(h):
         f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        if f > 4:
+            raise ValueError(f"{path}: invalid filter {f}")
         for i in range(stride):
             a = line[i - bpp] if i >= bpp else 0
             b, c = prev[i], prev[i - bpp] if i >= bpp else 0
@@ -85,4 +91,5 @@ def main():
     sys.exit(0 if ok else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()

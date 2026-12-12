@@ -4,13 +4,25 @@
 use std::collections::BTreeMap;
 
 use super::activation::ActivationState;
+use super::body::RigidBody;
 use super::dbvt::{Aabb, DbvtPolicy};
 use super::dbvt_broadphase::DbvtBroadphase;
+use super::discrete_dynamics_world::DynamicsCollision;
 use super::dispatcher::{CollisionDispatcher, DispatcherManifold};
+use super::islands::IslandObject;
 use super::math::{Transform, Vec3};
 use super::pair_cache::ProxyKey;
+use super::solver::Joint;
 use super::world_objects::{BodyDesc, BodyHandle, JointDesc, Pose, WorldObjects};
 use super::InvalidArgument;
+
+pub(crate) type DynamicsParts<'a, P> = (
+    &'a mut [RigidBody],
+    &'a mut [IslandObject],
+    &'a mut [Joint],
+    P,
+    &'a mut [DispatcherManifold],
+);
 
 pub struct DiscreteCollisionWorld {
     objects: WorldObjects,
@@ -41,6 +53,23 @@ impl DiscreteCollisionWorld {
 
     pub fn manifolds(&self) -> &[DispatcherManifold] {
         self.dispatcher.manifolds()
+    }
+
+    pub(crate) fn dynamics_parts(
+        &mut self,
+    ) -> DynamicsParts<'_, impl Iterator<Item = [usize; 2]> + '_> {
+        let (bodies, objects, joints) = self.objects.solver_parts();
+        let broadphase = &self.broadphase;
+        (
+            bodies,
+            objects,
+            joints,
+            broadphase
+                .pairs()
+                .iter()
+                .map(move |pair| pair.proxies.map(|key| broadphase.owner(key))),
+            self.dispatcher.manifolds_mut(),
+        )
     }
 
     pub fn create_body(&mut self, desc: BodyDesc) -> Result<BodyHandle, InvalidArgument> {
@@ -143,6 +172,20 @@ impl DiscreteCollisionWorld {
             self.broadphase
                 .destroy_proxy(key, |live| self.dispatcher.release(live));
         }
+    }
+}
+
+impl DynamicsCollision for DiscreteCollisionWorld {
+    fn objects_mut(&mut self) -> &mut WorldObjects {
+        &mut self.objects
+    }
+
+    fn detect(&mut self) {
+        self.perform_discrete_collision_detection();
+    }
+
+    fn dynamics_parts(&mut self) -> DynamicsParts<'_, impl Iterator<Item = [usize; 2]> + '_> {
+        self.dynamics_parts()
     }
 }
 

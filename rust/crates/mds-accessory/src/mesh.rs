@@ -7,6 +7,8 @@
 //! checked against the native `d3dx9_43.dll` by the Windows mesh dump of every
 //! fixture (`tests/mesh_dump.rs`, `tests/fixtures/rust/accessory/README.md`).
 
+pub mod dump;
+
 use crate::xfile::{self, Child, Node, Value};
 use crate::Error;
 use mds_math::{rcp_estimate, Mat4, Vec3};
@@ -14,6 +16,8 @@ use std::collections::HashMap;
 
 /// 16-bit indices: `D3DXMESH_32BIT` (0x1) is not in option word 544.
 const MAX_VERTICES: usize = 0xFFFF;
+const EMPTY_FACES: Error = Error::Invalid("mesh has no faces");
+const SHORT_MATRIX: Error = Error::Invalid("FrameTransformMatrix needs 16 floats");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vertex {
@@ -119,7 +123,7 @@ struct Container {
     materials: Vec<XMaterial>,
     has_normals: bool,
     has_texcoords: bool,
-    has_colors: bool,
+    colors: Option<Vec<u32>>,
     transform: Mat4,
 }
 
@@ -159,19 +163,34 @@ pub fn load(data: &[u8]) -> Result<XMesh, Error> {
     let nodes = xfile::parse(data)?;
     let mut names = Names::new();
     collect_names(&nodes, &mut names);
+    merge(containers(&nodes, &names)?)
+}
 
+fn containers<'a>(nodes: &'a [Node], names: &Names<'a>) -> Result<Vec<Container>, Error> {
     let mut containers = Vec::new();
-    for n in &nodes {
+    for n in nodes {
         match n.kind.as_str() {
-            "Mesh" => containers.extend(container(n, Mat4::IDENTITY, &names)?),
-            "Frame" => frame(n, Mat4::IDENTITY, &names, &mut containers, 0)?,
+            "Mesh" => containers.extend(container(n, Mat4::IDENTITY, names)?),
+            "Frame" => frame(n, Mat4::IDENTITY, names, &mut containers, 0)?,
             _ => {}
         }
     }
     if containers.is_empty() {
         return Err(Error::NoMesh);
     }
-    merge(containers)
+    Ok(containers)
+}
+
+fn frame_matrix(node: &Node) -> Result<Mat4, Error> {
+    let mut v = Values::new(node);
+    if v.left() != 16 {
+        return Err(SHORT_MATRIX);
+    }
+    let mut m = [0.0f32; 16];
+    for x in &mut m {
+        *x = v.f32()?;
+    }
+    Ok(Mat4(m))
 }
 
 fn frame<'a>(
@@ -190,17 +209,10 @@ fn frame<'a>(
         match n.kind.as_str() {
             "Mesh" => out.extend(container(n, transform, names)?),
             "FrameTransformMatrix" => {
-                let mut v = Values::new(n);
-                if v.left() != 16 {
-                    return Err(Error::Invalid("FrameTransformMatrix needs 16 floats"));
-                }
-                let mut m = [0.0f32; 16];
-                for x in &mut m {
-                    *x = v.f32()?;
-                }
+                let m = frame_matrix(n)?;
                 // transform = new * transform: a frame's own matrix applies before its
                 // parent's (the Windows dump of `frames.x`).
-                transform = Mat4::multiply(&Mat4(m), &transform);
+                transform = Mat4::multiply(&m, &transform);
             }
             "Frame" => {
                 if !matches!(c, Child::Node(_)) {
@@ -280,7 +292,7 @@ fn container(node: &Node, transform: Mat4, names: &Names) -> Result<Option<Conta
 
     let mut normals: Option<FaceNormals> = None;
     let mut texcoords: Option<Vec<[f32; 2]>> = None;
-    let mut has_colors = false;
+    let mut colors = None;
     let mut face_material: Option<Vec<u32>> = None;
     let mut materials: Vec<XMaterial> = Vec::new();
 
@@ -334,15 +346,16 @@ fn container(node: &Node, transform: Mat4, names: &Names) -> Result<Option<Conta
                 if n.checked_mul(5).is_none_or(|need| need > v.left()) {
                     return Err(Error::Invalid("object data is truncated"));
                 }
+                // D3DX initializes an unassigned diffuse entry to transparent white.
+                let diffuse = colors.get_or_insert_with(|| vec![0x00ff_ffff; nv]);
                 for _ in 0..n {
-                    if v.u32()? as usize >= nv {
-                        return Err(Error::Invalid("vertex color index out of range"));
-                    }
-                    for _ in 0..4 {
-                        v.f32()?;
-                    }
+                    let color = diffuse
+                        .get_mut(v.u32()? as usize)
+                        .ok_or(Error::Invalid("vertex color index out of range"))?;
+                    let mut channel = || v.f32().map(|x| (x * 255.0 + 0.5) as u8);
+                    let [r, g, b, a] = [channel()?, channel()?, channel()?, channel()?];
+                    *color = u32::from_be_bytes([a, r, g, b]);
                 }
-                has_colors = true;
             }
             "MeshMaterialList" => {
                 let count = v.u32()? as usize;
@@ -389,7 +402,7 @@ fn container(node: &Node, transform: Mat4, names: &Names) -> Result<Option<Conta
         return Ok(None);
     }
     if nf == 0 {
-        return Err(Error::Invalid("mesh has no faces"));
+        return Err(EMPTY_FACES);
     }
 
     // Duplicate a vertex for each distinct normal used with it: the first normal
@@ -427,6 +440,9 @@ fn container(node: &Node, transform: Mat4, names: &Names) -> Result<Option<Conta
                         let mut copy = vertices[head];
                         copy.normal = new;
                         vertices.push(copy);
+                        if let Some(diffuse) = colors.as_mut() {
+                            diffuse.push(diffuse[head]);
+                        }
                         chain[head].push(vertices.len() - 1);
                         (vertices.len() - 1) as u32
                     }
@@ -459,7 +475,7 @@ fn container(node: &Node, transform: Mat4, names: &Names) -> Result<Option<Conta
         materials,
         has_normals: normals.is_some(),
         has_texcoords: texcoords.is_some(),
-        has_colors,
+        colors,
         transform,
     }))
 }
@@ -510,7 +526,7 @@ fn merge(containers: Vec<Container>) -> Result<XMesh, Error> {
     for c in &containers {
         mesh.has_normals |= c.has_normals;
         mesh.has_texcoords |= c.has_texcoords;
-        mesh.has_colors |= c.has_colors;
+        mesh.has_colors |= c.colors.is_some();
     }
     for c in containers {
         let base = mesh.vertices.len() as u32;

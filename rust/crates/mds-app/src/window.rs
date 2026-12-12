@@ -26,11 +26,17 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
         },
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "MikuDanceStudio",
         options,
         Box::new(move |cc| {
             install_cjk_font(&cc.egui_ctx);
+            if let Some(root) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(PathBuf::from))
+            {
+                ui::help::set_english(&cc.egui_ctx, ui::help::startup_english(&root));
+            }
             // The passes run on this thread, which owns the sound (`mds_app::audio`).
             #[cfg(feature = "audio")]
             if let Err(e) = mds_app::audio::open_device() {
@@ -38,34 +44,39 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
             }
             let state = cc.wgpu_render_state.as_ref().ok_or("no wgpu renderer")?;
             let max = state.adapter.limits().max_texture_dimension_2d as i32;
+            let mut viewport = WindowViewport::new(state)?;
+            let screenshot = Screenshot::from_env();
+            let (editor, status) = ui::file::prepare_startup(
+                editor,
+                screenshot.is_none().then_some(&cc.egui_ctx),
+                &mut viewport,
+            );
+            if screenshot.is_some() && pmm.is_some() && editor.path.is_none() {
+                return Err(status.into());
+            }
             Ok(Box::new(App {
                 max_texture_size: [max; 2],
-                viewport: WindowViewport::new(state)?,
+                viewport,
                 view_rect: None,
-                status: pmm.map_or_else(String::new, |p| p.display().to_string()),
+                status,
                 editor,
                 clock: Instant::now(),
-                screenshot: Screenshot::from_env(),
+                screenshot,
             }))
         }),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string());
+    mds_app::audio::close_device();
+    result
 }
 
-/// The features `mds-mmert` uses when the device has them (`mds_mmert::Gpu`), so the effects
-/// draw on the window's device as on their own.
-const MME_FEATURES: wgpu::Features = wgpu::Features::FLOAT32_FILTERABLE
-    .union(wgpu::Features::TEXTURE_COMPRESSION_BC)
-    .union(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
-    .union(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
-
-/// eframe's device, with the [`MME_FEATURES`] the adapter has.
+/// eframe と MME は同じデバイスで描画する。
 fn mme_device() -> egui_wgpu::WgpuSetupCreateNew {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     let base = setup.device_descriptor.clone();
     setup.device_descriptor = std::sync::Arc::new(move |adapter| {
         let mut d = base(adapter);
-        d.required_features |= adapter.features() & MME_FEATURES;
+        d.required_features |= adapter.features() & mds_mmert::Gpu::OPTIONAL_FEATURES;
         d
     });
     setup
@@ -169,6 +180,7 @@ impl Screenshot {
                     1
                 }
             };
+            mds_app::audio::close_device();
             std::process::exit(code);
         });
         true
@@ -176,6 +188,10 @@ impl Screenshot {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        ui::split_tab_input(ctx, raw);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Set every pass: opening a scene builds a new document.
         self.editor.doc.edit.max_texture_size = Some(self.max_texture_size);

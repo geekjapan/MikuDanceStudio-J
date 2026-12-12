@@ -13,7 +13,7 @@ The planning layer of the MME runtime of `third_party/mmeffect`, ported to Rust 
 - `run.rs`: the technique walk of `sas_exec.cpp` (step to `ScriptExternal`, resume) against a
   model of the device's render targets, depth stencil, and viewport.
 - `plan.rs`: the technique selector (`SasSelectTechnique`) and the plan text of
-  `tools/oracle/mme_passplan.cpp`.
+  `tools/oracle/fx/src/bin/mme_passplan/`.
 - `texfile.rs`: size, mip count, and format of a texture file from its header, as
   `D3DXCreateTextureFromFileEx` creates it.
 

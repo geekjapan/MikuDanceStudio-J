@@ -6,7 +6,7 @@
 //! 2. [`fix_sampler2d`] rewrites `sampler2D` parameters to `sampler`.
 //! 3. vkd3d-shader compiles the HLSL straight to SPIR-V ([`vkd3d`]). On E5027 the compile runs
 //!    once more on the source with [`guard_pow`].
-//! 4. [`spirv_fix::strip_point_size`] removes the `PointSize` output.
+//! 4. SPIR-V から `PointSize` 出力を除き、SM 1〜3 の `rsq` の引数を補正する。
 //! 5. naga validates the module and writes WGSL, MSL, and HLSL ([`backend`]).
 //!
 //! [`reflect`] maps each parameter to its constant register. [`disassemble`] lists an effect's
@@ -280,7 +280,11 @@ pub fn compile_with(
             return c;
         }
     };
-    let fixed = spirv_fix::words(&bytes).and_then(|w| spirv_fix::strip_point_size(&w));
+    let legacy = matches!(
+        entry.profile.as_bytes(),
+        [b'v' | b'p', b's', b'_', b'1'..=b'3', b'_', ..]
+    );
+    let fixed = spirv_fix::words(&bytes).and_then(|w| spirv_fix::prepare(&w, legacy));
     let (words, removed) = match fixed {
         Ok(x) => x,
         Err(e) => {

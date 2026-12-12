@@ -527,3 +527,84 @@ fn the_red_man_fits_the_depth_map_inset() {
     // The head is above the neck on screen.
     assert!(lines[0][0].y < lines[0][1].y);
 }
+
+/// oni_kinect.cpp の開始・終了、command_view_menu.cpp の 295 を同じ順で実行。
+#[test]
+fn file_capture_restores_limit_and_preserves_display_preference() {
+    for fps in [15., 30., 60., 1000.] {
+        for file in [false, true] {
+            for red in [false, true] {
+                let mut rig = Rig::model_mode();
+                rig.editor.doc.pmm.view.fps_limit = fps;
+                mocap::update(&rig.egui, |s| {
+                    s.stage = 3;
+                    s.red_man = red;
+                });
+                let (sensor, handle) = Fake::start(Version::V150);
+                mocap::start_session(&mut rig.ctx(0), sensor, file).unwrap();
+                let active = rig.state();
+                let limit = rig.editor.doc.pmm.view.fps_limit;
+                assert_eq!(limit, if file { 30. } else { fps });
+                assert_eq!(
+                    (active.kinect, active.stage, active.red_man),
+                    (true, 0, red)
+                );
+                rig.run("menu:295").unwrap();
+                let toggled = rig.state().red_man;
+                assert_eq!(toggled, !red);
+                rig.editor.doc.pmm.view.fps_limit = 75.;
+                rig.run("menu:291").unwrap();
+                assert!(handle.state().stopped);
+                let stopped = rig.state();
+                assert_eq!(rig.editor.doc.pmm.view.fps_limit, fps);
+                assert_eq!(
+                    (stopped.kinect, stopped.stage, stopped.red_man),
+                    (false, 0, !red)
+                );
+                assert!(!rig.editor.modified);
+                println!(
+                    "ONI {fps} {} {} {limit} {} {} {} {} {} {} {}",
+                    file as u8,
+                    red as u8,
+                    active.kinect as u8,
+                    active.stage,
+                    toggled as u8,
+                    rig.editor.doc.pmm.view.fps_limit,
+                    stopped.kinect as u8,
+                    stopped.stage,
+                    stopped.red_man as u8
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn red_man_switch_controls_texture_reads_independently_of_depth_map() {
+    let mut rig = Rig::model_mode();
+    let (sensor, handle) = Fake::start(Version::V140);
+    mocap::start_session(&mut rig.ctx(0), sensor, true).unwrap();
+    for (time, expected) in [(0, 1), (1, 1), (2, 2)] {
+        if time != 0 {
+            rig.run("menu:295").unwrap();
+        }
+        rig.pass(time);
+        let state = handle.state();
+        assert_eq!(state.depth_map, Some(true));
+        assert_eq!(state.depth_reads, expected);
+    }
+    rig.run("menu:291").unwrap();
+    rig.pass(3);
+    assert_eq!(handle.state().depth_reads, 2);
+}
+
+#[test]
+fn oni_drop_in_camera_mode_keeps_the_running_session() {
+    let mut rig = Rig::new();
+    let sensor = rig.start(Version::V130);
+    rig.run("menu:260").unwrap();
+    mds_app::ui::file::drop_files(&mut rig.ctx(0), &["撮影.Oni".into()]);
+    assert_eq!(rig.status, "Please select model!");
+    assert!(!sensor.state().stopped);
+    assert!(rig.state().kinect);
+}

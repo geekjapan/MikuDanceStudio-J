@@ -36,7 +36,7 @@ pub(super) fn sjis(text: &str, width: usize) -> Sjis {
 }
 
 /// 実際に開くパスは Unicode のまま持つ。保存用の 256 バイトだけを変換する。
-pub(super) fn fixed_path(text: &str) -> FixedSjis<256> {
+pub fn fixed_path(text: &str) -> FixedSjis<256> {
     let mut raw = [0; 256];
     wide_to_sjis(text, &mut raw);
     FixedSjis {

@@ -20,7 +20,7 @@ use mds_mmert::host::{Frame, Host, OffscreenTarget, Source};
 use mds_mmert::scene::Offscreen;
 use mds_mmert::Gpu;
 use mds_physics::PhysicsScene;
-use mds_render::CameraFrame;
+use mds_render::{scene::stage_at, CameraFrame, Stage};
 use mds_shader::vkd3d::Vkd3d;
 
 /// The menu state of MMEffect (`MmeContext::effectEnabled`, `g_autoReload`, `g_emmAutoSave`).
@@ -159,6 +159,10 @@ impl Mme {
     /// The assignment of `doc` when it was loaded from `pmm` (see the module doc); `None` is a
     /// scene not saved yet.
     pub fn autoload(doc: &Document, pmm: Option<&Path>) -> Mme {
+        Self::autoload_report(doc, pmm).0
+    }
+
+    pub(crate) fn autoload_report(doc: &Document, pmm: Option<&Path>) -> (Mme, Option<String>) {
         let dir = pmm.and_then(Path::parent).unwrap_or(Path::new("."));
         let mut mme = Mme::none(dir);
         mme.assign_beside(doc);
@@ -169,11 +173,13 @@ impl Mme {
                 mds_formats::path::resolve_path_ci(&p)
             }
         }) {
-            if let Err(e) = mme.load_emm(doc, &path) {
-                mme.log.borrow_mut().push(e);
-            }
+            let dialog = mme.load_mapping(doc, &path).unwrap_or_else(|e| {
+                mme.log.borrow_mut().push(e.clone());
+                Some(e)
+            });
+            return (mme, dialog);
         }
-        mme
+        (mme, None)
     }
 
     /// The effect file beside each object file, where the object has none.
@@ -194,9 +200,14 @@ impl Mme {
 
     /// `MmeEmmLoad`: the rows of the EMM at `path` over the assignment.
     pub fn load_emm(&mut self, doc: &Document, path: &Path) -> Result<(), String> {
+        self.load_mapping(doc, path).map(|_| ())
+    }
+
+    fn load_mapping(&mut self, doc: &Document, path: &Path) -> Result<Option<String>, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.to_string_lossy();
         let (parsed, log) = emm::parse_emm(&bytes, &name);
+        let dialog = log.iter().find(|l| l.message_box).map(|l| l.text.clone());
         self.log
             .borrow_mut()
             .extend(log.into_iter().map(|l| l.text));
@@ -210,11 +221,18 @@ impl Mme {
         let (default, report) =
             emm::apply_emm(&parsed, &name, &live, &mut self.assignments, &cwd, &exists);
         self.default = default;
+        let dialog = dialog.or_else(|| {
+            report
+                .log
+                .iter()
+                .find(|l| l.message_box)
+                .map(|l| l.text.clone())
+        });
         self.log
             .borrow_mut()
             .extend(report.log.into_iter().map(|l| l.text));
         self.unload();
-        Ok(())
+        Ok(dialog)
     }
 
     /// `MmeEmmSave`: the EMM bytes of the assignment.
@@ -317,9 +335,19 @@ impl Mme {
         physics: &PhysicsScene,
         view: &View,
     ) -> Result<Vec<u8>, String> {
+        self.render_with_stage(doc, physics, view, stage_at(&doc.pmm, view.frame))
+    }
+
+    pub(crate) fn render_with_stage(
+        &self,
+        doc: &Document,
+        physics: &PhysicsScene,
+        view: &View,
+        stage: Stage<'_>,
+    ) -> Result<Vec<u8>, String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view, None)?;
-        self.frame(rt, doc, physics, view);
+        self.frame(rt, doc, physics, view, stage);
         let target = rt.host.target().ok_or("no MME frame")?;
         let mut px = target.read(&rt.gpu)?;
         for p in px.chunks_exact_mut(4) {
@@ -341,7 +369,7 @@ impl Mme {
     ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view, Some((device, queue)))?;
-        self.frame(rt, doc, physics, view);
+        self.frame(rt, doc, physics, view, stage_at(&doc.pmm, view.frame));
         let Runtime { gpu, host, .. } = rt;
         host.output_into(gpu, texture)
     }
@@ -371,7 +399,14 @@ impl Mme {
         Ok(slot.as_mut().expect("runtime built above"))
     }
 
-    fn frame(&self, rt: &mut Runtime, doc: &Document, physics: &PhysicsScene, view: &View) {
+    fn frame(
+        &self,
+        rt: &mut Runtime,
+        doc: &Document,
+        physics: &PhysicsScene,
+        view: &View,
+        stage: Stage<'_>,
+    ) {
         let dir = &self.dir;
         let resolve = |p: &str| effect_file(dir, p);
         let f = Frame {
@@ -391,7 +426,7 @@ impl Mme {
         };
         let mut log = Vec::new();
         let Runtime { gpu, vk, host, .. } = rt;
-        let (skipped, errors) = gpu.scoped(|| host.render(gpu, vk, &f, &mut log));
+        let (skipped, errors) = gpu.scoped(|| host.render_with_stage(gpu, vk, &f, stage, &mut log));
         let mut l = self.log.borrow_mut();
         l.extend(log);
         if !skipped.is_empty() {

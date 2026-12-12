@@ -80,9 +80,6 @@ fn finish(
     for (m, n) in materials.iter_mut().zip(names) {
         m.names = n;
     }
-    if bind.is_empty() {
-        return Err("model has no vertices".into());
-    }
     if indices.iter().any(|&i| i as usize >= bind.len()) {
         return Err("an index is outside the vertex list".into());
     }
@@ -232,6 +229,9 @@ impl Mesh {
 
     /// Bounding box of the bind pose.
     pub(crate) fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        if self.bind.is_empty() {
+            return ([0.0; 3], [0.0; 3]);
+        }
         let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
         for (p, _) in &self.bind {
             for i in 0..3 {

@@ -13,3 +13,10 @@
 2. `tests/fixtures/rust/script2/pmm1/expected/v1_rig/v1_rig.pmm`、`tests/fixtures/rust/pmm1/rig3.pmd`、このディレクトリの `view.txt` を実行ファイルと同じディレクトリにコピーする。
 3. 同じディレクトリに空の `out` を作成して `MikuDanceStudio.exe --mds-script view.txt out` を実行する。Wine ではコマンドの先頭に `wine64` を付ける。終了コードが0で、`out` の9個の PMM が `expected` の同名ファイルと一致することを確認する。
 4. リポジトリの `rust` ディレクトリで `cargo +1.95.0 test --locked -p mds-doc --test camera_drag` を実行する。
+
+## マウスの境界値
+
+`bounds.txt` は Windows x64 の C++ 版 `67cdb8fe` で使用した12組の入力。
+Wine の日本語環境、仮想画面 2280×1280、ビューポート中心 (1265, 515) で
+`MikuDanceStudio.exe --mds-script bounds.txt <出力先>` を2回実行し、各 PMM の SHA-256 を照合した。
+`bounds.sha256` に記録した値を `cargo test --locked -p mds-app --test script_cli` で確認する。

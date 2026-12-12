@@ -1,11 +1,11 @@
-//! The model edits that the PMD writer ("save enhanced model", menu 263,
-//! `SaveEnhancedModel`, `src/window/enhance_model_io.cpp`) saves: the
-//! English names, the toon file names and the physics model of a PMD.
+//! Model edits made in the enhancement dialogs. Both PMX and PMD keep the
+//! edits in memory. Only a PMD can be saved with menu 263.
 
 use crate::add_model::sjis;
 use crate::{not, Document, Error, ModelFile, PhysicsField};
 use mds_formats::pmd::{Joint, Pmd, Rigid};
-use mds_formats::text::{decode_sjis, FixedSjis};
+use mds_formats::pmx;
+use mds_formats::text::{decode_sjis, FixedSjis, PmxText};
 
 /// The English name the dialog of menu 259 edits
 /// (`CollectEnglishNameEdit`, `src/window/english_name_dialog.cpp` 118-205,
@@ -18,11 +18,227 @@ pub enum EnglishName {
     Comment,
     /// Bone `n`, at most 19 bytes.
     Bone(u32),
-    /// Morph `n` of the PMD, `n >= 1` (the base morph has none), at most 19
-    /// bytes.
+    /// Morph `n`, at most 19 bytes. The combo skips slot zero in both formats.
     Morph(u32),
-    /// Bone group `n` of the PMD (`Pmd::bone_groups`), at most 49 bytes.
+    /// Editable group `n`, after the fixed display groups, at most 49 bytes.
     Group(u32),
+}
+
+/// Comment and combo entries of the English name dialog. The model name
+/// itself comes from the current project, which can override the model file.
+pub struct EnglishNames {
+    pub comment: String,
+    pub lists: [Vec<String>; 3],
+}
+
+impl ModelFile {
+    /// `InitEnglishNameDialog` skips morph zero and the fixed display groups.
+    /// In pmx_load.cpp editable groups start at PMX frame 2, with or without
+    /// the extra Facial group inserted into the runtime table.
+    pub fn english_names(&self) -> Option<EnglishNames> {
+        match self {
+            Self::Pmd(p) => {
+                let e = p.extension.as_ref()?.english.as_ref()?;
+                Some(EnglishNames {
+                    comment: e.comment.text.clone(),
+                    lists: [
+                        e.bone_names.iter().map(|n| n.text.clone()).collect(),
+                        e.morph_names.iter().map(|n| n.text.clone()).collect(),
+                        e.group_names.iter().map(|n| n.text.clone()).collect(),
+                    ],
+                })
+            }
+            Self::Pmx(p) => Some(EnglishNames {
+                comment: p.comment_en.text.clone(),
+                lists: [
+                    p.bones.iter().map(|b| b.name_en.text.clone()).collect(),
+                    if p.frames.iter().flat_map(|f| &f.entries).any(|e| e.0 != 0) {
+                        p.morphs
+                            .iter()
+                            .skip(1)
+                            .map(|m| m.name_en.text.clone())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    p.frames
+                        .iter()
+                        .skip(2)
+                        .map(|g| g.name_en.text.clone())
+                        .collect(),
+                ],
+            }),
+            Self::Missing => None,
+        }
+    }
+}
+
+/// PMX writers emit the raw bytes, so a changed name needs both representations.
+fn pmx_text(text: String, encoding: u8) -> PmxText {
+    let raw = if encoding == 0 {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    } else {
+        text.as_bytes().to_vec()
+    };
+    PmxText { raw, text }
+}
+
+/// The dialog uses the same fixed-width, bone-relative records for both
+/// formats. PMX stores absolute positions, with bone zero as the reference
+/// for an unbound rigid body (pmx_load.cpp, rigid body loop).
+fn bone_origin(p: &pmx::Pmx, bone: i32) -> Result<[f32; 3], Error> {
+    p.bones
+        .get(bone.max(0) as usize)
+        .map(|b| b.position)
+        .ok_or(not("no such rigid body bone"))
+}
+
+fn physics_name(name: &PmxText) -> FixedSjis<20> {
+    let name = sjis(&name.text, 20);
+    let mut raw = [0; 20];
+    raw[..name.raw.len()].copy_from_slice(&name.raw);
+    FixedSjis {
+        raw,
+        text: name.text,
+    }
+}
+
+impl ModelFile {
+    /// Copy both lists for editing. A cancelled dialog drops these records.
+    pub fn physics_records(&self) -> Result<(Vec<Rigid>, Vec<Joint>), Error> {
+        let p = match self {
+            Self::Pmd(p) => {
+                return Ok(p
+                    .extension
+                    .as_ref()
+                    .and_then(|x| x.physics.as_ref())
+                    .map(|x| (x.rigids.clone(), x.joints.clone().unwrap_or_default()))
+                    .unwrap_or_default());
+            }
+            Self::Pmx(p) => p,
+            Self::Missing => return Err(not("the model file is missing")),
+        };
+        let mut rigids = Vec::with_capacity(p.rigids.len());
+        for r in &p.rigids {
+            let origin = bone_origin(p, r.bone)?;
+            rigids.push(Rigid {
+                name: physics_name(&r.name),
+                bone: i16::try_from(r.bone)
+                    .map_err(|_| not("bone index outside the physics editor's range"))?,
+                group: r.group,
+                mask: r.mask,
+                shape: r.shape,
+                size: r.size,
+                position: std::array::from_fn(|a| r.position[a] - origin[a]),
+                rotation: r.rotation,
+                mass: r.mass,
+                linear_damping: r.linear_damping,
+                angular_damping: r.angular_damping,
+                restitution: r.restitution,
+                friction: r.friction,
+                mode: r.mode,
+            });
+        }
+        let joints = p
+            .joints
+            .iter()
+            .flatten()
+            .map(|j| Joint {
+                name: physics_name(&j.name),
+                rigid_a: j.rigid_a as u32,
+                rigid_b: j.rigid_b as u32,
+                position: j.position,
+                rotation: j.rotation,
+                translation_min: j.translation_min,
+                translation_max: j.translation_max,
+                rotation_min: j.rotation_min,
+                rotation_max: j.rotation_max,
+                spring_translation: j.spring_translation,
+                spring_rotation: j.spring_rotation,
+            })
+            .collect();
+        Ok((rigids, joints))
+    }
+}
+
+/// Keep the original PMX bytes for unedited names, including characters
+/// that do not fit in the dialog's 20-byte Shift-JIS fields.
+fn edited_name(old: Option<&PmxText>, name: FixedSjis<20>, encoding: u8) -> PmxText {
+    match old {
+        Some(t) if physics_name(t).text == name.text => t.clone(),
+        _ => pmx_text(name.text, encoding),
+    }
+}
+
+fn commit_pmx_physics(
+    p: &mut pmx::Pmx,
+    rigids: Vec<Rigid>,
+    joints: Vec<Joint>,
+    sources: Option<&[Vec<usize>; 2]>,
+) -> Result<(), Error> {
+    let source = |list: usize, index: usize| match sources {
+        Some(ids) => ids[list].get(index).copied(),
+        None => Some(index),
+    };
+    let enc = p.globals[0];
+    let mut bodies = Vec::with_capacity(rigids.len());
+    for (i, r) in rigids.into_iter().enumerate() {
+        let old = source(0, i).and_then(|index| p.rigids.get(index));
+        let bone = i32::from(r.bone);
+        let origin = bone_origin(p, bone)?;
+        bodies.push(pmx::Rigid {
+            name: edited_name(old.map(|r| &r.name), r.name, enc),
+            name_en: old
+                .map(|r| r.name_en.clone())
+                .unwrap_or_else(|| pmx_text(String::new(), enc)),
+            bone,
+            group: r.group,
+            mask: r.mask,
+            shape: r.shape,
+            size: r.size,
+            position: std::array::from_fn(|a| r.position[a] + origin[a]),
+            rotation: r.rotation,
+            mass: r.mass,
+            linear_damping: r.linear_damping,
+            angular_damping: r.angular_damping,
+            restitution: r.restitution,
+            friction: r.friction,
+            mode: r.mode,
+        });
+    }
+    let mut constraints = Vec::with_capacity(joints.len());
+    for (i, j) in joints.into_iter().enumerate() {
+        if j.rigid_a as usize >= bodies.len() || j.rigid_b as usize >= bodies.len() {
+            return Err(not("joint references a missing rigid body"));
+        }
+        let old = source(1, i).and_then(|index| p.joints.as_ref()?.get(index));
+        constraints.push(pmx::Joint {
+            name: edited_name(old.map(|j| &j.name), j.name, enc),
+            name_en: old
+                .map(|j| j.name_en.clone())
+                .unwrap_or_else(|| pmx_text(String::new(), enc)),
+            kind: old.map_or(0, |j| j.kind),
+            rigid_a: j.rigid_a as i32,
+            rigid_b: j.rigid_b as i32,
+            position: j.position,
+            rotation: j.rotation,
+            translation_min: j.translation_min,
+            translation_max: j.translation_max,
+            rotation_min: j.rotation_min,
+            rotation_max: j.rotation_max,
+            spring_translation: j.spring_translation,
+            spring_rotation: j.spring_rotation,
+        });
+    }
+    // A newly added body may need a wider signed PMX rigid index.
+    if bodies.len() > 32768 {
+        p.globals[7] = 4;
+    } else if bodies.len() > 128 {
+        p.globals[7] = p.globals[7].max(2);
+    }
+    p.joints = (!bodies.is_empty()).then_some(constraints);
+    p.rigids = bodies;
+    Ok(())
 }
 
 /// `strcpy_s`: the bytes and a NUL; the rest of the buffer keeps what it
@@ -55,49 +271,86 @@ impl Document {
         }
     }
 
-    /// [`crate::Command::SetEnglishName`]. The C++ writes the name on OK and
-    /// on cancel alike; a PMX model takes only [`EnglishName::Model`], which
-    /// the PMM saves (its other English names are never saved).
+    /// OK and cancel both commit the boxes. The project mirrors only the
+    /// model name. Other changes stay with the loaded model.
     pub(crate) fn set_english_name(&mut self, name: EnglishName, text: &str) -> Result<(), Error> {
         let i = self.active_model()?;
+        let limit = match name {
+            EnglishName::Comment => 255,
+            EnglishName::Group(_) => 49,
+            _ => 19,
+        };
+        let mut raw = cut(text, limit);
+        if name == EnglishName::Comment {
+            raw.retain(|&b| b != b'\r');
+        }
+        if let ModelFile::Pmx(p) = &mut self.models[i] {
+            let target = match name {
+                EnglishName::Model => &mut p.name_en,
+                EnglishName::Comment => &mut p.comment_en,
+                EnglishName::Bone(n) => {
+                    &mut p
+                        .bones
+                        .get_mut(n as usize)
+                        .ok_or(not("no such bone"))?
+                        .name_en
+                }
+                EnglishName::Morph(n) => {
+                    if n == 0 || !p.frames.iter().flat_map(|f| &f.entries).any(|e| e.0 != 0) {
+                        return Err(not("no editable morph"));
+                    }
+                    &mut p
+                        .morphs
+                        .get_mut(n as usize)
+                        .ok_or(not("no such morph"))?
+                        .name_en
+                }
+                EnglishName::Group(n) => {
+                    &mut p
+                        .frames
+                        .get_mut(2..)
+                        .and_then(|groups| groups.get_mut(n as usize))
+                        .ok_or(not("no such bone group"))?
+                        .name_en
+                }
+            };
+            if target.text != text {
+                *target = pmx_text(decode_sjis(&raw), p.globals[0]);
+            }
+        } else {
+            let (_, pmd) = self.selected_pmd()?;
+            let e = pmd
+                .extension
+                .as_mut()
+                .and_then(|x| x.english.as_mut())
+                .ok_or(not("a PMD without English names"))?;
+            match name {
+                EnglishName::Model => strcpy(&mut e.name, &raw)?,
+                EnglishName::Comment => strcpy(&mut e.comment, &raw)?,
+                EnglishName::Bone(n) => strcpy(
+                    e.bone_names
+                        .get_mut(n as usize)
+                        .ok_or(not("no such bone"))?,
+                    &raw,
+                )?,
+                EnglishName::Morph(n) => strcpy(
+                    n.checked_sub(1)
+                        .and_then(|n| e.morph_names.get_mut(n as usize))
+                        .ok_or(not("no such morph"))?,
+                    &raw,
+                )?,
+                EnglishName::Group(n) => strcpy(
+                    e.group_names
+                        .get_mut(n as usize)
+                        .ok_or(not("no such bone group"))?,
+                    &raw,
+                )?,
+            }
+        }
         if name == EnglishName::Model {
-            self.pmm.models[i].name_en = mds_formats::text::Sjis::from_raw(cut(text, 19));
-            if !matches!(self.models[i], ModelFile::Pmd(_)) {
-                return Ok(());
-            }
+            self.pmm.models[i].name_en = mds_formats::text::Sjis::from_raw(raw);
         }
-        let (_, pmd) = self.selected_pmd()?;
-        let e = pmd
-            .extension
-            .as_mut()
-            .and_then(|x| x.english.as_mut())
-            .ok_or(not("a PMD without English names"))?;
-        let at = |n: u32| n as usize;
-        match name {
-            EnglishName::Model => strcpy(&mut e.name, &cut(text, 19)),
-            EnglishName::Comment => {
-                let mut raw = cut(text, 255);
-                raw.retain(|&b| b != b'\r');
-                strcpy(&mut e.comment, &raw)
-            }
-            EnglishName::Bone(n) => strcpy(
-                e.bone_names.get_mut(at(n)).ok_or(not("no such bone"))?,
-                &cut(text, 19),
-            ),
-            EnglishName::Morph(n) => strcpy(
-                at(n)
-                    .checked_sub(1)
-                    .and_then(|n| e.morph_names.get_mut(n))
-                    .ok_or(not("no such morph"))?,
-                &cut(text, 19),
-            ),
-            EnglishName::Group(n) => strcpy(
-                e.group_names
-                    .get_mut(at(n))
-                    .ok_or(not("no such bone group"))?,
-                &cut(text, 49),
-            ),
-        }
+        Ok(())
     }
 
     /// [`crate::Command::SetToonFileNames`].
@@ -123,15 +376,23 @@ impl Document {
         rigids: Vec<Rigid>,
         joints: Vec<Joint>,
     ) -> Result<(), Error> {
-        let (i, pmd) = self.selected_pmd()?;
-        let x = pmd
-            .extension
-            .as_mut()
-            .ok_or(not("a PMD without the toon section"))?;
-        x.physics = Some(mds_formats::pmd::Physics {
-            rigids,
-            joints: Some(joints),
-        });
+        let i = self.active_model()?;
+        match &mut self.models[i] {
+            ModelFile::Pmx(p) => {
+                commit_pmx_physics(p, rigids, joints, self.edit.physics_sources.as_ref())?
+            }
+            ModelFile::Pmd(p) => {
+                let x = p
+                    .extension
+                    .as_mut()
+                    .ok_or(not("a PMD without the toon section"))?;
+                x.physics = Some(mds_formats::pmd::Physics {
+                    rigids,
+                    joints: Some(joints),
+                });
+            }
+            ModelFile::Missing => return Err(not("the model file is missing")),
+        }
         self.skeletons[i] = crate::model::Skeleton::new(&self.models[i], &self.pmm.models[i]);
         Ok(())
     }

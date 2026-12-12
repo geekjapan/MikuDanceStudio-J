@@ -1,6 +1,4 @@
 #![allow(dead_code)]
-#[path = "diagnostics/mod.rs"]
-mod bullet_diagnostics;
 #[path = "../src/core/mod.rs"]
 mod core;
 

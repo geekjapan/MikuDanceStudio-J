@@ -273,3 +273,129 @@ fn the_scene_draws_into_the_targets_bound_at_script_external() {
     assert!(red(&with), "the Final pass shows the scene drawn into Work");
     assert!(!red(&without));
 }
+
+fn rows(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .map(|&(key, value)| (key.into(), value.into()))
+        .collect()
+}
+
+/// tests/mme_effect_mapping_test.cpp の優先順位、同名の別個体と実ファイル名。
+#[test]
+fn ray_default_rows_use_owner_identity_and_the_first_matching_basename() {
+    use mds_mmert::scene::{find_row, shown};
+    let main = Assignment::default();
+    let mut owner = object("ray.x", &main);
+    owner.owner = true;
+    let other = object("ray.x", &main);
+    let controller = object("ray_controller.pmx", &main);
+    let sky = object("Time of day fast.pmx", &main);
+    let identity = rows(&[("", "ignored.fx"), ("self", "hide"), ("*", "none")]);
+    assert_eq!(find_row(&identity, &owner), Some(1));
+    assert_eq!(find_row(&identity, &other), Some(2));
+    assert_eq!(find_row(&[], &owner), None);
+    assert_eq!(find_row(&rows(&[("SELF", "hide")]), &owner), None);
+
+    let mut order = rows(&[("*.PMX", "main_default.fx"), ("*controller*.pmx", "hide")]);
+    assert_eq!(find_row(&order, &controller), Some(0));
+    assert!(shown(&order, &controller, -1));
+    order.reverse();
+    assert_eq!(find_row(&order, &controller), Some(0));
+    assert!(!shown(&order, &controller, -1));
+    for (name, key, hit) in [
+        ("GroundFog01.PMX", "GroundFog??.pmx", true),
+        ("GroundFog01.PMX", "GroundFog?.pmx", false),
+        ("Sky Blue BOX.pmx", "**sky***box*.*", true),
+        (
+            "ray_controller.pmx",
+            r"C:\EFFECTS\RAY_CONTROLLER.PMX",
+            false,
+        ),
+        ("a*b.pmx", r"a\*b.pmx", true),
+        ("a*b.pmx", "a\\", false),
+    ] {
+        let rules = rows(&[(key, "draw.fx")]);
+        assert_eq!(find_row(&rules, &object(name, &main)), hit.then_some(0));
+    }
+
+    let material = rows(&[
+        ("self", "hide"),
+        ("*fog.pmx", "hide"),
+        ("*controller*.pmx", "hide"),
+        ("*editor*.pmx", "hide"),
+        ("Volumetric*.pmx", "hide"),
+        ("sky*box*.*", "sky.fx"),
+        ("LED*.pmx", "led.fx"),
+        ("*Light*.pmx", "light.fx"),
+        ("*.pmd", "material.fx"),
+        ("*.pmx", "material.fx"),
+        ("*.x", "hide"),
+        ("*", "hide"),
+    ]);
+    for (obj, row, visible) in [
+        (&owner, 0, false),
+        (&controller, 2, false),
+        (&sky, 9, true),
+        (&object("场景_空.pmx", &main), 9, true),
+    ] {
+        assert_eq!(find_row(&material, obj), Some(row));
+        assert_eq!(shown(&material, obj, -1), visible);
+    }
+    for (key, name) in [
+        ("GroundFog*.*", "GroundFog01.PMX"),
+        ("DirectionalLight.pmx", "DirectionalLight.pmx"),
+        ("sky*box*.*", "Sky Blue BOX.pmx"),
+    ] {
+        let rules = rows(&[(key, "light.fx"), ("*", "hide")]);
+        assert_eq!(find_row(&rules, &object(name, &main)), Some(0));
+        for obj in [&owner, &controller, &sky] {
+            assert_eq!(find_row(&rules, obj), Some(1));
+            assert!(!shown(&rules, obj, -1));
+        }
+    }
+}
+
+#[test]
+fn hidden_materials_keep_their_effect_across_target_and_visibility_changes() {
+    use mds_mmert::scene::{row_text, shown, RowText};
+    let mut main = Assignment::default();
+    main.subset_shows.insert(7, false);
+    let rules = rows(&[("*.pmx", "shadow.fx")]);
+    let mut edits = Overrides::default();
+    edits.shown.insert(7, false);
+    edits.effects.insert(7, "sky_material.fx".into());
+    let name = "Time of day fast.pmx";
+    let original = object(name, &main);
+    assert!(!main.subset_shown(7) && main.subset_shown(0) && main.shown);
+    assert!(shown(&rules, &original, 7));
+    let changed = TurnObject {
+        overrides: &edits,
+        ..object(name, &main)
+    };
+    assert_eq!(row_text(&rules, &changed, 7), RowText::Hide);
+    assert_eq!(row_text(&rules, &changed, 0), RowText::Effect("shadow.fx"));
+    assert!(shown(&rules, &changed, -1));
+    edits.shown.insert(7, true);
+    edits.shown.insert(-1, false);
+    let changed = TurnObject {
+        overrides: &edits,
+        ..object(name, &main)
+    };
+    assert_eq!(
+        row_text(&rules, &changed, 7),
+        RowText::Effect("sky_material.fx")
+    );
+    assert_eq!(row_text(&rules, &changed, 0), RowText::Hide);
+    assert_eq!(row_text(&rules, &original, 7), RowText::Effect("shadow.fx"));
+    for (text, expected) in [
+        ("none", RowText::None),
+        ("main_default", RowText::MainDefault),
+        ("main_default.fx", RowText::Effect("main_default.fx")),
+        ("./main/main.fx", RowText::Effect("./main/main.fx")),
+        ("", RowText::Effect("")),
+    ] {
+        let rule = rows(&[("*", text)]);
+        assert_eq!(row_text(&rule, &original, 0), expected);
+    }
+}

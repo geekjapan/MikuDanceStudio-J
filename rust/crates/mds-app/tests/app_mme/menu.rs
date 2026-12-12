@@ -480,3 +480,48 @@ fn resetting_keeps_the_mixed_case_adjacent_effect_loaded_at_open() {
     assert_eq!(editor.mme.assignments[0].effect, loaded);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// tests/mme_initialization_test.cpp の IEIEIEIBB。コンパイラの場所を途中で
+/// 直して初期化を成功させ、同じデバイスの次フレームで再試行しないことを確かめる。
+#[test]
+fn disabled_effects_retry_pending_initialization_until_the_device_is_ready() {
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    };
+    let lib = vkd3d_lib();
+    if let Err(e) = mds_shader::vkd3d::Vkd3d::open(&lib) {
+        eprintln!("SKIP: vkd3d-shader not loaded: {e} (not a pass)");
+        return;
+    }
+    let (mut editor, dir) = control("retry");
+    let mut viewport = mds_app::viewport::Viewport::new(gpu.device(), gpu.queue()).unwrap();
+    let missing = dir.join("no-such-compiler.dll");
+    editor.mme.vkd3d = Some(missing.clone());
+    let size = [64, 36];
+    let failures = |e: &Editor| {
+        e.mme
+            .log
+            .borrow()
+            .iter()
+            .filter(|s| s.contains("no-such-compiler"))
+            .count()
+    };
+    assert!(viewport.draw(&editor, size, 1).is_err());
+    assert_eq!(failures(&editor), 1);
+    for expected in 2..=3 {
+        assert!(!editor.mme.active());
+        viewport.draw(&editor, size, 1).unwrap();
+        assert_eq!(failures(&editor), expected);
+    }
+    editor.mme.vkd3d = Some(lib);
+    viewport.draw(&editor, size, 1).unwrap();
+    assert!(!editor.mme.active());
+    editor.mme.vkd3d = Some(missing);
+    viewport.draw(&editor, size, 1).unwrap();
+    assert_eq!(failures(&editor), 3);
+    editor.mme.unload();
+    assert!(editor.mme.active());
+    assert!(viewport.draw(&editor, size, 1).is_err());
+    assert_eq!(failures(&editor), 4);
+}

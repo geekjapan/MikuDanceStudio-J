@@ -25,7 +25,7 @@
 | `tests/drag_precision_test.cpp` | 一部 | `app/ui_viewport/drag_precision.rs`、`mds-app/src/ui/accessory_panel.rs`、`doc/panel.rs` | x64 での12組の上下移動と修飾キー、角度表示とボーン初期化の丸め。画面から到達できない選択状態は後述。 |
 | `tests/global_key_registration_test.cpp` | 照合 | `doc/global_registration.rs` | カメラ・照明・影・重力の相対貼り付け、先頭・中間・末尾、重複、1万件満杯での上書き、リンク順。 |
 | `tests/incomplete_d3dx_runtime.cpp` | 固有 | #257 の Windows 計測用 DLL 呼び出しを参照 | D3DX プローブ用の不完全な DLL。Windows のエントリ到達前の失敗を Wine では再現できない。 |
-| `tests/input_sequence_test.cpp` | 一部 | `app/ui_model/window.rs` | Ctrl+Z と Enter、P と Enter、X・Enter・A、Ctrl+V と F、Ctrl+V と Ctrl+C、P と F を両到着順で検証。Shift 併用時の優先順位も照合。入力欄とモードの抑止も確認。旧15コントロールの個別の HWND までは区別しない。 |
+| `tests/input_sequence_test.cpp` | 一部 | `app/ui_model/window.rs` | Ctrl+Z と Enter、P と Enter、X・Enter・A、Ctrl+V と F、Ctrl+V と Ctrl+C、P と F を両到着順で検証。Shift 併用時の優先順位と、録画中の P・F がステータスを変えないことも照合。入力欄とモードの抑止も確認。旧15コントロールの個別の HWND までは区別しない。 |
 | `tests/mesh_fallback_test.cpp` | 固有 | `mds-accessory/tests/mesh_dump.rs`、`mds-mmert/tests/host.rs` | メッシュ内容と標準の描画経路を別々に検証する。D3D9 の `MaxVertexIndex` 65535・65536 による切替と HRESULT の伝播は未再現。 |
 | `tests/mmd_math_test.cpp` | 固有 | `mds-math/tests/d3dx_vectors.rs`、`mds-crtmath/tests/digests.rs` | x64 の DLL と UCRT を照合。旧 MSVC Win32 の12モード、固定29演算と CPU 依存3演算の全体は未照合。 |
 | `tests/mmd_math_x87_reference.cpp` | 固有 | 上記の旧 x86 専用の参照実装 | 同じ CPU の x87 命令との比較が必要。#257 の全入力走査とは別の検証。 |

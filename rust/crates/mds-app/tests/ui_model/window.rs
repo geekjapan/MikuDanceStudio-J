@@ -274,6 +274,58 @@ fn shift_does_not_block_edit_modes_and_modifiers_do_not_block_select_all() {
 }
 
 #[test]
+fn recording_ignores_play_and_paste_keys_without_a_message() {
+    use mds_app::ui::{
+        dialog::{AviFormat, AviSettings},
+        edit,
+    };
+    let mut e = editor();
+    load_model(&mut e, "chain8.pmx");
+    e.apply(mds_doc::Command::SelectAll(mds_doc::SelectAll::Bone))
+        .unwrap();
+    e.apply(mds_doc::Command::Copy).unwrap();
+    let path = std::env::temp_dir().join(format!("mds-keys-{}.avi", std::process::id()));
+    let settings = AviSettings {
+        start_frame: 0,
+        end_frame: 3,
+        fps: 30.0,
+        width: 160,
+        height: 90,
+        include_wave: false,
+        format: AviFormat::UncompressedAvi,
+    };
+    match e.start_recording(&settings, &path) {
+        Err(err) if err == "no wgpu adapter" => {
+            eprintln!("SKIP: {err}");
+            return;
+        }
+        result => result.unwrap(),
+    }
+    for keys in [
+        vec![Key::P],
+        vec![Key::F],
+        vec![Key::P, Key::F],
+        vec![Key::F, Key::P],
+    ] {
+        let events = keys
+            .into_iter()
+            .map(|k| press(k, Modifiers::NONE))
+            .collect();
+        pass(&mut e, events, |ui, c| {
+            c.egui = Some(ui.ctx().clone());
+            *c.status = "recording".into();
+            mds_app::ui::keys(ui, c);
+            assert_eq!(c.status.as_str(), "recording");
+            assert!(c.editor.recording.is_some());
+            assert!(c.editor.playback.is_none());
+            assert!(edit::current(ui.ctx()).is_none());
+        });
+    }
+    e.stop_recording().unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn paste_prompt_follows_play_and_stop_in_both_key_orders() {
     use mds_app::ui::edit;
     use mds_doc::{Command, SelectAll};

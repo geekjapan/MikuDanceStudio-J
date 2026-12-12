@@ -17,6 +17,7 @@
 //!
 //! The window sets `EditState::max_texture_size` from the device for menu 212.
 
+use super::camera_panel::{atof, window_text};
 use super::edit::{self, Form};
 use super::help;
 use super::Ctx;
@@ -40,8 +41,10 @@ pub struct ViewOptions {
     pub self_shadow: bool,
     /// `fpsLimit` (menus 234 to 236): 1000, 30 or 60; PMM `view.fps_limit`.
     pub fps_limit: f32,
-    /// `GroundShadowColor()[0..4]`, the one value of the color dialog (menu 248), 0 to 2.
+    /// 旧版の GroundShadowColor は PMM の投影材質とは別の作業領域。
     pub ground_shadow_gray: f32,
+    pub ground_shadow_position: i32,
+    pub ground_shadow_text: String,
     /// The ground shadow color dialog is open.
     pub shadow_color_dialog: bool,
     /// The edge thickness dialog (menu 253) is open.
@@ -76,7 +79,6 @@ impl ViewOptions {
     fn seed(editor: &Editor, previous: Option<&ViewOptions>) -> ViewOptions {
         let p = &editor.doc.pmm;
         let mut o = previous.cloned().unwrap_or_else(|| ViewOptions {
-            ground_shadow_gray: 1.0,
             antialias: true,
             mipmap: true,
             frame_normalization: 100,
@@ -193,7 +195,14 @@ pub fn actions() -> &'static [Action] {
 }
 
 fn open_shadow_color(ctx: &mut Ctx) -> Result<(), String> {
-    update(ctx, |o| o.shadow_color_dialog = true)
+    update(ctx, |o| {
+        if !o.shadow_color_dialog {
+            o.shadow_color_dialog = true;
+            o.ground_shadow_text = format!("{:.2}", o.ground_shadow_gray);
+            o.ground_shadow_position =
+                ((f64::from(o.ground_shadow_gray) * 100.0) as i32).clamp(0, 200);
+        }
+    })
 }
 
 /// Menu 212: the width and height boxes hold the render size (`"%3d"`); OK refuses a size above
@@ -424,11 +433,31 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
         let mut open = true;
         let title = help::pick(&egui, "地面影色設定", "ground shadow color");
         egui::Window::new(title).open(&mut open).show(&egui, |ui| {
-            // `GroundShadowColorDlgProc`: slider 0 to 200 over 100, edit "%3.2f".
-            ui.add(egui::Slider::new(&mut o.ground_shadow_gray, 0.0..=2.0).step_by(0.01));
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Slider::new(&mut o.ground_shadow_position, 0..=200).show_value(false),
+                    )
+                    .changed()
+                {
+                    o.ground_shadow_gray = (f64::from(o.ground_shadow_position) / 100.0) as f32;
+                    o.ground_shadow_text = format!("{:.2}", o.ground_shadow_gray);
+                    ctx.editor.message();
+                }
+                let edit = ui
+                    .add(egui::TextEdit::singleline(&mut o.ground_shadow_text).desired_width(56.0));
+                if edit.lost_focus()
+                    && ui.input_mut(|i| i.consume_key(i.modifiers, egui::Key::Enter))
+                {
+                    // 旧版の Enter は存在しない 458 に TBM_SETPOS を送り、つまみは動かない。
+                    o.ground_shadow_gray = atof(window_text(&o.ground_shadow_text, 8)) as f32;
+                }
+            });
         });
         with(&egui, ctx.editor, |s| {
             s.ground_shadow_gray = o.ground_shadow_gray;
+            s.ground_shadow_position = o.ground_shadow_position;
+            s.ground_shadow_text = o.ground_shadow_text;
             s.shadow_color_dialog = open;
         });
     }

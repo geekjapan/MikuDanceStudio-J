@@ -48,8 +48,7 @@ def graph():
            "mds-app/dxopenni"]
     for t in TARGETS:
         cmd += ["--filter-platform", t]
-    meta = json.loads(subprocess.run(cmd, cwd=REPO / "rust", check=True,
-                                     capture_output=True, text=True).stdout)
+    meta = json.loads(subprocess.check_output(cmd, cwd=REPO / "rust", text=True))
     pkgs = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     seen, stack = set(), [next(i for i, p in pkgs.items() if p["name"] == "mds-app")]
@@ -185,7 +184,7 @@ def crtmath(root):
 
 def rust_std(root):
     sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=REPO / "rust", check=True,
-                             capture_output=True, text=True).stdout.strip()
+                             stdout=subprocess.PIPE, text=True).stdout.strip()
     doc = Path(sysroot) / "share/doc/rust"
     if not (doc / "COPYRIGHT-library.html").is_file() or not (doc / "licenses").is_dir():
         die(f"Rust license documentation missing in {doc}; "

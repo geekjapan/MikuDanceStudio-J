@@ -1,0 +1,510 @@
+//! C++ の --mds-script と同じ手順で編集し、指定したディレクトリに結果を保存する。
+use crate::{editor::Editor, file, mme};
+use mds_doc::frame::FrameLoop;
+use mds_doc::script::{
+    parse::{parse, Step},
+    Host, Runner,
+};
+use mds_doc::{Command, Document};
+use sha2::{Digest, Sha256};
+use std::borrow::{Borrow, BorrowMut};
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+struct Session {
+    editor: Editor,
+    now: u64,
+    root: PathBuf,
+    out: PathBuf,
+    answers: VecDeque<String>,
+    saved_projects: Vec<PathBuf>,
+    messages: Vec<(String, String)>,
+}
+impl Session {
+    fn after_frame(&mut self) -> Result<(), String> {
+        let editor = &mut self.editor;
+        mds_doc::frame::write_back(&mut editor.doc, &editor.physics.scene.models);
+        // MmeHostNotifyPmmSaved の通知を描画時に取り出して .emm を生成する。
+        for path in self.saved_projects.drain(..) {
+            if editor.mme.switches.auto_save {
+                write(&mme::emm_path(&path), &editor.mme.save_emm(&editor.doc))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn lip_sync(
+        &mut self,
+        name: &str,
+        dropped: bool,
+        line: usize,
+        logs: &mut Logs,
+    ) -> Result<(), String> {
+        let path = resolve(&self.root, &self.out, name);
+        if !path.is_file() {
+            return Err(format!("input file not found: {}", path.display()));
+        }
+        let txt = path.with_extension("txt");
+        if txt.is_file() {
+            std::fs::remove_file(&txt).map_err(|e| e.to_string())?;
+        }
+        if self.editor.doc.pmm.settings.options[0] != 0 {
+            if !dropped {
+                return Err("menu item 224 is disabled".into());
+            }
+            self.messages.push((
+                "vsq".into(),
+                "カメラ・照明モードではvsqデータは読めません".into(),
+            ));
+            return Ok(());
+        }
+        let result = self.editor.lip_sync(&path, dropped)?;
+        if let Err(stop) = result {
+            let mds_vsq::Stop::Rejected(reject) = stop else {
+                return Err(format!("lip sync stopped: {stop:?}"));
+            };
+            let (text, caption) = reject.message(false);
+            let caption = mds_formats::text::decode_sjis(caption);
+            let text = mds_formats::text::decode_sjis(text);
+            if !dropped {
+                return Err(format!("message box: {caption}: {text}"));
+            }
+            self.messages.push((caption, text.replace('\n', "\\n")));
+        }
+        let name = txt
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("invalid VSQ text path")?;
+        let copied = self.out.join(name);
+        if copied.is_file() || logs.hashes.contains_key(name) {
+            return Err(format!(
+                "{name} is already in <out-dir>; lip sync another VSQ file"
+            ));
+        }
+        let mut bytes = std::fs::read(&txt).map_err(|e| e.to_string())?;
+        // C++ が "wt" で書き、出力先にコピーする Windows の改行。
+        if !cfg!(windows) {
+            let mut crlf = Vec::with_capacity(bytes.len());
+            for b in bytes {
+                if b == b'\n' {
+                    crlf.push(b'\r');
+                }
+                crlf.push(b);
+            }
+            bytes = crlf;
+            write(&txt, &bytes)?;
+        }
+        write(&copied, &bytes)?;
+        logs.record(line, name, Sha256::new_with_prefix(&bytes));
+        Ok(())
+    }
+
+    fn drop_file(&mut self, name: &str) -> Result<(), String> {
+        let path = resolve(&self.root, &self.out, name);
+        if !path.is_file() {
+            return Err(format!("input file not found: {}", path.display()));
+        }
+        // WM_DROPFILES はこれらのファイルに処理を持ち、それ以外は受け流す。
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(
+            ext.as_str(),
+            "pmm"
+                | "pmd"
+                | "pmx"
+                | "vmd"
+                | "vpd"
+                | "x"
+                | "vac"
+                | "wav"
+                | "avi"
+                | "bmp"
+                | "jpg"
+                | "oni"
+        ) {
+            let mut status = String::new();
+            let mut ctx = crate::ui::Ctx {
+                editor: &mut self.editor,
+                now_ms: self.now,
+                egui: None,
+                viewport: None,
+                status: &mut status,
+            };
+            crate::ui::file::drop_files(&mut ctx, &[path]);
+            if let Some((title, text)) = status.split_once(": ") {
+                self.messages
+                    .push((title.to_owned(), text.replace('\n', "\\n")));
+            }
+        }
+        Ok(())
+    }
+}
+impl Borrow<Document> for Session {
+    fn borrow(&self) -> &Document {
+        &self.editor.doc
+    }
+}
+impl BorrowMut<Document> for Session {
+    fn borrow_mut(&mut self) -> &mut Document {
+        &mut self.editor.doc
+    }
+}
+impl Host for Session {
+    fn apply_command(&mut self, command: Command) -> Result<(), String> {
+        if let Command::SetFrame(frame) = command {
+            self.editor.seek(frame)
+        } else {
+            self.editor.apply(command)
+        }
+    }
+    fn advance(
+        &mut self,
+        _: &mut FrameLoop,
+        _: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        self.now += 33;
+        self.editor.pump_with_delta(self.now, 1.0 / 30.0)?;
+        self.after_frame()
+    }
+    fn load(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        let path = resolve(&self.root, &self.out, path);
+        let mut doc = self.editor.doc.clone();
+        doc.load_scene_with_assets(data, &mut *read, |asset| {
+            let name = match asset {
+                mds_doc::ProjectAsset::MissingLegacyModel(raw) => {
+                    let name = mds_formats::text::decode_sjis(raw);
+                    self.messages.push(("ファイル読込".into(), format!("{name}のモデルファイルが見つかりません\\n\\nモデルファイルの場所を指定して下さい\\n\\n(ポリゴン頂点数やボーン構造、表情の種類等全く同じモデルファイルでないと\\n読み込みエラーが発生しMMDが強制終了する可能性がありますので注意して下さい)")));
+                    name
+                }
+                mds_doc::ProjectAsset::Accessory(acc) => {
+                    if acc.path.text.contains('\\') && resolve(&self.root, &self.out, &acc.path.text).is_file() {
+                        return Ok(None);
+                    }
+                    let name = &acc.name.text;
+                    self.messages.push(("アクセサリ読込".into(), "xファイルが見つかりません".into()));
+                    self.messages.push(("ファイル読込".into(), format!("アクセサリファイル({name})が見つかりません\\n\\n{name}の場所を指定して下さい(代替可)")));
+                    name.clone()
+                }
+            };
+            self.answers.pop_front().map(Some).ok_or_else(|| mds_doc::Error::Format(format!("unexpected open file dialog for {name}")))
+        }).map_err(|e| e.to_string())?;
+        if doc.pmm.settings.options[0] != 0 {
+            let frame = f64::from(doc.pmm.timeline.current_frame);
+            if let Some(light) = mds_scene::track::evaluate_light(
+                &doc.pmm.light,
+                frame,
+                mds_scene::track::LightMode::FrameSeek,
+            ) {
+                doc.pmm.light_state = light;
+            }
+        }
+        self.editor
+            .adopt(Editor::build_in(doc, Some(path), true, self.root.clone())?)
+    }
+}
+
+fn resolve(root: &Path, out: &Path, name: &str) -> PathBuf {
+    match name.strip_prefix("out/") {
+        Some(name) => out.join(name),
+        None => mme::effect_file(root, name),
+    }
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    file::write_atomic(path, |writer| {
+        writer.write_all(bytes).map_err(|e| e.to_string())
+    })
+}
+
+struct Logs {
+    manifest: String,
+    messages: String,
+    hashes: BTreeMap<String, String>,
+}
+impl Logs {
+    fn record(&mut self, line: usize, name: &str, hash: Sha256) {
+        let mut digest = String::with_capacity(64);
+        for byte in hash.finalize() {
+            write!(digest, "{byte:02x}").unwrap();
+        }
+        if self.hashes.get(name) != Some(&digest) {
+            writeln!(self.manifest, "{line}\t{name}\t{digest}").unwrap();
+            self.hashes.insert(name.into(), digest);
+        }
+    }
+
+    // RecordOutputs lists existing files as well as sidecars produced by the command.
+    fn saved(
+        &mut self,
+        out: &Path,
+        line: usize,
+        target: &str,
+        trace: Option<&str>,
+    ) -> Result<(), String> {
+        let mut names = Vec::new();
+        for ent in std::fs::read_dir(out).map_err(|e| e.to_string())? {
+            let ent = ent.map_err(|e| e.to_string())?;
+            let name = ent
+                .file_name()
+                .into_string()
+                .map_err(|_| "invalid output name")?;
+            if ent.file_type().map_err(|e| e.to_string())?.is_file()
+                && name != "manifest.tsv"
+                && name != target
+                && Some(name.as_str()) != trace
+            {
+                names.push(name);
+            }
+        }
+        names.sort();
+        for name in std::iter::once(target).chain(names.iter().map(String::as_str)) {
+            let bytes = std::fs::read(out.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            self.record(line, name, Sha256::new_with_prefix(&bytes));
+        }
+        Ok(())
+    }
+}
+
+struct Trace {
+    line: usize,
+    name: String,
+    passes: u32,
+    file: std::io::BufWriter<std::fs::File>,
+    hash: Sha256,
+}
+
+impl Trace {
+    fn block(&mut self, editor: &Editor) -> Result<(), String> {
+        let mut text = String::new();
+        if self.passes == 0 {
+            text.push_str(mds_pose::trace::HEADER);
+        }
+        editor
+            .physics
+            .write_trace_block(&mut text, self.passes, false)?;
+        self.file
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
+        self.hash.update(text.as_bytes());
+        self.passes += 1;
+        Ok(())
+    }
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let [script, out] = args else {
+        return Err("usage: mds-app --mds-script <script> <out-dir>".into());
+    };
+    let path = Path::new(script);
+    let out = Path::new(out);
+    if !path.is_file() || !out.is_dir() {
+        return Err("the script must be a file and <out-dir> an existing directory".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let root = exe.parent().ok_or("executable directory")?;
+    let script = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    execute(
+        &parse(&script)?,
+        root,
+        &std::path::absolute(out).map_err(|e| e.to_string())?,
+    )
+}
+
+fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
+    let mut read = |name: &str| std::fs::read(resolve(root, out, name)).ok();
+    let mut doc = Document::startup();
+    // 非表示ウィンドウの背景配置に使うビューポート。script4 の Windows 計測値。
+    doc.edit.viewport = Some(crate::viewport::media_viewport([0, 0, 2280, 1280]));
+    let editor = Editor::new(doc, Some(root.join("Untitled.pmm")))?;
+    let mut runner = Runner::with_host(Session {
+        editor,
+        now: 0,
+        root: root.into(),
+        out: out.into(),
+        answers: VecDeque::new(),
+        saved_projects: Vec::new(),
+        messages: Vec::new(),
+    });
+    runner.pump(&mut read)?;
+    let mut settle = 2;
+    let mut trace: Option<Trace> = None;
+    let mut logs = Logs {
+        manifest: "step\tfile\tsha256\n".into(),
+        messages: String::new(),
+        hashes: BTreeMap::new(),
+    };
+    for (i, step) in steps.iter().enumerate() {
+        eprintln!("mds-script: line {} ({}): start", step.line, step.name);
+        let a = &step.args;
+        let n = |i: usize| a[i].parse::<u32>().map_err(|e| e.to_string());
+        let result = (|| {
+            let session = &mut runner.doc;
+            let editor = &mut session.editor;
+            match step.name {
+                "answer file" => {
+                    if read(&a[0]).is_none() {
+                        return Err(format!("input file not found: {}", a[0]));
+                    }
+                    session.answers.push_back(a[0].clone());
+                }
+                "settle" => settle = n(0)?,
+                "pump" => {
+                    let (passes, ms) = (n(0)?, n(1)?);
+                    for _ in 0..passes {
+                        session.now += u64::from(ms);
+                        session.editor.pump(session.now)?;
+                        session.after_frame()?;
+                        if let Some(trace) = &mut trace {
+                            trace.block(&session.editor)?;
+                        }
+                    }
+                }
+                "trace" => {
+                    if trace.is_some() {
+                        return Err("a trace is already open (one trace per script)".into());
+                    }
+                    let file = std::fs::File::create(out.join(&a[0])).map_err(|e| e.to_string())?;
+                    let mut opened = Trace {
+                        line: step.line,
+                        name: a[0].clone(),
+                        passes: 0,
+                        file: std::io::BufWriter::new(file),
+                        hash: Sha256::new(),
+                    };
+                    opened.block(editor)?;
+                    trace = Some(opened);
+                }
+                "play" | "stop" => {
+                    if (step.name == "play") == editor.playing() {
+                        return Err(format!(
+                            "cannot {} in the current playback state",
+                            step.name
+                        ));
+                    }
+                    if step.name == "play" {
+                        editor.options.start_frame = n(0)? as i32;
+                        editor.options.stop_frame = n(1)? as i32;
+                        editor.doc.pmm.timeline.play_start_frame = editor.options.start_frame;
+                        editor.doc.pmm.timeline.play_stop_frame = editor.options.stop_frame;
+                    }
+                    editor.toggle_play(session.now)?;
+                }
+                "loop" => {
+                    editor.options.looped = a[0] == "on";
+                    editor.doc.pmm.timeline.playback_loop = u8::from(editor.options.looped);
+                }
+                "step forward" | "step back" => editor.step_frame(step.name == "step forward")?,
+                "physics reset" => editor.reset_physics(),
+                "physics mode" => editor.apply(Command::SetPhysicsMode(n(0)? as u8))?,
+                "physics playback toggle" => {
+                    editor.physics.always_on_off = !editor.physics.always_on_off
+                }
+                "load lip sync" => session.lip_sync(&a[0], false, step.line, &mut logs)?,
+                "drop" if a[0].to_ascii_lowercase().ends_with(".vsq") => {
+                    session.lip_sync(&a[0], true, step.line, &mut logs)?
+                }
+                "drop" => session.drop_file(&a[0])?,
+                _ => {
+                    if matches!(step.name, "save pmd" | "save pmd refused")
+                        && resolve(root, out, &a[0]).is_file()
+                    {
+                        return Err(format!(
+                            "{} exists (an input or a leftover); save under another name",
+                            root.join(&a[0]).display()
+                        ));
+                    }
+                    let model_notice = step.name == "toon"
+                        || step.name == "dialog ok" && runner.model_dialog_open();
+                    let saved = runner.step(step.text, &mut read)?;
+                    let session = &mut runner.doc;
+                    let doc = &session.editor.doc;
+                    if let Some(n) = doc.edit.reported {
+                        if step.name == "delete unused" {
+                            session.messages.push((
+                                "不要ポイントの削除".into(),
+                                format!("{n}個のポイントを削除しました"),
+                            ));
+                        } else if step.name == "register blink" {
+                            session.messages.push((
+                                "まばたき追加".into(),
+                                format!("{n}回のまばたきを追加しました"),
+                            ));
+                        }
+                    }
+                    if model_notice {
+                        session.messages.push((
+                            "モデル拡張".into(),
+                            "編集結果は'拡張モデル保存'で新しいモデルとして保存して下さい".into(),
+                        ));
+                    } else if step.name == "save pmd refused" {
+                        session.messages.push((
+                            "拡張モデル保存".into(),
+                            "PMXモデルは拡張モデル保存できません".into(),
+                        ));
+                    }
+                    for saved in saved {
+                        let path = out.join(&saved.name);
+                        write(&path, &saved.bytes)?;
+                        if step.name == "save pmm" {
+                            runner.doc.saved_projects.push(path);
+                            runner.doc.editor.modified = false;
+                        }
+                        for _ in 0..settle {
+                            runner.frame(&mut read)?;
+                        }
+                        logs.saved(
+                            out,
+                            step.line,
+                            &saved.name,
+                            trace.as_ref().map(|t| t.name.as_str()),
+                        )?;
+                    }
+                }
+            }
+            if step.name != "answer file" && !runner.doc.answers.is_empty() {
+                return Err(format!(
+                    "{} queued file answer(s) unused",
+                    runner.doc.answers.len()
+                ));
+            }
+            for (caption, text) in runner.doc.messages.drain(..) {
+                writeln!(logs.messages, "{}\t{caption}\t{text}", step.line).unwrap();
+            }
+            if runner.modal()
+                && !steps
+                    .get(i + 1)
+                    .is_some_and(|next| next.name.starts_with("dialog "))
+            {
+                return Err("the dialog is still open after its last dialog line".into());
+            }
+            if !runner.modal() {
+                for _ in 0..settle {
+                    runner.frame(&mut read)?;
+                }
+            }
+            Ok::<_, String>(())
+        })();
+        result.map_err(|e| format!("line {} ({}): {e}", step.line, step.name))?;
+    }
+    if let Some(mut t) = trace {
+        t.file.flush().map_err(|e| e.to_string())?;
+        logs.record(t.line, &t.name, t.hash);
+    }
+    if !logs.messages.is_empty() {
+        write(
+            &out.join("messages.tsv"),
+            format!("step\tcaption\ttext\n{}", logs.messages).as_bytes(),
+        )?;
+    }
+    write(&out.join("manifest.tsv"), logs.manifest.as_bytes())
+}

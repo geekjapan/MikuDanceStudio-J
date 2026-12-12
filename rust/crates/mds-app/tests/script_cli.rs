@@ -1,0 +1,278 @@
+//! 製品の --mds-script を起動し、Windows 版が保存したファイルと manifest を照合する。
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/rust")
+}
+
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = dir.read_dir().unwrap().map(|e| e.unwrap().path()).collect();
+    paths.sort();
+    paths
+}
+
+fn stage(dir: &Path, suite: &str) -> PathBuf {
+    let root = fixtures();
+    let mut sources = vec![root.clone(), root.join("script/inputs")];
+    let extra = root.join(suite).join("inputs");
+    if extra.is_dir() && suite != "script" {
+        sources.push(extra);
+    }
+    match suite {
+        "script2/pmm1" => sources.push(root.join("pmm1")),
+        "script3" => sources.push(root.join("vsq")),
+        "script4" => sources.extend([
+            root.join("script3/inputs"),
+            root.join("../../../rust/crates/mds-media/tests/fixtures/bgmovie"),
+        ]),
+        _ => {}
+    }
+    fs::create_dir_all(dir).unwrap();
+    for source in sources {
+        for p in entries(&source) {
+            if p.extension().and_then(|n| n.to_str()).is_some_and(|e| {
+                matches!(
+                    e,
+                    "pmd"
+                        | "pmx"
+                        | "pmm"
+                        | "vmd"
+                        | "vpd"
+                        | "x"
+                        | "wav"
+                        | "png"
+                        | "bmp"
+                        | "vsq"
+                        | "vac"
+                        | "avi"
+                )
+            }) {
+                fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    let image = Path::new(env!("CARGO_BIN_EXE_mds-app"));
+    let exe = dir.join(image.file_name().unwrap());
+    fs::hard_link(image, &exe)
+        .or_else(|_| fs::copy(image, &exe).map(|_| ()))
+        .unwrap();
+    exe
+}
+
+fn invoke(exe: &Path, script: &Path, out: &Path) -> std::process::Output {
+    // スクリプト内の相対入力はプロセスの作業ディレクトリに依存しない。
+    Command::new(exe)
+        .args(["--mds-script".as_ref(), script.as_os_str(), out.as_os_str()])
+        .current_dir(out)
+        .output()
+        .unwrap()
+}
+
+fn hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+// EMM の絶対パスのうち、ホストごとに異なる exe の親ディレクトリだけを置換する。
+// 元の改行・行順・パス末尾・各割り当てはすべて比較する。
+fn normalize_emm(bytes: &[u8], input_dir: &Path, native: bool) -> Vec<u8> {
+    let input = input_dir.to_str().unwrap().replace('/', "\\") + "\\";
+    let mut out = Vec::new();
+    for raw in bytes.split_inclusive(|&b| b == b'\n') {
+        if let Some(eq) = raw.windows(3).position(|s| s == b" = ") {
+            let value = &raw[eq + 3..];
+            let prefix = if native {
+                let marker = b"\\Release\\";
+                value
+                    .windows(marker.len())
+                    .position(|p| p == marker)
+                    .map(|n| n + marker.len())
+            } else {
+                let path: Vec<_> = value
+                    .iter()
+                    .map(|&b| if b == b'/' { b'\\' } else { b })
+                    .collect();
+                path.starts_with(input.as_bytes()).then_some(input.len())
+            };
+            if let Some(prefix) = prefix {
+                out.extend_from_slice(&raw[..eq + 3]);
+                out.extend_from_slice(b"<exe>/");
+                out.extend_from_slice(&value[prefix..]);
+                continue;
+            }
+        }
+        out.extend_from_slice(raw);
+    }
+    out
+}
+
+fn check(out: &Path, expected: &Path, input_dir: &Path) {
+    let names = |dir: &Path| -> BTreeSet<_> {
+        entries(dir)
+            .into_iter()
+            .map(|p| p.file_name().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names(out), names(expected), "{}", expected.display());
+    let rows = |dir: &Path| fs::read_to_string(dir.join("manifest.tsv")).unwrap();
+    let mut manifest = String::from("step\tfile\tsha256\n");
+    for line in rows(expected).lines().skip(1) {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [step, name, reference_hash] = fields.as_slice() else {
+            panic!("{line}")
+        };
+        let wanted = fs::read(expected.join(name)).unwrap();
+        let got = fs::read(out.join(name)).unwrap();
+        assert_eq!(hash(&wanted), *reference_hash);
+        let is_emm = name.ends_with(".emm");
+        let (left, right) = if is_emm {
+            (
+                normalize_emm(&wanted, input_dir, true),
+                normalize_emm(&got, input_dir, false),
+            )
+        } else {
+            (wanted, got.clone())
+        };
+        assert!(
+            left == right,
+            "{} / {name} の最初の相違位置 {:?}, {} / {} bytes",
+            expected.display(),
+            left.iter().zip(&right).position(|(x, y)| x != y),
+            left.len(),
+            right.len()
+        );
+        manifest.push_str(&format!("{step}\t{name}\t{}\n", hash(&got)));
+    }
+    assert_eq!(rows(out), manifest, "{}", expected.display());
+    if expected.join("messages.tsv").is_file() {
+        assert_eq!(
+            fs::read(out.join("messages.tsv")).unwrap(),
+            fs::read(expected.join("messages.tsv")).unwrap(),
+            "{}",
+            expected.display()
+        );
+    }
+}
+
+#[test]
+fn windows_script_outputs() {
+    let root = std::env::temp_dir().join(format!("mds-script-cli-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut count = 0;
+    for suite in [
+        "script",
+        "script2",
+        "script3",
+        "script4",
+        "script2/pmm1",
+        "physscen",
+    ] {
+        let work = root.join(suite.replace('/', "-"));
+        let input = work.join("input");
+        let exe = stage(&input, suite);
+        let source = fixtures().join(suite);
+        for script in entries(&source)
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+        {
+            let name = script.file_stem().unwrap();
+            let out = work.join(name);
+            fs::create_dir(&out).unwrap();
+            let result = invoke(&exe, &script, &out);
+            assert!(
+                result.status.success(),
+                "{}: {}",
+                script.display(),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            check(&out, &source.join("expected").join(name), &input);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 53);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn invalid_script_has_no_side_effects_and_trace_survives_a_runtime_failure() {
+    let dir = std::env::temp_dir().join(format!("mds-script-bad-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_mds-app"));
+    let script = dir.join("input.txt");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(&script, "save pmm early.pmm\nunknown op\n").unwrap();
+    let result = invoke(exe, &script, &out);
+    assert!(!result.status.success());
+    assert!(entries(&out).is_empty());
+    fs::write(&script, "trace partial.trace\nload model absent.pmx\n").unwrap();
+    let result = invoke(exe, &script, &out);
+    assert!(!result.status.success());
+    assert_eq!(
+        fs::read(out.join("partial.trace")).unwrap(),
+        mds_pose::trace::HEADER.as_bytes()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reloads_saved_project_with_models_resolved_beside_the_executable() {
+    let dir = std::env::temp_dir().join(format!("mds-script-reload-{}", std::process::id()));
+    let exe = stage(&dir.join("input"), "script");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    let script = dir.join("load.txt");
+    fs::write(
+        &script,
+        "load model chain8.pmx\nsave pmm source.pmm\nload pmm out/source.pmm\nsave pmm loaded.pmm",
+    )
+    .unwrap();
+    let result = invoke(&exe, &script, &out);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    // x64 Release 67cdb8fe が同じスクリプトで保存した2つの PMM。
+    let digest = "41d8061fd9d6435eca59e78cf9fea9620a99d20e10d1158fe79b011ab59b7f5a";
+    for name in ["source.pmm", "loaded.pmm"] {
+        assert_eq!(hash(&fs::read(out.join(name)).unwrap()), digest);
+    }
+    // 別のプロセスが前回の出力を開く場合も out/ は同じ場所を指す。
+    fs::write(&script, "load pmm out/source.pmm\nsave pmm second.pmm").unwrap();
+    assert!(invoke(&exe, &script, &out).status.success());
+    assert_eq!(hash(&fs::read(out.join("second.pmm")).unwrap()), digest);
+    // 0001 の欠損 PMD をファイル選択で指定し直した場合。上と同じ x64 Release で採取。
+    let legacy = fixtures().join("pmm1");
+    fs::copy(legacy.join("rig3.pmd"), exe.with_file_name("rig3.pmd")).unwrap();
+    let mut data = fs::read(legacy.join("v1_rig.pmm")).unwrap();
+    let i = data.windows(8).position(|p| p == b"rig3.pmd").unwrap();
+    data[i..i + 8].copy_from_slice(b"lost.pmd");
+    fs::write(exe.with_file_name("missing.pmm"), data).unwrap();
+    fs::write(
+        &script,
+        "answer file .\\rig3.pmd\nload pmm missing.pmm\nsave pmm fixed.pmm",
+    )
+    .unwrap();
+    let result = invoke(&exe, &script, &out);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        hash(&fs::read(out.join("fixed.pmm")).unwrap()),
+        "fc19df716410bb5c334ce1a73ae151630f042de70b98b6136ad9f4971f411295"
+    );
+    assert_eq!(
+        hash(&fs::read(out.join("messages.tsv")).unwrap()),
+        "7edd11b62378639e3f3e53ed5aeabbd5411ea924acc6b17e8e2756d819825929"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

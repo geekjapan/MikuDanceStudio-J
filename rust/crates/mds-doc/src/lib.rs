@@ -959,17 +959,66 @@ pub(crate) fn not(what: &'static str) -> Error {
     Error::NotApplicable(what)
 }
 
+/// プロジェクト読込中のモデル選択とアクセサリ選択。ファイルに現れる順に処理する。
+pub enum ProjectAsset<'a> {
+    MissingLegacyModel(&'a [u8; 20]),
+    Accessory(&'a mds_formats::pmm::Accessory),
+}
+
 impl Document {
     /// Loads a PMM and the model files it names, with the edit state of a
     /// start-up ([`EditState::startup`]). `read` maps a model path as stored
     /// in the PMM to the file bytes; a path it cannot read gives
     /// [`ModelFile::Missing`]. [`Document::load_scene`] is "open project",
     /// which keeps the check boxes of the document it replaces.
-    pub fn load(
+    pub fn load(data: &[u8], read: impl FnMut(&str) -> Option<Vec<u8>>) -> Result<Document, Error> {
+        Self::load_with_assets(data, read, 1.0, |_| Ok(None))
+    }
+
+    fn load_with_assets(
         data: &[u8],
         mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+        shadow_ambient: f32,
+        mut replacement: impl FnMut(ProjectAsset<'_>) -> Result<Option<String>, Error>,
     ) -> Result<Document, Error> {
-        let mut pmm = Pmm::read(data).map_err(|e| Error::Format(e.to_string()))?;
+        let mut replacements = Vec::new();
+        let mut load_error = None;
+        let parsed = Pmm::read_with_shadow_ambient(
+            data,
+            |slot, name, path| {
+                if let Some(pmd) = read(&path.text).and_then(|bytes| Pmd::read(&bytes).ok()) {
+                    return Some(pmd);
+                }
+                let path = match replacement(ProjectAsset::MissingLegacyModel(name)) {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return None,
+                    Err(error) => {
+                        load_error = Some(error);
+                        return None;
+                    }
+                };
+                let pmd = Pmd::read(&read(&path)?).ok()?;
+                replacements.push((slot, path));
+                Some(pmd)
+            },
+            shadow_ambient,
+        );
+        if let Some(error) = load_error {
+            return Err(error);
+        }
+        let mut pmm = parsed.map_err(|e| Error::Format(e.to_string()))?;
+        for (slot, path) in replacements {
+            if let Some(model) = pmm.models.iter_mut().find(|m| m.slot == slot) {
+                model.path = accessory::fixed(&path);
+            }
+        }
+        // LoadAccessoryObject opens each file in the order of records in the project.
+        for a in &mut pmm.accessories {
+            if let Some(path) = replacement(ProjectAsset::Accessory(a))? {
+                a.path = accessory::fixed(&path);
+            }
+            accessory::record_name(a);
+        }
         // The combo rows stay in place; the accessories move to their rows
         // ([`order`]).
         let rows: Vec<_> = pmm
@@ -980,7 +1029,6 @@ impl Document {
         pmm.accessories.sort_by_key(|a| a.order);
         for (a, r) in pmm.accessories.iter_mut().zip(rows) {
             a.list_name = r;
-            accessory::record_name(a);
         }
         let mut models = Vec::with_capacity(pmm.models.len());
         for m in &pmm.models {
@@ -1034,7 +1082,22 @@ impl Document {
         data: &[u8],
         read: impl FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<(), Error> {
-        let mut d = Document::load(data, read)?;
+        self.load_scene_with_assets(data, read, |_| Ok(None))
+    }
+
+    /// 読み込むプロジェクトに現れる順にモデル・アクセサリの代替パスを受け取る。
+    pub fn load_scene_with_assets(
+        &mut self,
+        data: &[u8],
+        read: impl FnMut(&str) -> Option<Vec<u8>>,
+        replacement: impl FnMut(ProjectAsset<'_>) -> Result<Option<String>, Error>,
+    ) -> Result<(), Error> {
+        let mut d = Document::load_with_assets(
+            data,
+            read,
+            self.pmm.physics.projected_shadow_ambient,
+            replacement,
+        )?;
         // The display groups come from the model file; the saved flags are
         // kept (as `b == 1`) only when the counts agree.
         for (m, f) in d.pmm.models.iter_mut().zip(&d.models) {

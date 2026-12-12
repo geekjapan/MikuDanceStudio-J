@@ -1,0 +1,11 @@
+[package]
+name = "mds-bullet-core"
+description = "Native-free Rust translation of MikuDanceStudio's Bullet 2.75 physics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Zlib"
+
+[dependencies]
+mds-crtmath = { path = "../mds-crtmath" }

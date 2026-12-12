@@ -193,6 +193,13 @@ struct Standard {
     scratch: Option<wgpu::Texture>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandardPass {
+    Scene,
+    Offscreen,
+    ShadowMap,
+}
+
 /// 読み込み時のダイアログと、描画を継続できる診断を区別する。
 #[derive(Default)]
 pub struct FrameReport {
@@ -868,7 +875,8 @@ impl Host {
                 .iter()
                 .map(|(o, mask)| (*o, mask.as_slice()))
                 .collect();
-            if let Err(e) = self.draw_standard(gpu, &target, &list, &drawn, true) {
+            if let Err(e) = self.draw_standard(gpu, &target, &list, &drawn, StandardPass::ShadowMap)
+            {
                 skipped.push(e);
             }
         }
@@ -965,7 +973,12 @@ impl Host {
             .filter(|p| p.host.contains(&true))
             .map(|p| (p.o, &p.host[..]))
             .collect();
-        if let Err(e) = self.draw_standard(gpu, target, &host, drawn, false) {
+        let pass = if turn.is_some() {
+            StandardPass::Offscreen
+        } else {
+            StandardPass::Scene
+        };
+        if let Err(e) = self.draw_standard(gpu, target, &host, drawn, pass) {
             skipped.push(e);
         }
         if !host.is_empty() && plans.iter().any(|p| !p.effects.is_empty()) {
@@ -1010,9 +1023,11 @@ impl Host {
         target: &Target,
         list: &[(usize, &[bool])],
         drawn: &Drawn,
-        display: bool,
+        pass: StandardPass,
     ) -> Result<(), String> {
-        if list.is_empty() && !display {
+        let display = pass == StandardPass::ShadowMap;
+        let grid = pass == StandardPass::Scene && drawn.stage.grid;
+        if list.is_empty() && !display && !grid {
             return Ok(());
         }
         for &(o, mask) in list {
@@ -1090,7 +1105,7 @@ impl Host {
             accessories: &accessories,
             shadow_map: f.shadow_map,
             shadow_map_display: display.then_some([0.0, 0.0, w as f32, h as f32]),
-            grid: false,
+            grid,
             ..drawn.stage
         };
         let standard = match &mut self.standard {

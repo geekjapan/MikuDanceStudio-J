@@ -74,45 +74,9 @@ impl Target {
 impl Target {
     /// The back buffer as RGBA8, top row first.
     pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
-        let (w, h) = (self.color.width(), self.color.height());
-        let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: u64::from(padded * h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            self.color.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: Some(h),
-                },
-            },
-            self.color.size(),
-        );
-        gpu.queue.submit([enc.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        gpu.wait()?;
-        rx.recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        let mapped = buf
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for row in mapped.chunks(padded as usize).take(h as usize) {
-            for px in row[..(w * 4) as usize].chunks(4) {
-                out.extend([px[2], px[1], px[0], px[3]]);
-            }
+        let mut out = resource::read_pixels(gpu, &self.color, usize::MAX)?;
+        for pixel in out.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
         }
         Ok(out)
     }
@@ -283,7 +247,9 @@ impl Effect {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             self.animes.push(AnimeTexture {
@@ -302,6 +268,29 @@ impl Effect {
     /// host frame clock `frame_time` (`GetCurrentFrameTime`, seconds). The host calls it after
     /// the frame's draws, as `OnEndScene` does, so a frame draws what the previous tick chose.
     pub fn tick_animes(&mut self, gpu: &Gpu, frame_time: f32) {
+        // MmeAnimeTick はアニメを次の画面に進める前に TEXTUREVALUE を読み出す。
+        for r in &self.sas.resources {
+            if r.semantic != SEM_TEXTURE_VALUE || r.texture_value_elements <= 0 {
+                continue;
+            }
+            let Some(param) = self.sas.fx.param_by_name(&r.texture_value_name) else {
+                continue;
+            };
+            let source = self.sas.bound[param]
+                .and_then(|i| self.created[i].as_ref())
+                .and_then(|c| Some((c.texture.as_ref()?, c.format)))
+                .or_else(|| {
+                    self.animes
+                        .iter()
+                        .find(|a| a.param == param)
+                        .map(|a| (&a.texture, 32))
+                });
+            let values = &mut self.values[r.param];
+            values.fill(0.0);
+            if let Some((texture, format)) = source {
+                resource::texture_values(gpu, texture, format, values);
+            }
+        }
         for a in &mut self.animes {
             let time = a
                 .seek

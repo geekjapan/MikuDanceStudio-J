@@ -328,6 +328,7 @@ impl Editor {
             SelectModel(_)
                 | SelectCameraMode
                 | SetFrame(_)
+                | StepFrame { .. }
                 | FinishPlayback { .. }
                 | SelectBones(_)
                 | ClearBoneMarks
@@ -584,13 +585,8 @@ impl Editor {
     /// `StepFrame` (`src/window/ui_frame_step.cpp`), buttons 418 and 419 and the arrow keys.
     pub fn step_frame(&mut self, forward: bool) -> Result<(), String> {
         self.stopped()?;
-        let current = self.current_frame();
-        let frame = match forward {
-            true => current + 1,
-            false if current == 0 => return Ok(()),
-            false => current - 1,
-        };
-        self.apply(Command::SetFrame(frame))?;
+        self.apply(Command::StepFrame { forward })?;
+        let frame = self.current_frame();
         self.physics.step_frame(frame, forward);
         audio::frame_moved(self.wave.as_ref(), frame);
         Ok(())

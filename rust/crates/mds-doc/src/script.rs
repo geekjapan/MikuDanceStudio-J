@@ -134,6 +134,11 @@ const SCRIPT_CENTER: (i32, i32) = (1265, 515);
 
 /// A document-only replay and the application's live editor share the command handlers.
 pub trait Host: BorrowMut<Document> {
+    /// The window disables frame controls from play until stop.
+    fn playing(&self) -> bool {
+        false
+    }
+
     /// Win32 points in the hidden script window, independent of the
     /// dimensions used to position media in a host's back buffer.
     fn drag_center(&self) -> (i32, i32) {
@@ -231,6 +236,14 @@ impl<H: Host> Runner<H> {
         self.dialog.is_some()
     }
 
+    /// EnabledControl in script_mode.cpp, before clicking or editing.
+    fn frame_control(&self, id: u16, enabled: bool) -> Result<(), String> {
+        if self.doc.playing() || !enabled {
+            return Err(format!("control {id} is disabled"));
+        }
+        Ok(())
+    }
+
     pub fn step(
         &mut self,
         line: &str,
@@ -261,7 +274,15 @@ impl<H: Host> Runner<H> {
                 return Ok(self.saved(name, bytes));
             }
             ["select", "camera"] => Command::SelectCameraMode,
-            ["frame", f] => Command::SetFrame(atol(f, 8) as u32),
+            ["frame", f] => {
+                self.frame_control(417, true)?;
+                Command::SetFrame(atol(f, 8) as u32)
+            }
+            ["step", dir @ ("forward" | "back")] => {
+                let forward = *dir == "forward";
+                self.frame_control(if forward { 419 } else { 418 }, true)?;
+                Command::StepFrame { forward }
+            }
             // 位置と角度の欄はカメラとボーンで共用する。距離欄はカメラ操作時だけ読み取る。
             ["bone", what @ ("position" | "rotation"), x, y, z]
             | ["camera", what @ ("position" | "rotation"), x, y, z]
@@ -637,6 +658,7 @@ impl<H: Host> Runner<H> {
                 disabled: *on == "off",
             },
             ["scale", "range", from, to, rate, bone, morph, display] => {
+                self.frame_control(424, self.doc.borrow().selected_model().is_some())?;
                 let check = |w: &str| match w {
                     "on" => Ok(true),
                     "off" => Ok(false),
@@ -650,7 +672,7 @@ impl<H: Host> Runner<H> {
                     morphs: check(morph)?,
                     display: check(display)?,
                 };
-                if self.doc.borrow().selected_model().is_some() && p.validate().is_err() {
+                if p.validate().is_err() {
                     return Ok(Vec::new());
                 }
                 Command::ScaleFrames(p)
@@ -678,8 +700,15 @@ impl<H: Host> Runner<H> {
                 let data = load(p)?;
                 return self.lip_sync(p, &data, true);
             }
-            ["undo"] => Command::Undo,
-            ["redo"] => Command::Redo,
+            [action @ ("undo" | "redo")] => {
+                let (cmd, control) = if *action == "undo" {
+                    (Command::UndoButton, 400)
+                } else {
+                    (Command::RedoButton, 401)
+                };
+                self.frame_control(control, self.doc.borrow().history_enabled(&cmd))?;
+                cmd
+            }
             ["physics", "model", "open"] => {
                 if self.physics.is_none() {
                     self.physics = Some(PhysicsDialog::open(self.doc.borrow_mut())?);

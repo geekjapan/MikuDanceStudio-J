@@ -22,8 +22,9 @@ fn jpeg_and_hdr_effect_textures_reach_the_frame_dump() {
     fs::write(effects.join("post.fx"), include_str!("file-textures.fx")).unwrap();
 
     // RGBE の RLE 走査線。仮数 (128, 64, 32) を共有し、前半 4 画素が指数 130、後半が 129。
+    let row = [2, 2, 0, 8, 136, 128, 136, 64, 136, 32, 132, 130, 132, 129];
     let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n".to_vec();
-    hdr.extend([2, 2, 0, 8, 136, 128, 136, 64, 136, 32, 132, 130, 132, 129]);
+    hdr.extend(row);
     check_texture(
         &dir,
         &gpu,
@@ -31,6 +32,11 @@ fn jpeg_and_hdr_effect_textures_reach_the_frame_dump() {
         &hdr,
         [[112, 56, 28], [128, 64, 32], [96, 48, 24]],
     );
+
+    // D3DX9 は露出が 0 の場合も最終ミップまで正の無限大を保ち、白を描く。
+    let mut zero = b"#?RADIANCE\nEXPOSURE=0\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n".to_vec();
+    zero.extend(row);
+    check_texture(&dir, &gpu, &lib, &zero, [[255; 3]; 3]);
 
     // 非圧縮 RGBE 4×2。D3DX9 では各行の先頭を捨てた後に拡大とミップ生成を行う。
     let mut raw = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n".to_vec();

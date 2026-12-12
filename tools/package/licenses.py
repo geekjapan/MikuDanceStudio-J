@@ -44,11 +44,16 @@ def die(msg):
 
 
 def graph():
+    # Cargo 1.95 は macOS で複数の --filter-platform を同時に指定すると停止する。
+    # 各対象の依存関係をたどってから統合し、同じ crate の異なる依存先を取りこぼさない。
+    third = {p["id"]: p for target in TARGETS for p in target_crates(target)}
+    return sorted(third.values(), key=lambda p: (p["name"], p["version"]))
+
+
+def target_crates(target):
     cmd = ["cargo", "metadata", "--format-version", "1", "--locked", "--features",
-           "mds-app/dxopenni"]
-    for t in TARGETS:
-        cmd += ["--filter-platform", t]
-    meta = json.loads(subprocess.check_output(cmd, cwd=REPO / "rust", text=True))
+           "mds-app/dxopenni", "--filter-platform", target]
+    meta = json.loads(subprocess.check_output(cmd, cwd=REPO / "rust"))
     pkgs = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     seen, stack = set(), [next(i for i, p in pkgs.items() if p["name"] == "mds-app")]
@@ -58,8 +63,7 @@ def graph():
             seen.add(i)
             stack += [d["pkg"] for d in nodes[i]["deps"]
                       if any(k["kind"] in (None, "build") for k in d["dep_kinds"])]
-    third = [pkgs[i] for i in seen if pkgs[i]["source"]]
-    return sorted(third, key=lambda p: (p["name"], p["version"]))
+    return [pkgs[i] for i in seen if pkgs[i]["source"]]
 
 
 def package_files(p):

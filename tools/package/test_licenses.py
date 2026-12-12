@@ -2,6 +2,7 @@
 """Missing packaging inputs must leave the previous generated licenses intact."""
 
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -15,6 +16,27 @@ spec.loader.exec_module(licenses)
 
 
 class LicenseGeneration(unittest.TestCase):
+    def test_platforms_keep_their_own_dependency_edges(self):
+        def metadata(cmd, **_):
+            self.assertEqual(cmd.count("--filter-platform"), 1)
+            platform = cmd[cmd.index("--filter-platform") + 1]
+            self.assertIn("--locked", cmd)
+            packages = [{"id": name, "name": name, "version": "1", "source": "registry" if
+                         name != "mds-app" else None}
+                        for name in ("mds-app", "common", platform, "test-only")]
+
+            def node(name, *edges):
+                return {"id": name, "deps": [{"pkg": dest, "dep_kinds": [{"kind": kind}]}
+                                              for dest, kind in edges]}
+
+            nodes = [node("mds-app", ("common", None), ("test-only", "dev")),
+                     node("common", (platform, "build")), node(platform)]
+            return json.dumps({"packages": packages, "resolve": {"nodes": nodes}})
+
+        with patch.object(licenses, "TARGETS", ["win", "mac"]), \
+                patch.object(licenses.subprocess, "check_output", side_effect=metadata):
+            self.assertEqual([p["name"] for p in licenses.graph()], ["common", "mac", "win"])
+
     def test_failure_preserves_generated_files(self):
         for failure in ("vkd3d", "rust_std"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:

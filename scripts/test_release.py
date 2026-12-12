@@ -24,6 +24,9 @@ def binary(target, executable):
     elif target.startswith("linux-"):
         data[:6] = b"\x7fELF\x02\x01"
         struct.pack_into("<HH", data, 16, 2 if executable else 3, 62 if target == "linux-amd64" else 183)
+        struct.pack_into("<QQ", data, 24, 4096 if executable else 0, 64)
+        struct.pack_into("<HH", data, 54, 56, 1)
+        struct.pack_into("<I", data, 64, 3 if executable else 1)
     else:
         struct.pack_into("<II4xI", data, 0, 0xFEEDFACF, 0x0100000C, 2 if executable else 6)
     return bytes(data)
@@ -105,6 +108,23 @@ class Release(unittest.TestCase):
             struct.pack_into("<H", pe, 132, machine)
             with self.assertRaises(ValueError):
                 release.check_binary("windows-x64", exe, pe)
+
+    def test_linux_pie_is_distinct_from_shared_library(self):
+        for target in ("linux-amd64", "linux-arm64"):
+            info = release.TARGETS[target]
+            pie = bytearray(binary(target, True))
+            struct.pack_into("<H", pie, 16, 3)
+            release.check_binary(target, info.exe, pie)
+            with self.assertRaises(ValueError):
+                release.check_binary(target, info.library, pie)
+            with self.assertRaises(ValueError):
+                release.check_binary(target, info.exe, binary(target, False))
+            for field, offset, value in (("<Q", 24, 0), ("<Q", 32, 224), ("<H", 54, 0),
+                                         ("<H", 56, 4), ("<I", 64, 1)):
+                broken = bytearray(pie)
+                struct.pack_into(field, broken, offset, value)
+                with self.assertRaises(ValueError):
+                    release.check_binary(target, info.exe, broken)
 
     def test_runtime_is_required_and_old_zip_is_preserved(self):
         archive = self.package("windows-x64", self.tag)

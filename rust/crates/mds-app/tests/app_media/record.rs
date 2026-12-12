@@ -261,6 +261,16 @@ fn the_avi_carries_the_wave() {
     answer(Some(wav("pcm16_stereo_44100.wav")));
     run(&mut e, "menu:206").unwrap();
     let w = e.wave.clone().unwrap();
+    // 534 は試聴用。消音時も AVI には元の PCM を格納する。
+    let mut status = String::new();
+    let mut ctx = mds_app::ui::Ctx {
+        editor: &mut e,
+        now_ms: 0,
+        egui: Some(egui::Context::default()),
+        viewport: None,
+        status: &mut status,
+    };
+    mds_app::ui::view::set_frame_volume(&mut ctx, 100).unwrap();
     for start in [0, 2] {
         let path = dir.join(format!("wave-{start}.avi"));
         let s = AviSettings {

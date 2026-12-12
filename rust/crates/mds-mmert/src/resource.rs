@@ -336,7 +336,11 @@ pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
     }))
 }
 
-fn resolve(encoder: &mut wgpu::CommandEncoder, src: &wgpu::Texture, dst: &wgpu::Texture) {
+pub(crate) fn resolve(
+    encoder: &mut wgpu::CommandEncoder,
+    src: &wgpu::Texture,
+    dst: &wgpu::Texture,
+) {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("MME resolve"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

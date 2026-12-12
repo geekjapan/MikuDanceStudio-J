@@ -463,3 +463,11 @@ fn view_switches_survive_save_and_reach_the_stage() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn antialias_is_enabled_at_startup() {
+    let mut rig = Rig::new();
+    assert!(rig.options().antialias);
+    rig.run("menu:277").unwrap();
+    assert!(!rig.options().antialias);
+}

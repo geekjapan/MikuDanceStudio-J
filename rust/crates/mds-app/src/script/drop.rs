@@ -51,7 +51,7 @@ impl Session {
                 );
             }
             "pmx" | "pmd" => return self.drop_model(&path, &bytes()?),
-            "vmd" => return self.drop_motion(bytes()?),
+            "vmd" => return self.load_motion(bytes()?, true),
             "vpd" if camera => self.notice(
                 ("ポーズ読込", "カメラ・照明モードでは読めません"),
                 ("open pose data", "Not selected model!"),
@@ -99,11 +99,21 @@ impl Session {
         Ok(())
     }
 
-    fn drop_motion(&mut self, data: Vec<u8>) -> Result<(), String> {
+    pub(super) fn load_motion(&mut self, data: Vec<u8>, dropped: bool) -> Result<(), String> {
         // HandleDropFiles は LoadVmdFile が拒否した場合も SceneModified を立てる。
-        self.editor.modified = true;
+        self.editor.modified |= dropped;
+        let refuse = |session: &mut Self, ja: Notice, en: Notice| {
+            if dropped {
+                session.notice(ja, en);
+                Ok(())
+            } else {
+                let (title, text) = if session.english { en } else { ja };
+                Err(format!("message box: {title}: {text}"))
+            }
+        };
         let Ok(vmd) = Vmd::read(&data) else {
-            self.notice(
+            return refuse(
+                self,
                 (
                     "モーションデータ読込",
                     "このファイルは Vocaloid Motion Data file ではありません",
@@ -113,14 +123,14 @@ impl Session {
                     "This is not Vocaloid Motion Data file !!",
                 ),
             );
-            return Ok(());
         };
         let doc = &self.editor.doc;
         let model = &vmd.model_name;
         let camera_motion = model.text == "カメラ・照明";
         if doc.pmm.settings.options[0] != 0 {
             if vmd.is_v2() && !camera_motion {
-                self.notice(
+                return refuse(
+                    self,
                     (
                         "モーションデータ読込",
                         "このモーションデータには、カメラ・照明・セルフ影のデータは含まれません",
@@ -130,17 +140,16 @@ impl Session {
                         "This motion file has not cammera,light,shadow data.",
                     ),
                 );
-                return Ok(());
             }
         } else if camera_motion {
-            self.notice(
+            return refuse(self,
                 ("モーションデータ読込", "このモーションデータはカメラ・照明用のデータです\n\nカメラ編集モードで読み込んで下さい"),
                 ("load motion data", "This motion data if camera/light data !!"),
             );
-            return Ok(());
-        } else if doc
-            .motion_needs_confirmation(&model.raw)
-            .map_err(|e| e.to_string())?
+        } else if dropped
+            && doc
+                .motion_needs_confirmation(&model.raw)
+                .map_err(|e| e.to_string())?
         {
             let (caption, text) = file::motion_question(&model.text, self.english);
             return Err(format!("message box: {caption}: {text}"));

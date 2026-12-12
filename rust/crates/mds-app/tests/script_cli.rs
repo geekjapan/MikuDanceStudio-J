@@ -545,3 +545,85 @@ fn invalid_drops_report_the_original_dialog_without_a_host_path() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn camera_mode_refuses_model_motion_at_the_menu_and_records_a_dropped_file() {
+    let dir = std::env::temp_dir().join(format!("mds-script-motion-{}", std::process::id()));
+    let exe = stage(&dir.join("input"), "script");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    let script = dir.join("motion.txt");
+    let message = "このモーションデータには、カメラ・照明・セルフ影のデータは含まれません";
+    fs::write(&script, "load vmd swing600.vmd\nsave pmm got.pmm").unwrap();
+    let result = invoke(&exe, &script, &out);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains(message));
+    assert!(entries(&out).is_empty());
+    fs::write(&script, "drop swing600.vmd\nsave pmm got.pmm").unwrap();
+    let result = invoke(&exe, &script, &out);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        fs::read_to_string(out.join("messages.tsv")).unwrap(),
+        format!("step\tcaption\ttext\n1\tモーションデータ読込\t{message}\n")
+    );
+    assert_eq!(
+        hash(&fs::read(out.join("got.pmm")).unwrap()),
+        "6ef6a1e3963ce966f528d60ee5b7184d383a46aecba8c7484c52ccb0918c78db"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn output_aliases_use_windows_casing_and_keep_derived_logs_distinct() {
+    let dir = std::env::temp_dir().join(format!("mds-script-alias-{}", std::process::id()));
+    let exe = stage(&dir.join("input"), "script");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    let script = dir.join("outputs.txt");
+    for commands in [
+        "trace MANIFEST.tsv\nsave pmm got.pmm",
+        "trace got.emm\npump 1 10\nsave pmm got.pmm",
+        "save pmm got.pmm\ntrace GOT.Emm\n",
+        "save vmd messages.TSV",
+    ] {
+        fs::write(&script, commands).unwrap();
+        let result = invoke(&exe, &script, &out);
+        assert_eq!(result.status.code(), Some(1), "{commands} {result:?}");
+        assert!(entries(&out).is_empty(), "{commands}");
+    }
+    fs::write(&script, "save pmm GOT.PMM\nsave pmm got.pmm").unwrap();
+    let result = invoke(&exe, &script, &out);
+    assert!(result.status.success(), "{result:?}");
+    let names: Vec<_> = entries(&out)
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["GOT.emm", "got.pmm", "manifest.tsv"]);
+    let manifest = fs::read_to_string(out.join("manifest.tsv")).unwrap();
+    let records: Vec<_> = manifest
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').nth(1).unwrap())
+        .collect();
+    assert_eq!(records, ["GOT.PMM", "GOT.emm", "got.pmm"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn trace_replaces_an_existing_name_without_truncating_other_files() {
+    let dir = std::env::temp_dir().join(format!("mds-script-link-{}", std::process::id()));
+    let exe = Path::new(env!("CARGO_BIN_EXE_mds-app"));
+    let script = dir.join("input.txt");
+    let out = dir.join("out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(&script, "trace result.txt\n").unwrap();
+    fs::hard_link(&script, out.join("result.txt")).unwrap();
+    let result = invoke(exe, &script, &out);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fs::read_to_string(script).unwrap(), "trace result.txt\n");
+    assert_eq!(
+        fs::read(out.join("result.txt")).unwrap(),
+        mds_pose::trace::HEADER.as_bytes()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

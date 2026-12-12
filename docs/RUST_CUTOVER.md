@@ -26,7 +26,7 @@ set -eu
 out=$(mktemp -d)
 rustc +1.95.0 --edition 2021 tools/rust/check_sources.rs -o "$out/check-sources"
 "$out/check-sources"
-git ls-files -z -- '*.h' | xargs -0 -r clang -std=c11 -Wall -Werror -pedantic-errors -x c -fsyntax-only
+git ls-files -z -- '*.h' | xargs -0 -r clang -Irust/ports/vkd3d-shader/include -std=c11 -Wall -Werror -pedantic-errors -x c-header -fsyntax-only
 python3 -I tools/ui_inventory/generate.py --check
 CXX=false bash tools/rust/check.sh
 ```
@@ -34,6 +34,7 @@ CXX=false bash tools/rust/check.sh
 ソース検査は Git のインデックスを対象とする。拡張子とビルド設定名だけでは、
 生成コードや実行時の互換性は判定できない。CI は各ホストで Cargo からビルドする。
 mds-bullet-sys の 2 枚のヘッダーは外部の C 呼び出し元向けの宣言。
+シェーダーの検証用ヘッダーがある場合も個別に C11 のヘッダーとして構文検査する。
 製品は Rust の物理コアを直接使う。Bullet のライセンスは配布物に残す。
 vkd3d-shader は C の共有ライブラリで、検証用の C2Rust の実験とは独立している。
 
@@ -61,5 +62,5 @@ Rust での GPU 再生を行う。中心位置の再採取には上記コミッ�
   MME の呼び出しはプロセス内で処理する。
 - 動画は非圧縮 AVI と Motion JPEG の読み込み、非圧縮 AVI と PNG 連番の出力を検証する。
   OS に追加した任意のコーデックと 3D Vision はこの経路には含まれない。
-- UI 一覧の空欄には動作差と未検証の両方がある。描画には画素差、物理と外部親の保存には
+- UI 一覧は操作の処理先を示す。旧版との動作差や未検証の条件は比較記録に記す。描画には画素差、物理と外部親の保存には
   浮動小数点の差が残る。検査の通過だけで全機能の互換性を判断しない。

@@ -158,7 +158,7 @@ jobs:
           "$RUNNER_TEMP/source-tests"
           rustc +1.95.0 --edition 2021 tools/rust/check_sources.rs -o "$RUNNER_TEMP/check-sources"
           "$RUNNER_TEMP/check-sources"
-          git ls-files -z -- '*.h' | xargs -0 -r clang -std=c11 -Wall -Werror -pedantic-errors -x c -fsyntax-only
+          git ls-files -z -- '*.h' | xargs -0 -r clang -Irust/ports/vkd3d-shader/include -std=c11 -Wall -Werror -pedantic-errors -x c-header -fsyntax-only
           python3 -I tools/ui_inventory/generate.py --check
           python3 -I tools/ui_inventory/test_generate.py
       - name: Fetch pinned effect corpus

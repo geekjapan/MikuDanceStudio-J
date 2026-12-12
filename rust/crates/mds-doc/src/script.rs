@@ -3,7 +3,9 @@
 //! [`Command`]s. `tests/fixtures/rust/script/README.md` says which handler
 //! each line drives; the [`Command`] it maps to ports that handler.
 
+mod controls;
 mod dialogs;
+mod drag;
 mod physics_dialog;
 
 pub mod parse;
@@ -11,7 +13,10 @@ pub mod parse;
 use crate::frame::FrameLoop;
 use crate::navigation::{DragButton, Modifiers};
 use crate::{Command, Document, Error, GlobalTrack, PhysicsField, SelectAll, ViewOption};
-use dialogs::{AccessoryOrderDialog, EnglishDialog, ModelOrderDialog, OutsideParentDialog};
+use controls::{missing_item, PasteMenu};
+use dialogs::{
+    AccessoryOrderDialog, Action, DialogInput, EnglishDialog, ModelOrderDialog, OutsideParentDialog,
+};
 use physics_dialog::PhysicsDialog;
 use std::borrow::BorrowMut;
 use std::collections::BTreeMap;
@@ -44,10 +49,12 @@ pub struct Runner<H = Document> {
     /// The self-shadow range edit (561), once a script typed into it.
     shadow_range: Option<String>,
     gravity_open: bool,
+    paste_menu: PasteMenu,
     /// A modal dialog takes precedence over the two independent modeless windows.
     dialog: Option<Dialog>,
     english: Option<EnglishDialog>,
     physics: Option<PhysicsDialog>,
+    physics_clip: physics_dialog::Clipboard,
     frames: FrameLoop,
 }
 
@@ -134,6 +141,16 @@ const SCRIPT_CENTER: (i32, i32) = (1265, 515);
 
 /// A document-only replay and the application's live editor share the command handlers.
 pub trait Host: BorrowMut<Document> {
+    /// mmconfig.ini の表示言語。文書だけの実行は日本語で起動する。
+    fn english(&self) -> bool {
+        false
+    }
+
+    /// 編集中の情報表示。文書だけの実行ではダイアログを出さず、数値を補正する。
+    fn dialog_message(&mut self, _caption: &str, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The window disables frame controls from play until stop.
     fn playing(&self) -> bool {
         false
@@ -192,9 +209,11 @@ impl<H: Host> Runner<H> {
             out: BTreeMap::new(),
             shadow_range: None,
             gravity_open: false,
+            paste_menu: PasteMenu::Mode,
             dialog: None,
             english: None,
             physics: None,
+            physics_clip: physics_dialog::Clipboard::default(),
             frames: FrameLoop::default(),
         }
     }
@@ -225,11 +244,49 @@ impl<H: Host> Runner<H> {
     }
 
     pub fn frame(&mut self, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(), String> {
-        self.doc.advance(&mut self.frames, read)
+        let playing = self.doc.playing();
+        self.doc.advance(&mut self.frames, read)?;
+        if playing && !self.doc.playing() {
+            self.playback_stopped();
+        }
+        Ok(())
+    }
+
+    /// ホストの明示停止と再生終端の自動停止に共通する復元。
+    pub fn playback_stopped(&mut self) {
+        self.paste_menu = PasteMenu::Stopped;
+    }
+
+    /// ドロップやコンボ選択でクリップボードの対象が変わったときのメニュー。
+    pub fn model_selection_changed(&mut self) {
+        self.paste_menu = PasteMenu::Mode;
+        if let Some(d) = &mut self.english {
+            d.retarget(self.doc.borrow());
+        }
+    }
+
+    /// 読み込み先の RefreshSelfShadowPanel が以前の範囲入力を置き換える。
+    pub fn project_loaded(&mut self) {
+        self.model_selection_changed();
+        self.shadow_range = None;
     }
 
     pub fn model_dialog_open(&self) -> bool {
         !self.modal() && (self.english.is_some() || self.physics.is_some())
+    }
+
+    /// 物理モデルの編集中だけ再生ボタン (408) が無効になる。
+    pub fn physics_dialog_open(&self) -> bool {
+        self.physics.is_some()
+    }
+
+    fn reset_dialogs(&mut self) {
+        self.model_selection_changed();
+        self.physics = None;
+        self.english = None;
+        self.gravity_open = false;
+        self.shadow_range = None;
+        self.doc.borrow_mut().edit.physics_scratch = None;
     }
 
     pub fn modal(&self) -> bool {
@@ -255,6 +312,7 @@ impl<H: Host> Runner<H> {
             return Ok(Vec::new());
         }
         let w: Vec<&str> = w.iter().map(String::as_str).collect();
+        self.check_controls(&w)?;
         let mut load = |p: &str| -> Result<Vec<u8>, String> {
             match p.strip_prefix("out/") {
                 Some(name) => self.out.get(name).cloned().or_else(|| read(p)),
@@ -263,10 +321,19 @@ impl<H: Host> Runner<H> {
             .ok_or_else(|| format!("input file not found: {p}"))
         };
         let cmd = match w.as_slice() {
-            ["new"] => Command::NewScene,
+            ["new"] => {
+                self.reset_dialogs();
+                Command::NewScene
+            }
             ["load", "pmm", p] => {
                 let data = load(p)?;
-                self.doc.load(p, &data, read)?;
+                // ファイルを開くと編集対象だけ切り替わる。新規作成と違い、既に
+                // 開いているモデル編集ウィンドウの入力は閉じる操作まで保持する。
+                let scratch = self.doc.borrow_mut().edit.physics_scratch.take();
+                let loaded = self.doc.load(p, &data, read);
+                self.doc.borrow_mut().edit.physics_scratch = scratch;
+                loaded?;
+                self.project_loaded();
                 return Ok(Vec::new());
             }
             ["save", "pmm", name] => {
@@ -372,14 +439,28 @@ impl<H: Host> Runner<H> {
             ["register", "camera"] => Command::RegisterGlobalKeys(vec![GlobalTrack::Camera]),
             ["register", "light"] => Command::RegisterGlobalKeys(vec![GlobalTrack::Light]),
             ["register", "shadow"] => {
-                // Button 565 reads the range edit again, as a float.
-                if let Some(text) = &self.shadow_range {
-                    let v = atof(text, 8) as f32;
-                    let distance = ((10000.0 - f64::from(v)) / 100000.0) as f32;
-                    let mode = self.doc.borrow().edit.self_shadow_mode;
-                    self.doc
-                        .apply_command(Command::SetSelfShadow { mode, distance })?;
-                }
+                // 565 は入力欄を 7 バイトまで読み直し、float に丸めて使う。
+                let current = self.doc.borrow().pmm.physics_interval;
+                let text = self.shadow_range.as_deref().filter(|v| {
+                    // 停止、モデル読込、貼り付けでキーから復元された値を
+                    // 以前の編集文字列で上書きしない。
+                    ((10000.0 - atof(v, 8)) / 100000.0) as f32 == current
+                });
+                let v = match text {
+                    Some(input) => atof(input, 8) as f32,
+                    None => {
+                        // RefreshSelfShadowPanel は小数部が +0.5 以上のときだけ切り上げる。
+                        let raw = 10000.0 - f64::from(current) * 100000.0;
+                        let range = raw as i32;
+                        let add = raw - f64::from(range) >= 0.5;
+                        let text = range.saturating_add(i32::from(add)).to_string();
+                        atof(&text, 8) as f32
+                    }
+                };
+                let distance = ((10000.0 - f64::from(v)) / 100000.0) as f32;
+                let mode = self.doc.borrow().edit.self_shadow_mode;
+                self.doc
+                    .apply_command(Command::SetSelfShadow { mode, distance })?;
                 Command::RegisterGlobalKeys(vec![GlobalTrack::SelfShadow])
             }
             ["gravity", "open"] => {
@@ -439,41 +520,43 @@ impl<H: Host> Runner<H> {
                 return Ok(self.saved(name, bytes));
             }
             ["load", "vpd", p] => Command::LoadPose(load(p)?),
-            ["select", "model", name] => {
-                let m = self
-                    .doc
-                    .borrow()
-                    .pmm
-                    .models
-                    .iter()
-                    .find(|m| m.name.text.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| format!("no model {name}"))?;
-                Command::SelectModel(m.slot)
-            }
+            ["select", "model", name] => self.model_combo(name)?,
             ["load", "model", p] => Command::LoadModel {
                 path: p.to_string(),
                 data: load(p)?,
             },
             ["select", "bone", name] => {
                 // `SelectDisplayBone`: that bone only.
-                let m = self
-                    .doc
-                    .borrow()
-                    .selected_model()
-                    .ok_or("no model selected")?;
-                let b = m
+                let doc = self.doc.borrow();
+                let i = doc.active().ok_or("no model is selected (select model)")?;
+                let b = doc.pmm.models[i]
                     .bone_names
                     .iter()
-                    .position(|n| n.text == *name)
-                    .ok_or_else(|| format!("the selected model has no bone {name}"))?;
+                    .enumerate()
+                    .position(|(j, n)| {
+                        n.text == *name
+                            || match &doc.models[i] {
+                                crate::ModelFile::Pmx(p) => {
+                                    p.bones.get(j).is_some_and(|b| b.name_en.text == *name)
+                                }
+                                crate::ModelFile::Pmd(p) => p
+                                    .extension
+                                    .as_ref()
+                                    .and_then(|e| e.english.as_ref())
+                                    .and_then(|e| e.bone_names.get(j))
+                                    .is_some_and(|b| b.text == *name),
+                                crate::ModelFile::Missing => false,
+                            }
+                    })
+                    .ok_or_else(|| format!("the selected model has no bone \"{name}\""))?;
                 Command::SelectBones(vec![b as u32])
             }
-            ["register", "bone"] if self.doc.borrow().selected_model().is_none() => {
+            ["register", "bone"] if self.doc.borrow().active().is_none() => {
                 return Ok(Vec::new());
             }
             ["register", "bone"] => Command::RegisterBoneKeys,
             ["register", "display"] => Command::RegisterDisplayKey,
-            ["load", "accessory", p] if p.contains(".vac") => {
+            ["load", "accessory", p] if p.contains(".vac") && p.contains('\\') => {
                 // `LoadAccessoryObject` looks for the mesh next to the `.vac`.
                 let vac = load(p)?;
                 let name = mds_formats::text::decode_sjis(&crate::vac_mesh_name(&vac));
@@ -481,7 +564,9 @@ impl<H: Host> Runner<H> {
                 let mesh_path = format!("{dir}\\{name}");
                 Command::LoadVac {
                     path: p.to_string(),
-                    mesh: load(&mesh_path)?,
+                    // VAC は既に読めた。参照先の欠損は空の X ファイルと同じ
+                    // 読み込み失敗として扱い、入力 VAC の欠損とは区別する。
+                    mesh: load(&mesh_path).unwrap_or_default(),
                     vac,
                     mesh_path,
                 }
@@ -502,7 +587,7 @@ impl<H: Host> Runner<H> {
                     .accessories
                     .iter()
                     .find(|a| a.list_name.text.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| format!("no accessory {name}"))?;
+                    .ok_or_else(|| missing_item(471, name))?;
                 Command::SelectAccessory(a.slot)
             }
             ["accessory", what @ ("position" | "rotation"), x, y, z] => {
@@ -535,7 +620,7 @@ impl<H: Host> Runner<H> {
                         .models
                         .iter()
                         .find(|m| m.name.text.eq_ignore_ascii_case(model))
-                        .ok_or_else(|| format!("no model {model}"))?;
+                        .ok_or_else(|| missing_item(474, model))?;
                     Some(m.slot)
                 };
                 self.doc
@@ -543,14 +628,22 @@ impl<H: Host> Runner<H> {
                 if *bone == "-" {
                     return Ok(Vec::new());
                 }
+                // 親モデル欄 474 はアクセサリがなくても存在する。ボーン欄 475 は
+                // 選択中のアクセサリがあるときだけ SyncAccessoryEditPanel が埋める。
+                let pmm = &self.doc.borrow().pmm;
                 let m = slot
-                    .and_then(|s| self.doc.borrow().pmm.models.iter().find(|m| m.slot == s))
-                    .ok_or("a parent bone without a parent model")?;
+                    .filter(|_| {
+                        pmm.accessories
+                            .iter()
+                            .any(|a| a.slot == pmm.selected_accessory_slot)
+                    })
+                    .and_then(|s| pmm.models.iter().find(|m| m.slot == s))
+                    .ok_or_else(|| missing_item(475, bone))?;
                 let b = m
                     .bone_names
                     .iter()
                     .position(|n| n.text == *bone)
-                    .ok_or_else(|| format!("no bone {bone}"))?;
+                    .ok_or_else(|| missing_item(475, bone))?;
                 Command::SetAccessoryParentBone(b as u32)
             }
             ["register", "accessory"] => {
@@ -677,22 +770,32 @@ impl<H: Host> Runner<H> {
                 }
                 Command::ScaleFrames(p)
             }
-            ["camera", "reference", m] => Command::SetCameraReference(atol(m, 8) as u8),
+            ["camera", "reference", m] => {
+                let mode = lane_of(m)?;
+                if mode > 2 {
+                    return Err("the camera reference is 0, 1, or 2".into());
+                }
+                Command::SetCameraReference(mode)
+            }
             ["delete", "model"] => {
+                if self.english.is_some() {
+                    return Err("the handler asked no question (no model in the combo, or a dialog is open)".into());
+                }
                 let m = self
                     .doc
                     .borrow()
                     .selected_model()
                     .ok_or("no model selected")?;
-                Command::DeleteModel(m.slot)
-            }
-            ["drag", _, frames] => Command::MoveSelectedKeys(atol(frames, 100) as i32),
-            ["load", "lip", "sync", p] => {
-                // `ApplyModelComboSelection` grays menu 224 in camera mode
-                // (`ui_model_reload.cpp` 453).
-                if self.doc.borrow().camera_mode() {
-                    return Err("menu item 224 is disabled".into());
+                let slot = m.slot;
+                if self.physics.take().is_some() {
+                    self.doc.borrow_mut().edit.physics_scratch = None;
                 }
+                Command::DeleteModel(slot)
+            }
+            ["drag", start, frames] => {
+                Command::MoveSelectedKeys(drag::distance(self.doc.borrow(), start, frames)?)
+            }
+            ["load", "lip", "sync", p] => {
                 let data = load(p)?;
                 return self.lip_sync(p, &data, false);
             }
@@ -711,12 +814,18 @@ impl<H: Host> Runner<H> {
             }
             ["physics", "model", "open"] => {
                 if self.physics.is_none() {
+                    if self.doc.borrow().camera_mode() {
+                        return Err("the physics model dialog did not open (camera mode?)".into());
+                    }
                     self.physics = Some(PhysicsDialog::open(self.doc.borrow_mut())?);
                 }
                 return Ok(Vec::new());
             }
             ["english", "open"] => {
                 if self.english.is_none() {
+                    if self.doc.borrow().camera_mode() {
+                        return Err("the English name dialog did not open (camera mode?)".into());
+                    }
                     self.english = Some(EnglishDialog::open(self.doc.borrow_mut())?);
                 }
                 return Ok(Vec::new());
@@ -773,10 +882,10 @@ impl<H: Host> Runner<H> {
             }
             ["physics", "drag", what, axis, modifier, dy] => {
                 let Some(d) = self.physics.as_mut() else {
-                    return Err("the physics model dialog is not open".into());
+                    return Err("the physics model dialog is not open (physics model open)".into());
                 };
                 if self.doc.borrow().camera_mode() {
-                    return Err("the record drag is a model-mode drag".into());
+                    return Err("no model is selected (select model)".into());
                 }
                 let axis = match *axis {
                     "x" => 0,
@@ -812,7 +921,7 @@ impl<H: Host> Runner<H> {
             },
             // The refusal is a box; no file is written.
             ["save", "pmd", "refused", name] => {
-                if self.doc.borrow().selected_model().is_none() {
+                if self.doc.borrow().active().is_none() {
                     return Err("the handler showed no box".into());
                 }
                 return match self.doc.borrow_mut().save_pmd(&format!(".\\{name}")) {
@@ -830,12 +939,12 @@ impl<H: Host> Runner<H> {
                     .parse()
                     .ok()
                     .filter(|s| (1..=10).contains(s))
-                    .ok_or_else(|| format!("bad toon slot {slot}"))?;
+                    .ok_or("the toon slot is 1..10")?;
                 let path = &self
                     .doc
                     .borrow()
                     .selected_model()
-                    .ok_or("no model selected")?
+                    .ok_or("the handler did not open its dialog")?
                     .path
                     .text;
                 let dir = match path.rfind('\\') {
@@ -843,7 +952,13 @@ impl<H: Host> Runner<H> {
                     None => path.get(..1).unwrap_or(""),
                 };
                 let file = format!("{dir}{name}");
-                load(&file).map_err(|_| format!("cannot find {file} (a message box)"))?;
+                if load(&file).is_err() {
+                    return Err(if self.doc.english() {
+                        format!("message box: toon texture: Cannot find '{name}'.\n\nPlease put '{name}' in the same folder as model file (*.pmd).")
+                    } else {
+                        format!("message box: トゥーンテクスチャ: ﾃｸｽﾁｬﾌｧｲﾙ：{name}が見つかりません。\n\n{name}をﾓﾃﾞﾙﾌｧｲﾙ(*.pmd)と同じフォルダ内に置いて下さい。")
+                    });
+                }
                 let names = (1..=10)
                     .map(|i| match i == slot {
                         true => name.to_string(),
@@ -855,38 +970,75 @@ impl<H: Host> Runner<H> {
             _ => return Err("not ported".into()),
         };
         self.doc.apply_command(cmd)?;
+        match w.as_slice() {
+            ["copy"] => self.paste_menu = PasteMenu::Copied,
+            // 同じ番号を再指定したときも RefreshSelfShadowPanel が編集欄を更新する。
+            ["frame" | "step", _] => self.shadow_range = None,
+            ["select", "camera"] | ["select" | "load", "model", _] | ["delete", "model"] => {
+                self.model_selection_changed();
+            }
+            _ => {}
+        }
         Ok(Vec::new())
     }
 
     /// `ModelessDialog` in script_mode.cpp permits opening both windows, but
     /// needs an unambiguous destination for each `dialog` command.
     fn dialog_step(&mut self, rest: &[&str]) -> Result<(), String> {
+        if !self.modal() {
+            match (self.english.is_some(), self.physics.is_some()) {
+                (true, true) => {
+                    return Err(
+                        "both the English name and the physics model dialogs are open".into(),
+                    )
+                }
+                (false, false) => {
+                    return Err("no dialog is open (english open, physics model open)".into())
+                }
+                _ => {}
+            }
+        }
+        // DialogClose はボタンがなくても IDOK/IDCANCEL を直接送る。
+        // DialogClick は GetDlgItem で確認した後に同じ通知を送る。
+        let input = DialogInput::parse(rest)?;
+        if !input.id_text.is_empty() {
+            let id = input.id;
+            let exists = match &self.dialog {
+                Some(Dialog::ModelOrder(_)) => matches!(id, 2 | 628 | 630..=633),
+                Some(Dialog::AccessoryOrder(_)) => matches!(id, 2 | 628..=633 | 635 | 650),
+                Some(Dialog::OutsideParent(_)) => {
+                    matches!(id, 630 | 632 | 669..=671 | 673 | 677 | 686..=693)
+                }
+                None if self.english.is_some() => matches!(id, 1 | 667..=680),
+                None => matches!(id, 1 | 2 | 685..=801),
+            };
+            if !exists {
+                return Err(format!("the dialog has no control {}", input.id_text));
+            }
+        }
         if let Some(dialog) = &mut self.dialog {
+            // ここで使うモーダルの OK は 632。IDOK では閉じない。
+            if matches!(input.action, Action::Confirm) {
+                return Err("the dialog is still open".into());
+            }
             let closed = match dialog {
-                Dialog::ModelOrder(d) => d.run(self.doc.borrow_mut(), rest)?,
-                Dialog::AccessoryOrder(d) => d.run(self.doc.borrow_mut(), rest)?,
-                Dialog::OutsideParent(d) => d.run(&mut self.doc, rest)?,
+                Dialog::ModelOrder(d) => d.run(self.doc.borrow_mut(), input)?,
+                Dialog::AccessoryOrder(d) => d.run(self.doc.borrow_mut(), input)?,
+                Dialog::OutsideParent(d) => d.run(&mut self.doc, input)?,
             };
             if closed {
                 self.dialog = None;
             }
             return Ok(());
         }
-        match (&mut self.english, &mut self.physics) {
-            (Some(_), Some(_)) => {
-                return Err("both the English name and the physics model dialogs are open".into());
+        if let Some(d) = &mut self.english {
+            if d.run(self.doc.borrow_mut(), input)? {
+                self.english = None;
             }
-            (Some(d), None) => {
-                if d.run(self.doc.borrow_mut(), rest)? {
-                    self.english = None;
-                }
+        } else if let Some(d) = &mut self.physics {
+            if d.run(&mut self.doc, input, &mut self.physics_clip)? {
+                self.physics = None;
             }
-            (None, Some(d)) => {
-                if d.run(&mut self.doc, rest)? {
-                    self.physics = None;
-                }
-            }
-            (None, None) => return Err("no dialog is open".into()),
         }
         Ok(())
     }
@@ -917,7 +1069,7 @@ impl<H: Host> Runner<H> {
             .iter()
             .zip(&panels)
             .find(|(n, &p)| p == lane + 1 && n.text.eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("no morph {name} in lane {lane}"))?;
+            .ok_or_else(|| missing_item(504 + 5 * u16::from(lane), name))?;
         let first = names.iter().position(|n| n.raw == item.0.raw).unwrap_or(0);
         Ok(first as u32)
     }

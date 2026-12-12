@@ -329,7 +329,13 @@ fn run_mme(
         if matches!(mode, Mode::Requested(_)) {
             stage.self_shadow = requested_shadow(doc, playback.unwrap_or(0));
         }
-        mme.render_with_stage(doc, physics, &view, stage)
+        mme.render_with_stage(
+            doc,
+            physics,
+            &view,
+            stage,
+            matches!(mode, Mode::Requested(_)),
+        )
     };
     draw(physics, None, 0.0)?;
     // MmeUpdateFrameTime takes the first playback draw's elapsed time from

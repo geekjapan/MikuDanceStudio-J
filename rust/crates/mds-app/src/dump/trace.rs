@@ -27,6 +27,11 @@ pub fn run_trace(args: &[String]) -> Result<(), String> {
     if doc.pmm.models.is_empty() {
         return Err("the PMM loaded no model".into());
     }
+    let (mme, dialog) = crate::mme::Mme::autoload_report(&doc, Some(pmm));
+    if let Some(message) = dialog {
+        return Err(message);
+    }
+    mme.validate_effects(super::MME_BACKBUFFER)?;
     let dir = pmm.parent().unwrap_or(Path::new("."));
     let mut physics = PhysicsScene::new(&doc.pmm, |p| scene::read_model(dir, p))?;
 

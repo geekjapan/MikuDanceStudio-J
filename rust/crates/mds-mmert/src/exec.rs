@@ -196,6 +196,7 @@ pub struct Effect {
     pub created: Vec<Option<Created>>,
     /// By technique record, then pass record.
     pub programs: Vec<Vec<Result<Program, String>>>,
+    pub(crate) hlsl_error: Option<String>,
     pub values: Vec<Vec<f32>>,
     row_major: Vec<bool>,
     /// The animated textures (`ANIMATEDTEXTURE`) that decoded.
@@ -263,6 +264,7 @@ impl Effect {
             let anime = match Anime::open(file) {
                 Ok(a) => a,
                 Err(e) => {
+                    self.sas.has_errors = true;
                     self.sas.log.push_str(&e);
                     continue;
                 }
@@ -324,16 +326,11 @@ impl Effect {
 }
 
 impl Effect {
-    /// `MmeEngineLoadEffectFile` for `path`, with paths resolved below `root` as
-    /// [`mds_mme::plan`] does, then the resources and pass programs on `gpu`. `ViewportRatio`
-    /// targets are sized against `backbuffer` (width, height).
-    pub fn load(
-        gpu: &Gpu,
-        vk: &mds_shader::vkd3d::Vkd3d,
+    fn source(
         path: &std::path::Path,
         root: &std::path::Path,
         backbuffer: (u32, u32),
-    ) -> Result<Effect, LoadError> {
+    ) -> Result<(mds_fx::Effect, Sas), LoadError> {
         let rel = path
             .strip_prefix(root)
             .unwrap_or(path)
@@ -348,6 +345,53 @@ impl Effect {
         };
         let sas = parse(mds_mme::fx::Fx::new(&fx), &format!("<root>/{rel}"), &loc)
             .map_err(LoadError::Rejected)?;
+        Ok((fx, sas))
+    }
+
+    /// 描画しないトレースでも、PMM の復元中にエフェクトが拒否されると記録を開始しない。
+    /// 読み込み検査では GPU やウィンドウを作成しない。
+    pub fn validate_file(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+    ) -> Result<(), LoadError> {
+        let root = path.ancestors().last().unwrap_or(std::path::Path::new("/"));
+        let (fx, sas) = Self::source(path, root, backbuffer)?;
+        if sas.has_errors {
+            return Err(LoadError::Rejected(sas.log));
+        }
+        for r in &sas.resources {
+            if let (SEM_ANIMATED, Some(file)) = (r.semantic, &r.resource_file) {
+                Anime::open(file).map_err(LoadError::Resource)?;
+            }
+        }
+        for entry in fx.entries() {
+            let name = format!("{}_{}", entry.profile, entry.function);
+            let compiled = mds_shader::compile_with(
+                vk,
+                &fx,
+                &entry,
+                &name,
+                &mds_shader::Options { flip_y: false },
+            );
+            if compiled.status == mds_shader::Status::Fail {
+                return Err(LoadError::Rejected(compiled.error.unwrap_or(name)));
+            }
+        }
+        Ok(())
+    }
+
+    /// `MmeEngineLoadEffectFile` for `path`, with paths resolved below `root` as
+    /// [`mds_mme::plan`] does, then the resources and pass programs on `gpu`. `ViewportRatio`
+    /// targets are sized against `backbuffer` (width, height).
+    pub fn load(
+        gpu: &Gpu,
+        vk: &mds_shader::vkd3d::Vkd3d,
+        path: &std::path::Path,
+        root: &std::path::Path,
+        backbuffer: (u32, u32),
+    ) -> Result<Effect, LoadError> {
+        let (fx, sas) = Self::source(path, root, backbuffer)?;
         let created = sas
             .resources
             .iter()
@@ -367,6 +411,7 @@ impl Effect {
             fx,
             created,
             programs: Vec::new(),
+            hlsl_error: None,
             values,
             row_major,
             animes: Vec::new(),
@@ -376,12 +421,14 @@ impl Effect {
         };
         e.load_animes(gpu);
         let mut cache = ShaderCache::new();
+        let mut hlsl_error = None;
         for t in 0..e.sas.techniques.len() {
             let passes = (0..e.sas.techniques[t].passes.len())
-                .map(|p| e.program(gpu, vk, t, p, &mut cache))
+                .map(|p| e.program(gpu, vk, t, p, &mut cache, &mut hlsl_error))
                 .collect();
             e.programs.push(passes);
         }
+        e.hlsl_error = hlsl_error;
         Ok(e)
     }
 
@@ -409,6 +456,7 @@ impl Effect {
         tech: usize,
         pass: usize,
         cache: &mut ShaderCache,
+        hlsl_error: &mut Option<String>,
     ) -> Result<Program, String> {
         let t = &self.sas.techniques[tech];
         if !t.passes[pass].shader_mix_ok {
@@ -421,7 +469,7 @@ impl Effect {
             cache
                 .entry((entry.clone(), stage))
                 .or_insert_with(|| {
-                    shader::compile(vk, &self.fx, &entry, stage)
+                    shader::compile_for_effect(vk, &self.fx, &entry, stage, hlsl_error)
                         .map(std::sync::Arc::new)
                         .map_err(|e| format!("{} {}: {e}", entry.profile, entry.function))
                 })

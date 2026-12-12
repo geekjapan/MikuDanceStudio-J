@@ -44,10 +44,10 @@ case "$target" in
     arch="${target#linux-}"
     toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$repo/rust/rust-toolchain.toml")"
     mkdir -p "$target_dir" "$out/cargo-$arch"
-    # Bullet needs clang (mds-bullet-sys/build.rs); cpal links ALSA, wayland-sys libwayland-client.
+    # cpal links ALSA and wayland-sys links libwayland-client.
     docker run --rm --platform "linux/$arch" -v "$repo:/src:ro" -v "$target_dir:/target" \
       -v "$out/cargo-$arch:/usr/local/cargo/registry" -e CARGO_TARGET_DIR=/target \
-      -e TOOLCHAIN="$toolchain" -e CC=clang -e CXX=clang++ -w /src/rust "$IMAGE" bash -euc '
+      -e TOOLCHAIN="$toolchain" -e CC=clang -w /src/rust "$IMAGE" bash -euc '
         apt-get update -qq >/dev/null
         apt-get install -y -qq --no-install-recommends clang pkg-config libasound2-dev libwayland-dev >/dev/null 2>&1
         rustup toolchain install "$TOOLCHAIN" --profile minimal >/dev/null 2>&1

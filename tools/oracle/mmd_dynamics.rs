@@ -1,4 +1,5 @@
-//! 固定版の C++ shim のみをリンクし、5ケースの実測値を出力する。
+//! 単体で実行すると固定版の C++ shim の実測値を出力する。
+//! Cargo のテストでは同じ操作を Rust の C ABI に渡して実測値と照合する。
 //! tests/fixtures/rust/mmd_dynamics/README.md のコマンドでビルドする。
 #[path = "../../rust/crates/mds-physics/tests/mmd_dynamics/cases.rs"]
 mod cases;
@@ -114,6 +115,15 @@ impl World for NativeWorld {
     }
 }
 
+const CASES: [Case; 5] = [
+    Case::Contacts,
+    Case::JointAndGround,
+    Case::KinematicFloor,
+    Case::SharedKinematic,
+    Case::BasisPose,
+];
+
+#[cfg(not(test))]
 fn main() {
     let dir = PathBuf::from(
         std::env::args_os()
@@ -121,14 +131,27 @@ fn main() {
             .expect("出力先ディレクトリを指定"),
     );
     std::fs::create_dir_all(&dir).unwrap();
-    for case in [
-        Case::Contacts,
-        Case::JointAndGround,
-        Case::KinematicFloor,
-        Case::SharedKinematic,
-        Case::BasisPose,
-    ] {
+    for case in CASES {
         let bytes = case.capture(&mut NativeWorld::new());
         std::fs::write(dir.join(case.filename()), bytes).unwrap();
+    }
+}
+
+#[test]
+fn rust_c_abi_matches_the_recorded_native_worlds() {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/rust/mmd_dynamics");
+    for case in CASES {
+        let expected = std::fs::read(dir.join(case.filename())).unwrap();
+        let actual = case.capture(&mut NativeWorld::new());
+        assert_eq!(actual.len(), expected.len(), "{}", case.filename());
+        if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
+            panic!(
+                "{}: byte {i}, got {} expected {}",
+                case.filename(),
+                actual[i],
+                expected[i]
+            );
+        }
     }
 }

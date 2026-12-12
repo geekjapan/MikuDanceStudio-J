@@ -126,6 +126,37 @@ MMD_DYNAMICS = {
     },
 }
 MMD_DYNAMICS_SHA256 = '08f5765239217baf2218da452515b2fcfe953d39e96d8f58beaa9af4eac9896d'
+BULLET_ABI = {
+    'kind': 'rust-bullet-abi-source-only',
+    'outer_gjk_execution': 'UNRUN',
+    'entries': {
+        'rust/crates/mds-bullet/Cargo.toml': {
+            'lf': ['d7f5097c2a952290c3d5383db34449ed2897585c82f22ba87ecff6a5ae2efa30',
+                   '3dc5e9470177515b98ca8714a656750b39465b7f5e2fda77645e92331d6330da'],
+            'crlf': ['197af14c1241b6e1942fcb450346f21dbdec08bcf140bce1d7e4332e7ca8bfba',
+                     '12af249afcef597e7fbceb6ac18260bc2731efe6a4684efa635b45ab7393c6e6'],
+        },
+        'rust/crates/mds-bullet/examples/chain8.rs': {
+            'lf': ['af36191daa05d216ad9a8522cb0636f3415fabfbbad197ae9ec0557fcac4ddd9',
+                   'b095f50393b2edd63012eb55802f92d512b118a2f217f3dddeb8c9e6bbaad17e'],
+            'crlf': ['cc45b9de1e3736efae6701b330c6627653bd1068ba7e16db74af6b92b1e342d9',
+                     '8fcb94ac8dcfd0db194f22e47cecb2b9b46a822687bd17fd0429536672eadc56'],
+        },
+        'rust/crates/mds-bullet/src/lib.rs': {
+            'lf': ['d898767584df0e4d45a16231b9d35183edd267cb7ca1a51c767a2012ffb385e1',
+                   'e8c30b5d005c139edf46ba8b04285d161c90c87542be89c7d621b2e21496fea3'],
+            'crlf': ['0bbc3187be8c6a8f97f49039e8e193a348120af5ec976ae4aee251ae83739fd7',
+                     '8504dbd706fa3ac1ebf09c41dde307afc3c13008b9f7a42bf668d217e7660c09'],
+        },
+        'rust/crates/mds-bullet/src/bin/chain8_bench.rs': {
+            'lf': [None,
+                   '956831534c147b35a4bfd95f588c1d776e5db4a358efdacaf4f4c29e69d61c11'],
+            'crlf': [None,
+                     'f21dd512f692b852ca80fc217ee23b9b626fcd6b671507c88176f29fc5200c87'],
+        },
+    },
+}
+BULLET_ABI_SHA256 = 'a77fbd230cafb4c71dc5ad2a61a0bc3ef0c3ab14fd617e2c2bfa611c8bbe5b9f'
 COMMANDS = {'native-command.json', 'effective-native-command.json', 'observed-command.json'}
 STREAMS = {'capture/' + prefix + name + '.tsv'
            for prefix in ['', 'compact-', 'fallback-'] for name in ['inputs', 'native', 'observed', 'rust']}
@@ -486,6 +517,7 @@ def approved_source_map(manifest, host):
     protected = apply_mmd_collision_admission(manifest, host, protected)
     protected = apply_mmd_collision_format_admission(protected, host)
     protected = apply_mmd_dynamics_admission(protected, host)
+    protected = apply_bullet_abi_admission(protected, host)
     return {**protected, **current_verification_map(manifest, host)}
 
 
@@ -531,6 +563,17 @@ def apply_mmd_dynamics_admission(protected, host):
     for path, physical in MMD_DYNAMICS['replacements'].items():
         old, new = physical['crlf' if host == 'windows-x64' else 'lf']
         schema(result.get(path) == old, 'MMD dynamics old identity')
+        result[path] = new
+    return result
+
+
+def apply_bullet_abi_admission(protected, host):
+    schema(source_map_digest(BULLET_ABI) == BULLET_ABI_SHA256, 'immutable Bullet ABI admission')
+    schema(host in HOSTS, 'Bullet ABI host')
+    result = dict(protected)
+    for path, physical in BULLET_ABI['entries'].items():
+        old, new = physical['crlf' if host == 'windows-x64' else 'lf']
+        schema(result.get(path) == old, 'Bullet ABI old identity')
         result[path] = new
     return result
 
@@ -623,6 +666,7 @@ def validate(output, *, host, inventory, source_hashes, stream, transport):
                     manifest['mmd_collision_world_source_admission'].items() if name != 'hosts'},
                 'mmd_collision_world_format_admission': MMD_COLLISION_WORLD_FORMAT,
                 'mmd_dynamics_admission': MMD_DYNAMICS,
+                'bullet_abi_admission': BULLET_ABI,
                 'historical_verification_baseline': {
                     'head': VERIFICATION_BASE, 'four_host_map_sha256': VERIFICATION_BASE_SHA256,
                     'physical_sha256': manifest['verification_sha256'][host_name]},

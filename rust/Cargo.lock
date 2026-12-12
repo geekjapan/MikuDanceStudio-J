@@ -1321,8 +1321,7 @@ dependencies = [
 name = "mds-bullet-sys"
 version = "0.1.0"
 dependencies = [
- "cc",
- "mds-crtmath",
+ "mds-bullet-core",
 ]
 
 [[package]]

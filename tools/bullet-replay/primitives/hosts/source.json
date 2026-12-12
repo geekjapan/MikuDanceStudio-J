@@ -1,0 +1,130 @@
+{
+  "captures": {
+    "support": {
+      "run": 40437694907,
+      "commit": "77ac113a6a36a9d9605f8f5d0360cf7cf6388d65",
+      "archives": [
+        {
+          "host": "macos-15",
+          "artifact": 12705945776,
+          "sha256": "9ee872f807dc99274770ef73780fba7ecdc2460adc1516c24f96bd1406725835"
+        },
+        {
+          "host": "ubuntu-24.04",
+          "artifact": 12704903510,
+          "sha256": "e98f7fcf2e0bc409da3285a4e4d0fecfb93a5d9248e1670b139a4c46acebe1bb"
+        },
+        {
+          "host": "ubuntu-24.04-arm",
+          "artifact": 12703829650,
+          "sha256": "9aaac14050d85d1edef998003293958d23386d09c7bd1d27c6975d3e41040eb5"
+        },
+        {
+          "host": "windows-2022",
+          "artifact": 12705051886,
+          "sha256": "e34bd6622feb2d3b16257104d9ed5a44b57f4a2f7aa2e043b4f1105512ba34d9"
+        }
+      ]
+    },
+    "gjk-epa": {
+      "run": 40440687833,
+      "commit": "687d21034831e38bb68e706e7c3642479c3b9713",
+      "archives": [
+        {
+          "host": "macos-15",
+          "artifact": 12706123204,
+          "sha256": "b2b543187db0eebccac1335746e42e7c138371a4277e6cd449eeda3025b63fd3"
+        },
+        {
+          "host": "ubuntu-24.04",
+          "artifact": 12706425675,
+          "sha256": "3188ae8cd9b1fcf8f1b0b0515d97757ee1fcfb6cabdc8a0a1728b15912a185f3"
+        },
+        {
+          "host": "ubuntu-24.04-arm",
+          "artifact": 12705219715,
+          "sha256": "9625d70956aa6d6dbf43947bab45bd79f3d4fea9db0e9a229e65bc714794541c"
+        },
+        {
+          "host": "windows-2022",
+          "artifact": 12706184144,
+          "sha256": "5ec2c2125e59283ddebd9986cbd17d01c65e1de16ac8c04e41524f3d62dd4375"
+        }
+      ]
+    },
+    "gjk-pair": {
+      "run": 46704413468,
+      "commit": "1fa7117f615c3e10dfc12873299bf27ed9b89fb9",
+      "archives": [
+        {
+          "host": "macos-15",
+          "artifact": 15517893349,
+          "sha256": "225b1e7f223f179a45f0fac899ca6eed15e1c618b1045c7109c572dca60ae5dd"
+        },
+        {
+          "host": "ubuntu-24.04",
+          "artifact": 15516954553,
+          "sha256": "68a44e62d0aada88022de678233d2acf848823f56fe0f03ecb00adfbfb3ae99d"
+        },
+        {
+          "host": "ubuntu-24.04-arm",
+          "artifact": 15518455564,
+          "sha256": "4ad087ae4bb5779b5ab3c70f688872c0f94907c9714272f3ca3fbee88a8b85e9"
+        },
+        {
+          "host": "windows-2022",
+          "artifact": 15519221223,
+          "sha256": "9a9216592a94fe6089fbdc5cb50d52743b7dd0b062d3399301c68b556575e16a"
+        }
+      ]
+    },
+    "joint": {
+      "run": 40426010709,
+      "commit": "686ec954e8e047e560c438762bbbae4fa9c3a5ee",
+      "archives": [
+        {
+          "host": "clang-helper",
+          "artifact": 12699722689,
+          "sha256": "4af4396ccb4b2b97b13477ff50c976171e83473ad3689d9fd3ffd987693be5f7"
+        },
+        {
+          "host": "msvc-cmake-win32",
+          "artifact": 12699888209,
+          "sha256": "dfbddc49b3c1cbb3a880f309818f995dfab109aacab718f4e5bc5f3d14274ab8"
+        },
+        {
+          "host": "msvc-ffi-default",
+          "artifact": 12700485450,
+          "sha256": "4732773da78213f7ad997f6732adc66131a182ff4eabef586a6403ab7feab7f4"
+        }
+      ]
+    }
+  },
+  "files": {
+    "factors-msvc.tsv": {
+      "sha256": "a97a8a5078a39d9c646beb7894cb2c5163b90ade3401dc573eb4052d07a96501",
+      "bytes": 126326,
+      "lines": 64
+    },
+    "gjk-epa-arm64.tsv": {
+      "sha256": "e82ae69568b760fb715087d5a480455634bb7433634731269c2fc30c36a9874b",
+      "bytes": 1507530,
+      "lines": 6810
+    },
+    "gjk-pair-arm64.tsv": {
+      "sha256": "cd462f23a60018ce9b643e4d15e2d56cfc593307aac5655c90efa8b63a0aa353",
+      "bytes": 991204,
+      "lines": 5081
+    },
+    "joint-msvc.tsv": {
+      "sha256": "ab048f29ef0ffbed363c14fe12ed72ebff6704ea667313450ab65b98da6378b3",
+      "bytes": 4802490,
+      "lines": 518
+    },
+    "support-arm64.tsv": {
+      "sha256": "37907c34f61207bddaa9e9cfbba8cf2e6cd18f6f3b89e5ee52bf301b0e85d1b3",
+      "bytes": 289312,
+      "lines": 3377
+    }
+  }
+}

@@ -2,7 +2,7 @@
 //! carry. `tests/fixtures/rust/math/d3dx-vectors.txt` has no vectors for
 //! them, so their operation order is the plain textbook one (the Wine
 //! source) and is **not** checked against `d3dx9_43.dll`. A later change
-//! should add them to `tools/oracle/math_vectors.cpp` and move them into
+//! should add them to `tools/oracle/math_vectors.rs` and move them into
 //! `mds-math`.
 
 use mds_math::Mat4;

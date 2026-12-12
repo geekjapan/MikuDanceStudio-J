@@ -125,10 +125,19 @@ pub fn ortho_lh(w: f32, h: f32, near: f32, far: f32) -> Mat {
 #[derive(Clone, Debug)]
 pub struct Scene {
     pub world: Mat,
+    /// 同じ描画番号に別の物体が登録された場合、WORLD 系セマンティクスは
+    /// RenderSnapshot.model_world を使う。matLightViewProj は実際の描画の値。
+    pub model_world: Option<Mat>,
     pub view: Mat,
     pub projection: Mat,
     pub light_view: Mat,
     pub light_projection: Mat,
+    /// matLightViewProj はホスト側の積をそのまま受け取り、逆行列から再構成しない。
+    pub light_view_projection: Option<Mat>,
+    pub ground_shadow: Option<mds_render::GroundShadow>,
+    /// RenderSnapshot.effect_file_used は全体の描画経路に従う。
+    pub effect_shading: bool,
+    pub additive_blend: bool,
     /// The direction the light travels.
     pub light_direction: [f32; 3],
     pub light_diffuse: [f32; 3],
@@ -138,11 +147,28 @@ pub struct Scene {
     pub elapsed: f32,
     /// The BeginScene viewport, which `VIEWPORTPIXELSIZE` reports.
     pub viewport: (u32, u32),
+    /// ホストのシザー矩形 [左, 上, 右, 下]。右端と下端は含めない。
+    pub scissor: Option<[u32; 4]>,
     /// The host clear color (ARGB), the start value of `ClearSetColor`.
     pub background: u32,
 }
 
 impl Scene {
+    pub(crate) fn light_wvp(&self) -> Mat {
+        mul(
+            &self.world,
+            &self
+                .light_view_projection
+                .unwrap_or_else(|| mul(&self.light_view, &self.light_projection)),
+        )
+    }
+
+    pub(crate) fn ground_color(&self, accessory: bool) -> [f32; 4] {
+        let gray = self.ground_shadow.map_or(0.0, |g| g.ambient);
+        let [r, g, b] = self.light_ambient.map(|c| gray * c);
+        [r, g, b, if accessory { 0.7 } else { 0.65 }]
+    }
+
     /// MikuMikuDance's start-up view: the camera 45 units in front of (0, 10, 0) with a 30 degree
     /// view angle, and the default light (-0.5, -1, 0.5) at 154/255.
     pub fn default_view(width: u32, height: u32) -> Scene {
@@ -152,6 +178,7 @@ impl Scene {
         let light_eye = [0, 1, 2].map(|i| target[i] - ld[i] * 100.0);
         Scene {
             world: IDENTITY,
+            model_world: None,
             view: look_at_lh([0.0, 10.0, -45.0], target, [0.0, 1.0, 0.0]),
             projection: perspective_lh(
                 30f32.to_radians(),
@@ -161,6 +188,10 @@ impl Scene {
             ),
             light_view: look_at_lh(light_eye, target, [0.0, 0.0, 1.0]),
             light_projection: ortho_lh(80.0, 80.0, 1.0, 400.0),
+            light_view_projection: None,
+            ground_shadow: None,
+            effect_shading: true,
+            additive_blend: false,
             light_direction,
             light_diffuse: [154.0 / 255.0; 3],
             light_ambient: [154.0 / 255.0; 3],
@@ -168,6 +199,7 @@ impl Scene {
             time: 0.0,
             elapsed: 0.0,
             viewport: (width, height),
+            scissor: None,
             background: 0xFFFF_FFFF,
         }
     }
@@ -177,6 +209,7 @@ impl Scene {
 pub const DRAW_OBJECT: u8 = 2;
 pub const DRAW_SHADOW: u8 = 3;
 pub const DRAW_EDGE: u8 = 4;
+pub const DRAW_ZPLOT: u8 = 5;
 
 /// The `D3DMATERIAL9` a model material record holds: diffuse, ambient = the record's mirror of
 /// the diffuse, specular, emissive = the PMX ambient, power (`ModelMaterialRecord`); an
@@ -247,13 +280,15 @@ pub fn bind_semantics(params: &[Item], values: &mut [Vec<f32>], d: &Draw) {
         } else {
             (s.view, s.projection)
         };
+        let world = s.model_world.as_ref().unwrap_or(&s.world);
         let matrix = match base.to_ascii_uppercase().as_str() {
-            "WORLD" => Some(s.world),
+            "WORLD" => Some(*world),
             "VIEW" => Some(view),
             "PROJECTION" => Some(proj),
-            "WORLDVIEW" => Some(mul(&s.world, &view)),
+            "WORLDVIEW" => Some(mul(world, &view)),
             "VIEWPROJECTION" => Some(mul(&view, &proj)),
-            "WORLDVIEWPROJECTION" => Some(mul(&s.world, &mul(&view, &proj))),
+            "WORLDVIEWPROJECTION" if light => Some(s.light_wvp()),
+            "WORLDVIEWPROJECTION" => Some(mul(world, &mul(&view, &proj))),
             _ => None,
         };
         if let Some(m) = matrix {
@@ -310,13 +345,26 @@ fn material_value(semantic: &str, d: &Draw) -> Option<[f32; 4]> {
     let power = d.material.map_or(0.0, |m| m.power);
     match semantic {
         "TOONCOLOR" => Some([1.0; 4]),
-        "EDGECOLOR" => {
-            (d.draw_type == DRAW_EDGE).then(|| d.material.map_or([0.0; 4], |m| m.edge_color))
-        }
+        "EDGECOLOR" => (d.draw_type == DRAW_EDGE).then(|| {
+            d.material.map_or([0.0; 4], |m| {
+                if d.scene.effect_shading {
+                    m.edge_color
+                } else {
+                    // MmeD3DColorToFloat4 は先頭の頂点の下位バイトから BGRA の順で読む。
+                    m.vertex_diffuse
+                        .to_le_bytes()
+                        .map(|x| f32::from(x) * (1.0 / 255.0))
+                }
+            })
+        }),
         "GROUNDSHADOWCOLOR" => (d.draw_type == DRAW_SHADOW).then(|| {
-            let a = m9.map_or([0.0; 4], |m| m[1]);
-            let l = d.scene.light_ambient;
-            [a[0] * l[0], a[1] * l[1], a[2] * l[2], 0.65]
+            let mut color = d
+                .scene
+                .ground_color(d.material.is_some_and(|m| m.accessory.is_some()));
+            if let Some(m) = d.material.filter(|m| m.accessory.is_none()) {
+                color[3] *= (m.vertex_diffuse >> 24) as f32 * (1.0 / 255.0);
+            }
+            color
         }),
         "SPECULARPOWER" => {
             // The edge draw's material has no power (the probes of tests/fixtures/rust/mmegold).
@@ -345,7 +393,7 @@ fn bind_names(params: &[Item], values: &mut [Vec<f32>], d: &Draw) {
     let s = d.scene;
     let m = d.material;
     // The edge draw has no texture, sphere map, or toon (the probes of tests/fixtures/rust/mmegold).
-    let maps = m.filter(|_| d.draw_type != DRAW_EDGE);
+    let maps = m.filter(|_| d.draw_type <= DRAW_OBJECT);
     for (p, vals) in params.iter().zip(values.iter_mut()) {
         if !p.semantic.is_empty() {
             continue;
@@ -361,10 +409,7 @@ fn bind_names(params: &[Item], values: &mut [Vec<f32>], d: &Draw) {
                 None
             }
             "matlightviewproj" => {
-                set(
-                    vals,
-                    &mul(&s.world, &mul(&s.light_view, &s.light_projection)),
-                );
+                set(vals, &s.light_wvp());
                 None
             }
             "lightdir" => {

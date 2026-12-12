@@ -1,0 +1,157 @@
+{
+  "captures": {
+    "linux-arm64": {
+      "artifact": 12769218338,
+      "policy": "generic-reference",
+      "profile": [
+        "DBVT_SELECT_IMPL=0",
+        "DBVT_MERGE_IMPL=0",
+        "DBVT_INT0_IMPL=0",
+        "DBVT_USE_TEMPLATE=0",
+        "DBVT_USE_INTRINSIC_SSE=1",
+        "WIN32=0",
+        "BT_USE_SSE=0",
+        "BT_HAS_ALIGNED_ALLOCATOR=0",
+        "BT_USE_DOUBLE_PRECISION=0"
+      ],
+      "sha256": "d0e1b33561ff026a8234ad022631324bb91cbd5a4d3f112f645384e70167c621",
+      "variant": "original"
+    },
+    "linux-x64": {
+      "artifact": 12768918679,
+      "policy": "generic-reference",
+      "profile": [
+        "DBVT_SELECT_IMPL=0",
+        "DBVT_MERGE_IMPL=0",
+        "DBVT_INT0_IMPL=0",
+        "DBVT_USE_TEMPLATE=0",
+        "DBVT_USE_INTRINSIC_SSE=1",
+        "WIN32=0",
+        "BT_USE_SSE=0",
+        "BT_HAS_ALIGNED_ALLOCATOR=0",
+        "BT_USE_DOUBLE_PRECISION=0"
+      ],
+      "sha256": "a0a25c4309d7543b510878921b0679097bb7380e601d8c52606ee6d1beeb236c",
+      "variant": "original"
+    },
+    "macos-arm64": {
+      "artifact": 12769873067,
+      "policy": "generic-reference",
+      "profile": [
+        "DBVT_SELECT_IMPL=0",
+        "DBVT_MERGE_IMPL=0",
+        "DBVT_INT0_IMPL=0",
+        "DBVT_USE_TEMPLATE=0",
+        "DBVT_USE_INTRINSIC_SSE=1",
+        "WIN32=0",
+        "BT_USE_SSE=0",
+        "BT_HAS_ALIGNED_ALLOCATOR=0",
+        "BT_USE_DOUBLE_PRECISION=0"
+      ],
+      "sha256": "90d2e7fc0ccb27fb8678f7430c463c34e8b16be979191187233302a1f2acfabf",
+      "variant": "original"
+    },
+    "windows-x64": {
+      "artifact": 12769617984,
+      "policy": "mmd-win64-sse",
+      "profile": [
+        "DBVT_SELECT_IMPL=1",
+        "DBVT_MERGE_IMPL=1",
+        "DBVT_INT0_IMPL=1",
+        "DBVT_USE_TEMPLATE=1",
+        "DBVT_USE_INTRINSIC_SSE=1",
+        "WIN32=1",
+        "BT_USE_SSE=1",
+        "BT_HAS_ALIGNED_ALLOCATOR=0",
+        "BT_USE_DOUBLE_PRECISION=0",
+        "_MSC_VER=1944",
+        "_WIN64=1"
+      ],
+      "sha256": "8345c084b16bd14b8cebcc07103115c3b43a81d12c21fccde9e0ae736317a81a",
+      "variant": "original"
+    },
+    "windows-x64-ffi": {
+      "artifact": 12769617984,
+      "policy": "generic-reference",
+      "profile": [
+        "DBVT_SELECT_IMPL=0",
+        "DBVT_MERGE_IMPL=0",
+        "DBVT_INT0_IMPL=0",
+        "DBVT_USE_TEMPLATE=0",
+        "DBVT_USE_INTRINSIC_SSE=1",
+        "WIN32=0",
+        "BT_USE_SSE=1",
+        "BT_HAS_ALIGNED_ALLOCATOR=0",
+        "BT_USE_DOUBLE_PRECISION=0",
+        "_MSC_VER=1944",
+        "_WIN64=1"
+      ],
+      "sha256": "8345c084b16bd14b8cebcc07103115c3b43a81d12c21fccde9e0ae736317a81a",
+      "variant": "ffi-default"
+    }
+  },
+  "commit": "43e19fc9c482a5c10486174de600db6c18dabc94",
+  "files": {
+    "controlled-0": {
+      "bytes": 6710763,
+      "rows": 2355,
+      "sha256": "13db48a4b6857c899b33d52e8a20f34387d3ee8d2f5eff35ec083a43baaa6779"
+    },
+    "controlled-1": {
+      "bytes": 6826421,
+      "rows": 2355,
+      "sha256": "e62bbded375787ccf0228f6ac1b9d1c8da0999742321883752e678736574a39a"
+    },
+    "controlled-2": {
+      "bytes": 6758198,
+      "rows": 2355,
+      "sha256": "f71fb108382b405768abbc8de70058d43bfc9d33fc24ca54c259a28d182f1140"
+    },
+    "inputs": {
+      "bytes": 30757,
+      "rows": 2355,
+      "sha256": "5782930795560933c355193b2bb6e0520da3b8b44444e61b37e162d62fa1cf17"
+    },
+    "lifecycle": {
+      "bytes": 178,
+      "rows": 10,
+      "sha256": "ebd617d30d94bbc6517771b1e8cf527b72c37de66f83e27111bd3ec649198253"
+    },
+    "linux-arm64": {
+      "bytes": 7853018,
+      "rows": 2355,
+      "sha256": "0d4fbb8382d3686f6ce76e314530384eb26fdfd7b7b02012bf3ff0573a19c885"
+    },
+    "linux-x64": {
+      "bytes": 7853018,
+      "rows": 2355,
+      "sha256": "5680d9fe039e18e489eb15d8e86e196da12a1d12391b4f4159d1d155d9f03c07"
+    },
+    "macos-arm64": {
+      "bytes": 7386383,
+      "rows": 2355,
+      "sha256": "870c73fa6964d8fea455d4e2b1c2366d9370c8fdd01072f5b103e25770b81fbc"
+    },
+    "select-generic-reference": {
+      "bytes": 756,
+      "rows": 4,
+      "sha256": "e12c6a7a6326424508259a4a7df6e3faabcf6522d55cea9706a51f96bfb314a1"
+    },
+    "select-mmd-win64-sse": {
+      "bytes": 738,
+      "rows": 4,
+      "sha256": "72c12dac943d454c1737dc707172b6d1001a6a532304c5ca1982d8609c829158"
+    },
+    "windows-x64": {
+      "bytes": 7853018,
+      "rows": 2355,
+      "sha256": "74c31c83fdc687764fa610bdb51c26c41a1f3741fcba5465ed056ec32c79e4f1"
+    },
+    "windows-x64-ffi": {
+      "bytes": 7853018,
+      "rows": 2355,
+      "sha256": "e4378234727961e2a181771cd508a77b91ca5f8d1c5fe482dffb000599f30133"
+    }
+  },
+  "workflow": 40581430642
+}

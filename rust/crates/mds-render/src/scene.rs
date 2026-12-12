@@ -59,16 +59,28 @@ pub fn self_shadow_mode_2_at(pmm: &Pmm, frame: u32) -> bool {
     evaluate_self_shadow(&pmm.self_shadow, f64::from(frame)).is_some_and(|(mode, _)| mode == 2)
 }
 
+/// RGBA of the clear before BeginScene (frame_scene.cpp, blackBackgroundEnabled).
+pub fn clear_color(pmm: &Pmm) -> [u8; 4] {
+    if pmm.appearance.black_background != 0 {
+        [0, 0, 0, 255]
+    } else {
+        [255; 4]
+    }
+}
+
 /// The [`Stage`] of the PMM at `frame`.
 pub fn stage_at(pmm: &Pmm, frame: u32) -> Stage<'static> {
     Stage {
+        additive_models: &[],
         accessories: &[],
         picture: None,
+        movie: None,
         shadow_map: Default::default(),
         grid: pmm.view.ground_grid != 0,
+        suppress_outlines: false,
         shadow_map_display: None,
         self_shadow: evaluate_self_shadow(&pmm.self_shadow, f64::from(frame))
-            .filter(|&(mode, _)| mode != 0)
+            .filter(|&(mode, _)| pmm.self_shadow_mode != 0 && mode != 0)
             .map(|(mode, distance)| SelfShadow { mode, distance }),
         ground_shadow: (pmm.view.ground_shadow != 0).then_some(GroundShadow {
             ambient: pmm.physics.projected_shadow_ambient,
@@ -94,7 +106,7 @@ pub fn accessory_at(
         parent_model: a.parent_model,
         parent_bone: a.parent_bone,
         shadow_enabled: a.shadow_enabled != 0,
-        additive_blend: accessory.state.additive != 0,
+        additive_blend: accessory.state.additive == 1,
         opacity: a.opacity,
     };
     let parent = parent_model_slot(state.parent_model)

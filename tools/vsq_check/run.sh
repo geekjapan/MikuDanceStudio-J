@@ -13,17 +13,14 @@ trap 'rm -rf "$out"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$out/work" "$out/got"
 
-target=${CARGO_TARGET_DIR:-"$root/rust/target"}
-cargo build --quiet --locked --manifest-path "$root/rust/Cargo.toml" \
-  --target-dir "$target" -p mds-vsq --example vsq_check
-
 # cases.tsv: <file> <model>, written by the fixture generator.
 while read -r file model; do
   case $file in ''|'#'*) continue ;; esac
   stem=${file%.vsq}
   cp "$fix/$file" "$out/work/$file"
   for lang in jp en; do
-    "$target/debug/examples/vsq_check" "$out/work/$file" "$model" "$lang" \
+    cargo run --quiet --locked --manifest-path "$root/rust/Cargo.toml" \
+      -p mds-vsq --example vsq_check -- "$out/work/$file" "$model" "$lang" \
       "$out/got/$stem@$model.$lang"
   done
   # The .txt does not depend on the language; keep one.

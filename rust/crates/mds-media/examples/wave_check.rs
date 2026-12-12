@@ -15,7 +15,9 @@ fn dump(dir: &Path, mut out: impl Write) -> io::Result<()> {
         .filter(|p| p.extension().is_some_and(|x| x == "wav"))
     {
         let data = fs::read(file)?;
-        writeln!(out, "file {}", file.file_name().unwrap().to_string_lossy())?;
+        out.write_all(b"file ")?;
+        out.write_all(file.file_name().unwrap().as_encoded_bytes())?;
+        writeln!(out)?;
         match scan_data_chunk(&data, 36) {
             Some(c) => writeln!(out, "scan ok {} {}", c.size, c.offset)?,
             None => writeln!(out, "scan fail")?,
@@ -85,4 +87,18 @@ fn report_matches_windows_loader() {
         String::from_utf8(actual).unwrap(),
         fs::read_to_string(root.join("wave-dump.txt")).unwrap()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn report_keeps_the_cp932_file_name() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir().join(format!("wave-path-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let name = std::ffi::OsStr::from_bytes(b"\x89\xb9\x90\xba.wav");
+    fs::write(dir.join(name), b"broken").unwrap();
+    let mut report = Vec::new();
+    dump(&dir, &mut report).unwrap();
+    assert!(report.starts_with(b"file \x89\xb9\x90\xba.wav\n"));
+    fs::remove_dir_all(dir).unwrap();
 }

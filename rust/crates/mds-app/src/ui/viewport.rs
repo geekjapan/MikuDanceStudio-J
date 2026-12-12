@@ -29,6 +29,8 @@
 //! the bones (`BoneEditModes`, `frame_modes_bone.cpp:373`): [`Command::EditPhysicsRecord`] on the
 //! [`RecordTarget`] the dialog area keeps with [`set_record_target`].
 
+mod geometry;
+
 use super::{button, Ctx};
 use crate::actions::Action;
 use crate::editor::Editor;
@@ -1303,7 +1305,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
         false => KeyState::Idle,
     };
     let i = Input {
-        pos: pos.map(|p| [p.x, p.y]),
+        pos: pos
+            .filter(|_| response.contains_pointer() || response.is_pointer_button_down_on())
+            .map(|p| [p.x, p.y]),
         size: [rect.width(), rect.height()],
         left,
         right: drag_of(PointerButton::Secondary),
@@ -1343,12 +1347,26 @@ const HOT: Color32 = Color32::from_rgb(255, 160, 0);
 /// markers by edit mode, the gizmo, the box, the coordinate tool and the tool rows.
 fn draw(painter: egui::Painter, rect: Rect, ctx: &Ctx) {
     let editor = &*ctx.editor;
+    let size = [rect.width() as i32, rect.height() as i32];
+    if size[0] <= 0 || size[1] <= 0 {
+        return;
+    }
+    if editor.doc.edit.physics_scratch.is_none() {
+        if super::physics::bodies_shown(painter.ctx(), editor) {
+            geometry::bodies(&painter, rect, editor, size);
+        }
+        if editor.playing() {
+            return;
+        }
+    }
+    let s = state(ctx);
+    let o = overlay(editor, size);
+    if let Some(rig) = &o.rig {
+        geometry::edit(&painter, rect, ctx, rig, s, size);
+    }
     if editor.playing() {
         return;
     }
-    let s = state(ctx);
-    let size = [rect.width() as i32, rect.height() as i32];
-    let o = overlay(editor, size);
     let at = |p: [i32; 2]| rect.min + Vec2::new(p[0] as f32, p[1] as f32);
     let hot =
         |op: u8| s.hovered == op || s.view_tool == op || (s.drag != 0 && drag_mode(op) == s.drag);

@@ -600,19 +600,24 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
         return;
     }
     let (mut open, mut done) = (true, Done::Open);
-    egui::Window::new(help::pick(&egui, spec.ja, spec.en))
+    let window = egui::Window::new(help::pick(&egui, spec.ja, spec.en))
         .id(Id::unique(("mds.dialog.window", name)))
         .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-        .open(&mut open)
-        .show(&egui, |ui| {
-            if spec.keyboard != Keyboard::Modeless {
-                let layer = ui.layer_id();
-                ui.memory_mut(|m| m.set_modal_layer(layer));
-            }
-            done = (spec.body)(ui, ctx, &mut form, en);
-        });
+        .resizable(false);
+    let window = if spec.keyboard == Keyboard::Modeless {
+        window
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(egui.content_rect().center())
+    } else {
+        window.anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+    };
+    window.open(&mut open).show(&egui, |ui| {
+        if spec.keyboard != Keyboard::Modeless {
+            let layer = ui.layer_id();
+            ui.memory_mut(|m| m.set_modal_layer(layer));
+        }
+        done = (spec.body)(ui, ctx, &mut form, en);
+    });
     form.fresh = false;
     let receives_keys = super::app_focused(&egui) && !super::edit::blocks_shortcuts(&egui);
     let (enter, esc) = egui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));

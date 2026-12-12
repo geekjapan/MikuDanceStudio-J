@@ -13,7 +13,7 @@ from common import command, require, sample, sha
 
 def acquire(path, env):
     if sys.platform == "win32":
-        tool = shutil.which("llvm-objdump") or Path(env["ProgramFiles"]) / "LLVM/bin/llvm-objdump.exe"
+        tool = shutil.which("llvm-objdump") or Path(env["PROGRAMFILES"]) / "LLVM/bin/llvm-objdump.exe"
         flags = ["--x86-asm-syntax=intel"]
     else:
         tool = "x86_64-w64-mingw32-objdump"

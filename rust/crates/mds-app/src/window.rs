@@ -182,6 +182,10 @@ impl Screenshot {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        ui::split_tab_input(ctx, raw);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Set every pass: opening a scene builds a new document.
         self.editor.doc.edit.max_texture_size = Some(self.max_texture_size);

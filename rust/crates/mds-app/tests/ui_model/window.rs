@@ -66,17 +66,6 @@ fn the_key_left_of_z_steps_the_combo() {
     assert_eq!(model_panel::combo_cursor(&e.doc), 2, "Shift steps back");
 }
 
-// tests/input_sequence_test.cpp と同じ一回の入力処理に複数のキーを渡す。
-fn press(key: Key, modifiers: Modifiers) -> Event {
-    Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    }
-}
-
 fn keyboard(e: &mut Editor, events: Vec<Event>) {
     pass(e, events, |ui, c| {
         c.egui = Some(ui.ctx().clone());

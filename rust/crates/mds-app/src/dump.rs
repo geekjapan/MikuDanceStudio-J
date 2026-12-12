@@ -105,6 +105,24 @@ pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
     run_mode(gpu, request, Mode::Continuous)
 }
 
+// The native CLI opens a scene in the running application. A selected
+// model with combo index zero switches to camera mode and refreshes the
+// tracks at the saved frame before frame-step playback is armed.
+fn open_for_playback(path: &Path) -> Result<mds_doc::Document, String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut doc = mds_doc::Document::startup();
+    doc.load_scene(&bytes, |name| scene::read_model(dir, name).ok())
+        .map_err(|e| e.to_string())?;
+    if doc.pmm.timeline.current_frame < 0 {
+        return Err("negative current frame".into());
+    }
+    if doc.pmm.models.is_empty() {
+        return Err("the PMM loaded no model".into());
+    }
+    Ok(doc)
+}
+
 pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> {
     let shadow_map = match mode {
         Mode::Continuous => ShadowMapSize::default(),
@@ -118,10 +136,10 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
             size
         }
     };
-    let mut doc = file::read(&request.pmm)?;
-    if matches!(mode, Mode::Requested(_)) && doc.pmm.models.is_empty() {
-        return Err("the PMM loaded no model".into());
-    }
+    let mut doc = match mode {
+        Mode::Requested(_) => open_for_playback(&request.pmm)?,
+        Mode::Continuous => file::read(&request.pmm)?,
+    };
     let [l, t, r, b] = request
         .picture_viewport
         .unwrap_or([0.0, 0.0, WIDTH as f32, HEIGHT as f32]);
@@ -361,6 +379,31 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn saved_shadow_key_controls_the_initial_view() {
+        let bytes = include_bytes!("../../../../tests/fixtures/rust/golden2/selfshadow.pmm");
+        let mut pmm = mds_formats::pmm::Pmm::read(bytes).unwrap();
+        pmm.physics_interval = 0.075;
+        for camera_mode in [0, 1] {
+            pmm.settings.options[0] = camera_mode;
+            pmm.appearance.follow_camera = 0;
+            for (cursor, expected) in [(29, 1), (30, 2), (31, 1)] {
+                pmm.timeline.current_frame = cursor;
+                let mut doc = mds_doc::Document::startup();
+                doc.load_scene(&pmm.write().unwrap(), |_| None).unwrap();
+                let shadow = super::requested_shadow(&doc, 0).unwrap();
+                assert_eq!(shadow.mode, expected);
+                assert_eq!(shadow.distance, if expected == 2 { 0.005 } else { 0.01125 });
+                if camera_mode == 0 {
+                    assert_eq!(
+                        super::requested_shadow(&doc, 30).unwrap().distance,
+                        shadow.distance
+                    );
+                }
+            }
+        }
     }
 
     #[test]

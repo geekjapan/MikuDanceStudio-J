@@ -232,6 +232,36 @@ fn a_turn_draws_its_objects_into_the_offscreen_target() {
 }
 
 #[test]
+fn draw_buffer_samples_integer_centers_for_both_uv_and_position() {
+    let Some(gpu) = common::gpu() else { return };
+    let Some(vk) = vkd3d() else { return };
+    let mut post =
+        Effect::load(&gpu, &vk, &data().join("buffer-center.fx"), &data(), MAIN).unwrap();
+    for (w, h) in [(640, 360), (19, 11), (1, 1)] {
+        let target = Target::new(&gpu, (w, h));
+        let input = DrawInput {
+            scene: &Scene::default_view(w, h),
+            geometry: None,
+            draw_type: DRAW_OBJECT,
+            controls: None,
+            owner: None,
+            offscreen_owner: None,
+        };
+        let report = post.frame(&gpu, &target, &input);
+        assert_eq!((report.draws, report.drawn), (1, 1), "{:?}", report.skipped);
+        // D3D9 は全画素で (0.25, 0.75, 0.25)。頂点位置だけをずらすと青が変わる。
+        for (i, pixel) in target.read(&gpu).unwrap().chunks_exact(4).enumerate() {
+            for (actual, expected) in pixel.iter().zip([64, 191, 64, 255]) {
+                assert!(
+                    actual.abs_diff(expected) <= 4,
+                    "{w}x{h} pixel {i}: {pixel:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_scene_draws_into_the_targets_bound_at_script_external() {
     let Some(gpu) = Gpu::new().unwrap() else {
         eprintln!("SKIP: no wgpu adapter (a skip is not a pass)");

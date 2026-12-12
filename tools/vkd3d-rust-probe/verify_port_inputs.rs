@@ -11,7 +11,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Names = BTreeSet<String>;
 
 // 配布物と同時に一覧を書き換えても通らないよう、検証器側で固定する。
-const MANIFEST: &str = "4f9b9ba77f0db5d4d3d2acd09c13dca0e9676faf015cfa0cd155ace2d04d54d8";
+const MANIFEST: &str = "ff36043f82a41aae5373ae2185287b5677f0960b0765b8099e720e0e8987af23";
 
 fn read(path: &Path) -> Result<Vec<u8>> {
     if !path.symlink_metadata()?.is_file() {

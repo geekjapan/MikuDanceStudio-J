@@ -1,7 +1,7 @@
 //! `StartPmmScenePlayback` and `AdvancePmmScenePlayback`
 //! (`src/io/pmm_scene_playback.cpp`): the cursor-based evaluator at a
-//! fractional frame. The C++ trace mode cannot reach it, so lanes 7 and 9
-//! compare it with a C++ driver that calls the same two functions.
+//! fractional frame. The seconds and half-frame traces in `tests/l1/`
+//! record the output of these two C++ functions.
 
 use crate::frame::{
     apply_bone_selector_pose, bone_count, bone_of_key, evaluate_scene_frame,

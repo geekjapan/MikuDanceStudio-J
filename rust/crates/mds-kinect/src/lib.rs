@@ -20,8 +20,8 @@
 //!   `libloading`. Unverified on hardware: no sensor was available.
 //!
 //! `tests/pose_oracle.rs` compares [`pose::init_standard_pose`] and
-//! [`capture::Capture::standard_pose_setup`] with the real C++ run by
-//! `tests/cxx/run.sh`.
+//! [`capture::Capture::standard_pose_setup`] with the recorded C++ output in
+//! `tests/fixtures/pose_expected.txt`.
 
 pub mod capture;
 pub mod d3dx;

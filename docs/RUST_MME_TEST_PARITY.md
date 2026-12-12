@@ -1,0 +1,110 @@
+# MME の旧試験と Rust の対応
+
+旧版は `0c3055369d22b58759e4cc74c2ef8c4d23da263a` の `tests/mme_*.cpp` 14 本（`mme_regression.cpp` を含む）と `tests/embedded_mme_resources_test.cpp` の計 15 本。Rust の通常試験には、これらの C++ 試験や旧版の実行ファイルは要らない。D3DX9 で採取した基準は [MME のプラン](../tests/fixtures/rust/mme/README.md) と [画面・パラメーター](../tests/fixtures/rust/mmegold/README.md) に置いてある。
+
+## 対応表
+
+左列のファイルは旧版の `tests/` 配下。右列の Rust のパスは `rust/crates/` からの相対パスで、`app_mme/` は `mds-app/tests/app_mme/`、`mmert/` は `mds-mmert/tests/` を表す。**一部** の行は同じ観測ができる範囲と残る差を併記した。
+
+| 旧試験 | Rust の確認箇所と観測範囲 |
+|---|---|
+| `mme_anime_timeline_test.cpp` | `mmert/anime.rs` で再生回数 0、1、2、0x7fffffff、0x80000000、0xffffffff と境界前後・同時刻・巻き戻しを確認。`mmert/texture_value.rs` は旧試験の固定画素を赤上位・下位の 2 通りの DDS として読み、2 行目と余りのゼロまで確認する。 |
+| `mme_anime_recovery_test.cpp` | **一部**。`mmert/texture_value.rs` で GIF と APNG の再読み込みによる選択解除、同時刻での再選択、フレーム更新ごとのテクスチャ再利用を GPU から読み戻す。D3D9 のデバイス喪失中の仮想アロケーターへの `E_OUTOFMEMORY` 注入は対象外。 |
+| `mme_assignment_graph_test.cpp` | `mmert/host.rs` の `assignments_keep_independent_parent_and_child_targets_until_unbound` で同名の親 3 面と子 3 面、再描画での保持、部分解除時の 6→4、再登録、自己参照を検査。`mmert/control.rs` は world が変わるアクセサリで 11、22、33、44 の移動を与え、`(self)` と `(OffscreenOwner)` を区別する。D3DX のコンパイル済み COM オブジェクトの共有数は比較しない。 |
+| `mme_buffer_pass_test.cpp` | `mmert/offscreen.rs` の `draw_buffer_respects_the_hosts_scissor_and_the_turn_size` が、深度 0 の赤い面で [16,48)² だけが緑になることを全画素で確認。中間面が 256×128、160×90 のときも `VIEWPORTPIXELSIZE` は 1024×512、640×360 を保つ。wgpu では各描画パスの終了時にバッファや描画状態の有効範囲が終わる。 |
+| `mme_effect_mapping_test.cpp` | `mmert/offscreen.rs` の Ray の行、先頭一致、同名でも別個体の所有者判定、対象別の上書きと材質 7 の表示復帰。`app_mme/menu.rs` で割り当て画面を介した操作も確認。 |
+| `mme_host_object_cache_test.cpp` | `app_mme/menu.rs` の `reused_slot_does_not_inherit_the_removed_models_effect_or_turn_overrides` で、削除、二度の更新、同じ枠への再登録、全削除を確認。生き残った個体の効果とオフスクリーン設定は添字変更にも追従する。 |
+| `mme_initialization_test.cpp` | `app_mme/menu.rs` で 3 回の初期化失敗、成功後の再試行停止、通常描画の継続、再読み込み後の再初期化を同一デバイスで確認。旧試験の呼び出し列は `IEIEIEIBB`。 |
+| `mme_log_test.cpp` | `mds-app/src/ui/mme.rs` で CR、LF、CRLF、空行、末尾行、NUL を照合。`mds-mmert/src/host.rs` でフレーム内の同一通知を一度だけ出し履歴は全部残す。`app_mme/probe.rs` では空の作業フォルダーと既存の `MMEffect.txt` の両方でファイルへの書き込みがないことを検査。 |
+| `mme_offscreen_turn_test.cpp` | **一部**。`mmert/offscreen.rs` で子の実描画、自己非表示、別ターゲットの割り当て、`ScriptExternal` での描画を確認。実物の Ray の D3D9 での周回境界と最初の描画は下記 Wine 環境で到達できなかった。 |
+| `mme_posteffect_message_test.cpp` | **一部**。旧版の `MmeSnapshotMainTargets` が失敗した場合の和英メッセージ、HRESULT、Win32 のモーダル属性に対応する描画面退避処理は wgpu 側に未実装。`mds-mmert/src/host.rs` は通知の重複抑止と履歴を検査。`app_mme/probe.rs` の `script_failure_is_latched_but_keeps_the_native_dump_and_bound_parameters` では別の失敗経路である SAS 実行失敗のログと継続を確認。 |
+| `mme_ray_smoke_test.cpp` | `mds-mme/tests/plans.rs` と `mmert/corpus.rs` で実物の `ray.fx` を旧プランと照合。39 リソース、選択された技法 `DeferredLighting`、中断・再開と 31 回の `Draw=Buffer` が基準。実行できなかったパスは `skipped` として数える。 |
+| `mme_regression.cpp` | **一部**。`mds-mmert/src/control.rs` で名前表、同順位、大小文字、符号付き境界を確認。`mmert/control.rs` で単位行列、`mmert/host.rs` で材質分割と通常描画への復帰を確認。D3DXMesh の vtable、属性表の重複 ID、Lock/Unlock と失敗 HRESULT は Rust のメッシュが公開していない。 |
+| `mme_shader_message_test.cpp` | `mds-mme/tests/shader_messages.rs` で VS/PS の混在、PS 欠落、一致、技法選択、Script エラーとの順番を確認。`app_mme/probe.rs` で全体と材質だけの計 16 条件を実行する。混在単独では SAS を拒否せず、画面には通知し、非対話の旧形式出力は止める。D3D9 の `SkipValidation` は未対応。 |
+| `mme_snapshot_cache_test.cpp` | **一部**。`app_mme/window.rs` で A→同じ A→B→A、外部が保持する A の画素、再初期化後の画素を検証。旧版の複数カラー面・深度面のキャッシュ、編集・再生ごとの借用、失敗時のゲートと D3D9 Reset は未移植。 |
+| `embedded_mme_resources_test.cpp` | **一部**。`app_mme/menu.rs` と `mds-app/tests/ui_coverage.rs` で egui のメニュー、割り当て、ログ、About の操作を検査。Win32 のメニュー、ダイアログ、アイコン群と各画像 ID、RCDATA 117/118、マニフェストの PE 資源検査は旧版固有。 |
+
+## Rust での再現
+
+リポジトリのルートから実行する。Linux x64 での例を示す。既に用意した場合は先頭 2 行を省き、`MDS_CORPUS` を `ray-mmd` の親に、`MDS_VKD3D_LIB` をリポジトリのパッチを適用した vkd3d-shader 2.1 の実ファイルに合わせる。Ray の固定コミットは `218a91cd1c53f49850b2772ebbcb98bf258e75b1`。GPU は Vulkan の llvmpipe でも実行できる。
+
+```bash
+bash tools/fixtures/fetch_corpus.sh
+bash tools/vkd3d/build.sh linux-amd64
+export MDS_CORPUS="${TMPDIR:-/tmp}/mds-corpus"
+export MDS_VKD3D_LIB="${TMPDIR:-/tmp}/mds-vkd3d/linux-amd64/lib/libvkd3d-shader.so.1"
+cd rust
+cargo test --locked -p mds-mme -- --nocapture
+cargo test --locked -p mds-mmert --lib --test anime --test control --test host \
+  --test offscreen --test texture_value --test emm --test material_textures -- --nocapture
+cargo test --locked -p mds-app --lib --test app_mme --test ui_coverage --test viewport -- --nocapture
+cargo test --locked -p mds-mmert --test effect_types --test corpus -- --nocapture --skip ray_mmd
+MDS_MMERT_ONLY='ray.fx' cargo test --locked -p mds-mmert --test corpus ray_mmd -- --nocapture
+```
+
+最後の絞り込みはファイル相対パスに `ray.fx` を含む 2 件を選ぶ。全件を調べる場合は環境変数の指定と `ray_mmd` を外す。プランの一致と、GPU が各パスを実行できたかは別々に集計する。`SKIP`、`skipped`、`ignored` や対象 0 件を合格に含めない。アダプター別ハッシュの未採取も成功扱いしない。基準ファイルや許容値の書き換えは不要。
+
+## 旧版の再取得
+
+同じリポジトリから固定コミットを空の別フォルダーに展開する。現行のビルドツリーや作業ファイルを上書きしない。以下は PowerShell で Windows x64 の VS 2022、Conan 2.27.1、Microsoft の DirectX June 2010 ランタイムと、上記の Ray を利用する例。
+
+```powershell
+$old = Join-Path $env:TEMP ("mds-mme-old-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $old | Out-Null
+git archive --format=tar --output="$old/base.tar" 0c3055369d22b58759e4cc74c2ef8c4d23da263a
+tar -xf "$old/base.tar" -C $old
+Set-Location $old
+$ray = Join-Path $env:MDS_CORPUS 'ray-mmd/ray.fx'
+$env:CONAN_HOME = Join-Path $PWD 'out/old-conan'
+conan profile detect
+$settings = @('--profile:all', 'profiles/x64', '-s', 'compiler.cppstd=17', '-s', 'build_type=Release', '--build=missing', '--lockfile=')
+conan create recipes/bullet275 @settings
+conan install . @settings --output-folder=out/ci
+cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON -DMIKUDANCESTUDIO_DIAG=OFF -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake" -DMIKUDANCESTUDIO_RAY_TEST_EFFECT="$ray"
+cmake --build out/ci/build --config Release
+ctest --test-dir out/ci/build -C Release -R '^(mme_|embedded_mme_resources)' --output-on-failure
+```
+
+旧 HAL 試験の終了 77 は未実施。Linux では初期化とオブジェクトキャッシュだけを次の手順で直接実行できる。
+
+```bash
+old=$(mktemp -d)
+git archive 0c3055369d22b58759e4cc74c2ef8c4d23da263a | tar -x -C "$old"
+cd "$old"
+for name in mme_initialization_test mme_host_object_cache_test
+do
+  clang++ -std=c++17 -I third_party/mmeffect/include "tests/$name.cpp" -o "$old/$name"
+  "$old/$name"
+done
+```
+
+## 実測した差と回帰条件
+
+旧版は上記 2 本を Linux で、残りを MinGW-w64 と Wine の D3D9 HAL で検査した。MinGW 側では旧版の MME 実装を試験ごとにリンクし、ホストの `GetPmdNum` は `src/app/late_ports.cpp` から同じ関数を抜き出した。PE の資源検査とコマンドの測定には別途用意済みの旧 x64 実行ファイルを使用した。実行ファイルの SHA-256 は `e15deb6f5aa7d86af247cf8716f8847f4b7496689a48e79b3071dfca7badba8e`、Microsoft 製 `d3dx9_43.dll` は `84b900dbd7fa978d6e0caee26fc54f2f61d92c9c75d10b35f00e3e82cd1d67b4`。サウンドのない環境では DirectSound 初期化が先に失敗するため、Wine には ALSA の null 出力を使った。
+
+旧版 15 本のうち 14 本は成功。`mme_offscreen_turn_test` は `Ray carrier binding missing` で終了 1 になった。別コピーで同じ呼び出し直後に状態を採取すると、`DeferredLighting` のシェーダーの組み合わせ・世代は適合していたが、`ValidateTechnique` が `0x88760822`（`D3DERR_UNSUPPORTEDTEXTUREFILTER`）を返し、`sceneTechIndex` が −1 になっていた。この条件を飛ばしていない。独立した `mme_ray_smoke_test` は 39 リソース、技法 1 件、31 回のバッファ描画、`hr=0`、`runFailed=0`。
+
+### シェーダーのダイアログと出力
+
+1. 空のディレクトリに `tests/fixtures/rust/` の `chain8.pmx`、`morph4.pmx`、`golden2/floor.x` と `mmegold/` の `control.pmm`、`control.emm`、`control.fx` をコピーする。旧版はアプリケーションと DLL の横で実行し、EMM の `$(mmegold)\control.fx` を `control.fx` に変更する。別の場所の Rust バイナリでは FX の絶対パスを使う。改行と Shift-JIS のバイト列を維持する。
+2. 基準の `control.fx`、`ps_3_0` を `ps_2_0` に変えたもの、`PixelShader = compile ps_3_0 PS();` を削ったもの、世代を混在させた上で `pass P0` に `<int Script=1;>` を足したものの 4 通りを用意する。
+3. それぞれを EMM の `[Effect]` の `Pmd0` に割り当てて下表の 8 コマンドを実行する。さらに `Pmd0 = none`、`Pmd0[0] = <FX のパス>` に変えて最初の 4 コマンドを繰り返す。毎回空の出力先を使う。`out` は既に存在するディレクトリにする。
+
+| 旧形式の引数 | 元の FX での結果 | 混在・PS なし・混在と Script 不正 |
+|---|---|---|
+| `--mds-mme-dump control.pmm out 0` | 0、PNG と MME パラメーター | 1、出力なし |
+| `--mds-frame-dump control.pmm out 0` | 0、PNG | 1、出力なし |
+| `--mds-frame-dump-4096 control.pmm out 0` | 1、PNG 保存後に 4096 角の影マップの検査が失敗 | 1、出力なし |
+| `--mds-trace control.pmm out/control.trace 1` | 0、トレース | 1、出力なし |
+| `--mds-mesh-dump control.pmm out floor.x` | 0、メッシュ記録 | 1、出力なし |
+| `--mds-msaa-probe control.pmm out/report.txt` | 0、サンプル記録 | 1、出力なし |
+| `--mds-edge-probe control.pmm out/report.txt 0` | 0、エッジ記録 | 1、出力なし |
+| `--mds-ground-probe control.pmm out/report.txt 0` | 0、地面影記録 | 1、出力なし |
+
+上記 48 件で両版の終了コードと生成ファイル名が一致した。比較しているのは出力の有無と種類で、PNG 全画素の一致は別の試験で見る。混在だけで SAS の読み込みや単体コンパイルを失敗させない。`mmert/effect_types.rs` と `app_mme/probe.rs` がこの区別を検査する。
+
+### 実行中のエラーと画素の読み戻し
+
+- `mmegold/post.pmm` と `post.emm` の FX に元の `post.fx`、`Work` を `texture2D` から `texture` に変え `RenderColorTarget0=Work[0];` にしたもの、同じ変更を `Small` に加えたものを用いた。`--mds-mme-dump post.pmm out 0` と `--mds-trace post.pmm out/post.trace 1` の計 6 件はいずれも終了 0。前後の不正な指定は 0 番または 7 番のコマンド、`hr=0x00000001` として一度だけログに残る。再読み込みまで処理を停止し、次フレームでも `VIEWPORTPIXELSIZE` は 640×360。3 通りの `post-0.mme.txt` が両版で一致した。
+- 同じ PMM で `app_mme/texture-value.fx` を `post.fx` にコピーする。`A2R10G10B10`、`A2B10G10R10`、`A8R8G8B8`、`A16B16G16R16F`、`A32B32G32R32F` の各 `Format` で出した `post-0.mme.txt` 全文が一致した。2×1 画素を 3 要素に読み、10 ビットの両形式で赤 766/1023、緑 509/1023、青 253/1023、透明度 2/3、余りの 1 要素は全て 0。未対応形式、キューブ、ボリュームは旧版の読み戻し失敗時と同じく 0 にする。wgpu で扱っていない旧 16 ビット整数形式の追加は別途必要。
+- 旧プランは小規模 5 件と Ray 515 件の計 520 件が一致。小規模 5 件の GPU 実行は 3 件成功、2 件は基準どおり読み込み時に拒否された。別に、パス名に `ray.fx` を含む 2 件（実物の `ray.fx` と `Time of fog with godray.fx`）の GPU 実行は 2 件とも省略なしで成功した。llvmpipe（LLVM 20.1.2、Vulkan）での `app_mme` の画像試験は既存の判定対象 7 シーンを通過した。判定対象外の Ray の 0、30 フレームは両方とも一致率 0.98724、平均差 1.809 で画像基準に達しなかった。判定対象と許容差は変更していない。

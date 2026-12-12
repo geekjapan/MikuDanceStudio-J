@@ -1,10 +1,15 @@
 # Bullet 診断による出力変化の検査
 
-`rust/` で次のコマンドを実行する。
+リポジトリのルートから空の出力先を指定する。Python 3.12、Rust 1.95.0 と Clippy を使う。
 
 ```sh
-CXX=false cargo +1.95.0 test --locked -p mds-bullet --test discrete_dynamics_world bullet_diagnostics
+python3 -I -B tools/bullet-replay/solver/check.py --out-dir out/solver-check
 ```
+
+[再生試験](../../../../../tools/bullet-replay/solver/README.md) の一部として実行する。
+`diagnostics/run.stdout` に試験結果、`diagnostics/changes.json` に診断用コピーの差分を残す。
+ばねの速度計算と反復ループの設定箇所が各 1 件でない場合は失敗する。
+通常のソルバーとホスト別の固定署名は変更しない。
 
 各条件でワールドと観測バッファを新しく作る。診断なし、ばねのみ、ソルバーのみ、両方で球 2 個と床を 1/60 秒ずつ 32 回進める。旧試験に合わせて反復は 7 回に設定する。通常の物理演算の既定値は 10 回。
 

@@ -483,7 +483,6 @@ fn selfshadow_0() {
 }
 
 #[test]
-#[ignore = "within 4 is 0.99998, but max 56: 3 pixels where a shadow map texel edge falls 1 px off"]
 fn selfshadow_30() {
     gate("selfshadow", 30);
 }

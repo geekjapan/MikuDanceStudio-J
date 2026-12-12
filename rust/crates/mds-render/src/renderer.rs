@@ -1119,8 +1119,8 @@ impl Renderer {
             });
             pass.set_pipeline(&pipelines.shadow);
             pass.set_bind_group(0, &self.light_group, &[]);
-            // Only the models: an accessory in the map (golden2 `selfshadow-*.png`, the floor)
-            // widens the models' shadows on it by about a texel each side.
+            // 旧 MME は対象オブジェクトが未設定のアクセサリを保留する。
+            // 影マップへの実描画はモデルだけ（tools/renderer-replay）。
             for (index, (&(mesh, _), key)) in frame.models.iter().zip(Self::keys(frame)).enumerate()
             {
                 let res = &self.models[&key];

@@ -140,7 +140,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 *ctx.status = e;
             }
         }
-        if let Some(text) = edit_box(ui, "shadow-range", &shown.to_string(), 48.0) {
+        let (field, text) = edit_box(ui, "shadow-range", &shown.to_string(), 48.0);
+        super::tab_to(ui, field, field);
+        if let Some(text) = text {
             if let Err(e) = commit_range(ctx, &text) {
                 *ctx.status = e;
             }

@@ -349,6 +349,10 @@ impl crate::Document {
             self.pmm.camera_state[3..5].fill(0.0);
             self.refresh_global_tracks();
             self.post_model_reload(pose(self, crate::CameraPoseRequest::AfterFrameSeek)?);
+        } else if let Some(i) = self.active() {
+            let h = &mut self.edit.models[i].history;
+            h.undo_button = true;
+            h.redo_button = false;
         }
         Ok(())
     }

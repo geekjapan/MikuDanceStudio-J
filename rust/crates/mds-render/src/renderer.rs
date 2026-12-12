@@ -109,6 +109,7 @@ fn depth_state(write: bool, stencil: wgpu::StencilState) -> wgpu::DepthStencilSt
 /// The GPU side of one model. The index buffer is written once; the vertex buffers and material
 /// uniforms are rewritten for every frame, because the pose and the material morphs change them.
 struct Prepared {
+    wire_vertices: Option<wgpu::Buffer>,
     vertices: wgpu::Buffer,
     edge_vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -571,7 +572,32 @@ impl Renderer {
                     },
                 ]
             };
+            // 同じ頂点が複数の面で異なる角を占めるため、ワイヤー表示時だけ面順に展開する。
+            if stage.wireframe && self.models[key].wire_vertices.is_none() {
+                let wire = self.model_resource(ModelResource::Vertices, || {
+                    empty_buffer(
+                        &self.device,
+                        wgpu::BufferUsages::VERTEX,
+                        mesh.indices.len() as u64 * BODY_STRIDE,
+                    )
+                })?;
+                self.models.get_mut(key).unwrap().wire_vertices = Some(wire);
+            }
             let p = self.models.get_mut(key).expect("inserted above");
+            if !stage.wireframe {
+                p.wire_vertices = None;
+            }
+            if let Some(buffer) = &p.wire_vertices {
+                let mut data = Vec::with_capacity(mesh.indices.len() * BODY_STRIDE as usize);
+                for &index in &mesh.indices {
+                    let start = index as usize * 8;
+                    let vertex = body.get(start..start + 8).unwrap_or(&[0.0; 8]);
+                    for x in vertex {
+                        data.extend_from_slice(&x.to_ne_bytes());
+                    }
+                }
+                self.queue.write_buffer(buffer, 0, &data);
+            }
             self.queue.write_buffer(&p.vertices, 0, &bytes(&body));
             self.queue.write_buffer(&p.edge_vertices, 0, &edge_data);
             for (k, (m, (buf, _))) in skin.materials.iter().zip(&p.materials).enumerate() {
@@ -582,7 +608,7 @@ impl Renderer {
                         .as_ref()
                         .map_or(0.0, |(_, mode)| *mode as u8 as f32),
                     f32::from(u8::from(mesh.materials[k].flags & FLAG_SHADOW_RECEIVE != 0)),
-                    0.0,
+                    f32::from(u8::from(stage.wireframe)),
                 ];
                 let u = [
                     diffuse(m).as_slice(),
@@ -828,6 +854,7 @@ impl Renderer {
             })
             .collect();
         Prepared {
+            wire_vertices: None,
             vertices: empty_buffer(
                 device,
                 wgpu::BufferUsages::VERTEX,
@@ -970,6 +997,7 @@ impl Renderer {
             self.material_groups(views, [&self.repeat, &self.base_level])
         })?;
         Ok(Prepared {
+            wire_vertices: None,
             vertices,
             edge_vertices,
             indices,
@@ -1385,7 +1413,8 @@ impl Renderer {
             // when two different models overlap in the same frame.
             for kind in [Kind::Body, Kind::Edge] {
                 if stage.hide_models
-                    || (kind == Kind::Edge && (stage.suppress_outlines || stage.transparent_models))
+                    || (kind == Kind::Edge
+                        && (stage.wireframe || stage.suppress_outlines || stage.transparent_models))
                 {
                     continue;
                 }
@@ -1399,7 +1428,7 @@ impl Renderer {
                         continue;
                     }
                     let vertices = if kind == Kind::Body {
-                        &res.vertices
+                        res.wire_vertices.as_ref().unwrap_or(&res.vertices)
                     } else {
                         &res.edge_vertices
                     };
@@ -1448,7 +1477,11 @@ impl Renderer {
                         for pipe in rear.into_iter().chain([pipeline]) {
                             pass.set_pipeline(pipe);
                             pass.set_bind_group(1, &group[usize::from(stage.disable_mipmaps)], &[]);
-                            pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
+                            if stage.wireframe {
+                                pass.draw(m.start..m.start + m.count, 0..1);
+                            } else {
+                                pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
+                            }
                             note(Some(index), kind, m.start, m.count / 3, &|| world);
                         }
                     }

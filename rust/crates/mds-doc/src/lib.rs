@@ -1129,6 +1129,9 @@ impl Document {
         d.edit.blink_phase = self.edit.blink_phase;
         d.edit.max_texture_size = self.edit.max_texture_size;
         d.edit.viewport = self.edit.viewport;
+        // RefreshSelfShadowPanel runs after loading the saved track, even in
+        // model mode. Its distance can differ from the PMM's stored value.
+        refresh::self_shadow(&mut d.pmm, &mut d.edit.self_shadow_mode);
         // `LoadSceneV2_ReleaseTracks`: no model in the selected slot means
         // camera mode.
         if d.active().is_none() {

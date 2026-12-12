@@ -74,13 +74,13 @@ fn sample_clock_matches_windows_avi_streams() {
             audio: None,
         };
         let mut writer = AviWriter::new(File::create(&path).unwrap(), cfg).unwrap();
-        // ストリームの末尾とその直後も調べる。
-        for i in 0..=91 {
+        for i in 0..90 {
             writer.write_frame(&[i; 8 * 4 * 3]).unwrap();
         }
         drop(writer.finish().unwrap());
         let movie = Movie::open_path(&path).unwrap();
         let info = movie.info();
+        assert_eq!((info.start, info.end), (0, 90));
         let stream = native(&path);
         let mut errors = Vec::new();
         // ストリームの末尾とその直後も調べる。

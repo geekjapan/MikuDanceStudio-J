@@ -19,7 +19,9 @@
 //!   頂点を描き、地面影の重複と裏に回った物体の上書きを防ぐ。
 
 mod depth;
+mod order;
 use depth::{Depth, Pass};
+use order::{draw_order, DrawOrder};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -62,6 +64,14 @@ pub enum Source<'a> {
     Accessory(Accessory),
     /// A file that did not load: the object is listed and draws nothing.
     Missing,
+}
+
+/// 主ウィンドウの投影は PMM の出力寸法に従う。VIEWPORTPIXELSIZE は
+/// ウィンドウ内に収めた描画領域の寸法を使う。
+#[derive(Clone, Copy)]
+pub struct Viewport {
+    pub resolution: (u32, u32),
+    pub size: (u32, u32),
 }
 
 /// One frame: the document's scene at `frame`, from `camera`, at `size` pixels.
@@ -326,15 +336,28 @@ fn bone_world(b: &mds_pose::model::Bone) -> Mat {
 
 /// What one frame of [`Host::render`] works from besides the frame itself.
 struct Drawn<'a> {
+    order: Vec<DrawOrder>,
     scenes: Vec<Scene>,
     poses: Vec<Option<Pose>>,
     accessories: Vec<Option<(AccessoryState, Mat)>>,
     frame_world: Mat,
+    resolution: (u32, u32),
     stage: Stage<'a>,
     f: &'a Frame<'a>,
 }
 
 impl Drawn<'_> {
+    fn foreground(&self, plans: &mut Vec<Plan>) {
+        plans.retain(|p| p.o >= self.f.pmm.models.len() || self.order[p.o].foreground);
+        plans.sort_by_key(|p| {
+            self.f
+                .pmm
+                .models
+                .get(p.o)
+                .map_or(u8::MAX, |m| m.selection.combo_index)
+        });
+    }
+
     // RenderModelsEffect と RenderAccessoriesEffectRange は対象ごとに固定描画へ戻る。
     // 距離は影の範囲を変えるが、MME の手法を選ぶ条件には入らない。
     fn shadow_enabled(&self, o: usize) -> bool {
@@ -381,6 +404,7 @@ impl Drawn<'_> {
                 let (state, world) = state.as_ref()?;
                 ((split..255).contains(&a.order)
                     && state.visible
+                    && self.order[pmm.models.len() + i].foreground
                     && self.shadow_enabled(pmm.models.len() + i))
                 .then_some((a.order, world))
             })
@@ -428,6 +452,10 @@ struct Plan {
 }
 
 impl Plan {
+    fn has_effect(&self) -> bool {
+        self.subsets.iter().any(|s| matches!(s, Subset::Effect(_)))
+    }
+
     fn has_standard(&self) -> bool {
         self.host.iter().any(|p| p.body || p.edge)
     }
@@ -717,12 +745,16 @@ impl Host {
         model.update(&gpu.queue, skin);
     }
 
-    /// The scene's objects as the host exports them: the models by draw order (1-based), with
-    /// their bones and morphs from the pose, then the accessories.
-    fn controls(&self, f: &Frame, accessories: &[Option<(AccessoryState, Mat)>]) -> Controls {
+    /// 骨・モーフ・表示の参照元は PMM のスロット、同名の参照先は描画番号で決まる。
+    fn controls(
+        &self,
+        f: &Frame,
+        accessories: &[Option<(AccessoryState, Mat)>],
+        order: &[DrawOrder],
+    ) -> Controls {
         let mut objects = Vec::new();
         for (i, (m, item)) in f.pmm.models.iter().zip(&self.objects).enumerate() {
-            let mut o = Object::model(&item.name, i as i32 + 1);
+            let mut o = Object::model(&item.name, order[i].number);
             let posed = f.poses.iter().find(|p| p.slot == m.slot);
             if let (Kind::Model(shape), Some(posed)) = (&item.kind, posed) {
                 o.shown = posed.visible != 0;
@@ -742,8 +774,8 @@ impl Host {
             objects.push(o);
         }
         let items = self.objects.iter().skip(f.pmm.models.len());
-        for ((a, item), state) in f.pmm.accessories.iter().zip(items).zip(accessories) {
-            let mut o = Object::model(&item.name, i32::from(a.order) + 1);
+        for (item, state) in items.zip(accessories) {
+            let mut o = Object::model(&item.name, order[objects.len()].number);
             o.model = false;
             match state {
                 Some((state, world)) => {
@@ -783,17 +815,41 @@ impl Host {
         f: &Frame,
         stage: Stage<'_>,
     ) -> FrameReport {
+        self.render_in_viewport(gpu, vk, f, stage, None)
+    }
+
+    /// 読み込み時に録画ウィンドウと異なる投影と描画領域を使う。
+    pub fn render_in_viewport(
+        &mut self,
+        gpu: &Gpu,
+        vk: &Vkd3d,
+        f: &Frame,
+        stage: Stage<'_>,
+        viewport: Option<Viewport>,
+    ) -> FrameReport {
         let mut report = FrameReport::default();
-        let Some((mut scene, frame_world, inverse)) =
-            scene(f.camera, f.view_offset, f.light, f.frame, f.elapsed, f.size)
-        else {
+        let Viewport { resolution, size } = viewport.unwrap_or(Viewport {
+            resolution: f.size,
+            size: f.size,
+        });
+        let Some((mut scene, frame_world, inverse)) = scene(
+            f.camera,
+            f.view_offset,
+            f.light,
+            f.frame,
+            f.elapsed,
+            resolution,
+        ) else {
             report.skipped.push("camera matrix".into());
             return report;
         };
         let [r, g, b, a] = mds_render::scene::clear_color(f.pmm);
         scene.background = u32::from_be_bytes([a, r, g, b]);
         scene.ground_shadow = stage.ground_shadow;
-        let view = f.camera.view_with_offset(f.view_offset, f.size.0, f.size.1);
+        scene.viewport = size;
+        let view = f
+            .camera
+            .view_with_offset(f.view_offset, resolution.0, resolution.1);
         let [r, g, b, x, y, z] = f.light;
         let light = Light {
             color: [r, g, b],
@@ -836,7 +892,8 @@ impl Host {
             .iter()
             .map(|a| mds_render::scene::accessory_at(a, f.frame, f.poses))
             .collect();
-        let controls = self.controls(f, &accessories);
+        let order = draw_order(f.pmm);
+        let controls = self.controls(f, &accessories, &order);
         let model_visible = |o: usize| o >= n_models || controls.objects[o].shown;
         let default = Assignment::default();
         let assignment = |o: usize| f.assignments.get(o).unwrap_or(&default);
@@ -909,10 +966,12 @@ impl Host {
             )
             .collect();
         let drawn = Drawn {
+            order,
             scenes,
             poses,
             accessories,
             frame_world,
+            resolution,
             stage,
             f,
         };
@@ -927,7 +986,7 @@ impl Host {
         let mut skipped = Vec::new();
 
         let mut plans = Vec::new();
-        for o in (0..self.objects.len()).filter(|&o| !carriers[o] && model_visible(o)) {
+        for o in (0..self.objects.len()).filter(|&o| !carriers[o]) {
             let Some(model) = &self.objects[o].model else {
                 continue;
             };
@@ -953,6 +1012,8 @@ impl Host {
                 .collect();
             plans.push(self.plan((gpu, vk), &drawn, o, None, draws, &mut report));
         }
+        self.bind_plans(&mut plans, &drawn);
+        plans.retain(|p| model_visible(p.o));
         if scene.effect_shading {
             self.last_light_view_projection = drawn.final_light_matrix(lvp);
             let size = f.shadow_map.texels();
@@ -980,6 +1041,8 @@ impl Host {
         } else {
             self.zplot = None;
         }
+
+        drawn.foreground(&mut plans);
 
         // The offscreen turns: each target of each loaded effect, every object drawn as its rows
         // and the dialog's overrides say.
@@ -1038,11 +1101,12 @@ impl Host {
                         .map(|s| turn_binding(res, &obj, Some(s as i32)))
                         .collect();
                     let plan = self.plan((gpu, vk), &drawn, o, turn, draws, &mut report);
-                    if visible && model_visible(o) {
-                        plans.push(plan);
-                    }
+                    plans.push(plan);
                 }
                 if let Some(target) = target {
+                    self.bind_plans(&mut plans, &drawn);
+                    plans.retain(|p| visible && model_visible(p.o));
+                    drawn.foreground(&mut plans);
                     skipped.extend(self.draw_plans(
                         gpu,
                         &target,
@@ -1139,8 +1203,7 @@ impl Host {
     ) -> Plan {
         let object_pass = drawn.object_pass(o);
         let mut subsets = Vec::with_capacity(draws.len());
-        let mut host = Vec::with_capacity(draws.len());
-        for (s, (d, subset)) in draws.into_iter().enumerate() {
+        for (d, subset) in draws {
             let binding = match d {
                 TurnDraw::Hide => Subset::Hide,
                 TurnDraw::Host => Subset::Host,
@@ -1149,25 +1212,55 @@ impl Host {
                     .filter(|&e| !self.effects[e].effect.sas.run_failed)
                     .map_or(Subset::Host, Subset::Effect),
             };
-            let m = &self.objects[o].model.as_ref().unwrap().materials[s];
-            let standard = |mode| match binding {
-                Subset::Hide => false,
-                Subset::Host => true,
-                Subset::Effect(e) => {
-                    select_technique(&self.effects[e].effect, mode, s, m).is_none()
-                }
-            };
-            host.push(MaterialPasses {
-                body: standard(object_pass),
-                edge: m.edge && drawn.outlines(o) && standard(PASS_EDGE),
-            });
             subsets.push(binding);
         }
         Plan {
             o,
             object_pass,
-            host,
+            host: Vec::with_capacity(subsets.len()),
             subsets,
+        }
+    }
+
+    fn bind_plans(&self, plans: &mut [Plan], drawn: &Drawn) {
+        // 子の描画先や割り当ては物体ごとに作る。描画命令の時点で、同番号の
+        // 別の物体が登録されていればその物体の割り当てを使う。
+        for i in 0..plans.len() {
+            let owner = drawn.order[plans[i].o].owner;
+            if owner == Some(plans[i].o) {
+                continue;
+            }
+            let Some(owner) = owner else {
+                plans[i].subsets.fill(Subset::Host);
+                continue;
+            };
+            let Some(source) = plans.iter().position(|p| p.o == owner) else {
+                plans[i].subsets.fill(Subset::Hide);
+                continue;
+            };
+            for s in 0..plans[i].subsets.len() {
+                plans[i].subsets[s] = plans[source]
+                    .subsets
+                    .get(s)
+                    .copied()
+                    .unwrap_or(Subset::Host);
+            }
+        }
+        for plan in plans {
+            let model = self.objects[plan.o].model.as_ref().unwrap();
+            for (s, (&binding, m)) in plan.subsets.iter().zip(&model.materials).enumerate() {
+                let standard = |mode| match binding {
+                    Subset::Hide => false,
+                    Subset::Host => true,
+                    Subset::Effect(e) => {
+                        select_technique(&self.effects[e].effect, mode, s, m).is_none()
+                    }
+                };
+                plan.host.push(MaterialPasses {
+                    body: drawn.order[plan.o].foreground && standard(plan.object_pass),
+                    edge: m.edge && drawn.outlines(plan.o) && standard(PASS_EDGE),
+                });
+            }
         }
     }
 
@@ -1189,6 +1282,13 @@ impl Host {
             && plans
                 .iter()
                 .any(|p| p.subsets.iter().any(|s| *s != Subset::Hide));
+        let before_shadow = |o: usize| {
+            projected
+                && o.checked_sub(drawn.f.pmm.models.len()).is_some_and(|i| {
+                    i32::from(drawn.f.pmm.accessories[i].order)
+                        < drawn.f.pmm.physics.accessory_render_order
+                })
+        };
         let pass = if projected {
             if turn.is_none() {
                 if let Err(e) =
@@ -1196,6 +1296,13 @@ impl Host {
                 {
                     skipped.push(e);
                 }
+            }
+            // 先描きアクセサリーの最後の変数は、後から描いた地面影の値になる。
+            for p in plans
+                .iter()
+                .filter(|p| before_shadow(p.o) && p.has_effect())
+            {
+                skipped.extend(self.draw_pass(gpu, target, p, drawn, &input, p.object_pass));
             }
             // RenderProjectedGroundShadowPass はアクセサリを先に、続いてモデルを同じ
             // ステンシルに描く。影を落とすモデルに輪郭フラグは要らない。
@@ -1215,12 +1322,7 @@ impl Host {
         };
 
         // 標準の本体と輪郭を合成する位置を決める。手前の物体は地面影の印を消す。
-        if projected
-            || plans
-                .iter()
-                .flat_map(|p| &p.subsets)
-                .any(|s| matches!(s, Subset::Effect(_)))
-        {
+        if projected || plans.iter().any(Plan::has_effect) {
             for p in plans
                 .iter()
                 .filter(|p| p.has_standard() && drawn.visible(p.o))
@@ -1260,7 +1362,7 @@ impl Host {
         for edge in [false, true] {
             for p in plans
                 .iter()
-                .filter(|p| p.subsets.iter().any(|s| matches!(s, Subset::Effect(_))))
+                .filter(|p| !before_shadow(p.o) && p.has_effect())
             {
                 let mode = if edge { PASS_EDGE } else { p.object_pass };
                 skipped.extend(self.draw_pass(gpu, target, p, drawn, &input, mode));
@@ -1280,6 +1382,7 @@ impl Host {
     ) -> Vec<String> {
         let mut skipped = Vec::new();
         if !drawn.visible(p.o)
+            || (mode == p.object_pass && !drawn.order[p.o].foreground)
             || (mode == PASS_EDGE && !drawn.outlines(p.o))
             || p.subsets.iter().all(|s| *s == Subset::Hide)
         {
@@ -1290,6 +1393,11 @@ impl Host {
         let mut scene = drawn.scenes[p.o].clone();
         if base.offscreen_owner.is_some() {
             scene.viewport = (target.color.width(), target.color.height());
+        }
+        if mode == PASS_OBJECT_SS {
+            if let Some(owner) = drawn.order[p.o].owner.filter(|&o| o != p.o) {
+                scene.model_world = base.controls.map(|c| c.objects[owner].world);
+            }
         }
         if mode == p.object_pass {
             let models = &drawn.f.pmm.models;
@@ -1332,9 +1440,10 @@ impl Host {
                 continue;
             }
             if let Subset::Effect(e) = binding {
+                let owner = self.effects[e].owner;
                 let effect = &mut self.effects[e].effect;
                 let input = DrawInput {
-                    owner: Some(p.o),
+                    owner: Some(owner),
                     scene: &scene,
                     geometry: Some((model, s)),
                     draw_type: (mode + 1) as u8,
@@ -1414,7 +1523,9 @@ impl Host {
         let frame = mds_render::Frame {
             width: w,
             height: h,
-            view: f.camera.view_with_offset(f.view_offset, f.size.0, f.size.1),
+            view: f
+                .camera
+                .view_with_offset(f.view_offset, drawn.resolution.0, drawn.resolution.1),
             light: Light {
                 color: [r, g, b],
                 direction: [x, y, z],

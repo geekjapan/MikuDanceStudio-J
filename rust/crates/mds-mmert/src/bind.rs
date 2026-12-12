@@ -125,6 +125,9 @@ pub fn ortho_lh(w: f32, h: f32, near: f32, far: f32) -> Mat {
 #[derive(Clone, Debug)]
 pub struct Scene {
     pub world: Mat,
+    /// 同じ描画番号に別の物体が登録された場合、WORLD 系セマンティクスは
+    /// RenderSnapshot.model_world を使う。matLightViewProj は実際の描画の値。
+    pub model_world: Option<Mat>,
     pub view: Mat,
     pub projection: Mat,
     pub light_view: Mat,
@@ -175,6 +178,7 @@ impl Scene {
         let light_eye = [0, 1, 2].map(|i| target[i] - ld[i] * 100.0);
         Scene {
             world: IDENTITY,
+            model_world: None,
             view: look_at_lh([0.0, 10.0, -45.0], target, [0.0, 1.0, 0.0]),
             projection: perspective_lh(
                 30f32.to_radians(),
@@ -276,14 +280,15 @@ pub fn bind_semantics(params: &[Item], values: &mut [Vec<f32>], d: &Draw) {
         } else {
             (s.view, s.projection)
         };
+        let world = s.model_world.as_ref().unwrap_or(&s.world);
         let matrix = match base.to_ascii_uppercase().as_str() {
-            "WORLD" => Some(s.world),
+            "WORLD" => Some(*world),
             "VIEW" => Some(view),
             "PROJECTION" => Some(proj),
-            "WORLDVIEW" => Some(mul(&s.world, &view)),
+            "WORLDVIEW" => Some(mul(world, &view)),
             "VIEWPROJECTION" => Some(mul(&view, &proj)),
             "WORLDVIEWPROJECTION" if light => Some(s.light_wvp()),
-            "WORLDVIEWPROJECTION" => Some(mul(&s.world, &mul(&view, &proj))),
+            "WORLDVIEWPROJECTION" => Some(mul(world, &mul(&view, &proj))),
             _ => None,
         };
         if let Some(m) = matrix {

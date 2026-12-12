@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use mds_doc::{Document, ModelFile};
 use mds_mmert::emm::{self, Assignment, Live};
-use mds_mmert::host::{Frame, Host, OffscreenTarget, Source};
+use mds_mmert::host::{Frame, Host, OffscreenTarget, Source, Viewport};
 use mds_mmert::scene::Offscreen;
 use mds_mmert::Gpu;
 use mds_physics::PhysicsScene;
@@ -511,9 +511,21 @@ impl Mme {
         stage: Stage<'_>,
         stop_on_dialog: bool,
     ) -> Result<Vec<u8>, String> {
+        self.render_in_viewport(doc, physics, view, stage, stop_on_dialog, None)
+    }
+
+    pub(crate) fn render_in_viewport(
+        &self,
+        doc: &Document,
+        physics: &PhysicsScene,
+        view: &View,
+        stage: Stage<'_>,
+        stop_on_dialog: bool,
+        viewport: Option<Viewport>,
+    ) -> Result<Vec<u8>, String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view.size, None)?;
-        let dialog = self.frame(rt, doc, physics, view, stage);
+        let dialog = self.frame(rt, doc, physics, view, stage, viewport);
         if let (true, Some(error)) = (stop_on_dialog, dialog) {
             return Err(error);
         }
@@ -557,7 +569,7 @@ impl Mme {
     ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view.size, Some(device))?;
-        self.frame(rt, doc, physics, view, stage);
+        self.frame(rt, doc, physics, view, stage, None);
         let Runtime { gpu, host, .. } = rt;
         host.output_into(gpu, texture)
     }
@@ -614,6 +626,7 @@ impl Mme {
         physics: &PhysicsScene,
         view: &View,
         stage: Stage<'_>,
+        viewport: Option<Viewport>,
     ) -> Option<String> {
         let resolve = |p: &str| self.assigned_file(p);
         let f = Frame {
@@ -632,7 +645,7 @@ impl Mme {
             resolve: &resolve,
         };
         let Runtime { gpu, vk, host, .. } = rt;
-        let (report, errors) = gpu.scoped(|| host.render_with_stage(gpu, vk, &f, stage));
+        let (report, errors) = gpu.scoped(|| host.render_in_viewport(gpu, vk, &f, stage, viewport));
         let mut l = self.log.borrow_mut();
         l.extend(report.log);
         if rt.shared {

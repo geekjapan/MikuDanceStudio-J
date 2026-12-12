@@ -57,7 +57,7 @@ fn main() {
         .collect::<Vec<_>>();
     let mut bodies = (0..8).map(|_| body(1.0)).collect::<Vec<_>>();
     let mut objects = vec![island(); 8];
-    let mut shapes = vec![Shape::Sphere { radius: 0.75 }; 8];
+    let mut shapes = [Shape::Sphere { radius: 0.75 }; 8];
     let mut constraints = vec![Vec::<IslandConstraint>::new(); 8];
     let mut thresholds = [1e18; 8];
     let mut live = [false; 8];

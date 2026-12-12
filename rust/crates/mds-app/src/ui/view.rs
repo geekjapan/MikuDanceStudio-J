@@ -3,11 +3,8 @@
 //! boxes (551, 552, 557), the frame volume slider 534, and the V, Shift+V, Alt+Enter and Esc keys
 //! (`src/app/key_ladder.cpp:68` and `:79`, `src/app/pump_edit_keys.cpp:298`).
 //!
-//! The display options live in egui's memory as a [`ViewOptions`] (see [`options`]). Nothing
-//! draws from them yet: `mds-render` has no grid, axes, info overlay, wire frame or edge switch,
-//! and the window shell shows one window. The ones the PMM stores are seeded from it whenever a
-//! document is opened; the menus here do not write them back (`Command::SetViewOption` and
-//! `SetFpsLimit` exist), so a save does not keep them.
+//! 表示上限は PMM の値を参照し、メニューからも同じ値を変更する。
+//! その他の表示設定は egui が保持し、プロジェクトを開いたときに初期化する。
 //!
 //! Through document commands: the output size dialog (212, `ScreenSizeDlgProc`,
 //! `command_file_menu.cpp:436`; a [`super::edit::Form`] that stays open while the size is refused),
@@ -88,7 +85,6 @@ impl ViewOptions {
         o.ground_shadow = p.view.ground_shadow != 0;
         o.ground_shadow_transparent = p.physics.projected_shadow_blend != 0;
         o.self_shadow = p.self_shadow_mode != 0;
-        o.fps_limit = p.view.fps_limit;
         o
     }
 }
@@ -118,7 +114,10 @@ fn with<R>(egui: &egui::Context, editor: &Editor, f: impl FnOnce(&mut ViewOption
 
 /// The current options: what the window shell and the renderer read.
 pub fn options(egui: &egui::Context, editor: &Editor) -> ViewOptions {
-    with(egui, editor, |o| o.clone())
+    ViewOptions {
+        fps_limit: editor.doc.pmm.view.fps_limit,
+        ..with(egui, editor, |o| o.clone())
+    }
 }
 
 fn update<R>(ctx: &mut Ctx, f: impl FnOnce(&mut ViewOptions) -> R) -> Result<R, String> {
@@ -134,7 +133,7 @@ macro_rules! flip {
 
 macro_rules! fps {
     ($limit:expr) => {
-        |c: &mut Ctx| update(c, |o| o.fps_limit = $limit)
+        |c: &mut Ctx| c.editor.apply(Command::SetFpsLimit($limit))
     };
 }
 

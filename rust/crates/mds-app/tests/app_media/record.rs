@@ -313,6 +313,12 @@ fn esc_stops_the_recording() {
     for t in [0, 33, 66] {
         e.pump(t).unwrap();
     }
+    for id in ["menu:234", "menu:235", "menu:236"] {
+        run(&mut e, id).unwrap();
+        for elapsed in [0, 5, 16, 20, 34] {
+            assert_eq!(e.display_wait_ms(66 + elapsed), 0, "{id}");
+        }
+    }
     assert_eq!(e.recording.as_ref().unwrap().n, 2);
     assert_eq!(e.shown_frame(), 2);
     run(&mut e, "key:Esc@recording").unwrap();

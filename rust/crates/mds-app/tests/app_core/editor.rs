@@ -90,6 +90,9 @@ fn play(name: &str, edit: Option<Command>) -> String {
 #[test]
 fn an_edit_while_playing_does_not_seek_the_world() {
     let plain = play("swing600-golden.pmm", None);
+    for limit in [1000.0, 30.0, 60.0] {
+        assert!(plain == play("swing600-golden.pmm", Some(Command::SetFpsLimit(limit))));
+    }
     let edited = play(
         "swing600-golden.pmm",
         Some(Command::SetLight {

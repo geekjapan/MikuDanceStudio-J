@@ -130,6 +130,8 @@ def apply(source, artifacts):
         raise ValueError('C2Rust revision differs from pinned official source')
     if git('status', '--porcelain').strip():
         raise ValueError('C2Rust source must be clean before patching')
+    if digest(patch) == "af97988938e13d36874036d653040df18e232ec8ae33be3ef4f95947d261bd90":
+        raise ValueError("配布中の差分は検査用です。旧版の再生成には ccc2b02c の変換ツール一式が必要です")
     files = patch_destinations(patch)
     for name in files:
         source_file(source, name, required=False)

@@ -1,3 +1,18 @@
+# CMP の順序を配布版で比較する
+
+Linux x86-64 GNU で Rust 1.95.0 と GCC 13 を使用する。リポジトリのルートで次を実行する。
+
+```sh
+out=$(mktemp -d)
+python3 -B tools/vkd3d-rust-probe/check_cmp_orders.py "$out/orders"
+```
+
+現行のネイティブ版を構築し、変更前のライブラリを保存する。入力の spirv.c が固定ハッシュと一致することを確認してから、ゼロ定数先行、型先行の順に変更し、それぞれをビルドする。Rust 側では別々のコピーで対応する順序を選ぶ。各順序で GCC と Rust の出力が正常48件と負例2件で一致することを要求する。未変更の GCC との比較では型先行だけに2件の差が出る。各結果は orders.json と各 matrix ディレクトリに残る。
+
+## 過去の資料
+
+以下は 5ab の入力を使った再生成の記録である。旧成果物が取得できないため、現行の検査と過去の再生成の結果は別々に扱う。v3 で更新した検証ツールは、C++ 部分を撤去した試験用の差分を実際の変換器へ適用する操作を拒否する。旧コンパイラの入力ハッシュと27件の検査条件を維持している。
+
 # Exact CMP translation input
 
 `cmp_input.normalize(original, target, native_library, output, ownership_root)`
@@ -16,7 +31,7 @@ TAR inventory, ten HLSL inputs, archived 5ab compiler patch and all 27 destinati
 The original producer compiler binary identity is unproven. This is a finite
 immutable library/output contract, not a reproducible producer profile.
 
-統合版 `linux-x64-5ab-3ef0-finite-cmp-integrated-v2` は、診断記録を追加した
+統合版 `linux-x64-5ab-3ef0-finite-cmp-integrated-v3` は、診断記録を追加した
 `probe.py` とネイティブ単独実行に対応した `shader_driver.rs` の SHA-256 を
 固定する。5ab の保存済みツール、入力、出力の検査条件は維持する。現行の
 ネイティブプロファイルをこの実験の入力に置き換えることはできない。

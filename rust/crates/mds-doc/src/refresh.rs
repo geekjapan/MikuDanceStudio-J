@@ -48,6 +48,7 @@ pub(crate) fn seek_model(m: &mut pmm::Model, file: &ModelFile, frame: u32, physi
         return;
     }
     mds_pose::keys::seek_model_frame(&mut pose, frame, i32::from(physics_mode));
+    m.selection.load_complete = pose.visible;
     for (p, b) in m.bone_pose.iter_mut().zip(&pose.bones) {
         p.translation = b.trans;
         p.rotation = b.rot_quat;

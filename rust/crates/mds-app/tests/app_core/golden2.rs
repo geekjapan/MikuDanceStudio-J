@@ -379,3 +379,66 @@ fn cpp_dump_saves_the_first_frame_before_reporting_a_missing_shadow_map() {
     assert_eq!(std::fs::read_dir(out).unwrap().count(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn native_dump_keeps_existing_frames_when_a_scene_resource_fails() {
+    if Gpu::new().expect("device").is_none() {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    }
+    let dir = scratch("frame-dump-missing-resource");
+    stage_golden2(&dir);
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let target = out.join("scene-0.png");
+    std::fs::write(&target, b"old").unwrap();
+    let input = dir.join("scene.pmm");
+    let load =
+        |name: &str| Pmm::read(&std::fs::read(dir.join(format!("{name}.pmm"))).unwrap()).unwrap();
+    let mut hidden = load("background");
+    hidden.picture.enabled = 0;
+    let mut avi = load("selfshadow");
+    avi.avi.path.raw = [0; 256];
+    avi.avi.path.raw[..6].copy_from_slice(b"bg.avi");
+    avi.avi.enabled = 1;
+    let mut movie_off = avi.clone();
+    movie_off.avi.enabled = 0;
+    let mut wav = load("selfshadow");
+    wav.wave.path.raw = [0; 256];
+    wav.wave.path.raw[..6].copy_from_slice(b"bg.wav");
+    wav.wave.enabled = 1;
+    for (scene, asset) in [
+        (load("accessory"), "floor.x"),
+        (load("background"), "background.png"),
+        (hidden, "background.png"),
+        (avi, "bg.avi"),
+        (movie_off, "bg.avi"),
+        (wav, "bg.wav"),
+    ] {
+        std::fs::write(&input, scene.write().unwrap()).unwrap();
+        let path = dir.join(asset);
+        if path.exists() {
+            std::fs::remove_file(&path).unwrap();
+        }
+        for broken in [false, true] {
+            if broken {
+                std::fs::write(&path, b"broken").unwrap();
+            }
+            for flag in ["--mds-frame-dump", "--mds-frame-dump-4096", "--mds-trace"] {
+                let mut cli = Command::new(env!("CARGO_BIN_EXE_mds-app"));
+                cli.arg(flag).arg(&input);
+                if flag == "--mds-trace" {
+                    cli.arg(&target).arg("1");
+                } else {
+                    cli.arg(&out).arg("0");
+                }
+                let result = cli.output().unwrap();
+                assert!(!result.status.success());
+                let log = String::from_utf8_lossy(&result.stderr);
+                assert!(log.contains(asset), "{flag} {asset}: {log}");
+                assert_eq!(std::fs::read(&target).unwrap(), b"old");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

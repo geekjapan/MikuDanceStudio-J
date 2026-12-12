@@ -23,12 +23,30 @@ pub fn run_trace(args: &[String]) -> Result<(), String> {
     if out.canonicalize().is_ok_and(|path| path == source) {
         return Err("input PMM and output trace are the same file".into());
     }
-    let doc = file::read(pmm)?;
+    let doc = read_project(pmm)?;
     if doc.pmm.models.is_empty() {
         return Err("the PMM loaded no model".into());
     }
+    let (mme, dialog) = crate::mme::Mme::autoload_report(&doc, Some(pmm));
+    if let Some(message) = dialog {
+        return Err(message);
+    }
+    mme.validate_effects(super::MME_BACKBUFFER)?;
     let dir = pmm.parent().unwrap_or(Path::new("."));
     let mut physics = PhysicsScene::new(&doc.pmm, |p| scene::read_model(dir, p))?;
 
     file::write_atomic(out, |writer| physics.write_trace(writer, frames))
+}
+
+/// The PMM loader asks for a replacement file on a missing or unreadable
+/// accessory. No dialog can be answered in the native headless modes.
+pub(super) fn read_project(pmm: &Path) -> Result<mds_doc::Document, String> {
+    let doc = file::read(pmm)?;
+    let dir = pmm.parent().unwrap_or(Path::new("."));
+    for accessory in &doc.pmm.accessories {
+        let path = scene::resolve(dir, &accessory.path.text);
+        mds_accessory::vac::load_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    super::checked_media(&doc, dir)?;
+    Ok(doc)
 }

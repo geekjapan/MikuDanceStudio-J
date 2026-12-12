@@ -213,6 +213,18 @@ class Captured(unittest.TestCase):
         self.assertEqual(len(maxima["actual_point_errors"]), 3)
         self.assertLessEqual(max(maxima["actual_point_errors"]), 4)
 
+    def test_gpu_rejects_extra_filtered_tests(self):
+        device = common.sample.load_json((EVIDENCE / "result.json").read_bytes())["device"]
+        source = EVIDENCE / "scale"
+        shutil.copyfile(source / "golden2.stderr", self.out / "golden2.stderr")
+        stdout = (source / "golden2.stdout").read_text(encoding="utf-8")
+        count = len(gpu.CONTRACT["calls"]) - 1
+        changed = stdout.replace(f"{count} filtered out", f"1{count} filtered out")
+        self.assertNotEqual(changed, stdout)
+        (self.out / "golden2.stdout").write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "床の変形が未実行"):
+            gpu.variant_report(self.out, device)
+
     def test_gpu_rejects_draw_changes(self):
         log = (EVIDENCE / "observed/golden2.stderr").read_text(encoding="utf-8")
         gpu.draw_report(log)

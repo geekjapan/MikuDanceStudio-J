@@ -17,7 +17,7 @@
 //! this tool reads no model.
 
 use mds_scene::trace::{write_playback_trace, write_scene_trace};
-use std::fs::File;
+mod common;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -79,6 +79,12 @@ fn parse(args: &[String]) -> Option<Args> {
             _ => return None,
         }
     }
+    if out
+        .as_ref()
+        .is_some_and(|path| common::same_file(std::path::Path::new(pmm), path))
+    {
+        return None;
+    }
     Some(Args {
         pmm: PathBuf::from(pmm),
         samples: samples?,
@@ -107,19 +113,7 @@ fn run(args: Args) -> ExitCode {
     };
     let result: Result<(), mds_scene::trace::Error> = match &args.out {
         None => write(&mut std::io::stdout().lock()),
-        Some(path) => {
-            let mut temporary = path.clone().into_os_string();
-            temporary.push(".tmp");
-            let temporary = PathBuf::from(temporary);
-            let result = File::create(&temporary)
-                .map_err(Into::into)
-                .and_then(|mut f| write(&mut f))
-                .and_then(|()| std::fs::rename(&temporary, path).map_err(Into::into));
-            if result.is_err() {
-                let _ = std::fs::remove_file(&temporary);
-            }
-            result
-        }
+        Some(path) => common::write_file(path, |file| write(file)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -3,7 +3,7 @@
 //! with the `]` key (`src/app/pump_edit_keys.cpp:222`).
 //!
 //! Here: display bodies (264, [`segments`]: the wire frames of `DrawPhysicsCollisionDebug`,
-//! `src/render/debug_geometry.cpp:272`, painted over the viewport by [`pass`]), the playtime
+//! `src/render/debug_geometry.cpp:272`, painted by [`viewport::show`]), the playtime
 //! on/off mode switch (271, [`mds_physics::PhysicsScene::always_on_off`], which the C++ keeps in
 //! `playbackAlwaysOnOffMode` and never saves), the gravity dialog (266, the dialog area's
 //! `IDD_GRAVITY`), reset (268), select physical bones (273), select physics ON frames (274,
@@ -32,7 +32,7 @@
 use super::{help, viewport, Ctx};
 use crate::actions::{self, Action, Mode};
 use crate::editor::Editor;
-use egui::{Color32, Id, LayerId, Order, Rect, Stroke};
+use egui::Id;
 use mds_doc::{Command, Track};
 use mds_math::{Mat4, Quat};
 use mds_pose::model::{Model, Rigid};
@@ -129,17 +129,21 @@ pub struct Segment {
 
 const RING: usize = 16;
 
+pub(super) fn record_matrix(rotation: [f32; 3], position: [f32; 3]) -> Mat4 {
+    let rz_rx = Mat4::multiply(
+        &Mat4::rotation_z(rotation[2]),
+        &Mat4::rotation_x(rotation[0]),
+    );
+    let rot = Mat4::multiply(&rz_rx, &Mat4::rotation_y(rotation[1]));
+    let [x, y, z] = position;
+    Mat4::multiply(&rot, &Mat4::translation(x, y, z))
+}
+
 /// `BuildFollowMatrix` (`mds-physics`): `Rz * Rx * Ry * T(rigid)`, then `* T(bone position) *
 /// bone world` for the bone the body follows (a body with no bone and a mode follows the centre
 /// bone, as `ModelDynamicReseat` seats it).
 pub fn body_matrix(model: &Model, r: &Rigid) -> Mat4 {
-    let rz_rx = Mat4::multiply(
-        &Mat4::rotation_z(r.rotation[2]),
-        &Mat4::rotation_x(r.rotation[0]),
-    );
-    let mut o = Mat4::multiply(&rz_rx, &Mat4::rotation_y(r.rotation[1]));
-    let [x, y, z] = r.position;
-    o = Mat4::multiply(&o, &Mat4::translation(x, y, z));
+    let mut o = record_matrix(r.rotation, r.position);
     let bone = match usize::try_from(r.bone) {
         Ok(b) => Some(b),
         Err(_) if r.mode > 0 => Some(model.center_bone),
@@ -203,7 +207,7 @@ fn shape_lines(shape: u8, size: [f32; 3]) -> Vec<Vec<[f32; 3]>> {
     }
 }
 
-fn transform(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
+pub(super) fn transform(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|c| p[0] * m.0[c] + p[1] * m.0[4 + c] + p[2] * m.0[8 + c] + m.0[12 + c])
 }
 
@@ -226,6 +230,26 @@ pub fn world_poses(editor: &Editor) -> HashMap<(u8, usize), Mat4> {
     out
 }
 
+pub(super) fn project_shape(
+    view: &mds_render::View,
+    size: [i32; 2],
+    m: &Mat4,
+    shape: u8,
+    dimensions: [f32; 3],
+    mut line: impl FnMut([i32; 2], [i32; 2]),
+) {
+    for strip in shape_lines(shape, dimensions) {
+        let mut prev = None;
+        for point in strip {
+            let next = viewport::project(view, size, transform(m, point)).map(|(p, _)| p);
+            if let (Some(a), Some(b)) = (prev, next) {
+                line(a, b);
+            }
+            prev = next;
+        }
+    }
+}
+
 /// The wire frames of every rigid body of the world, projected into a picture `size` points wide
 /// and high from the editor's view camera (`DrawPhysicsCollisionDebug` draws with the depth test
 /// off, so none is hidden). Bodies of the loaders' unsupported shapes have no Bullet body and no
@@ -234,7 +258,7 @@ pub fn segments(editor: &Editor, size: [i32; 2]) -> Vec<Segment> {
     if size[0] <= 0 || size[1] <= 0 {
         return Vec::new();
     }
-    let view = editor.camera.view(size[0] as u32, size[1] as u32);
+    let view = editor.camera_view(size.map(|v| v as u32));
     let poses = world_poses(editor);
     let mut out = Vec::new();
     for model in &editor.physics.scene.models {
@@ -244,63 +268,12 @@ pub fn segments(editor: &Editor, size: [i32; 2]) -> Vec<Segment> {
                 .copied()
                 .unwrap_or_else(|| body_matrix(model, r));
             let dynamic = r.static_flag == 0 && r.mass > 0.0;
-            for line in shape_lines(r.shape, r.size) {
-                let points: Vec<_> = line
-                    .iter()
-                    .map(|&p| viewport::project(&view, size, transform(&m, p)))
-                    .collect();
-                for w in points.windows(2) {
-                    if let [Some((from, _)), Some((to, _))] = w {
-                        out.push(Segment {
-                            from: *from,
-                            to: *to,
-                            dynamic,
-                        });
-                    }
-                }
-            }
+            project_shape(&view, size, &m, r.shape, r.size, |from, to| {
+                out.push(Segment { from, to, dynamic });
+            });
         }
     }
     out
-}
-
-/// The picture the viewport area allocated last pass: the largest widget of the background layer
-/// inside the window that senses click and drag (the timeline's strip is larger but runs off the
-/// window).
-// ponytail: the viewport area publishes no rect, so it is found among the previous pass's widgets;
-// an overlay hook in the viewport area replaces this.
-fn picture_rect(egui: &egui::Context) -> Option<Rect> {
-    let window = egui.content_rect().expand(1.0);
-    egui.viewport(|v| {
-        v.prev_pass
-            .widgets
-            .layers()
-            .filter(|(l, _)| l.order == Order::Background)
-            .flat_map(|(_, w)| w.iter())
-            .filter(|w| w.sense.senses_click() && w.sense.senses_drag())
-            .map(|w| w.rect)
-            .filter(|r| window.contains_rect(*r))
-            .max_by(|a, b| a.area().total_cmp(&b.area()))
-    })
-}
-
-const DYNAMIC: Color32 = Color32::from_rgb(255, 0, 0);
-const FOLLOWER: Color32 = Color32::from_rgb(155, 255, 0);
-
-fn paint_bodies(egui: &egui::Context, editor: &Editor) {
-    let Some(rect) = picture_rect(egui) else {
-        return;
-    };
-    let layer = LayerId::new(Order::Background, Id::unique("physics-bodies-layer"));
-    // Above the panels' layer, below the windows.
-    egui.move_to_top(layer);
-    let painter = egui.layer_painter(layer).with_clip_rect(rect);
-    let size = [rect.width() as i32, rect.height() as i32];
-    let at = |p: [i32; 2]| rect.min + egui::vec2(p[0] as f32, p[1] as f32);
-    for s in segments(editor, size) {
-        let colour = if s.dynamic { DYNAMIC } else { FOLLOWER };
-        painter.line_segment([at(s.from), at(s.to)], Stroke::new(1.0, colour));
-    }
 }
 
 // ---- the other rows ----------------------------------------------------------------------------
@@ -570,8 +543,5 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 ui.label(ABOUT);
             });
         egui.data_mut(|d| d.insert_temp(id, open));
-    }
-    if bodies_on(&egui, ctx.editor) {
-        paint_bodies(&egui, ctx.editor);
     }
 }

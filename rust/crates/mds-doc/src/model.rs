@@ -4,7 +4,6 @@
 //! `frame_clipboard.cpp`): mark clearing, undo entries with the records each
 //! step touches (`AppendBoneKeyToUndo`), and the frame bookkeeping.
 
-use crate::global::walk;
 use crate::history::{snapshot, Entry, History, PoseSnapshot};
 use crate::{Error, ModelFile};
 use mds_edit::{
@@ -173,27 +172,6 @@ impl Touched {
     fn add(&mut self, pool: &KeyPool<BoneKey>, i: u32) {
         self.0.entry(i).or_insert_with(|| pool.get(i).cloned());
     }
-    /// The records a register of `frame` on the track of `head` touches:
-    /// `{cur}` on an exact hit, `{cur, fresh}` on append, `{prev, cur,
-    /// fresh}` on insert. Nothing when no record is free.
-    fn register(&mut self, t: &Tracks, head: u32, frame: u32) -> Result<(), Error> {
-        let pool = &t.bone;
-        let cur = walk(pool, head, frame)?;
-        let k = pool.get(cur).ok_or(Error::Edit(mds_edit::Error::Corrupt))?;
-        if k.frame == frame {
-            self.add(pool, cur);
-            return Ok(());
-        }
-        let Some(fresh) = pool.allocate_from_cursor(&mut t.search_cursor.clone()) else {
-            return Ok(());
-        };
-        if k.frame >= frame {
-            self.add(pool, k.previous);
-        }
-        self.add(pool, cur);
-        self.add(pool, fresh);
-        Ok(())
-    }
     fn into_keys(self) -> Vec<(u32, Option<BoneKey>)> {
         self.0.into_iter().collect()
     }
@@ -300,10 +278,11 @@ pub fn register_bones(
     with_tracks(m, &mut e.search_cursor, |t| {
         t.clear_marks();
         for &b in &selected {
-            touched.register(t, b as u32, frame)?;
             first_err(
                 &mut first,
-                t.register_bone_pose_with(&mut rig, &mut extra, b, frame),
+                t.register_bone_pose_recording(&mut rig, &mut extra, b, frame, |p, i| {
+                    touched.add(p, i)
+                }),
             );
         }
         Ok::<_, Error>(())
@@ -488,11 +467,10 @@ pub fn paste(
         }
         t.reset_bone_cursor(&rig);
         for c in &clip.bones {
-            let want = cstr(&c.name);
-            if let Some(b) = rig.bones.iter().position(|b| cstr(&b.name) == want) {
-                touched.register(t, b as u32, (frame as u32).wrapping_add(c.frame))?;
-            }
-            let r = t.register_bone_key_with(&rig, &extra, c, frame, BoneTarget::Named);
+            let r =
+                t.register_bone_key_recording(&rig, &extra, c, frame, BoneTarget::Named, |p, i| {
+                    touched.add(p, i)
+                });
             if first_err(&mut first, r) {
                 break;
             }
@@ -564,18 +542,9 @@ pub fn paste_bones(
         t.clear_marks();
         t.reset_bone_cursor(&rig);
         for c in &clip.bones {
-            let bone = match target {
-                BoneTarget::Named => {
-                    let want = cstr(&c.name);
-                    rig.bones.iter().position(|b| cstr(&b.name) == want)
-                }
-                BoneTarget::Selected(b) => usize::try_from(b).ok(),
-                BoneTarget::Mirrored => mds_edit::mirrored_bone(&rig, &c.name),
-            };
-            if let Some(b) = bone {
-                touched.register(t, b as u32, (frame as u32).wrapping_add(c.frame))?;
-            }
-            t.register_bone_key_with(&rig, &extra, c, frame, target)?;
+            t.register_bone_key_recording(&rig, &extra, c, frame, target, |p, i| {
+                touched.add(p, i)
+            })?;
         }
         Ok::<_, Error>(())
     });
@@ -645,11 +614,14 @@ pub fn load_vmd(
                 physics_disabled: u8::from(u16::from_le_bytes([c[2], c[3]]) == 3939),
                 interpolation,
             };
-            let want = cstr(&clip.name);
-            if let Some(b) = rig.bones.iter().position(|b| cstr(&b.name) == want) {
-                touched.register(t, b as u32, frame.wrapping_add(clip.frame))?;
-            }
-            let r = t.register_bone_key_with(&rig, &extra, &clip, frame as i32, BoneTarget::Named);
+            let r = t.register_bone_key_recording(
+                &rig,
+                &extra,
+                &clip,
+                frame as i32,
+                BoneTarget::Named,
+                |p, i| touched.add(p, i),
+            );
             if first_err(&mut first, r) {
                 break;
             }
@@ -768,40 +740,18 @@ pub fn delete(
     frame: u32,
 ) -> Result<(), Error> {
     let rig = rig(m, s, auto_interpolation);
-    let pool = &m.bone_keys;
-    let marked: Vec<u32> = marked(pool).iter().map(|k| k.0).collect();
-    if !marked.is_empty() {
-        let heads = pool.heads().len() as u32;
-        let mut links: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
-        let get = |l: &BTreeMap<u32, (u32, u32)>, i: u32| {
-            l.get(&i)
-                .copied()
-                .unwrap_or_else(|| pool.get(i).map_or((0, 0), |k| (k.previous, k.next)))
-        };
-        let mut touched = Touched::default();
-        for &i in &marked {
-            let (prev, next) = get(&links, i);
-            for j in [i, prev, next] {
-                touched.add(pool, j);
-            }
-            if i >= heads {
-                let p = get(&links, prev);
-                links.insert(prev, (p.0, next));
-                let n = get(&links, next);
-                links.insert(next, (prev, n.1));
-                links.insert(i, (0, 0));
-            } else {
-                let h = get(&links, i);
-                links.insert(i, (0, h.1));
-            }
-        }
+    let mut touched = Touched::default();
+    let result = with_tracks(m, &mut e.search_cursor, |t| {
+        t.delete_marked_recording(&rig, |p, i| touched.add(p, i))
+    });
+    if !touched.0.is_empty() {
         e.history.push(Entry::BoneKeys {
             frame,
             pose: snapshot(m, 0..rig.bones.len()),
             keys: touched.into_keys(),
         });
     }
-    with_tracks(m, &mut e.search_cursor, |t| t.delete_marked(&rig))?;
+    result?;
     Ok(())
 }
 
@@ -982,10 +932,11 @@ pub fn push_pose_edit(m: &pmm::Model, h: &mut History) {
 }
 
 /// `SnapshotPoseBeforeFrameChange` (VA 0x004A0080): with any bone edited
-/// and not registered, every bone's pose and the frame being left.
+/// and not registered, every bone's pose and the frame at the snapshot.
+/// RefreshFrameContext updates the buttons after the seek, unless following the camera.
 pub fn push_frame_change(m: &pmm::Model, h: &mut History, frame: u32) {
     if m.bone_pose.iter().any(|p| p.flags[1] != 0) {
-        h.push(Entry::BonePoseWithFrame {
+        h.advance(Entry::BonePoseWithFrame {
             frame,
             pose: snapshot(m, 0..m.bone_pose.len()),
         });

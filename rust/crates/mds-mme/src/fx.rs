@@ -217,7 +217,6 @@ impl Fx {
             .iter()
             .filter(|g| !g.modifiers.iter().any(|m| m == "static"))
             .map(|g| {
-                let column_major = g.modifiers.iter().any(|m| m == "column_major");
                 // `float2 K[6][9]` is one array of 54 elements.
                 let elements = if g.array.is_empty() {
                     0
@@ -227,7 +226,13 @@ impl Fx {
                         .map(|d| fold(d).map_or(0, |v| v.int().max(0) as u32))
                         .product()
                 };
-                let mut desc = shape(&g.ty, column_major);
+                // D3DX reports top-level effect matrices as MATRIX_ROWS even when HLSL
+                // packs the shader's constants column-major.
+                let mut desc = shape(&g.ty, false);
+                if desc.class == CLASS_STRUCT && ast.structs.iter().any(|s| s.name == g.ty) {
+                    desc.rows = 0;
+                    desc.columns = 0;
+                }
                 desc.elements = elements;
                 let data = match &g.initializer {
                     Some(Initializer::Value(v)) => data(v, &desc),
@@ -256,13 +261,11 @@ impl Fx {
                     .passes
                     .iter()
                     .map(|p| {
-                        let shader = |state: &str| {
-                            p.states.iter().rev().find_map(|s| match &s.value {
-                                StateValue::Compile(c) if s.name.eq_ignore_ascii_case(state) => {
-                                    Some((c.profile.clone(), c.function.clone()))
-                                }
-                                _ => None,
-                            })
+                        let shader = |state: &str| match p.state(state) {
+                            Some(StateValue::Compile(c)) => {
+                                Some((c.profile.clone(), c.function.clone()))
+                            }
+                            _ => None,
                         };
                         Pass {
                             name: p.name.clone().unwrap_or_default(),
@@ -326,41 +329,22 @@ pub fn shape(ty: &str, column_major: bool) -> Desc {
     if let Some(t) = obj {
         return object(t);
     }
-    let num = |class, ty, rows, columns| Desc {
-        class,
-        ty,
-        rows,
-        columns,
-        elements: 0,
-    };
-    let matrix = if column_major {
-        CLASS_MATRIX_COLUMNS
-    } else {
-        CLASS_MATRIX_ROWS
-    };
-    match ty {
-        "matrix" => return num(matrix, TYPE_FLOAT, 4, 4),
-        "vector" => return num(CLASS_VECTOR, TYPE_FLOAT, 1, 4),
-        _ => {}
+    match mds_fx::reflect::shape(ty, column_major) {
+        Some(s) => Desc {
+            class: s.class,
+            ty: s.ty,
+            rows: u32::from(s.rows),
+            columns: u32::from(s.columns),
+            elements: 0,
+        },
+        None => Desc {
+            class: CLASS_STRUCT,
+            ty: TYPE_VOID,
+            rows: 1,
+            columns: 1,
+            elements: 0,
+        },
     }
-    let (base, dims) = ty.split_at(ty.find(|c: char| c.is_ascii_digit()).unwrap_or(ty.len()));
-    let base_ty = match base {
-        "bool" => TYPE_BOOL,
-        "int" | "uint" | "dword" => TYPE_INT,
-        "float" | "half" | "double" => TYPE_FLOAT,
-        _ => {
-            return num(CLASS_STRUCT, TYPE_VOID, 1, 1);
-        }
-    };
-    let digit = |s: &str| s.parse::<u32>().ok().filter(|n| (1..=4).contains(n));
-    let parsed = match dims.split_once('x') {
-        None if dims.is_empty() => Some(num(CLASS_SCALAR, base_ty, 1, 1)),
-        None => digit(dims).map(|c| num(CLASS_VECTOR, base_ty, 1, c)),
-        Some((r, c)) => digit(r)
-            .zip(digit(c))
-            .map(|(r, c)| num(matrix, base_ty, r, c)),
-    };
-    parsed.unwrap_or(num(CLASS_STRUCT, TYPE_VOID, 1, 1))
 }
 
 fn annotations(list: &[Annotation]) -> Vec<Item> {
@@ -392,7 +376,7 @@ fn data(v: &Value, desc: &Desc) -> Data {
         return Data::None;
     }
     let mut out = Vec::new();
-    if !flatten(v, &mut out) {
+    if !flatten(v, desc.ty, &mut out) {
         return Data::None;
     }
     let n = desc.components();
@@ -406,14 +390,16 @@ fn data(v: &Value, desc: &Desc) -> Data {
     Data::Nums(out.into_iter().map(|x| x.to_type(desc.ty)).collect())
 }
 
-fn flatten(v: &Value, out: &mut Vec<Num>) -> bool {
+fn flatten(v: &Value, ty: u8, out: &mut Vec<Num>) -> bool {
     match v {
         Value::Int(i) => out.push(Num::Int(*i as i32)),
         Value::Float(f) => out.push(Num::Float(*f as f32)),
         Value::Bool(b) => out.push(Num::Bool(*b)),
-        Value::Vector(items) => return items.iter().all(|i| flatten(i, out)),
-        Value::Expr(text) => match fold(text) {
-            Some(n) => out.push(n),
+        Value::Vector(items) => return items.iter().all(|i| flatten(i, ty, out)),
+        Value::Expr(text) => match mds_fx::numeric::fold(text) {
+            Some(n) if ty == TYPE_FLOAT => out.push(Num::Float(n.float())),
+            Some(n) if ty == TYPE_BOOL => out.push(Num::Bool(n.float() != 0.0)),
+            Some(n) => out.push(Num::Int(n.int())),
             None => return false,
         },
         Value::Ident(t) if t == "true" || t == "false" => out.push(Num::Bool(t == "true")),
@@ -422,71 +408,14 @@ fn flatten(v: &Value, out: &mut Vec<Num>) -> bool {
     true
 }
 
-/// Folds an expression of numbers, `+ - * /`, and parentheses the way the HLSL compiler folds
-/// a constant initializer: integers stay integers until a float joins them, floats are 32-bit.
-/// The same rule as `mds_fx::reflect`, whose folder is private.
 pub fn fold(expr: &str) -> Option<Num> {
-    type Toks<'a> = std::iter::Peekable<std::str::SplitWhitespace<'a>>;
-    fn apply(a: Num, op: &str, b: Num) -> Option<Num> {
-        if let (Num::Int(a), Num::Int(b)) = (a, b) {
-            return Some(Num::Int(match op {
-                "+" => a.checked_add(b)?,
-                "-" => a.checked_sub(b)?,
-                "*" => a.checked_mul(b)?,
-                _ => a.checked_div(b)?,
-            }));
-        }
-        let (a, b) = (a.float(), b.float());
-        Some(Num::Float(match op {
-            "+" => a + b,
-            "-" => a - b,
-            "*" => a * b,
-            _ => a / b,
-        }))
-    }
-    fn sum(t: &mut Toks) -> Option<Num> {
-        let mut acc = product(t)?;
-        while let Some(&op @ ("+" | "-")) = t.peek() {
-            t.next();
-            acc = apply(acc, op, product(t)?)?;
-        }
-        Some(acc)
-    }
-    fn product(t: &mut Toks) -> Option<Num> {
-        let mut acc = unary(t)?;
-        while let Some(&op @ ("*" | "/")) = t.peek() {
-            t.next();
-            acc = apply(acc, op, unary(t)?)?;
-        }
-        Some(acc)
-    }
-    fn unary(t: &mut Toks) -> Option<Num> {
-        let tok = t.next()?;
-        match tok {
-            "-" => Some(match unary(t)? {
-                Num::Int(i) => Num::Int(i.checked_neg()?),
-                Num::Float(f) => Num::Float(-f),
-                Num::Bool(b) => Num::Int(-i32::from(b)),
-            }),
-            "+" => unary(t),
-            "(" => {
-                let v = sum(t)?;
-                (t.next()? == ")").then_some(v)
-            }
-            "true" => Some(Num::Bool(true)),
-            "false" => Some(Num::Bool(false)),
-            _ => {
-                let lit = tok.trim_end_matches(['f', 'F', 'h', 'H']);
-                match lit.parse::<i32>() {
-                    Ok(i) if lit.len() == tok.len() => Some(Num::Int(i)),
-                    _ => lit.parse::<f32>().ok().map(Num::Float),
-                }
-            }
-        }
-    }
-    let mut t = expr.split_whitespace().peekable();
-    let v = sum(&mut t)?;
-    t.next().is_none().then_some(v)
+    use mds_fx::numeric::Number;
+    Some(match mds_fx::numeric::fold(expr)? {
+        Number::Int(i) => Num::Int(i as i32),
+        Number::Unsigned(u) => Num::Int(u as i32),
+        Number::Float(f) => Num::Float(f),
+        Number::Bool(b) => Num::Bool(b),
+    })
 }
 
 #[cfg(test)]
@@ -504,6 +433,58 @@ mod tests {
         assert_eq!(s("float2"), (CLASS_VECTOR, TYPE_FLOAT, 1, 2));
         assert_eq!(s("texture2D"), (CLASS_OBJECT, TYPE_TEXTURE2D, 0, 0));
         assert_eq!(s("VS_OUT"), (CLASS_STRUCT, TYPE_VOID, 1, 1));
+    }
+
+    #[test]
+    fn d3dx_numeric_initializers_preserve_int_bits_and_template_shapes() {
+        let src = b"static const half3 Hidden = {1,2,3};
+            int Mask = (0x1000000 | 1); int Shifted = 1 << 25;
+            int Octal = 010; uint Last = 4294967295u;
+            int Min = (-2147483647-1); int Max = 2147483647;
+            int3 Bits = { 16777217, -16777219, 0xffffffff };
+            vector<half,3> V=vector<half,3>(1,2,3);
+            matrix<float,2,2> M={3,4,5,6};";
+        let fx = Fx::new(&Effect::parse_bytes("types.fx".as_ref(), src).unwrap());
+        assert_eq!(fx.params.len(), 9);
+        let param = |name| &fx.params[fx.param_by_name(name).unwrap()];
+        for (name, value) in [
+            ("Mask", 16777217),
+            ("Shifted", 33554432),
+            ("Octal", 8),
+            ("Last", -1),
+            ("Min", i32::MIN),
+            ("Max", i32::MAX),
+        ] {
+            assert_eq!(param(name).get_int(), Some(value), "{name}");
+        }
+        assert_eq!(
+            param("Bits").data,
+            Data::Nums(vec![Num::Int(16777217), Num::Int(-16777219), Num::Int(-1)])
+        );
+        assert_eq!(param("V").desc, shape("float3", false));
+        assert_eq!(param("V").get_vector([0.0; 4]), Some([1.0, 2.0, 3.0, 0.0]));
+        assert_eq!(param("M").desc, shape("float2x2", false));
+        assert_eq!(
+            param("M").data,
+            Data::Nums([3.0, 4.0, 5.0, 6.0].map(Num::Float).to_vec())
+        );
+    }
+
+    #[test]
+    fn d3dx_constant_references_and_effect_defaults() {
+        let src = b"static const int Mask=1<<24; int WithBit=Mask|1;
+            static const int N=1+2; vector<float,N> V={3,4,5};
+            static const half3 HV={1,2,3}; float3 FV=HV;
+            typedef float Measure; Measure Length=2.5;
+            int Deferred=true?1:2; float2 Invalid={1.0/0.0,1.0};";
+        let fx = Fx::new(&Effect::parse_bytes("constants.fx".as_ref(), src).unwrap());
+        let param = |name| &fx.params[fx.param_by_name(name).unwrap()];
+        assert_eq!(param("WithBit").get_int(), Some(16777217));
+        assert_eq!(param("V").desc, shape("float3", false));
+        assert_eq!(param("FV").get_vector([0.0; 4]), Some([1.0, 2.0, 3.0, 0.0]));
+        assert_eq!(param("Length").get_float(), Some(2.5));
+        assert_eq!(param("Deferred").get_int(), Some(0));
+        assert_eq!(param("Invalid").get_vector([0.0; 4]), Some([0.0; 4]));
     }
 
     #[test]

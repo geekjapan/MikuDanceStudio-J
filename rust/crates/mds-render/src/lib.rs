@@ -28,7 +28,7 @@
 //! renormalized; with self-shadow on it is a blend toward the toon's shadow color by the angle to
 //! the light (see [`SelfShadow::shades`]). A back face is lit with its normal as it is, not
 //! flipped. Materials with the edge flag get an inverted-hull edge.
-//! Diffuse alpha blends. The ground shadow is the model and its edge hull flattened along the light
+//! Diffuse alpha blends. The ground shadow is the edge hull alone flattened along the light
 //! onto the ground, blended once per pixel.
 //!
 //! The vertex buffers and material values of every frame are `mds-skin`'s: BDEF, SDEF and QDEF
@@ -44,12 +44,17 @@
 //!
 //! Under self-shadow (modes 1 and 2) the models draw depth into a map from the light, 2048 x 2048
 //! or 4096 x 4096 ([`Stage::shadow_map`]), and every material that receives the self-shadow
-//! compares against it.
+//! compares against it. [`Stage::shadow_map_display`] draws that map in gray over the picture.
+//!
+//! [`Stage::grid`] draws the ground grid and the axes as lines one pixel wide, depth tested.
+//!
+//! [`Camera::view_with_offset`] draws the model view's offsets.
 
 mod accessory;
 mod mesh;
 pub mod picture;
 mod png;
+pub mod probe;
 mod renderer;
 pub mod scene;
 mod texture;
@@ -58,10 +63,10 @@ mod view;
 pub use accessory::{AccessoryDraw, AccessoryMesh};
 use mds_formats::pmx::Pmx;
 pub use mesh::{Mesh, Pose};
-pub use renderer::Renderer;
+pub use renderer::{MaterialPasses, ModelResource, ModelUploadError, Renderer, StandardDraw};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use texture::Image;
-pub use view::{Camera, Light, View};
+pub use view::{Camera, CameraFrame, Light, View};
 
 pub const WIDTH: u32 = 512;
 pub const HEIGHT: u32 = 512;
@@ -164,19 +169,33 @@ pub struct Frame<'a> {
 pub struct Stage<'a> {
     /// The projected ground shadow (the PMM view flag `ground_shadow`), or `None`.
     pub ground_shadow: Option<GroundShadow>,
+    /// 非再生でビューポートの操作対象がボーンのとき、輪郭の描画を省く。
+    pub suppress_outlines: bool,
     /// Self-shadow (modes 1 and 2), or `None` (mode 0).
     pub self_shadow: Option<SelfShadow>,
+    /// 描画するモデルごとの加算指定。Frame::models と同順で、未指定なら通常合成。
+    pub additive_models: &'a [bool],
     /// The accessories, in draw order; [`scene::accessory_at`] places one.
     pub accessories: &'a [AccessoryDraw<'a>],
     /// The background picture, drawn behind everything.
     pub picture: Option<Picture<'a>>,
+    /// 背景画像の上、グリッドとモデルの下に重ねる AVI の表示フレーム。
+    pub movie: Option<Picture<'a>>,
     /// The self-shadow map's size.
     pub shadow_map: ShadowMapSize,
+    /// The ground grid and the axes (the PMM view flag `ground_grid`): gray lines 5 units apart
+    /// over -50 to 50 along x and z, and the +x, +y and -z axes in red, green and blue to 70.
+    pub grid: bool,
+    /// The self-shadow map display (key Shift+G): the map drawn in gray, its depth from black
+    /// (near the light) to white (far, or nothing drawn), into this rectangle (left, top, right,
+    /// bottom in output pixels, as [`Picture::rect`]), over everything. Nothing is drawn when the
+    /// frame draws no map. No golden image shows the display, so its look is not the C++ app's.
+    pub shadow_map_display: Option<[f32; 4]>,
 }
 
 /// The size of the self-shadow map, square. The app's default is 2048 (the render target of the
-/// `shadow` lines of the golden2 probes); its shadow panel also offers 4096, which no golden image
-/// covers.
+/// `shadow` lines of the golden2 probes); its shadow panel also offers 4096, captured in the
+/// `selfshadow4096` golden images.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowMapSize {
     #[default]
@@ -209,13 +228,18 @@ impl Stage<'_> {
     pub fn legacy(frame: &Frame) -> Stage<'static> {
         Stage {
             ground_shadow: None,
+            suppress_outlines: false,
             self_shadow: frame.toon.then_some(SelfShadow {
                 mode: 2,
                 distance: 0.0,
             }),
+            additive_models: &[],
             accessories: &[],
             picture: None,
+            movie: None,
             shadow_map: ShadowMapSize::default(),
+            grid: false,
+            shadow_map_display: None,
         }
     }
 }

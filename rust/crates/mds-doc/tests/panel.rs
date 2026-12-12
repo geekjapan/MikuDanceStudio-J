@@ -757,3 +757,30 @@ fn an_empty_pose_clipboard_is_inert_and_missing_targets_keep_zeroed_undo_slots()
     assert_eq!(poses[1].rotation, [0.; 4]);
     assert_eq!(poses[1].edited, 0);
 }
+
+#[test]
+fn only_one_enables_additive_blending_when_opening_a_project() {
+    let mut d = doc();
+    d.apply(Command::LoadAccessory {
+        path: r".\cube.x".into(),
+        data: std::fs::read(dir().join("accessory/cube.x")).unwrap(),
+    })
+    .unwrap();
+    for flag in 0..=255 {
+        d.pmm.models[0].post_load = flag;
+        d.pmm.accessories[0].state.additive = flag;
+        let bytes = d.pmm.write().unwrap();
+        let raw = mds_formats::pmm::Pmm::read(&bytes).unwrap();
+        assert_eq!(raw.models[0].post_load, flag);
+        assert_eq!(raw.accessories[0].state.additive, flag);
+        let loaded = Document::load(&bytes, |path| std::fs::read(dir().join(path)).ok()).unwrap();
+        let on = u8::from(flag == 1);
+        for p in [
+            &loaded.pmm,
+            &mds_formats::pmm::Pmm::read(&loaded.save().unwrap()).unwrap(),
+        ] {
+            assert_eq!(p.models[0].post_load, on);
+            assert_eq!(p.accessories[0].state.additive, on);
+        }
+    }
+}

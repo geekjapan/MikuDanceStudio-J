@@ -310,6 +310,29 @@ fn lowest_priority_video_stream_wins_and_ties_keep_the_first() {
 }
 
 #[test]
+fn only_the_selected_video_stream_needs_a_decoder() {
+    let (frame, rgba) = solid(4, 2, 24, 50, true);
+    let raw = video(2, 30, 0, bih(4, 2, 24, 0), vec![frame]);
+    let h264 = |priority| {
+        video(
+            priority,
+            30,
+            0,
+            bih(4, 2, 24, u32::from_le_bytes(*b"H264")),
+            vec![vec![1]],
+        )
+    };
+    let mut movie = open(avi(&[h264(5), raw.clone()], 2)).unwrap();
+    assert_eq!(movie.frame(0).unwrap().rgba, rgba);
+    for priority in [1, 2] {
+        assert_eq!(
+            open(avi(&[h264(priority), raw.clone()], 2)).err(),
+            Some(MovieError::Unsupported("H264".into()))
+        );
+    }
+}
+
+#[test]
 fn a_dropped_frame_shows_the_previous_one() {
     let (f0, r0) = solid(4, 2, 24, 3, true);
     let s = video(0, 30, 0, bih(4, 2, 24, 0), vec![f0, vec![]]);

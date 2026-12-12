@@ -10,6 +10,8 @@ use super::{button, Ctx};
 use crate::actions::Action;
 use mds_doc::{Command, GlobalTrack};
 
+pub(super) const PANEL: super::Panel = super::Panel::new(2, "ctl:469", "ctl:470");
+
 const ACTIONS: &[Action] = &[
     Action::inline("ctl:455"),
     Action::inline("ctl:456"),
@@ -25,8 +27,8 @@ const ACTIONS: &[Action] = &[
     Action::inline("ctl:466"),
     Action::run("ctl:467", reset, true),
     Action::run("ctl:468", register, true),
-    Action::inline("ctl:469"),
-    Action::inline("ctl:470"),
+    Action::run(PANEL.collapse, |c| PANEL.set(c, false), false),
+    Action::run(PANEL.expand, |c| PANEL.set(c, true), false),
 ];
 
 pub fn actions() -> &'static [Action] {

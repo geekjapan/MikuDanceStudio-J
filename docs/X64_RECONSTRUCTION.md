@@ -44,6 +44,4 @@ IDA 导出的 MMD 地址以 `0x7FF7CB420000` 为 image base。重开数据库或
 
 ## 构建与验证记录
 
-构建以 `profiles/x64` 为基准，先创建仓库中的 Bullet 配方，再安装应用依赖。完整命令统一维护在 [发布说明](RELEASES.md#reproduce-the-release-build)，避免使用旧的工作站锁文件或上游 Bullet 替代本地修改版。输出路径以实际生成结果为准。
-
-完整构建、CTest和资源验证的最新实际运行结果由当轮修复报告记录。本文件不以一个固定的历史增量构建结果保证全新环境可构建，也不将局部测试通过称为MMD/MME全面等价。
+旧版 C++ 的 x64 对照构建使用 `profiles/x64` 和本地 Bullet 配方。历史 CTest 结果见[旧版验证记录](PORTING_STATUS.md)。Rust 版的构建和打包步骤见[打包说明](PACKAGING.md)，与旧版的行为差异见[对照测试](RUST_TEST_PARITY.md)。局部测试通过不能证明 MMD 和 MME 全面等价。

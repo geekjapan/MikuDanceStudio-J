@@ -985,15 +985,15 @@ pub unsafe extern "C" fn preproc_add_macro(
     if r#macro.is_null() {
         return r#false != 0;
     }
-    (*r#macro).name = name;
-    (*r#macro).arg_names = arg_names;
-    (*r#macro).arg_count = arg_count;
-    (*r#macro).body.text = *body;
-    (*r#macro).body.location = *body_loc;
+    (*crate::required(r#macro)).name = name;
+    (*crate::required(r#macro)).arg_names = arg_names;
+    (*crate::required(r#macro)).arg_count = arg_count;
+    (*crate::required(r#macro)).body.text = *body;
+    (*crate::required(r#macro)).body.location = *body_loc;
     ret = rb_put(
         &raw mut (*ctx).macros,
         name as *const ::core::ffi::c_void,
-        &raw mut (*r#macro).entry,
+        &raw mut (*crate::required(r#macro)).entry,
     );
     if ret != 0 {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
@@ -1235,7 +1235,7 @@ unsafe extern "C" fn rb_remove(mut tree: *mut rb_tree, mut entry: *mut rb_entry)
         (*(*iter).parent).right = child;
     }
     if !child.is_null() {
-        (*child).parent = (*iter).parent;
+        (*crate::required(child)).parent = (*iter).parent;
     }
     parent = (*iter).parent;
     need_fixup = (rb_is_red(iter) == 0) as ::core::ffi::c_int;
@@ -1313,7 +1313,7 @@ unsafe extern "C" fn rb_remove(mut tree: *mut rb_tree, mut entry: *mut rb_entry)
             }
             (*w).flags |= RB_FLAG_RED as ::core::ffi::c_uint;
             child = parent;
-            parent = (*child).parent;
+            parent = (*crate::required(child)).parent;
         }
         if !child.is_null() {
             (*crate::required(child)).flags &= !RB_FLAG_RED as ::core::ffi::c_uint;
@@ -1352,14 +1352,14 @@ unsafe extern "C" fn preproc_get_top_file(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn preproc_free_macro(mut r#macro: *mut preproc_macro) {
     let mut i: ::core::ffi::c_uint = 0;
-    vkd3d_free((*r#macro).name as *mut ::core::ffi::c_void);
+    vkd3d_free((*crate::required(r#macro)).name as *mut ::core::ffi::c_void);
     i = 0 as ::core::ffi::c_uint;
-    while (i as size_t) < (*r#macro).arg_count {
-        vkd3d_free(*(*r#macro).arg_names.offset(i as isize) as *mut ::core::ffi::c_void);
+    while (i as size_t) < (*crate::required(r#macro)).arg_count {
+        vkd3d_free(*(*crate::required(r#macro)).arg_names.offset(i as isize) as *mut ::core::ffi::c_void);
         i = i.wrapping_add(1);
     }
-    vkd3d_free((*r#macro).arg_names as *mut ::core::ffi::c_void);
-    vkd3d_string_buffer_cleanup(&raw mut (*r#macro).body.text);
+    vkd3d_free((*crate::required(r#macro)).arg_names as *mut ::core::ffi::c_void);
+    vkd3d_string_buffer_cleanup(&raw mut (*crate::required(r#macro)).body.text);
     vkd3d_free(r#macro as *mut ::core::ffi::c_void);
 }
 unsafe extern "C" fn preproc_was_writing(mut ctx: *mut preproc_ctx) -> bool {

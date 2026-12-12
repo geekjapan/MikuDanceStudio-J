@@ -16,7 +16,7 @@ python3 -I scripts/release.py --tag v10.06 --verify-ref
 
 ## GitHub Actions の検証範囲
 
-[配布用ワークフロー](../.github/workflows/rust-package.yml) は PR のコミットで Windows x64、Linux x64、macOS arm64 の Rust 版をビルドします。各アーカイブを新しいディレクトリに展開し、その中の `mds-app` から物理トレース、メッシュ情報、MME の読み込みを確認します。描画の判定とローカルでの再現手順は [PACKAGING.md](PACKAGING.md) にあります。検証を通過したアーカイブと SHA-256 は Actions の成果物になります。
+[配布用ワークフロー](../.github/workflows/rust-package.yml) は PR のコミットで Windows x64、Linux x64、macOS arm64 の Rust 版をビルドします。各アーカイブを新しいディレクトリに展開し、その中の `mds-app` から物理トレース、メッシュ情報、MME の読み込み、スクリプトの編集・保存を確認します。Linux では描画診断と GUI からの保存・再読込も検証します。描画の判定とローカルでの再現手順は [PACKAGING.md](PACKAGING.md) にあります。検証を通過したアーカイブと SHA-256 は Actions の成果物になります。
 
 [Windows release](../.github/workflows/release.yml) は従来どおり `v*` のタグイベントまたは既存タグを指定した手動実行を受け付けます。対象は Windows x64 だけです。
 

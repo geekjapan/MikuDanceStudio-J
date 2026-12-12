@@ -1,5 +1,6 @@
 """展開した Rust アプリから PMM、MME、メッシュ、PNG の入出力を検査する。"""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -21,8 +22,9 @@ FIXTURES = ROOT / "tests/fixtures/rust"
 def prepare(directory):
     for folder in ("scene", "mme", "out"):
         (directory / folder).mkdir()
-    for name in ("swing600.pmm", "swing600-golden.pmm", "chain8.pmd", "chain8.pmx",
-                 "chain8_ik.pmx", "morph4.pmx", "accessory/cube.x", "accessory/cube_bin.x"):
+    for name in ("swing600.pmm", "swing600-golden.pmm", "chain8.pmd", "chain8.pmx", "chain8_ik.pmx",
+                 "morph4.pmx", "accessory/cube.x", "accessory/cube_bin.x", "golden2/groundshadow.pmm",
+                 "golden2/selfshadow.pmm", "golden2/shadow_floor.x"):
         shutil.copyfile(FIXTURES / name, directory / "scene" / Path(name).name)
     for name in ("mmegold/anime.pmm", "mmegold/anime.fx", "chain8.pmx", "morph4.pmx"):
         shutil.copyfile(FIXTURES / name, directory / "mme" / Path(name).name)
@@ -88,6 +90,42 @@ def diagnostics(exe, target, directory):
     print("OK MME ライブラリの読み込みと欠落時の出力保護")
 
 
+def script(exe, directory):
+    target = directory / "edited"
+    target.mkdir()
+    (directory / "invalid.txt").write_text("save pmm early.pmm\nunknown op\n", encoding="utf-8")
+    run(exe, directory, "--mds-script", "invalid.txt", "edited", expected=1)
+    if any(target.iterdir()):
+        raise ValueError("A syntax error must prevent earlier saves")
+    # 相対入力は実行ファイルの隣に置く。出力場所と作業ディレクトリは別にする。
+    for name in ("camera3.pmm", "chain8.pmd", "chain8.pmx", "chain8_ik.pmx", "morph4.pmx"):
+        shutil.copyfile(FIXTURES / name, exe.parent / name)
+    source = FIXTURES / "script2"
+    shutil.copyfile(source / "multiply-camera.txt", directory / "edit.txt")
+    run(exe, directory, "--mds-script", "edit.txt", "edited")
+    reference = source / "expected/multiply-camera"
+    if {p.name for p in target.iterdir()} != {p.name for p in reference.iterdir()}:
+        raise ValueError("Unexpected files from --mds-script")
+    rows = (reference / "manifest.tsv").read_text(encoding="utf-8").splitlines()
+    manifest = [rows[0]]
+    for row in rows[1:]:
+        step, name, digest = row.split("\t")
+        expected = (reference / name).read_bytes()
+        if hashlib.sha256(expected).hexdigest() != digest:
+            raise ValueError(f"Invalid reference hash: {name}")
+        if name.endswith(".emm"):
+            # 自動生成された EMM は、Windows の採取環境の絶対パスだけを置換する。
+            original = rb"C:\mds\w2-script2\repo\out\ci\build\Release" + b"\\"
+            expected = expected.replace(original, (str(exe.parent) + os.sep).encode("cp932", errors="xmlcharrefreplace"))
+        data = (target / name).read_bytes()
+        if data != expected:
+            raise ValueError(f"Unexpected script output: {name}")
+        manifest.append(f"{step}\t{name}\t{hashlib.sha256(data).hexdigest()}")
+    if (target / "manifest.tsv").read_bytes() != ("\n".join(manifest) + "\n").encode():
+        raise ValueError("Unexpected script manifest")
+    print("OK スクリプト編集の PMM、EMM、VMD と manifest.tsv")
+
+
 def render(exe, directory, allow_no_adapter):
     frames = ("0", "150", "300", "599")
     err = run(exe, directory, "--frame-dump", "scene/swing600-golden.pmm", "out", *frames,
@@ -101,6 +139,20 @@ def render(exe, directory, allow_no_adapter):
     for frame in (0, 3):
         compare.read_png(directory / f"out/anime-{frame}.png")
     print("OK MME の PNG 出力")
+    run(exe, directory, "--mds-msaa-probe", "scene/swing600.pmm", "out/msaa.txt")
+    require_equal(directory / "out/msaa.txt", FIXTURES / "golden2/msaa.txt")
+    for probe in ("edge", "ground"):
+        name = f"groundshadow.{probe}.txt"
+        run(exe, directory, f"--mds-{probe}-probe", "scene/groundshadow.pmm", f"out/{name}", "0", "30")
+        require_equal(directory / "out" / name, FIXTURES / "golden2" / name)
+    run(exe, directory, "--mds-frame-dump-4096", "scene/selfshadow.pmm", "out", "0", "30")
+    for frame in (0, 30):
+        compare.read_png(directory / f"out/selfshadow-{frame}.png")
+    err = run(exe, directory, "--mds-frame-dump-4096", "scene/groundshadow.pmm", "out", "0", "30", expected=1)
+    if "4096" not in err or (directory / "out/groundshadow-30.png").exists():
+        raise ValueError("Expected a stop after the first frame without a self-shadow map")
+    compare.read_png(directory / "out/groundshadow-0.png")
+    print("OK 4096 のセルフシャドウと影マップ未作成時の出力順")
 
 
 def editor(exe, directory):
@@ -129,6 +181,7 @@ def main():
         render(exe, directory, args.allow_no_adapter)
         if args.gui:
             editor(exe, directory)
+        script(exe, directory)
 
 
 if __name__ == "__main__":

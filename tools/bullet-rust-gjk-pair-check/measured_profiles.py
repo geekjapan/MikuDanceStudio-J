@@ -101,6 +101,31 @@ ADDITIONS = {'rust/crates/mds-bullet/tests/' + path for path in
               ['archive-intersect.tsv', 'archive-merge.tsv', 'inline-aabb.tsv',
                'inputs.tsv', 'provenance.json', 'select.tsv']]]}
 HOSTS = {'macos-arm64', 'linux-arm64', 'linux-x64', 'windows-x64'}
+MMD_DYNAMICS = {
+    'kind': 'mmd-axis-sweep-dynamics-source-only',
+    'outer_gjk_execution': 'UNRUN',
+    'replacements': {
+        'rust/crates/mds-bullet/src/core/discrete_collision_world.rs': {
+            'lf': ['3474b0f20b443c31cb3a6b685e62cdb4eecdec4f50b66ec6c50bbeca142b9e58',
+                   '7b00e0cfa7df448190fb63d5854a3ea034d8c898dfc210011a8f093851834297'],
+            'crlf': ['56fdab2d6de6303e4e043e5c285e7ac81babfcab18da3db0d2d783c1d50c22e3',
+                   '51e9b9911057cec444a8d2d47634c4a3b4350e8fd17d5c8ce1d62d6206a7d549'],
+        },
+        'rust/crates/mds-bullet/src/core/discrete_dynamics_world.rs': {
+            'lf': ['0592795ff3268bf28d482d5de8a867666242cc7d205907c59465d58c1564850f',
+                   '6c9325bcf58d53c4776473bffd7c5d204a953b1b4e9be24def60fab09508274b'],
+            'crlf': ['0d96728e3d323f59eeba3d304816613b60dfeddd68c099b4a8748ef28ac449c2',
+                   '5136f26bc0ea3323b3b78ef375bbe9debfb2ae4d7a38f4e30c6129724fc45868'],
+        },
+        'rust/crates/mds-bullet/src/core/mmd_collision_world.rs': {
+            'lf': ['b2c170abc64007637f4f84e045c0d32c69e0fa3b0d5edde3582069983519a13e',
+                   'b94e6ca0177b0452920ad1c0b35b55d7f226e88596b66b83735d271155ceccfc'],
+            'crlf': ['b1b8bdcd47f15bbd235c9a08f44112f0fd5c164c04c3761efbf01cc3395c4b32',
+                   '36751af9fcad39c85e640c1274b1762d919148ead1f4a6f1362cf74c631b063a'],
+        },
+    },
+}
+MMD_DYNAMICS_SHA256 = '08f5765239217baf2218da452515b2fcfe953d39e96d8f58beaa9af4eac9896d'
 COMMANDS = {'native-command.json', 'effective-native-command.json', 'observed-command.json'}
 STREAMS = {'capture/' + prefix + name + '.tsv'
            for prefix in ['', 'compact-', 'fallback-'] for name in ['inputs', 'native', 'observed', 'rust']}
@@ -460,6 +485,7 @@ def approved_source_map(manifest, host):
            'immutable dynamics world c23 test format admission')
     protected = apply_mmd_collision_admission(manifest, host, protected)
     protected = apply_mmd_collision_format_admission(protected, host)
+    protected = apply_mmd_dynamics_admission(protected, host)
     return {**protected, **current_verification_map(manifest, host)}
 
 
@@ -496,6 +522,17 @@ def apply_mmd_collision_format_admission(protected, host):
     path = admission['path']
     schema(protected.get(path) == identity['old_sha256'], 'MMD collision world format old identity')
     return {**protected, path: identity['new_sha256']}
+
+
+def apply_mmd_dynamics_admission(protected, host):
+    schema(source_map_digest(MMD_DYNAMICS) == MMD_DYNAMICS_SHA256, 'immutable MMD dynamics admission')
+    schema(host in HOSTS, 'MMD dynamics host')
+    result = dict(protected)
+    for path, physical in MMD_DYNAMICS['replacements'].items():
+        old, new = physical['crlf' if host == 'windows-x64' else 'lf']
+        schema(result.get(path) == old, 'MMD dynamics old identity')
+        result[path] = new
+    return result
 
 
 def select_measurement(manifest, host, provenance):
@@ -585,6 +622,7 @@ def validate(output, *, host, inventory, source_hashes, stream, transport):
                 'mmd_collision_world_source_admission': {name: value for name, value in
                     manifest['mmd_collision_world_source_admission'].items() if name != 'hosts'},
                 'mmd_collision_world_format_admission': MMD_COLLISION_WORLD_FORMAT,
+                'mmd_dynamics_admission': MMD_DYNAMICS,
                 'historical_verification_baseline': {
                     'head': VERIFICATION_BASE, 'four_host_map_sha256': VERIFICATION_BASE_SHA256,
                     'physical_sha256': manifest['verification_sha256'][host_name]},

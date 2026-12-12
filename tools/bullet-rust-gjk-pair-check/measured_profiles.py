@@ -157,6 +157,16 @@ BULLET_ABI = {
     },
 }
 BULLET_ABI_SHA256 = 'a77fbd230cafb4c71dc5ad2a61a0bc3ef0c3ab14fd617e2c2bfa611c8bbe5b9f'
+CRT_README = {
+    'kind': 'crtmath-readme-only',
+    'outer_gjk_execution': 'UNRUN',
+    'path': 'rust/crates/mds-crtmath/README.md',
+    'lf': ['10f024edec8de0e6fd1e7309670f9555b862b80bac742707d7514c9a5ac38553',
+           '8439c09131527d9cb788b527768ac2694643b8990d298bb6ffddd44759e84be6'],
+    'crlf': ['098663db971080f6e8edeb88297932a78a6720e04d27d5a7e34b098031063a17',
+             'c83d8bfc8f625bee5271067ffd3066c112c6d12292097ae7048b6e34fdcd262f'],
+}
+CRT_README_SHA256 = '4c01a650ac66197d92f96b6f88f053f84dcf5248490c7660f339138b9bf00885'
 COMMANDS = {'native-command.json', 'effective-native-command.json', 'observed-command.json'}
 STREAMS = {'capture/' + prefix + name + '.tsv'
            for prefix in ['', 'compact-', 'fallback-'] for name in ['inputs', 'native', 'observed', 'rust']}
@@ -518,6 +528,7 @@ def approved_source_map(manifest, host):
     protected = apply_mmd_collision_format_admission(protected, host)
     protected = apply_mmd_dynamics_admission(protected, host)
     protected = apply_bullet_abi_admission(protected, host)
+    protected = apply_crt_readme_admission(protected, host)
     return {**protected, **current_verification_map(manifest, host)}
 
 
@@ -576,6 +587,15 @@ def apply_bullet_abi_admission(protected, host):
         schema(result.get(path) == old, 'Bullet ABI old identity')
         result[path] = new
     return result
+
+
+def apply_crt_readme_admission(protected, host):
+    schema(source_map_digest(CRT_README) == CRT_README_SHA256, 'immutable crtmath README admission')
+    schema(host in HOSTS, 'crtmath README host')
+    path = CRT_README['path']
+    old, new = CRT_README['crlf' if host == 'windows-x64' else 'lf']
+    schema(protected.get(path) == old, 'crtmath README old identity')
+    return {**protected, path: new}
 
 
 def select_measurement(manifest, host, provenance):
@@ -667,6 +687,7 @@ def validate(output, *, host, inventory, source_hashes, stream, transport):
                 'mmd_collision_world_format_admission': MMD_COLLISION_WORLD_FORMAT,
                 'mmd_dynamics_admission': MMD_DYNAMICS,
                 'bullet_abi_admission': BULLET_ABI,
+                'crtmath_readme_admission': CRT_README,
                 'historical_verification_baseline': {
                     'head': VERIFICATION_BASE, 'four_host_map_sha256': VERIFICATION_BASE_SHA256,
                     'physical_sha256': manifest['verification_sha256'][host_name]},

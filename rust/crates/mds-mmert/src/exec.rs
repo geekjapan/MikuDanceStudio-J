@@ -1701,6 +1701,31 @@ impl Run<'_> {
         S_OK
     }
 
+    /// SasNoteRunFailureFirstCause は再読み込みまで最初の失敗だけを記録する。
+    fn run_failure(&mut self, command: Option<(usize, u8)>, hr: u32) {
+        let sas = &mut self.effect.sas;
+        if sas.run_failed {
+            return;
+        }
+        let (location, index, name) = match command {
+            Some((index, id)) => (
+                if id == CMD_PASS {
+                    "Pass command loop"
+                } else {
+                    "script command"
+                },
+                index as i32,
+                CMD_NAMES[usize::from(id)],
+            ),
+            None => ("technique pass loop", -1, "PassCommands"),
+        };
+        sas.log.push_str(&format!(
+            "Error: script run failed, effect disabled (runFailed latch): {location}, command {index} ({name}), hr=0x{hr:08X}  {}\n",
+            sas.path
+        ));
+        sas.run_failed = true;
+    }
+
     /// `SasRunTechniqueWalk`: the result, and whether the walk suspended at `ScriptExternal`.
     pub fn walk(&mut self, st: &mut RunState, step: bool) -> (u32, bool) {
         let t = &self.effect.sas.techniques[self.tech];
@@ -1717,7 +1742,7 @@ impl Run<'_> {
             }
             self.restore(st);
             if hr != S_OK {
-                self.effect.sas.run_failed = true;
+                self.run_failure(None, hr);
             }
             return (hr, false);
         }
@@ -1734,7 +1759,7 @@ impl Run<'_> {
                     if let Some(p) = pass {
                         let hr = self.run_pass(p, st);
                         if hr != S_OK {
-                            self.effect.sas.run_failed = true;
+                            self.run_failure(Some((st.command, cmd.id)), hr);
                             self.restore(st);
                             return (hr, false);
                         }
@@ -1772,7 +1797,7 @@ impl Run<'_> {
                 CMD_RT0..=9 => {
                     let hr = self.apply(cmd, st, None);
                     if hr != S_OK {
-                        self.effect.sas.run_failed = true;
+                        self.run_failure(Some((st.command, cmd.id)), hr);
                         self.restore(st);
                         return (hr, false);
                     }

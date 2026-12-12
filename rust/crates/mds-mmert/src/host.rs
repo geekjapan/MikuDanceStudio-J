@@ -527,11 +527,13 @@ impl Host {
         f: &Frame,
         log: &mut Vec<String>,
     ) -> Vec<String> {
-        let Some((scene, frame_world, inverse)) =
+        let Some((mut scene, frame_world, inverse)) =
             scene(f.camera, f.view_offset, f.light, f.frame, f.elapsed, f.size)
         else {
             return vec!["camera matrix".into()];
         };
+        let [r, g, b, a] = mds_render::scene::clear_color(f.pmm);
+        scene.background = u32::from_be_bytes([a, r, g, b]);
         if self
             .target
             .as_ref()

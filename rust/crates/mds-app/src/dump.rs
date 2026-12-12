@@ -1,4 +1,5 @@
-//! `--frame-dump <pmm> <out-dir> <frame>...`: the Rust twin of the C++ `--mds-frame-dump`
+//! `--frame-dump` creates the output directory and draws all MME frames.
+//! `--mds-frame-dump` and `--mds-frame-dump-4096` draw the requested frames in an existing directory
 //! (`src/tools/trace_mode.cpp`, `RunFrameDump`; arguments as `ParseTraceArgs` in
 //! `src/tools/trace_args.hpp`). Loads the PMM as a document, moves the physics the way the C++
 //! `RunFrameDump` moves it (the PMM load, then one frame-step pass, `PlaybackCatchup` +
@@ -25,8 +26,9 @@ use crate::file;
 use crate::mme::{Mme, View};
 use crate::scene::{self, Assets, Shot};
 use mds_physics::PhysicsScene;
-use mds_render::{encode_png, Gpu, SAMPLES_8X};
+use mds_render::{encode_png, Gpu, Light, SelfShadow, ShadowMapSize, Stage, SAMPLES_8X};
 use mds_scene::track::{evaluate_camera, evaluate_light, CameraMode, LightMode};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const WIDTH: u32 = 640;
@@ -72,7 +74,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     let [pmm, out, frames @ ..] = args else {
         return Err(usage.into());
     };
-    if frames.is_empty() || !pmm.to_ascii_lowercase().ends_with(".pmm") {
+    if out.is_empty() || frames.is_empty() || !pmm.to_ascii_lowercase().ends_with(".pmm") {
         return Err(usage.into());
     }
     let frames = frames
@@ -91,8 +93,35 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     })
 }
 
+/// With effects, the Rust dump renders every frame like the C++ MME dump.
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Continuous,
+    /// The C++ frame dumps render only requested frames and require an existing directory.
+    Requested(ShadowMapSize),
+}
+
 pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
+    run_mode(gpu, request, Mode::Continuous)
+}
+
+pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> {
+    let shadow_map = match mode {
+        Mode::Continuous => ShadowMapSize::default(),
+        Mode::Requested(size) => {
+            if !request.out.is_dir() {
+                return Err(format!(
+                    "{}: expected an existing output directory",
+                    request.out.display()
+                ));
+            }
+            size
+        }
+    };
     let mut doc = file::read(&request.pmm)?;
+    if matches!(mode, Mode::Requested(_)) && doc.pmm.models.is_empty() {
+        return Err("the PMM loaded no model".into());
+    }
     let [l, t, r, b] = request
         .picture_viewport
         .unwrap_or([0.0, 0.0, WIDTH as f32, HEIGHT as f32]);
@@ -108,15 +137,26 @@ pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
         .and_then(|s| s.to_str())
         .ok_or("PMM file name")?;
     std::fs::create_dir_all(&request.out).map_err(|e| format!("{}: {e}", request.out.display()))?;
+    // SelectShadowMapSize releases the old map before playback. The first requested
+    // frame must recreate it. Subsequent frames may turn shadows off and retain it.
+    let first = request.frames.first().copied().ok_or("no frames")?;
+    let check_map = matches!(mode, Mode::Requested(ShadowMapSize::Texels4096));
+    let draws_shadow = requested_shadow(&doc, first).is_some();
     let write = |frame: u32, px: &[u8]| {
         let path = Path::new(&request.out).join(format!("{stem}-{frame}.png"));
-        std::fs::write(&path, encode_png(WIDTH, HEIGHT, px))
-            .map_err(|e| format!("{}: {e}", path.display()))
+        file::write_atomic(&path, |out| {
+            out.write_all(&encode_png(WIDTH, HEIGHT, px))
+                .map_err(|e| e.to_string())
+        })?;
+        if check_map && frame == first && !draws_shadow {
+            return Err("the self-shadow map was not created at 4096 texels square".into());
+        }
+        Ok(())
     };
     let mut mme = Mme::autoload(&doc, Some(&request.pmm));
     if mme.active() {
         mme.backbuffer = Some(MME_BACKBUFFER);
-        return run_mme(&mut doc, &mme, &mut physics, &request.frames, write);
+        return run_mme(&mut doc, &mme, &mut physics, &request.frames, mode, write);
     }
     let mut at = 0;
     for &frame in &request.frames {
@@ -126,8 +166,13 @@ pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
                 .map_err(|e| format!("frame {}: {e}", at + 1))?;
             at += 1;
         }
-        let prepared = dump_camera(&mut doc, &physics, frame, CameraMode::Seek)?;
+        let (prepared, [r, g, b, x, y, z]) =
+            dump_view(&mut doc, &physics, frame, mode, CameraMode::Seek)?;
         let camera = scene::camera_frame(prepared);
+        let light = Light {
+            color: [r, g, b],
+            direction: [x, y, z],
+        };
         let shot = Shot {
             physics: &physics,
             frame,
@@ -137,12 +182,40 @@ pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
             samples: &SAMPLES_8X,
             picture_viewport: request.picture_viewport,
         };
-        let px = scene::with_stage(&doc, &assets, &shot, |f, s| {
-            mds_render::render_frame_with(gpu, f, s)
+        let px = scene::with_stage_lit(&doc, &assets, &shot, light, |f, s| {
+            let self_shadow = match mode {
+                Mode::Continuous => s.self_shadow,
+                Mode::Requested(_) => requested_shadow(&doc, frame),
+            };
+            mds_render::render_frame_with(
+                gpu,
+                f,
+                &Stage {
+                    shadow_map,
+                    self_shadow,
+                    ..*s
+                },
+            )
         })??;
         write(frame, &px)?;
     }
     Ok(())
+}
+
+/// Before the first playback step, and with camera follow off in model mode,
+/// the editor keeps the shadow settings from the saved cursor.
+fn requested_shadow(doc: &mds_doc::Document, frame: u32) -> Option<SelfShadow> {
+    let pmm = &doc.pmm;
+    if pmm.self_shadow_mode == 0 {
+        return None;
+    }
+    if frame == 0 || (pmm.settings.options[0] == 0 && pmm.appearance.follow_camera == 0) {
+        return (doc.edit.self_shadow_mode != 0).then_some(SelfShadow {
+            mode: doc.edit.self_shadow_mode,
+            distance: pmm.physics_interval,
+        });
+    }
+    mds_render::scene::stage_at(pmm, frame).self_shadow
 }
 
 /// The MME dump (see the module doc).
@@ -151,19 +224,20 @@ fn run_mme(
     mme: &Mme,
     physics: &mut PhysicsScene,
     frames: &[u32],
+    mode: Mode,
     write: impl Fn(u32, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let last = *frames.last().ok_or("no frames")?;
     let mut draw = |physics: &PhysicsScene, frame: u32, elapsed: f32| {
-        let at = f64::from(frame);
-        let prepared = dump_camera(doc, physics, frame, CameraMode::Playback)?;
+        let (prepared, light) = dump_view(doc, physics, frame, mode, CameraMode::Playback)?;
         let camera = scene::camera_frame(prepared);
-        let light = evaluate_light(&doc.pmm.light, at, LightMode::Playback)
-            .ok_or_else(|| format!("light track at frame {frame}"))?;
         let view = View {
             camera: &camera,
             view_offset: prepared.offset,
-            shadow_map: Default::default(),
+            shadow_map: match mode {
+                Mode::Continuous => ShadowMapSize::default(),
+                Mode::Requested(size) => size,
+            },
             shadow_map_display: false,
             light,
             frame,
@@ -172,13 +246,34 @@ fn run_mme(
         };
         mme.render(doc, physics, &view)
     };
-    draw(physics, 0, 0.0)?;
+    if matches!(mode, Mode::Continuous) {
+        draw(physics, 0, 0.0)?;
+    }
+    // MmeUpdateFrameTime takes the first playback draw's elapsed time from
+    // the clock and subsequent draws' deltas from the playback cursor.
+    let started = std::time::Instant::now();
+    let mut previous = None;
+    let mut requested = frames.iter().copied().peekable();
     for frame in 0..=last {
         if frame > 0 {
             physics.step().map_err(|e| format!("frame {frame}: {e}"))?;
         }
-        let px = draw(physics, frame, if frame == 0 { 0.0 } else { 1.0 / 30.0 })?;
-        if frames.contains(&frame) {
+        let save = requested.peek() == Some(&frame);
+        let elapsed = match mode {
+            Mode::Requested(_) if !save => continue,
+            Mode::Requested(_) => {
+                let seconds = frame as f32 / 30.0;
+                previous.replace(seconds).map_or_else(
+                    || started.elapsed().as_millis() as f32 / 1000.0,
+                    |old| seconds - old,
+                )
+            }
+            Mode::Continuous if frame == 0 => 0.0,
+            Mode::Continuous => 1.0 / 30.0,
+        };
+        let px = draw(physics, frame, elapsed)?;
+        if save {
+            requested.next();
             write(frame, &px)?;
         }
     }
@@ -188,17 +283,60 @@ fn run_mme(
     Ok(())
 }
 
-fn dump_camera(
+/// RunFrameDump arms playback at frame zero, then PlaybackPoseAdvance updates the
+/// global tracks only in camera mode or while following the camera.
+fn dump_view(
     doc: &mut mds_doc::Document,
     physics: &PhysicsScene,
     frame: u32,
-    mode: CameraMode,
-) -> Result<mds_doc::CameraFrame, String> {
-    let sample = evaluate_camera(&doc.pmm.camera, f64::from(frame), mode)
-        .ok_or_else(|| format!("camera track at frame {frame}"))?;
-    doc.commit_camera_sample(&sample);
-    doc.pmm.settings.options[0] = 1;
-    Ok(doc.prepare_camera_frame(mds_doc::camera_anchors(doc, &physics.scene.models), true))
+    mode: Mode,
+    legacy_camera: CameraMode,
+) -> Result<(mds_doc::CameraFrame, [f32; 6]), String> {
+    let camera_mode = doc.pmm.settings.options[0] != 0;
+    let track_active = camera_mode || doc.pmm.appearance.follow_camera != 0;
+    let sample = match mode {
+        Mode::Requested(_) if frame == 0 => {
+            // InitGlobalTracks positions the cursors but keeps the camera and light.
+            if track_active {
+                doc.pmm.camera_state[3..5].fill(0.0);
+            }
+            if camera_mode {
+                // The PMM loader previously ran RefreshLightPanel at the saved frame.
+                let saved = f64::from(doc.pmm.timeline.current_frame);
+                doc.pmm.light_state =
+                    evaluate_light(&doc.pmm.light, saved, LightMode::FrameSeek)
+                        .ok_or_else(|| format!("light track at saved frame {saved}"))?;
+            }
+            None
+        }
+        Mode::Requested(_) if track_active => {
+            // PlaybackPoseAdvance multiplies in f32 before its milliframe adjustment.
+            let mut at = f64::from(physics.scene.cursor * 30.0);
+            let scaled = at * 1000.0;
+            if scaled.fract() >= 0.5 {
+                at = scaled.ceil() / 1000.0;
+            }
+            Some((at, CameraMode::Playback, LightMode::Playback))
+        }
+        Mode::Requested(_) => None,
+        Mode::Continuous => {
+            doc.pmm.settings.options[0] = 1;
+            let light = match legacy_camera {
+                CameraMode::Seek => LightMode::FrameSeek,
+                CameraMode::Playback => LightMode::Playback,
+            };
+            Some((f64::from(frame), legacy_camera, light))
+        }
+    };
+    if let Some((at, camera_mode, light_mode)) = sample {
+        let camera = evaluate_camera(&doc.pmm.camera, at, camera_mode)
+            .ok_or_else(|| format!("camera track at frame {frame}"))?;
+        doc.commit_camera_sample(&camera);
+        doc.pmm.light_state = evaluate_light(&doc.pmm.light, at, light_mode)
+            .ok_or_else(|| format!("light track at frame {frame}"))?;
+    }
+    let anchors = mds_doc::camera_anchors(doc, &physics.scene.models);
+    Ok((doc.prepare_camera_frame(anchors, true), doc.pmm.light_state))
 }
 
 #[cfg(test)]
@@ -216,6 +354,7 @@ mod tests {
         for bad in [
             &["a.pmm", "out"][..],
             &["a.pmx", "out", "0"],
+            &["a.pmm", "", "0"],
             &["a.pmm", "out", "5", "5"],
             &["a.pmm", "out", "100000"],
             &["a.pmm", "out", "-1"],

@@ -17,6 +17,17 @@ class Records(unittest.TestCase):
     def setUpClass(cls):
         cls.data = reference.load(None)
 
+    def test_reverse_control_checks_each_phase(self):
+        observed = self.data["observed-events"]
+        reversed_data = check.reversed_events(observed)
+        self.assertEqual(check.reversed_events(reversed_data), observed)
+        for name in (b"setup_a", b"finish"):
+            bad = observed.replace(b"access " + name, b"missing", 1)
+            with self.assertRaises(ValueError):
+                check.reversed_events(bad)
+        with self.assertRaises(ValueError):
+            check.compare(reversed_data, observed, "順序")
+
     def test_coverage(self):
         scenes = check.characterize(self.data)
         self.assertEqual(len(scenes), 36)
@@ -90,6 +101,21 @@ class Observation(unittest.TestCase):
                     valid.replace("size=3", "size=5"), valid.replace("owner=1", "owner=-3")):
             with self.assertRaises(ValueError):
                 list(reference.events(bad))
+
+    def test_reversal_does_not_affect_reset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            core = Path(folder)
+            for name in ("solver.rs", "contact_solver.rs"):
+                src = build.CRATES / "mds-bullet/src/core" / name
+                (core / name).write_bytes(src.read_bytes())
+            build.instrument(core)
+            before = {f: f.read_bytes() for f in core.iterdir()}
+            build.reverse_access_order(core)
+            for f, original in before.items():
+                self.assertNotEqual(f.read_bytes(), original)
+            build.reverse_access_order(core, restore=True)
+            for f, original in before.items():
+                self.assertEqual(f.read_bytes(), original)
 
     def test_instrumentation_only_modifies_one_site(self):
         with tempfile.TemporaryDirectory() as folder:

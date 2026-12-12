@@ -9,10 +9,10 @@ CRATES = HERE.parents[2] / 'rust/crates'
 RUSTC = ['rustup', 'run', '1.95.0', 'rustc', '--edition=2021', '-C', 'opt-level=2', '-D', 'warnings']
 
 
-def edit(path, old, new):
+def edit(path, old, new, *, count=1):
     text = path.read_text(encoding='utf-8')
-    if text.count(old) != 1:
-        raise ValueError(f'観測箇所を一意に特定できません ({path.name}, {old})')
+    if text.count(old) != count:
+        raise ValueError(f'観測箇所が {count} 件ではありません ({path.name}, {old})')
     path.write_bytes(text.replace(old, new).encode())
 
 
@@ -24,13 +24,30 @@ def instrument(core):
     edit(solver, group, 'crate::observe::group(objects, manifolds, selection);\n    ' + group)
     edit(solver, lookup, '''crate::observe::lookup(self, original, self.objects[original].companion_id);
         ''' + lookup)
-    edit(solver, iteration, '''crate::observe::setup(&solver);
-    solver.iterate(bodies, joints, crate::observe::iteration)?;
-    crate::observe::finish(&solver.bodies);''')
-    header = 'let ids = [a_id?, b_id?];'
-    edit(core / 'contact_solver.rs', header, header + '''
-        crate::observe::access(pool, "setup_a", ids[0]);
-        crate::observe::access(pool, "setup_b", ids[1]);''')
+    edit(solver, iteration, 'crate::observe::setup(&solver);\n    ' + iteration)
+    target = 'let target = pool.slot_mut(id);'
+    edit(core / 'contact_solver.rs', target, '''crate::observe::access(
+                    pool, if side == 0 { "setup_a" } else { "setup_b" }, id,
+                );
+                ''' + target)
+    # 反復で選択した行の両引数と、書き戻しで使用した各要素をその場で記録する。
+    edit(solver, '&mut self.bodies.workspace.slots,', '&mut self.bodies,', count=3)
+    edit(solver, 'bodies: &mut [SolverBody],', "pool: &mut SolverBodies<'_>,")
+    read = 'let [a, b] = row.bodies.map(|i| bodies[i]);'
+    edit(solver, read, '''crate::observe::resolve(pool, row.bodies, lower_only);
+    let bodies = &mut pool.workspace.slots[..];
+    ''' + read)
+    edit(solver, 'for solver_body in self.bodies.live_entries() {',
+         '''for (index, solver_body) in self.bodies.live_entries().iter().enumerate() {
+            crate::observe::access(&self.bodies, "finish", index);''')
+
+
+def reverse_access_order(core, *, restore=False):
+    for filename, iterator in (('contact_solver.rs', 'ids.iter().enumerate()'),
+                               ('solver.rs', 'self.bodies.live_entries().iter().enumerate()')):
+        old = ' in ' + iterator + ' {'
+        new = ' in ' + iterator + '.rev() {'
+        edit(core / filename, new if restore else old, old if restore else new)
 
 
 def reset_companions(core):
@@ -55,10 +72,13 @@ def variants(work):
     compile_rust(work, '--crate-type=rlib', '--crate-name=mds_crtmath',
                  CRATES / 'mds-crtmath/src/lib.rs')
     suffix = '.exe' if os.name == 'nt' else ''
-    for variant in ('original', 'observed', 'reset'):
+    for variant in ('original', 'observed', 'reverse', 'reset'):
         if variant == 'observed':
             instrument(core)
+        if variant == 'reverse':
+            reverse_access_order(core)
         if variant == 'reset':
+            reverse_access_order(core, restore=True)
             reset_companions(core)
         exe = work / (variant + suffix)
         flags = ['--cfg', 'observe'] if variant != 'original' else []

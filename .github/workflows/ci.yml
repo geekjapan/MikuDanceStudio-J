@@ -58,7 +58,19 @@ jobs:
         run: |
           rustup show active-toolchain
           rustup target add ${{ matrix.target }}
-      - name: Test asset paths on the native host
+      - name: Check the application physics dependency graph
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          graph="$(mktemp)"
+          cargo +1.95.0 tree --locked --target "$TARGET" -p mds-app -e normal,build --prefix none --format '{p}' > "$graph"
+          if grep -E '^mds-bullet-sys v' "$graph"; then
+            echo '::error::mds-app depends on the native Bullet library.'
+            exit 1
+          fi
+      - name: Test asset paths and physics traces on the native host
         working-directory: rust
         env:
           TARGET: ${{ matrix.target }}
@@ -85,6 +97,7 @@ jobs:
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --test asset_paths -- --test-threads=1
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --lib mme::tests:: -- --test-threads=1
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-mmert --lib model::tests::toon_resolution_keeps_shared_names_out_of_the_model_directory -- --exact --test-threads=1
+          run_cpu_tests 1 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-physics --test l2_parity -- --test-threads=1
       - name: Build the Rust workspace
         working-directory: rust
         run: cargo build --locked --release --workspace --target ${{ matrix.target }}

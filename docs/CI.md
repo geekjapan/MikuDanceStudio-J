@@ -14,40 +14,23 @@ The official Actions are pinned to release commit SHAs. No repository secrets or
 
 ## Keyframe pool verification
 
-The dedicated **Keyframe pool verification** workflow runs on relevant
-`src`, `include`, harness, and Rust replay changes, and manual dispatch. It
-uses Ubuntu hosted runners and clang AddressSanitizer; it does not require
-secrets. It does not add heavy local checks to the ordinary development
-loop.
+**Keyframe pool verification** は `mds-edit`、`mds-formats`、`mds-math`、ツール、
+検証手順、ワークスペース設定の変更時と手動実行時に Ubuntu で動く。
+Rust のバージョンは `rust/rust-toolchain.toml` に従う。
 
-It runs the real C++ model-pool verifier at depth 4 with the existing bounds
-(2 bones, 2 morphs, frames 0..2, 24 tracked records, 4 configurations),
-including the display and morph pool-full checks. ASan findings and
-tracked-window cuts fail the job. The generated dump must match
-`rust/crates/mds-edit/tests/data/keypool-depth4.txt` byte-for-byte, then the
-Rust `keypool_replay` test must pass.
+1. 実際の編集処理でボーン、モーフ、表示キーの操作を深さ 4 まで探索する。
+   リンクの破損、範囲外アクセス、追跡範囲による探索の打ち切りは失敗とする。
+   表示 1,000 件、モーフ 20,000 件まで埋めた後の貼り付けも検証する。
+2. 旧 C++ 版から採取した `rust/crates/mds-edit/tests/data/keypool-depth4.txt` の
+   SHA-256 を確認し、Rust の出力とバイト単位で照合する。この基準ファイルは生成し直さない。
+3. 一時コピーで表示キーのセレクター検査を外す。フレーム 0 の貼り付けが最短の違反となり、
+   該当行での配列の範囲外アクセスを確認できたときだけ成功とする。
+4. `keypool_replay` で基準ファイルを読み、全状態と全遷移を再生する。
 
-A separate mutation step removes the exact production display-selector
-bounds guard in a disposable source copy and runs depth 1. It must fail
-with the display-paste trace and a symbolized ASan heap-buffer-overflow in
-`key_registrars.cpp`. Compilation errors, unrelated crashes, or a passing
-mutant fail the job. The original checkout remains unchanged on failure or
-interruption. Baseline and mutation builds use separate temporary directories.
-
-The `keyframe-pool-<sha>` artifact is uploaded even on failure and retains
-compiler and commit information, verifier logs, ASan logs, the generated
-oracle, the comparison result, and the targeted Rust replay log when those
-steps ran. Read the run conclusion and these logs together. A missing step
-or canceled run is not verification. Floating-point output may differ on a
-hosted CPU from the existing Apple clang baseline; investigate a mismatch
-without weakening bounds or silently refreshing the fixture.
-
-The maintained skill at `.claude/skills/verify-keyframe-pool/SKILL.md`
-records the property, assumptions, audited source, exclusions, and sync
-commit. Advance sync only after inspecting covered-source changes and an
-actual successful run at the new commit. Adding this workflow alone is not
-proof of a hosted run. Camera, light, self-shadow, gravity, accessory,
-undo/redo, and unmodeled call orders are outside its proof.
+`keyframe-pool-<sha>` に実行したコミット、コンパイラー、探索・変異・比較・再生ログと
+出力を保存する。キャンセルされた実行や抜けのある記録は合格と数えない。
+[検証手順](../.claude/skills/verify-keyframe-pool/SKILL.md) に対象範囲、除外事項、
+旧版から独立に採取する方法を記載した。
 
 ## Verification limits
 

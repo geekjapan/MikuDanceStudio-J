@@ -17,6 +17,18 @@ use wgpu::util::DeviceExt;
 pub const VERTEX_FLOATS: usize = 3 + 3 + 2 + 16;
 pub const STRIDE: u64 = (VERTEX_FLOATS * 4) as u64;
 
+// FVF 66 は XYZ と D3DCOLOR。宣言にない入力用にゼロを 16 バイト残す。
+pub(crate) const EDGE_STRIDE: u64 = 32;
+
+pub(crate) fn edge_element(usage: &str, index: u32) -> (u64, wgpu::VertexFormat) {
+    use wgpu::VertexFormat as F;
+    match (usage, index) {
+        ("position", 0) => (0, F::Float32x3),
+        ("color", 0) => (12, F::Unorm8x4),
+        _ => (16, F::Float32x4),
+    }
+}
+
 /// The byte offset and format a vertex-shader input of this D3D usage and index reads, or
 /// `None` when the stream has no such element.
 pub fn element(usage: &str, index: u32) -> Option<(u64, wgpu::VertexFormat)> {
@@ -30,6 +42,46 @@ pub fn element(usage: &str, index: u32) -> Option<(u64, wgpu::VertexFormat)> {
     }
 }
 
+/// Filterable D2 RGBA8 image uploaded once when its model loads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialTexture(wgpu::Texture);
+
+impl MaterialTexture {
+    fn upload(gpu: &crate::Gpu, image: &mds_render::Image) -> Option<Self> {
+        let limit = gpu.device.limits().max_texture_dimension_2d;
+        if image.width > limit || image.height > limit {
+            return None;
+        }
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("MME material texture"),
+            size: wgpu::Extent3d {
+                width: image.width,
+                height: image.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        crate::resource::write_level(gpu, &texture, 0, texture.size(), &image.rgba);
+        Some(Self(texture))
+    }
+
+    pub(crate) fn view(&self) -> wgpu::TextureView {
+        self.0.create_view(&Default::default())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaterialTextures {
+    pub texture: Option<MaterialTexture>,
+    pub sphere: Option<MaterialTexture>,
+    pub toon: Option<MaterialTexture>,
+}
+
 /// One material subset: what the parameter binder reads and the index range it draws.
 #[derive(Clone, Debug)]
 pub struct Material {
@@ -40,6 +92,8 @@ pub struct Material {
     pub specular: [f32; 3],
     pub power: f32,
     pub edge_color: [f32; 4],
+    first_vertex: Option<u32>,
+    pub(crate) vertex_diffuse: u32,
     /// `UseTexture`: the material has a main texture that loaded (`GetTexture`, read from the
     /// texture stages: a file that did not load binds none).
     pub has_texture: bool,
@@ -48,11 +102,14 @@ pub struct Material {
     /// `UseToon` (`IsToonUsed`): every model material, no accessory's.
     pub toon: bool,
     /// The main texture and sphere files the material names, relative to the object's folder;
-    /// [`Model::loaded`] drops the flags of those that do not load.
+    /// [`Model::load_textures`] drops the flags of those that do not load.
     pub texture: Option<String>,
     pub sphere: Option<String>,
+    pub toon_texture: Option<String>,
+    pub textures: MaterialTextures,
     /// The material draws its edge (the PMX flag 0x10, the PMD edge byte).
     pub edge: bool,
+    pub(crate) pmx_flags: Option<u8>,
     /// Both sides of the faces draw, as `mds-render` culls: the PMX flag 0x01 or a diffuse alpha
     /// below 1.
     pub double_sided: bool,
@@ -63,8 +120,24 @@ pub struct Material {
     pub count: u32,
 }
 
+impl Material {
+    pub(crate) fn projects_ground(&self) -> bool {
+        self.pmx_flags
+            .is_none_or(|flags| flags & 2 != 0 && self.edge_color[3] > 0.0)
+    }
+
+    pub(crate) fn casts_shadow(&self) -> bool {
+        self.accessory.is_none()
+            && self.diffuse[3] != 0.98
+            && self
+                .pmx_flags
+                .is_none_or(|flags| flags & 4 != 0 && self.edge_color[3] > 0.0)
+    }
+}
+
 pub struct Model {
     pub vertices: wgpu::Buffer,
+    pub(crate) edge_vertices: Option<wgpu::Buffer>,
     pub indices: wgpu::Buffer,
     pub materials: Vec<Material>,
 }
@@ -93,10 +166,7 @@ impl Model {
                 _ => return Err(format!("index {i} is outside the {n} vertices")),
             }
         }
-        let tex = |i: i32| {
-            let t = usize::try_from(i).ok().and_then(|i| pmx.textures.get(i))?;
-            nonempty(&t.text)
-        };
+        let tex = |i| pmx_texture(pmx, i);
         let mut start = 0u32;
         let mut materials = Vec::new();
         for m in &pmx.materials {
@@ -123,9 +193,14 @@ impl Model {
                 toon: true,
                 texture,
                 sphere,
+                toon_texture: pmx_toon(pmx, m),
+                textures: MaterialTextures::default(),
                 edge: m.flags & 0x10 != 0,
+                pmx_flags: Some(m.flags),
                 double_sided: m.flags & 0x01 != 0 || m.diffuse[3] < 1.0,
                 accessory: None,
+                first_vertex: indices.get(start as usize).copied(),
+                vertex_diffuse: 0xff00_0000,
                 start,
                 count,
             });
@@ -171,9 +246,14 @@ impl Model {
                 toon: true,
                 texture,
                 sphere,
+                toon_texture: pmd_toon(pmd, m.toon),
+                textures: MaterialTextures::default(),
                 edge: m.edge != 0,
+                pmx_flags: None,
                 double_sided: m.diffuse[3] < 1.0,
                 accessory: None,
+                first_vertex: indices.get(start as usize).copied(),
+                vertex_diffuse: 0xff00_0000,
                 start,
                 count,
             });
@@ -219,7 +299,12 @@ impl Model {
                 toon: false,
                 texture,
                 sphere,
+                toon_texture: None,
+                textures: MaterialTextures::default(),
                 edge: false,
+                first_vertex: None,
+                vertex_diffuse: 0,
+                pmx_flags: None,
                 double_sided: false,
                 accessory: Some([m.diffuse, m.ambient, m.specular, m.emissive]),
                 start,
@@ -237,6 +322,17 @@ impl Model {
     ) -> Model {
         Model {
             vertices: buffer(device, wgpu::BufferUsages::VERTEX, &floats(data)),
+            edge_vertices: materials
+                .first()
+                .filter(|m| m.accessory.is_none())
+                .map(|_| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("MME FVF 66"),
+                        size: ((data.len() / VERTEX_FLOATS) as u64 * EDGE_STRIDE).max(4),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                }),
             indices: buffer(
                 device,
                 wgpu::BufferUsages::INDEX,
@@ -249,12 +345,37 @@ impl Model {
         }
     }
 
-    /// Drops `UseTexture` and the sphere mode of the materials whose file `loaded` says did not
-    /// load.
-    pub fn loaded(&mut self, loaded: impl Fn(&str) -> bool) {
+    /// Load immutable sampled images through the host's cached object reader and shared toon reader.
+    pub fn load_textures(
+        &mut self,
+        gpu: &crate::Gpu,
+        mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+        mut shared: impl FnMut(&str) -> Option<Vec<u8>>,
+    ) {
+        let mut images = std::collections::HashMap::<String, Option<MaterialTexture>>::new();
         for m in &mut self.materials {
-            m.has_texture = m.texture.as_deref().is_some_and(&loaded);
-            if !m.sphere.as_deref().is_some_and(&loaded) {
+            let mut load = |name: &Option<String>, toon: bool| {
+                let name = name.as_ref()?;
+                let key = format!("{toon}:{name}");
+                images
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let image = if toon {
+                            toon_image(name, &mut read, &mut shared)
+                        } else {
+                            read(name).and_then(|b| mds_render::Image::decode(&b).ok())
+                        }?;
+                        MaterialTexture::upload(gpu, &image)
+                    })
+                    .clone()
+            };
+            m.textures = MaterialTextures {
+                texture: load(&m.texture, false),
+                sphere: load(&m.sphere, false),
+                toon: load(&m.toon_texture, true),
+            };
+            m.has_texture = m.textures.texture.is_some();
+            if m.textures.sphere.is_none() {
                 m.sphere_mode = 0;
             }
         }
@@ -270,14 +391,94 @@ impl Model {
             data.extend(std::iter::repeat_n(0.0, VERTEX_FLOATS - stride));
         }
         queue.write_buffer(&self.vertices, 0, &floats(&data));
+        let mut edge = Vec::with_capacity(skin.edge.len() * EDGE_STRIDE as usize);
+        for v in &skin.edge {
+            edge.extend(v.position.into_iter().flat_map(f32::to_ne_bytes));
+            let [a, r, g, b] = v.diffuse.to_be_bytes();
+            edge.extend([r, g, b, a]);
+            edge.extend([0; 16]);
+        }
+        if let Some(vertices) = &self.edge_vertices {
+            queue.write_buffer(vertices, 0, &edge);
+        }
         for (m, s) in self.materials.iter_mut().zip(&skin.materials) {
             m.diffuse = s.diffuse;
             m.mirror = s.diffuse_mirror;
             m.ambient = s.ambient;
             m.specular = s.specular;
             m.power = s.specular_power;
-            m.edge_color = s.edge_color;
+            m.vertex_diffuse = m
+                .first_vertex
+                .and_then(|i| skin.edge.get(i as usize))
+                .map_or(0, |v| v.diffuse);
+            // PMD の輪郭頂点は読み込み時の不透明な黒を保つ。材質で輪郭色を変えるのは PMX。
+            if skin.is_pmx() {
+                m.edge_color = s.edge_color;
+            }
         }
+    }
+}
+
+fn pmx_texture(pmx: &Pmx, index: i32) -> Option<String> {
+    let t = usize::try_from(index)
+        .ok()
+        .and_then(|i| pmx.textures.get(i))?;
+    nonempty(&t.text)
+}
+
+fn pmx_toon(pmx: &Pmx, material: &mds_formats::pmx::Material) -> Option<String> {
+    if material.shared_toon != 0 {
+        shared_toon(material.toon)
+    } else {
+        pmx_texture(pmx, material.toon)
+    }
+}
+
+fn shared_toon(index: i32) -> Option<String> {
+    (0..10)
+        .contains(&index)
+        .then(|| format!("toon{:02}.bmp", index + 1))
+}
+
+fn pmd_toon(pmd: &Pmd, index: u8) -> Option<String> {
+    if index >= 10 {
+        return None;
+    }
+    match &pmd.extension {
+        Some(e) => e
+            .toon_textures
+            .get(index as usize)
+            .and_then(|n| nonempty(&n.text)),
+        None => None,
+    }
+}
+
+fn toon_image(
+    name: &str,
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+    mut shared: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<mds_render::Image> {
+    if name.is_empty() {
+        return None;
+    }
+    const BUILTIN: [&[u8]; 10] = [
+        include_bytes!("../../../../res/assets/toon01.png"),
+        include_bytes!("../../../../res/assets/toon02.png"),
+        include_bytes!("../../../../res/assets/toon03.png"),
+        include_bytes!("../../../../res/assets/toon04.png"),
+        include_bytes!("../../../../res/assets/toon05.png"),
+        include_bytes!("../../../../res/assets/toon06.png"),
+        include_bytes!("../../../../res/assets/toon07.png"),
+        include_bytes!("../../../../res/assets/toon08.png"),
+        include_bytes!("../../../../res/assets/toon09.png"),
+        include_bytes!("../../../../res/assets/toon10.png"),
+    ];
+    if let Some(i) = (0..10).find(|&i| shared_toon(i).as_deref() == Some(name)) {
+        shared(name)
+            .and_then(|b| mds_render::Image::decode(&b).ok())
+            .or_else(|| mds_render::Image::decode(BUILTIN[i as usize]).ok())
+    } else {
+        read(name).and_then(|b| mds_render::Image::decode(&b).ok())
     }
 }
 
@@ -378,6 +579,110 @@ mod tests {
         assert_eq!(t("b.sph"), (None, s("b.sph"), 1));
         assert_eq!(t("b.spa"), (None, s("b.spa"), 2));
         assert_eq!(t("a.bmp*b.spa"), (s("a.bmp"), s("b.spa"), 2));
+        assert_eq!(t("a.bmp*b.sph"), (s("a.bmp"), s("b.sph"), 1));
         assert_eq!(t("screen.bmp"), (None, None, 0));
+    }
+    #[test]
+    fn toon_resolution_keeps_shared_names_out_of_the_model_directory() {
+        let png = include_bytes!("../tests/data/blink.png");
+        let image = mds_render::Image::decode(png).unwrap();
+        let mut shared_names = Vec::new();
+        let actual = toon_image(
+            "toon02.bmp",
+            |_| panic!("shared toon read model directory"),
+            |n| {
+                shared_names.push(n.to_string());
+                Some(png.to_vec())
+            },
+        );
+        assert_eq!(actual, Some(image.clone()));
+        assert_eq!(shared_names, ["toon02.bmp"]);
+        for n in [
+            "Toon02.bmp",
+            "toon02.BMP",
+            "sub/toon02.bmp",
+            "sub\\toon02.bmp",
+            "custom.png",
+        ] {
+            assert_eq!(
+                toon_image(
+                    n,
+                    |name| {
+                        assert_eq!(name, n);
+                        Some(png.to_vec())
+                    },
+                    |_| panic!("custom toon read app data")
+                ),
+                Some(image.clone())
+            );
+        }
+        assert!(toon_image(
+            "",
+            |_| panic!("empty name read"),
+            |_| panic!("empty shared read")
+        )
+        .is_none());
+        assert!(toon_image(
+            "missing.png",
+            |_| None,
+            |_| panic!("missing custom read app data")
+        )
+        .is_none());
+        assert!(toon_image("broken.png", |_| Some(vec![0, 1]), |_| None).is_none());
+        for i in 0..10 {
+            let n = shared_toon(i).unwrap();
+            assert!(toon_image(
+                &n,
+                |_| panic!("embedded fallback read model directory"),
+                |_| None
+            )
+            .is_some());
+            assert!(toon_image(&n, |_| None, |_| Some(vec![0])).is_some());
+        }
+        assert_eq!(shared_toon(-1), None);
+        assert_eq!(shared_toon(10), None);
+    }
+
+    #[test]
+    fn pmd_toon_255_is_null_and_other_indices_read_the_table() {
+        let bytes = include_bytes!("../../../../tests/fixtures/rust/chain8.pmd");
+        let mut pmd = Pmd::read(bytes).unwrap();
+        assert_eq!(pmd_toon(&pmd, 255), None);
+        assert_eq!(pmd_toon(&pmd, 10), None);
+        assert_eq!(pmd_toon(&pmd, 0).as_deref(), Some("toon01.bmp"));
+        pmd.extension.as_mut().unwrap().toon_textures[0].text = "custom.png".into();
+        assert_eq!(pmd_toon(&pmd, 0).as_deref(), Some("custom.png"));
+        pmd.extension.as_mut().unwrap().toon_textures[0]
+            .text
+            .clear();
+        assert_eq!(pmd_toon(&pmd, 0), None);
+        pmd.extension = None;
+        assert_eq!(pmd_toon(&pmd, 9), None);
+    }
+    #[test]
+    fn pmx_toon_indices_select_custom_or_shared_names() {
+        let bytes = include_bytes!("../../../../tests/fixtures/rust/chain8.pmx");
+        let mut pmx = Pmx::read(bytes).unwrap();
+        let mut material = pmx.materials[0].clone();
+        material.shared_toon = 1;
+        material.toon = 0;
+        assert_eq!(pmx_toon(&pmx, &material).as_deref(), Some("toon01.bmp"));
+        material.toon = 9;
+        assert_eq!(pmx_toon(&pmx, &material).as_deref(), Some("toon10.bmp"));
+        material.toon = 10;
+        assert_eq!(pmx_toon(&pmx, &material), None);
+        material.shared_toon = 0;
+        material.toon = 0;
+        pmx.textures[0].text = "sub\\custom.png".into();
+        assert_eq!(
+            pmx_toon(&pmx, &material).as_deref(),
+            Some("sub\\custom.png")
+        );
+        for i in [-1, 1, i32::MAX] {
+            material.toon = i;
+            assert_eq!(pmx_toon(&pmx, &material), None);
+        }
+        pmx.textures[0].text.clear();
+        assert_eq!(pmx_texture(&pmx, 0), None);
     }
 }

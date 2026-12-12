@@ -122,3 +122,93 @@ fn a_file_without_the_tail_gets_registration_3() {
     }
     assert_eq!(saved, expect);
 }
+
+/// tests/pmm_display_group_save_test.cpp の 0 / 1 / 255 グループ。255 個を一つずらして
+/// 0..=255 の全フラグを通し、後続の二つの i32 を目印にファイル上の幅も調べる。
+#[test]
+fn every_nonzero_group_flag_occupies_one_byte_and_the_source_stays_intact() {
+    let (_, mut doc) = load("swing600.pmm");
+    for count in [0u8, 1, 255] {
+        for shift in [0u8, 1] {
+            let flags: Vec<_> = (0..count).map(|i| i + shift).collect();
+            let m = &mut doc.pmm.models[0];
+            m.group_count = count;
+            m.selection.group_flags = flags.clone();
+            m.selection.bone_list_pos = 0x12345678;
+            m.selection.max_frame = 0x23456789;
+            let bytes = doc.save().unwrap();
+            let marker = [0x78, 0x56, 0x34, 0x12, 0x89, 0x67, 0x45, 0x23];
+            let at = bytes
+                .windows(marker.len())
+                .position(|w| w == marker)
+                .unwrap();
+            let first = at - usize::from(count);
+            let expected: Vec<_> = flags.iter().map(|&v| u8::from(v != 0)).collect();
+            assert_eq!(bytes[first - 1], count);
+            assert_eq!(&bytes[first..at], &expected);
+            assert_eq!(doc.pmm.models[0].selection.group_flags, flags);
+        }
+    }
+}
+
+/// tests/pmm_playback_options_test.cpp の 12 バイトを PMM の読込と保存に通す。
+#[test]
+fn raw_camera_reference_mode_keeps_the_following_playback_fields_aligned() {
+    let mut doc = Document::startup();
+    for mode in [0, 1, 2, 255] {
+        let t = &mut doc.pmm.timeline;
+        t.camera_reference_mode = mode;
+        t.playback_loop = 1;
+        t.return_to_start = 0;
+        t.start_at_current = 1;
+        t.play_start_frame = 12;
+        t.play_stop_frame = 34;
+        let bytes = doc.save().unwrap();
+        let expected = [mode, 1, 0, 1, 12, 0, 0, 0, 34, 0, 0, 0];
+        assert_eq!(bytes.windows(12).filter(|&s| s == expected).count(), 1);
+        let t = Document::load(&bytes, |_| None).unwrap().pmm.timeline;
+        assert_eq!(t.camera_reference_mode, mode);
+        assert_eq!(
+            (t.playback_loop, t.return_to_start, t.start_at_current),
+            (1, 0, 1)
+        );
+        assert_eq!((t.play_start_frame, t.play_stop_frame), (12, 34));
+    }
+}
+
+/// tests/camera_position_test.cpp の両方向の XYZ コピーと隣接する再生設定。
+#[test]
+fn all_three_eye_components_survive_replay_registration_and_save() {
+    use mds_doc::{Command, GlobalTrack};
+    let mut doc = Document::startup();
+    doc.pmm.camera.heads_mut()[0].eye = [1.25, -2.5, 37.75];
+    doc.pmm.camera_state[2] = -99.;
+    let t = &mut doc.pmm.timeline;
+    t.camera_reference_mode = 1;
+    t.playback_loop = 1;
+    t.return_to_start = 1;
+    doc.apply(Command::SetFrame(17)).unwrap();
+    assert_eq!(&doc.pmm.camera_state[..3], &[1.25, -2.5, 37.75]);
+    let position = [-11., 23., -47.];
+    doc.apply(Command::SetCamera {
+        position,
+        rotation: [0.; 3],
+        distance: -45.,
+        fov: 30.,
+        perspective: true,
+    })
+    .unwrap();
+    doc.apply(Command::RegisterGlobalKeys(vec![GlobalTrack::Camera]))
+        .unwrap();
+    let saved = doc.save().unwrap();
+    let pmm = mds_formats::pmm::Pmm::read(&saved).unwrap();
+    assert_eq!(pmm.camera.heads()[0].eye, [1.25, -2.5, 37.75]);
+    assert_eq!(pmm.camera.records()[0].1.frame, 17);
+    assert_eq!(pmm.camera.records()[0].1.eye, position);
+    assert_eq!(&pmm.camera_state[..3], &position);
+    let t = pmm.timeline;
+    assert_eq!(
+        (t.camera_reference_mode, t.playback_loop, t.return_to_start),
+        (1, 1, 1)
+    );
+}

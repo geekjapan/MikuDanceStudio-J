@@ -1,5 +1,4 @@
-//! Capture the existing native shim, not the Rust pilot.
-//! cargo run -p mds-bullet --example free_sphere_oracle --release > crates/mds-bullet/tests/data/free-sphere-native.tsv
+//! 既存の自由落下 6 ケースを Rust の公開 API で再生する。比較元は tests/data/README.md を参照。
 
 #[path = "../tests/support/pilot_cases.rs"]
 mod cases;

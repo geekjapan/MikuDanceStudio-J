@@ -1,0 +1,9 @@
+{
+  "singleton-w": [
+    [
+      "src/core/simplex.rs",
+      "                self.cached_p2 = self.vertices[0].q;\n                self.cached_v = self.cached_p1.sub(self.cached_p2);\n",
+      "                self.cached_p2 = self.vertices[0].q;\n                self.cached_v = self.vertices[0].w;\n"
+    ]
+  ]
+}

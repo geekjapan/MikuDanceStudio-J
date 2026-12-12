@@ -1410,6 +1410,8 @@ name = "mds-mmert"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "half",
+ "image",
  "mds-accessory",
  "mds-formats",
  "mds-fx",
@@ -1422,6 +1424,7 @@ dependencies = [
  "mds-shader",
  "mds-skin",
  "naga",
+ "oxideav-hdr",
  "png",
  "pollster 1.0.1",
  "weezl",
@@ -2087,6 +2090,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "oxideav-hdr"
+version = "0.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78a52ceef98617162f48700d3a5ec5de310f8b77bce9039ab4f1ac04f070461f"
 
 [[package]]
 name = "parking_lot"

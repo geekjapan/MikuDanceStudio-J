@@ -34,20 +34,26 @@ fn seek<K: Key>(pool: &KeyPool<K>, frame: u32) -> (u32, bool) {
     (i, true)
 }
 
+pub(crate) fn model_pose(m: &pmm::Model, file: &ModelFile) -> Option<PoseModel> {
+    let mut pose = match file {
+        ModelFile::Pmx(p) => PoseModel::from_pmx(m.slot, p),
+        ModelFile::Pmd(p) => PoseModel::from_pmd(m.slot, p),
+        ModelFile::Missing => return None,
+    }
+    .ok()?;
+    pose.apply_pmm(m).ok()?;
+    Some(pose)
+}
+
 /// `SeekModelFrame` of one model, through `mds_pose`, written back into the
 /// saved pose: bone translation and rotation, the physics flag, morph
 /// weights, IK switches, and the outside-parent windows.
 pub(crate) fn seek_model(m: &mut pmm::Model, file: &ModelFile, frame: u32, physics_mode: u8) {
-    let pose = match file {
-        ModelFile::Pmx(p) => PoseModel::from_pmx(m.slot, p),
-        ModelFile::Pmd(p) => PoseModel::from_pmd(m.slot, p),
-        ModelFile::Missing => return,
-    };
-    let Ok(mut pose) = pose else { return };
-    if pose.apply_pmm(m).is_err() {
+    let Some(mut pose) = model_pose(m, file) else {
         return;
-    }
+    };
     mds_pose::keys::seek_model_frame(&mut pose, frame, i32::from(physics_mode));
+    m.selection.load_complete = pose.visible;
     for (p, b) in m.bone_pose.iter_mut().zip(&pose.bones) {
         p.translation = b.trans;
         p.rotation = b.rot_quat;

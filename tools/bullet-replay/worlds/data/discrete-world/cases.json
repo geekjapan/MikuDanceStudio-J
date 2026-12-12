@@ -1,0 +1,488 @@
+[
+  {
+    "end": 3,
+    "name": "empty",
+    "scope": "public",
+    "start": 0
+  },
+  {
+    "end": 11,
+    "name": "shapes-0-0",
+    "scope": "public",
+    "start": 4
+  },
+  {
+    "end": 19,
+    "name": "shapes-0-1",
+    "scope": "public",
+    "start": 12
+  },
+  {
+    "end": 27,
+    "name": "shapes-0-2",
+    "scope": "public",
+    "start": 20
+  },
+  {
+    "end": 37,
+    "name": "shapes-0-3",
+    "scope": "injected",
+    "start": 28
+  },
+  {
+    "end": 45,
+    "name": "shapes-1-0",
+    "scope": "public",
+    "start": 38
+  },
+  {
+    "end": 53,
+    "name": "shapes-1-1",
+    "scope": "public",
+    "start": 46
+  },
+  {
+    "end": 61,
+    "name": "shapes-1-2",
+    "scope": "public",
+    "start": 54
+  },
+  {
+    "end": 71,
+    "name": "shapes-1-3",
+    "scope": "injected",
+    "start": 62
+  },
+  {
+    "end": 79,
+    "name": "shapes-2-0",
+    "scope": "public",
+    "start": 72
+  },
+  {
+    "end": 87,
+    "name": "shapes-2-1",
+    "scope": "public",
+    "start": 80
+  },
+  {
+    "end": 95,
+    "name": "shapes-2-2",
+    "scope": "public",
+    "start": 88
+  },
+  {
+    "end": 105,
+    "name": "shapes-2-3",
+    "scope": "injected",
+    "start": 96
+  },
+  {
+    "end": 115,
+    "name": "shapes-3-0",
+    "scope": "injected",
+    "start": 106
+  },
+  {
+    "end": 125,
+    "name": "shapes-3-1",
+    "scope": "injected",
+    "start": 116
+  },
+  {
+    "end": 135,
+    "name": "shapes-3-2",
+    "scope": "injected",
+    "start": 126
+  },
+  {
+    "end": 145,
+    "name": "shapes-3-3",
+    "scope": "injected",
+    "start": 136
+  },
+  {
+    "end": 157,
+    "name": "raw-transform-sentinels",
+    "scope": "injected",
+    "start": 146
+  },
+  {
+    "end": 164,
+    "name": "kinematic-motion-only",
+    "scope": "public",
+    "start": 158
+  },
+  {
+    "end": 173,
+    "name": "force-0-activation-0",
+    "scope": "injected",
+    "start": 165
+  },
+  {
+    "end": 182,
+    "name": "force-0-activation-1",
+    "scope": "injected",
+    "start": 174
+  },
+  {
+    "end": 191,
+    "name": "force-0-activation-2",
+    "scope": "injected",
+    "start": 183
+  },
+  {
+    "end": 200,
+    "name": "force-0-activation-3",
+    "scope": "injected",
+    "start": 192
+  },
+  {
+    "end": 209,
+    "name": "force-0-activation-4",
+    "scope": "injected",
+    "start": 201
+  },
+  {
+    "end": 218,
+    "name": "force-0-activation-5",
+    "scope": "injected",
+    "start": 210
+  },
+  {
+    "end": 227,
+    "name": "force-1-activation-0",
+    "scope": "injected",
+    "start": 219
+  },
+  {
+    "end": 236,
+    "name": "force-1-activation-1",
+    "scope": "injected",
+    "start": 228
+  },
+  {
+    "end": 245,
+    "name": "force-1-activation-2",
+    "scope": "injected",
+    "start": 237
+  },
+  {
+    "end": 254,
+    "name": "force-1-activation-3",
+    "scope": "injected",
+    "start": 246
+  },
+  {
+    "end": 263,
+    "name": "force-1-activation-4",
+    "scope": "injected",
+    "start": 255
+  },
+  {
+    "end": 272,
+    "name": "force-1-activation-5",
+    "scope": "injected",
+    "start": 264
+  },
+  {
+    "end": 280,
+    "name": "huge-below-flags-0-state-1",
+    "scope": "injected",
+    "start": 273
+  },
+  {
+    "end": 288,
+    "name": "huge-below-flags-0-state-4",
+    "scope": "injected",
+    "start": 281
+  },
+  {
+    "end": 296,
+    "name": "huge-below-flags-0-state-5",
+    "scope": "injected",
+    "start": 289
+  },
+  {
+    "end": 304,
+    "name": "huge-below-flags-1-state-1",
+    "scope": "injected",
+    "start": 297
+  },
+  {
+    "end": 312,
+    "name": "huge-below-flags-1-state-4",
+    "scope": "injected",
+    "start": 305
+  },
+  {
+    "end": 320,
+    "name": "huge-below-flags-1-state-5",
+    "scope": "injected",
+    "start": 313
+  },
+  {
+    "end": 328,
+    "name": "huge-below-flags-2-state-1",
+    "scope": "injected",
+    "start": 321
+  },
+  {
+    "end": 336,
+    "name": "huge-below-flags-2-state-4",
+    "scope": "injected",
+    "start": 329
+  },
+  {
+    "end": 344,
+    "name": "huge-below-flags-2-state-5",
+    "scope": "injected",
+    "start": 337
+  },
+  {
+    "end": 352,
+    "name": "huge-below-flags-3-state-1",
+    "scope": "injected",
+    "start": 345
+  },
+  {
+    "end": 360,
+    "name": "huge-below-flags-3-state-4",
+    "scope": "injected",
+    "start": 353
+  },
+  {
+    "end": 368,
+    "name": "huge-below-flags-3-state-5",
+    "scope": "injected",
+    "start": 361
+  },
+  {
+    "end": 376,
+    "name": "huge-below-flags--1-state-1",
+    "scope": "injected",
+    "start": 369
+  },
+  {
+    "end": 384,
+    "name": "huge-below-flags--1-state-4",
+    "scope": "injected",
+    "start": 377
+  },
+  {
+    "end": 392,
+    "name": "huge-below-flags--1-state-5",
+    "scope": "injected",
+    "start": 385
+  },
+  {
+    "end": 400,
+    "name": "huge-equal-flags-0-state-1",
+    "scope": "injected",
+    "start": 393
+  },
+  {
+    "end": 408,
+    "name": "huge-equal-flags-0-state-4",
+    "scope": "injected",
+    "start": 401
+  },
+  {
+    "end": 416,
+    "name": "huge-equal-flags-0-state-5",
+    "scope": "injected",
+    "start": 409
+  },
+  {
+    "end": 424,
+    "name": "huge-equal-flags-1-state-1",
+    "scope": "injected",
+    "start": 417
+  },
+  {
+    "end": 432,
+    "name": "huge-equal-flags-1-state-4",
+    "scope": "injected",
+    "start": 425
+  },
+  {
+    "end": 440,
+    "name": "huge-equal-flags-1-state-5",
+    "scope": "injected",
+    "start": 433
+  },
+  {
+    "end": 448,
+    "name": "huge-equal-flags-2-state-1",
+    "scope": "injected",
+    "start": 441
+  },
+  {
+    "end": 456,
+    "name": "huge-equal-flags-2-state-4",
+    "scope": "injected",
+    "start": 449
+  },
+  {
+    "end": 464,
+    "name": "huge-equal-flags-2-state-5",
+    "scope": "injected",
+    "start": 457
+  },
+  {
+    "end": 472,
+    "name": "huge-equal-flags-3-state-1",
+    "scope": "injected",
+    "start": 465
+  },
+  {
+    "end": 480,
+    "name": "huge-equal-flags-3-state-4",
+    "scope": "injected",
+    "start": 473
+  },
+  {
+    "end": 488,
+    "name": "huge-equal-flags-3-state-5",
+    "scope": "injected",
+    "start": 481
+  },
+  {
+    "end": 496,
+    "name": "huge-equal-flags--1-state-1",
+    "scope": "injected",
+    "start": 489
+  },
+  {
+    "end": 504,
+    "name": "huge-equal-flags--1-state-4",
+    "scope": "injected",
+    "start": 497
+  },
+  {
+    "end": 512,
+    "name": "huge-equal-flags--1-state-5",
+    "scope": "injected",
+    "start": 505
+  },
+  {
+    "end": 520,
+    "name": "huge-above-flags-0-state-1",
+    "scope": "injected",
+    "start": 513
+  },
+  {
+    "end": 528,
+    "name": "huge-above-flags-0-state-4",
+    "scope": "injected",
+    "start": 521
+  },
+  {
+    "end": 536,
+    "name": "huge-above-flags-0-state-5",
+    "scope": "injected",
+    "start": 529
+  },
+  {
+    "end": 544,
+    "name": "huge-above-flags-1-state-1",
+    "scope": "injected",
+    "start": 537
+  },
+  {
+    "end": 552,
+    "name": "huge-above-flags-1-state-4",
+    "scope": "injected",
+    "start": 545
+  },
+  {
+    "end": 560,
+    "name": "huge-above-flags-1-state-5",
+    "scope": "injected",
+    "start": 553
+  },
+  {
+    "end": 568,
+    "name": "huge-above-flags-2-state-1",
+    "scope": "injected",
+    "start": 561
+  },
+  {
+    "end": 576,
+    "name": "huge-above-flags-2-state-4",
+    "scope": "injected",
+    "start": 569
+  },
+  {
+    "end": 584,
+    "name": "huge-above-flags-2-state-5",
+    "scope": "injected",
+    "start": 577
+  },
+  {
+    "end": 592,
+    "name": "huge-above-flags-3-state-1",
+    "scope": "injected",
+    "start": 585
+  },
+  {
+    "end": 600,
+    "name": "huge-above-flags-3-state-4",
+    "scope": "injected",
+    "start": 593
+  },
+  {
+    "end": 608,
+    "name": "huge-above-flags-3-state-5",
+    "scope": "injected",
+    "start": 601
+  },
+  {
+    "end": 616,
+    "name": "huge-above-flags--1-state-1",
+    "scope": "injected",
+    "start": 609
+  },
+  {
+    "end": 624,
+    "name": "huge-above-flags--1-state-4",
+    "scope": "injected",
+    "start": 617
+  },
+  {
+    "end": 632,
+    "name": "huge-above-flags--1-state-5",
+    "scope": "injected",
+    "start": 625
+  },
+  {
+    "end": 638,
+    "name": "filter-rejected",
+    "scope": "public",
+    "start": 633
+  },
+  {
+    "end": 645,
+    "name": "joint-disabled-0",
+    "scope": "public",
+    "start": 639
+  },
+  {
+    "end": 652,
+    "name": "joint-disabled-1",
+    "scope": "public",
+    "start": 646
+  },
+  {
+    "end": 661,
+    "name": "no-response-flags-minus-one",
+    "scope": "injected",
+    "start": 653
+  },
+  {
+    "end": 706,
+    "name": "ordered-reuse-fixed-reactivation-shutdown",
+    "scope": "injected",
+    "start": 662
+  }
+]

@@ -287,6 +287,11 @@ mod script2 {
     }
 
     #[test]
+    fn range_undo() {
+        assert_eq!(super::replay("script2", "range-undo").unwrap(), 6);
+    }
+
+    #[test]
     fn unused() {
         check_in("script2", "unused");
     }
@@ -394,4 +399,27 @@ mod script4 {
     fn jointdrag() {
         check_in("script4", "jointdrag");
     }
+}
+
+#[test]
+fn ignored_range_changes_keep_the_script_and_redo_alive() {
+    let mut r = Runner::new();
+    for line in [
+        "load model chain8_ik.pmx",
+        "load vmd swing600.vmd",
+        "scale range 10 32 0.1 on off off",
+        "undo",
+        "scale range 10 10 2 on off off",
+        "scale range 20 10 2 on off off",
+        "scale range 0 78 0 on off off",
+        "scale range 0 78 -1 on off off",
+        "scale range 0 78 1 on off off",
+        "scale range 0 78 1.00000 on off off",
+        "redo",
+    ] {
+        r.run_line(line, &mut read_input)
+            .unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+    let h = &r.doc.edit.models[0].history;
+    assert_eq!((h.cursor, h.latest), (3, 3));
 }

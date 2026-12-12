@@ -45,7 +45,7 @@
 //!   redo slots, a cursor, the latest cursor, and the two dirty flags that
 //!   gate Ctrl+Z and Ctrl+X. Only bone keys and the saved bone pose are
 //!   undoable, as in the C++: morph, display and camera-mode edits push
-//!   nothing.
+//!   nothing. A bone range scale uses two slots for a single undo.
 //!
 //! # Saving
 //!
@@ -90,7 +90,6 @@
 //!   world it has; a failing motion load requests no settle.
 //! * The model-name fallbacks of the loaders (unmappable characters, the
 //!   `Null_NN` names of textures and materials).
-//! * Range scaling (`ChainedBoneKeys` undo entries).
 //! * Bone matrices are those of the saved pose without physics, and
 //!   without outside parents in other models, wherever the C++ reads the
 //!   frame loop's `matInit` ([`Command::SetCameraReference`],
@@ -108,6 +107,7 @@ pub mod background;
 mod bulk;
 mod camera;
 mod camera_reference;
+mod charset;
 pub use camera::{
     camera_anchors, CameraAnchors, CameraBone, CameraControls, CameraFrame, CameraPoseProvider,
     CameraPoseRequest, CameraViewPreset,
@@ -1012,13 +1012,13 @@ impl Document {
         let mut pmm = parsed.map_err(|e| Error::Format(e.to_string()))?;
         for (slot, path) in replacements {
             if let Some(model) = pmm.models.iter_mut().find(|m| m.slot == slot) {
-                model.path = accessory::fixed(&path);
+                model.path = charset::fixed_path(&path);
             }
         }
         // LoadAccessoryObject opens each file in the order of records in the project.
         for a in &mut pmm.accessories {
             if let Some(path) = replacement(ProjectAsset::Accessory(a))? {
-                a.path = accessory::fixed(&path);
+                a.path = charset::fixed_path(&path);
             }
             accessory::record_name(a);
         }
@@ -1034,7 +1034,12 @@ impl Document {
             a.list_name = r;
         }
         let mut models = Vec::with_capacity(pmm.models.len());
-        for m in &pmm.models {
+        for m in &mut pmm.models {
+            // 旧 PMM 読込では 1 だけが表示。保存時は編集後の非ゼロを 1 にする。
+            m.selection.load_complete = u8::from(m.selection.load_complete == 1);
+            for key in m.display_keys.values_mut() {
+                key.visible = u8::from(key.visible == 1);
+            }
             let path = m.path.text.as_str();
             models.push(match read(path) {
                 None => ModelFile::Missing,
@@ -2043,8 +2048,27 @@ impl Document {
             }
             Command::ScaleFrames(p) => {
                 let (i, f) = self.ops_model()?;
-                let r = mds_ops::scale_frame_range(&mut self.pmm, &f, &p).map_err(ops);
-                self.seek(i);
+                let e = &mut self.edit.models[i];
+                let mut range = mds_ops::RangeEdit {
+                    auto_interpolation: self.edit.auto_interpolation,
+                    search_cursor: e.search_cursor,
+                    undo: None,
+                };
+                let r = mds_ops::scale_frame_range_with_history(&mut self.pmm, &f, &p, &mut range)
+                    .map_err(ops);
+                e.search_cursor = range.search_cursor;
+                if let Some(keys) = range.undo {
+                    e.history.push_range(
+                        &self.pmm.models[i],
+                        &self.models[i],
+                        frame,
+                        self.pmm.physics.playback_mode,
+                        keys,
+                    );
+                }
+                if matches!(r, Ok(()) | Err(Error::Edit(mds_edit::Error::Full { .. }))) {
+                    self.seek(i);
+                }
                 r?;
             }
             Command::ClickFrame(f) => self.click_frame(f, pose)?,

@@ -60,9 +60,7 @@ fn typed(id: u16) -> bool {
 
 /// The SJIS bytes of a name edit (`GetWindowTextA(.., 100)`).
 fn name_bytes(text: &str) -> Vec<u8> {
-    let mut raw = crate::add_model::sjis(text, usize::MAX).raw;
-    raw.truncate(99);
-    raw
+    crate::charset::control_bytes(text, 99)
 }
 
 /// `strcpy_s(name, 20, text)`: the bytes after the NUL stay.

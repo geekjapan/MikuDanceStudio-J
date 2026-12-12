@@ -44,7 +44,7 @@
 //! - Texture shaders (`Function`/`Target`; `mds-mme` does not model them), the effect cache and
 //!   context (`effect_engine.cpp`, `mme_context.cpp`), multisampled targets (`AntiAlias`),
 //!   automatic mip generation of `Miplevels=0` targets.
-//! - Pixel-center alignment: wgpu samples at pixel centers where D3D9 is half a pixel off.
+//! - `Draw=Geometry` の画素中心は未補正。`Draw=Buffer` は D3D9 の整数座標に合わせる。
 
 pub mod anime;
 pub mod bind;

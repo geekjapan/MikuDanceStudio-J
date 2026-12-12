@@ -1,7 +1,7 @@
 //! Model edits made in the enhancement dialogs. Both PMX and PMD keep the
 //! edits in memory. Only a PMD can be saved with menu 263.
 
-use crate::add_model::sjis;
+use crate::charset::{control_bytes, fixed_path, sjis};
 use crate::{not, Document, Error, ModelFile, PhysicsField};
 use mds_formats::pmd::{Joint, Pmd, Rigid};
 use mds_formats::pmx;
@@ -255,9 +255,7 @@ fn strcpy<const N: usize>(f: &mut FixedSjis<N>, bytes: &[u8]) -> Result<(), Erro
 
 /// The dialog's text cut to `max` bytes (`buf[max] = 0`).
 fn cut(text: &str, max: usize) -> Vec<u8> {
-    let mut raw = sjis(text, usize::MAX).raw;
-    raw.truncate(max);
-    raw
+    control_bytes(text, max)
 }
 
 impl Document {
@@ -451,11 +449,7 @@ impl Document {
             .iter_mut()
             .find(|m| m.slot == slot)
             .ok_or(not("no model in that slot"))?;
-        let raw = sjis(path, 256).raw;
-        let p = &mut m.path;
-        p.raw.fill(0);
-        p.raw[..raw.len()].copy_from_slice(&raw);
-        p.text = path.to_string();
+        m.path = fixed_path(path);
         Ok(())
     }
 }

@@ -40,6 +40,7 @@ pub const MAIN_COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 pub const MAIN_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
 /// The device's own back buffer and depth stencil.
+#[derive(Clone)]
 pub struct Target {
     pub color: wgpu::Texture,
     pub depth: wgpu::Texture,
@@ -71,7 +72,7 @@ impl SceneTarget<'_> {
 
 impl Target {
     pub fn new(gpu: &Gpu, size: (u32, u32)) -> Target {
-        Self::with_formats(gpu, size, MAIN_COLOR, MAIN_DEPTH)
+        Self::with_formats(gpu, size, MAIN_COLOR, MAIN_DEPTH, 1)
     }
 
     pub(crate) fn zplot(gpu: &Gpu, size: u32) -> Target {
@@ -80,7 +81,24 @@ impl Target {
             (size, size),
             wgpu::TextureFormat::R32Float,
             wgpu::TextureFormat::Depth32Float,
+            1,
         )
+    }
+
+    pub(crate) fn multisampled(gpu: &Gpu, tex: &wgpu::Texture) -> Option<Target> {
+        let flags = gpu.format_features(tex.format()).flags;
+        if !flags.sample_count_supported(4)
+            || !flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+        {
+            return None;
+        }
+        Some(Self::with_formats(
+            gpu,
+            (tex.width(), tex.height()),
+            tex.format(),
+            MAIN_DEPTH,
+            4,
+        ))
     }
 
     fn with_formats(
@@ -88,6 +106,7 @@ impl Target {
         (w, h): (u32, u32),
         color: wgpu::TextureFormat,
         depth: wgpu::TextureFormat,
+        sample_count: u32,
     ) -> Target {
         let t = |label, format, usage| {
             gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -98,7 +117,7 @@ impl Target {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count,
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,
@@ -106,7 +125,15 @@ impl Target {
             })
         };
         Target {
-            color: t("main", color, resource::COLOR_USAGE),
+            color: t(
+                "main",
+                color,
+                if sample_count > 1 {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                } else {
+                    resource::COLOR_USAGE
+                },
+            ),
             depth: t(
                 "main.depth",
                 depth,
@@ -135,7 +162,7 @@ impl Target {
     /// `ClearDepth`.
     pub fn clear_turn(&self, gpu: &Gpu, color: Option<u32>, depth: f32, stencil: bool) {
         let (color_view, depth_view) = (
-            self.color.create_view(&Default::default()),
+            single_view(&self.color, 0),
             self.depth.create_view(&Default::default()),
         );
         let mut enc = gpu.device.create_command_encoder(&Default::default());
@@ -231,6 +258,7 @@ struct PipelineKey {
     cull: u32,
     z_func: wgpu::CompareFunction,
     colors: [Option<wgpu::TextureFormat>; 4],
+    samples: u32,
     depth: Option<wgpu::TextureFormat>,
 }
 
@@ -258,7 +286,7 @@ impl std::fmt::Display for LoadError {
     }
 }
 
-type ShaderCache = HashMap<(mds_fx::Entry, Stage), Result<std::sync::Arc<Shader>, String>>;
+type ShaderCache = HashMap<(mds_fx::Entry, Stage, bool), Result<std::sync::Arc<Shader>, String>>;
 
 /// One `ANIMATEDTEXTURE` (`MmeAnimeRegisterParsed`): the decoded file and its texture.
 pub struct AnimeTexture {
@@ -562,10 +590,12 @@ impl Effect {
             let entry = self
                 .entry(tech, pass, state)
                 .ok_or_else(|| format!("no {state} (fixed-function passes are not ported)"))?;
+            let buffer = stage == Stage::Vertex
+                && t.passes[pass].cmds.iter().any(|c| c.id == CMD_DRAW_BUFFER);
             cache
-                .entry((entry.clone(), stage))
+                .entry((entry.clone(), stage, buffer))
                 .or_insert_with(|| {
-                    shader::compile_for_effect(vk, &self.fx, &entry, stage, hlsl_error)
+                    shader::compile_for_effect(vk, &self.fx, &entry, stage, buffer, hlsl_error)
                         .map(std::sync::Arc::new)
                         .map_err(|e| format!("{} {}: {e}", entry.profile, entry.function))
                 })
@@ -601,7 +631,7 @@ impl Effect {
                     binding: slot.binding(),
                     visibility: vis,
                     ty: match slot {
-                        Slot::Uniform { .. } => wgpu::BindingType::Buffer {
+                        Slot::ClipOffset | Slot::Uniform { .. } => wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
                             min_binding_size: None,
@@ -686,8 +716,8 @@ impl Effect {
                 .map(|(i, f)| {
                     f.map(|format| {
                         let written = p.ps.outputs.iter().any(|l| l.location == i as u32);
-                        let blendable = format
-                            .guaranteed_format_features(gpu.features)
+                        let blendable = gpu
+                            .format_features(format)
                             .flags
                             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
                         wgpu::ColorTargetState {
@@ -771,7 +801,10 @@ impl Effect {
                         ..Default::default()
                     },
                     depth_stencil,
-                    multisample: Default::default(),
+                    multisample: wgpu::MultisampleState {
+                        count: key.samples,
+                        ..Default::default()
+                    },
                     fragment: Some(wgpu::FragmentState {
                         module: &p.ps_module,
                         entry_point: Some(&p.ps.entry),
@@ -858,9 +891,9 @@ impl Effect {
     fn bind_group(
         &mut self,
         gpu: &Gpu,
-        program: (usize, usize),
+        key: &PipelineKey,
         stage: Stage,
-        attached: &[usize],
+        dev: &mut Device,
         material: Option<&model::Material>,
         draw_type: u8,
     ) -> wgpu::BindGroup {
@@ -869,6 +902,7 @@ impl Effect {
             View(wgpu::TextureView),
             Sampler(wgpu::Sampler),
         }
+        let program = (key.tech, key.pass);
         let mut resources = Vec::new();
         let slots = {
             let p = self.programs[program.0][program.1].as_ref().unwrap();
@@ -877,6 +911,22 @@ impl Effect {
         };
         for slot in &slots {
             let res = match slot {
+                Slot::ClipOffset => {
+                    let offset = if key.buffer {
+                        [1. / dev.vp.width as f32, -1. / dev.vp.height as f32, 0., 0.]
+                    } else {
+                        [0.; 4]
+                    };
+                    let bytes = offset
+                        .into_iter()
+                        .flat_map(f32::to_le_bytes)
+                        .collect::<Vec<_>>();
+                    Res::Buffer(model::buffer(
+                        &gpu.device,
+                        wgpu::BufferUsages::UNIFORM,
+                        &bytes,
+                    ))
+                }
                 Slot::Uniform { cb, rows } => {
                     let p = self.programs[program.0][program.1].as_ref().unwrap();
                     let s = if stage == Stage::Vertex { &p.vs } else { &p.ps };
@@ -964,7 +1014,12 @@ impl Effect {
                         .map(|a| a.texture.create_view(&Default::default()));
                     let view = param
                         .and_then(|param| self.sas.bound[param])
-                        .filter(|r| !attached.contains(r))
+                        .filter(|&r| {
+                            !dev.colors().iter().flatten().any(|&i| {
+                                dev.surfaces[i].resource == Some(r)
+                                    && dev.resources.tex_surfaces[r].contains(&i)
+                            })
+                        })
                         .and_then(|r| {
                             let c = self.created[r].as_ref()?;
                             let want = match c.kind {
@@ -972,7 +1027,7 @@ impl Effect {
                                 TexKind::Cube => wgpu::TextureViewDimension::Cube,
                                 TexKind::Volume => wgpu::TextureViewDimension::D3,
                             };
-                            let tex = c.texture.as_ref()?;
+                            let tex = c.sampled(&mut dev.encoder)?;
                             let float_ok = tex.format().sample_type(None, Some(gpu.features))
                                 == Some(wgpu::TextureSampleType::Float { filterable: true });
                             (want == *dim && float_ok).then(|| {
@@ -1062,11 +1117,11 @@ pub struct Device {
     ds: Option<usize>,
     vp: Viewport,
     pub(crate) resources: Resources,
-    scratch_depth: HashMap<(u32, u32), wgpu::TextureView>,
+    scratch_depth: HashMap<(u32, u32, u32), wgpu::TextureView>,
     pub encoder: wgpu::CommandEncoder,
 }
 
-fn single_view(t: &wgpu::Texture, layer: u32) -> wgpu::TextureView {
+pub(crate) fn single_view(t: &wgpu::Texture, layer: u32) -> wgpu::TextureView {
     t.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2),
         base_mip_level: 0,
@@ -1296,13 +1351,14 @@ impl Device {
         let ds = self.ds?;
         let rt0 = &self.surfaces[self.rt[0]?];
         let d = &self.surfaces[ds];
-        if (d.width, d.height) == (rt0.width, rt0.height) {
+        let samples = rt0.texture.sample_count();
+        if (d.width, d.height, d.texture.sample_count()) == (rt0.width, rt0.height, samples) {
             return Some((d.view.clone(), d.format));
         }
         let (w, h, format) = (rt0.width, rt0.height, d.format);
         let view = self
             .scratch_depth
-            .entry((w, h))
+            .entry((w, h, samples))
             .or_insert_with(|| {
                 gpu.device
                     .create_texture(&wgpu::TextureDescriptor {
@@ -1313,7 +1369,7 @@ impl Device {
                             depth_or_array_layers: 1,
                         },
                         mip_level_count: 1,
-                        sample_count: 1,
+                        sample_count: samples,
                         dimension: wgpu::TextureDimension::D2,
                         format: MAIN_DEPTH,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -1337,9 +1393,11 @@ impl Device {
         let Some(rt0) = self.rt[0] else {
             return [None; 4];
         };
-        let size = (self.surfaces[rt0].width, self.surfaces[rt0].height);
-        self.rt
-            .map(|s| s.filter(|&i| (self.surfaces[i].width, self.surfaces[i].height) == size))
+        let size = |i: usize| {
+            let s = &self.surfaces[i];
+            (s.width, s.height, s.texture.sample_count())
+        };
+        self.rt.map(|s| s.filter(|&i| size(i) == size(rt0)))
     }
 
     pub fn clear_main(&mut self, color: u32) {
@@ -1604,35 +1662,23 @@ impl<'a> Run<'a> {
             cull,
             z_func,
             colors: colors.map(|s| s.map(|i| self.dev.surfaces[i].format)),
+            samples: colors[0].map_or(1, |i| self.dev.surfaces[i].texture.sample_count()),
             depth: depth.as_ref().map(|d| d.1),
         };
-        let attached: Vec<usize> = colors
-            .iter()
-            .flatten()
-            .filter_map(|&i| {
-                let r = self.dev.surfaces[i].resource?;
-                self.dev
-                    .resources
-                    .tex_surfaces
-                    .get(r)?
-                    .contains(&i)
-                    .then_some(r)
-            })
-            .collect();
         let groups = [
             self.effect.bind_group(
                 self.gpu,
-                (tech, pass),
+                &key,
                 Stage::Vertex,
-                &attached,
+                self.dev,
                 material,
                 self.input.draw_type,
             ),
             self.effect.bind_group(
                 self.gpu,
-                (tech, pass),
+                &key,
                 Stage::Fragment,
-                &attached,
+                self.dev,
                 material,
                 self.input.draw_type,
             ),
@@ -1715,12 +1761,13 @@ impl<'a> Run<'a> {
         }
         rp.set_bind_group(0, &groups[0], &[]);
         rp.set_bind_group(1, &groups[1], &[]);
-        // Draw=Buffer の頂点や UV は変えず、D3D9 の整数画素中心を wgpu に合わせる。
-        let [dx, dy] = if buffer || projected || edge || zplot {
-            mds_render::PIXEL_OFFSET_D3D9
-        } else {
-            [0.0; 2]
-        };
+        // Draw=Buffer はクリップ座標で補正済み。
+        let [dx, dy] =
+            if !buffer && (projected || edge || zplot || self.input.offscreen_owner.is_some()) {
+                mds_render::PIXEL_OFFSET_D3D9
+            } else {
+                [0.0; 2]
+            };
         rp.set_viewport(
             vp.x as f32 + dx,
             vp.y as f32 + dy,
@@ -1818,6 +1865,11 @@ impl<'a> Run<'a> {
                 if hr != S_OK {
                     self.report_target(Some(param), Some(slot), hr);
                     return hr;
+                }
+                if let Some(c) =
+                    self.effect.sas.bound[param].and_then(|r| self.effect.created[r].as_ref())
+                {
+                    c.mark_written();
                 }
                 st.mask |= bit;
                 if let (0, Some(s)) = (slot, surf) {

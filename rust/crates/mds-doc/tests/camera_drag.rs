@@ -6,13 +6,13 @@ use std::path::Path;
 const SCRIPT: &str = include_str!("../../../../tests/fixtures/rust/camera-drag/view.txt");
 // C++ のドラッグ処理と SetupFrameWorldTransform の親カメラ書き戻しを Wine 上で実行した camera_state。
 // 行列演算には Microsoft の d3dx9_43.dll を使用。
-// Windows ビルドでは、同じ入力で MikuDanceStudio.exe が保存した PMM 全体も比較する。
+// 同じ入力で MikuDanceStudio.exe が保存した PMM 全体とも比較する。
 const STATES: &str = include_str!("../../../../tests/fixtures/rust/camera-drag/state.txt");
 
 #[test]
 fn camera_drags_save_the_cpp_camera_states() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/rust");
-    let native = std::env::var_os("MDS_CAMERA_DRAG_PMM_DIR").map(std::path::PathBuf::from);
+    let native = fixtures.join("camera-drag/expected");
     let mut runner = Runner::new();
     let mut expected = STATES.lines();
     for line in SCRIPT.lines() {
@@ -49,17 +49,15 @@ fn camera_drags_save_the_cpp_camera_states() {
                     -1
                 }
             );
-            if let Some(dir) = &native {
-                let bytes = std::fs::read(dir.join(&save.name)).unwrap();
-                let first = bytes.iter().zip(&save.bytes).position(|(a, b)| a != b);
-                assert!(
-                    bytes == save.bytes,
-                    "{}: first different byte {first:?}, sizes {} and {}",
-                    save.name,
-                    bytes.len(),
-                    save.bytes.len()
-                );
-            }
+            let bytes = std::fs::read(native.join(&save.name)).unwrap();
+            let first = bytes.iter().zip(&save.bytes).position(|(a, b)| a != b);
+            assert!(
+                bytes == save.bytes,
+                "{}: first different byte {first:?}, sizes {} and {}",
+                save.name,
+                bytes.len(),
+                save.bytes.len()
+            );
         }
     }
     assert_eq!(expected.next(), None);

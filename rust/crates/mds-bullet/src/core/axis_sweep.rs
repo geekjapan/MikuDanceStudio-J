@@ -131,6 +131,9 @@ impl AxisSweep32 {
             .unwrap_or(false)
             .then(|| &self.handles[key.0 as usize])
     }
+    pub(crate) fn set_owner(&mut self, key: ProxyKey, owner: usize) {
+        self.handles[key.0 as usize].owner = owner;
+    }
     pub fn set_pair_algorithm(&mut self, index: usize, algorithm: AlgorithmKey) {
         self.cache.set_algorithm(index, algorithm);
     }

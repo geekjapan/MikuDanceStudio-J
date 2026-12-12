@@ -351,6 +351,7 @@ impl Editor {
                 | Copy
                 | SelectMorphLane { .. }
                 | SelectAccessory(_)
+                | SetPanelExpanded { .. }
                 | ToggleDisplayGroup(_)
                 | SetEditMode(_)
                 | SelectAllBones

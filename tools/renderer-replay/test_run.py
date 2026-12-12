@@ -164,6 +164,31 @@ class Captured(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     measure.trace(self.out, True)
 
+    def test_native_rejects_gaps_in_reciprocal_instructions(self):
+        original = self.profile / "observed"
+        copy = self.out / "observed"
+        copy.mkdir()
+        for name in ("profile.exe", "profile.stdout"):
+            shutil.copyfile(original / name, copy / name)
+        image = census.Image((copy / "profile.exe").read_bytes())
+        _, (start, end) = census.roots(copy, image, "profile")
+        # 四則演算の個数だけでは見つからない転送命令の欠落・二重記録も拒否する。
+        target = "profile-code.stdout"
+        with (original / target).open("rb") as stream:
+            interval = []
+            for line in stream:
+                match = census.LINE.match(line)
+                if match and start <= int(match[1], 16) - image.base < end:
+                    interval.append(line)
+        index = next(i for i, line in enumerate(interval[1:-1], 1)
+                     if census.LINE.match(line)[3].startswith(b"mov"))
+        for copies in (0, 2):
+            with self.subTest(copies=copies):
+                damaged = interval[:index] + [interval[index]] * copies + interval[index + 1:]
+                (copy / target).write_bytes(b"".join(damaged))
+                with self.assertRaisesRegex(ValueError, "欠落または重複"):
+                    census.verify(copy, "profile")
+
     def test_native_rejects_changed_dll_or_mesh(self):
         original = self.profile / "observed"
         shutil.copyfile(original / "dll.json", self.out / "dll.json")

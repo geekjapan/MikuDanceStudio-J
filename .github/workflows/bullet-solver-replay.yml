@@ -1,0 +1,63 @@
+name: Bullet solver and world replay
+
+on:
+  pull_request:
+    paths:
+      - 'rust/crates/mds-bullet/src/core/**'
+      - 'rust/crates/mds-bullet/tests/**'
+      - 'rust/crates/mds-crtmath/**'
+      - 'tools/bullet-replay/solver/**'
+      - 'tools/bullet-rust-dbvt-check/fixtures.rs'
+      - 'tools/bullet-rust-dbvt-check/native-topdown-nontermination.tsv'
+      - '.github/workflows/bullet-solver-replay.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    name: Solver and world replay (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-24.04' && 90 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CXX: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned Rust and Clippy
+        run: rustup toolchain install 1.95.0 --profile minimal --component clippy
+      - name: Check the comparison and replay the recorded inputs
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/solver-check"
+          mkdir -p "$out"
+          { git rev-parse HEAD; rustup run 1.95.0 rustc -vV; python --version; } | tee "$out/provenance.log"
+          python -X utf8 -I -B tools/bullet-replay/solver/test_check.py -v 2>&1 | tee "$out/tests.log"
+          args=(--out-dir "$out/replay")
+          if [[ "${{ github.event_name }}" == workflow_dispatch && "${{ matrix.os }}" == ubuntu-24.04 ]]; then
+            args+=(--mutations)
+          fi
+          python -X utf8 -I -B tools/bullet-replay/solver/check.py "${args[@]}" 2>&1 | tee "$out/check.log"
+      - name: Retain results and command logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solver-replay-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/solver-check/*.log
+            ${{ runner.temp }}/solver-check/replay/*.json
+            ${{ runner.temp }}/solver-check/replay/mutations/results.json
+            ${{ runner.temp }}/solver-check/replay/**/*.stderr
+          if-no-files-found: warn

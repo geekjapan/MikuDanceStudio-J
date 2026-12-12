@@ -30,7 +30,11 @@ def prepare(directory):
         shutil.copyfile(FIXTURES / name, directory / "mme" / Path(name).name)
     shutil.copyfile(ROOT / "rust/crates/mds-mmert/tests/data/blink.gif", directory / "mme/blink.gif")
     mapping = (FIXTURES / "mmegold/anime.emm").read_bytes()
-    mapping, count = re.subn(rb"(?m)^Pmd0 = [^\r\n]*anime\.fx(?=\r?$)", b"Pmd0 = anime.fx", mapping)
+    # 旧診断は実行ファイルの隣、通常の描画は PMM の隣から相対名を探す。
+    # 両方に同じ FX を指定する。置換中に Windows の区切りを展開しない。
+    effect = str((directory / "mme/anime.fx").resolve()).encode("cp932")
+    mapping, count = re.subn(rb"(?m)^Pmd0 = [^\r\n]*anime\.fx(?=\r?$)",
+                             lambda _: b"Pmd0 = " + effect, mapping)
     if count != 1:
         raise ValueError("MME fixture no longer selects anime.fx")
     (directory / "mme/anime.emm").write_bytes(mapping)

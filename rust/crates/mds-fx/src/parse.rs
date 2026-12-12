@@ -7,6 +7,7 @@
 
 use crate::ast::*;
 use crate::lex::{Kind, Token};
+use crate::numeric::{integer, Number};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
@@ -40,13 +41,66 @@ const MODIFIERS: [&str; 17] = [
 const MAX_VALUE_DEPTH: u32 = 8;
 
 pub fn parse(src: &str, toks: &[Token]) -> Result<EffectAst, ParseError> {
+    parse_with_defaults(src, toks, &mut Vec::new())
+}
+
+pub(crate) fn parse_with_defaults(
+    src: &str,
+    toks: &[Token],
+    defaults: &mut Vec<std::ops::Range<usize>>,
+) -> Res<EffectAst> {
+    for token in toks.iter().filter(|t| t.kind == Kind::Number) {
+        let text = token.text(src);
+        if let Err(reason) = integer(text) {
+            return Err(ParseError {
+                line: token.line,
+                message: format!("error {reason} '{text}'"),
+            });
+        }
+    }
     let mut p = P {
         src,
         t: toks,
         pos: 0,
+        defaults,
+        aliases: std::collections::HashMap::new(),
     };
     let mut ast = EffectAst::default();
     p.file(&mut ast)?;
+    if let Some(g) = ast.globals.iter().find(|g| {
+        g.modifiers
+            .iter()
+            .any(|m| matches!(m.as_str(), "row_major" | "column_major"))
+            && crate::reflect::shape(&g.ty, false).is_some_and(|s| {
+                matches!(
+                    s.class,
+                    crate::reflect::CLASS_SCALAR | crate::reflect::CLASS_VECTOR
+                )
+            })
+    }) {
+        return Err(ParseError {
+            line: g.line,
+            message:
+                "error X3077: non-matrix types cannot be declared 'row_major' or 'column_major'"
+                    .to_owned(),
+        });
+    }
+    if let Some(compile) = ast.compiles().next() {
+        if let Some(g) = ast.globals.iter().find(|g| {
+            g.array.is_empty()
+                && g.ty
+                    .strip_prefix("double")
+                    .is_some_and(crate::lex::numeric_dimensions)
+        }) {
+            return Err(ParseError {
+                line: g.line,
+                message: format!(
+                    "error X3651: '{}': {} does not support doubles as a storage type",
+                    g.name, compile.profile
+                ),
+            });
+        }
+    }
     Ok(ast)
 }
 
@@ -54,6 +108,8 @@ struct P<'a> {
     src: &'a str,
     t: &'a [Token],
     pos: usize,
+    defaults: &'a mut Vec<std::ops::Range<usize>>,
+    aliases: std::collections::HashMap<String, String>,
 }
 
 fn closer(open: &str) -> Option<&'static str> {
@@ -87,13 +143,14 @@ fn parse_register(text: &str) -> Option<Register> {
 }
 
 fn is_vector_type(name: &str) -> bool {
-    ["float", "int", "uint", "half", "bool", "double"]
-        .iter()
-        .any(|b| {
-            name.strip_prefix(b).is_some_and(|r| {
-                !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit() || c == b'x')
+    matches!(name, "vector" | "matrix")
+        || ["float", "int", "uint", "half", "bool", "double"]
+            .iter()
+            .any(|b| {
+                name.strip_prefix(b).is_some_and(|r| {
+                    !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit() || c == b'x')
+                })
             })
-        })
 }
 
 fn is_float_type(name: &str) -> bool {
@@ -103,19 +160,68 @@ fn is_float_type(name: &str) -> bool {
 }
 
 fn number(text: &str) -> Option<Value> {
-    let s = text.to_ascii_lowercase();
-    if let Some(h) = s.strip_prefix("0x") {
-        let h = h.trim_end_matches(['u', 'l']);
-        return i64::from_str_radix(h, 16).ok().map(Value::Int);
+    match integer(text).ok()? {
+        Some(Number::Int(n)) => Some(Value::Int(n)),
+        Some(Number::Unsigned(n)) => Some(Value::Int(n as i64)),
+        None => text
+            .trim_end_matches(['f', 'F', 'h', 'H', 'l', 'L'])
+            .parse()
+            .ok()
+            .map(Value::Float),
+        _ => None,
     }
-    if s.contains(['.', 'e']) || s.ends_with(['f', 'h']) {
-        let f = s.trim_end_matches(['f', 'h', 'l']).parse::<f64>().ok()?;
-        return Some(Value::Float(f));
+}
+
+fn default_on_load(value: &Value) -> bool {
+    match value {
+        Value::Expr(text) => crate::numeric::default_on_load(text),
+        Value::Vector(values) => values.iter().any(default_on_load),
+        _ => false,
     }
-    s.trim_end_matches(['u', 'l'])
-        .parse::<i64>()
-        .ok()
-        .map(Value::Int)
+}
+
+fn resolve_constant(globals: &[Global], value: Value) -> Value {
+    let lookup = |name: &str| {
+        let g = globals.iter().rev().find(|g| g.name == name)?;
+        if !g.modifiers.iter().any(|m| m == "const") {
+            return None;
+        }
+        let v = match g.initializer.as_ref() {
+            Some(Initializer::Value(v)) => v,
+            None => &Value::Int(0),
+            _ => return None,
+        };
+        Some((v, g.ty.as_str()))
+    };
+    match &value {
+        Value::Ident(name) => lookup(name).map(|(v, _)| v.clone()).unwrap_or(value),
+        Value::Expr(expr) => {
+            let mut referenced = false;
+            let n = crate::numeric::fold_with(expr, &mut |name| {
+                let (v, ty) = lookup(name)?;
+                referenced = true;
+                let n = match v {
+                    Value::Int(n) => Number::Int(*n),
+                    Value::Float(n) => Number::Float(*n as f32),
+                    Value::Bool(n) => Number::Bool(*n),
+                    Value::Expr(s) => crate::numeric::fold(s)?,
+                    _ => return None,
+                };
+                n.cast(ty)
+            });
+            if !referenced {
+                return value;
+            }
+            match n {
+                Some(Number::Int(n)) => Value::Int(n),
+                Some(Number::Unsigned(n)) => Value::Int(n as i64),
+                Some(Number::Float(n)) => Value::Float(f64::from(n)),
+                Some(Number::Bool(n)) => Value::Bool(n),
+                None => value,
+            }
+        }
+        _ => value,
+    }
 }
 
 fn coerce(ty: &str, v: Value) -> Value {
@@ -125,6 +231,9 @@ fn coerce(ty: &str, v: Value) -> Value {
             Value::Float(i as f64)
         }
         Value::Int(i) if base == "bool" => Value::Bool(i != 0),
+        Value::Float(f) if matches!(base.as_str(), "int" | "uint" | "dword") => {
+            Value::Int(f as i64)
+        }
         Value::Vector(vs) if is_float_type(&base) => {
             Value::Vector(vs.into_iter().map(|e| coerce("float", e)).collect())
         }
@@ -287,6 +396,10 @@ impl<'a> P<'a> {
             return self.single(s);
         }
         if n == 2 && matches!(self.tx(s), "-" | "+") && self.t[s + 1].kind == Kind::Number {
+            if self.tx(s) == "-" && matches!(integer(self.tx(s + 1)), Ok(Some(Number::Unsigned(_))))
+            {
+                return expr();
+            }
             return match (self.tx(s) == "-", self.single(s + 1)) {
                 (true, Value::Int(i)) => Value::Int(i.wrapping_neg()),
                 (true, Value::Float(f)) => Value::Float(-f),
@@ -366,7 +479,17 @@ impl<'a> P<'a> {
                     self.skip_group()?;
                 }
                 "typedef" => {
+                    let start = self.pos;
                     let end = self.scan_until(&[";"])?;
+                    if end == start + 3 {
+                        let ty = self.tx(start + 1);
+                        let ty = self
+                            .aliases
+                            .get(ty)
+                            .cloned()
+                            .unwrap_or_else(|| ty.to_owned());
+                        self.aliases.insert(self.tx(start + 2).to_owned(), ty);
+                    }
                     self.pos = end + 1;
                 }
                 "}" | ")" | "]" => return self.err(format!("unmatched {kw:?}")),
@@ -632,6 +755,7 @@ impl<'a> P<'a> {
             }
         }
         let ty = ty.join(" ");
+        let ty = self.aliases.get(&ty).cloned().unwrap_or(ty);
         if self.peek() == "(" && !self.eof() {
             return self.function(ast, self.join(head_start, head_end - 1), name, line);
         }
@@ -689,7 +813,7 @@ impl<'a> P<'a> {
                     if s == e {
                         return self.err(format!("{} has an empty initializer", g.name));
                     }
-                    g.initializer = Some(Initializer::Value(coerce(&ty, self.value(s, e, 0))));
+                    g.initializer = Some(Initializer::Value(self.initializer(ast, &g, s, e)?));
                 }
             }
             ast.globals.push(g);
@@ -706,6 +830,42 @@ impl<'a> P<'a> {
                 _ => return self.unexpected("',' or ';'"),
             }
         }
+    }
+
+    fn initializer(&mut self, ast: &EffectAst, g: &Global, s: usize, e: usize) -> Res<Value> {
+        let original = self.value(s, e, 0);
+        let ty = &g.ty;
+        if matches!(original, Value::Int(_) | Value::Float(_) | Value::Bool(_))
+            && crate::reflect::shape(ty, false).is_none()
+            && !ast.structs.iter().any(|s| &s.name == ty)
+        {
+            let lower = ty.to_ascii_lowercase();
+            if !["texture", "sampler", "vertexshader", "pixelshader"]
+                .iter()
+                .any(|prefix| lower.starts_with(prefix))
+            {
+                return Err(ParseError {
+                    line: g.line,
+                    message: format!("error X3000: unrecognized identifier '{ty}'"),
+                });
+            }
+        }
+        let is_reference = matches!(original, Value::Ident(_));
+        let mut value = resolve_constant(&ast.globals, original);
+        if g.array.is_empty()
+            && !g.modifiers.iter().any(|m| m == "static")
+            && default_on_load(&value)
+        {
+            if is_reference {
+                return self.err(format!(
+                    "error X3011: '{}': initial value must be a literal expression",
+                    g.name
+                ));
+            }
+            self.defaults.push(self.t[s].start..self.t[e - 1].end);
+            value = Value::Int(0);
+        }
+        Ok(coerce(ty, value))
     }
 
     fn function(

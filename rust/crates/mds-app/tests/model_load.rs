@@ -81,3 +81,27 @@ fn models_loaded_from_the_same_name_keep_their_own_rigid_bodies() {
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0].len(), 8);
 }
+
+#[test]
+fn swapping_worlds_discards_the_previous_fractional_step() {
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/rust/swing600-golden.pmm");
+    let mut editor = Editor::open(&scene).unwrap();
+    let half = 1.0 / 120.0;
+    editor.physics.tick(0.0).unwrap();
+    let initial = editor.physics.body_poses().unwrap();
+    assert_eq!(initial.iter().flatten().count(), 25);
+    editor.physics.tick(half).unwrap();
+    assert_eq!(editor.physics.body_poses().unwrap(), initial);
+    editor.physics.tick(half).unwrap();
+    assert_ne!(editor.physics.body_poses().unwrap(), initial);
+    for _ in 0..2 {
+        editor.physics.tick(half).unwrap();
+        editor.adopt(Editor::open(&scene).unwrap()).unwrap();
+        editor.physics.tick(0.0).unwrap();
+        editor.physics.tick(half).unwrap();
+        assert_eq!(editor.physics.body_poses().unwrap(), initial);
+        editor.physics.tick(half).unwrap();
+        assert_ne!(editor.physics.body_poses().unwrap(), initial);
+    }
+}

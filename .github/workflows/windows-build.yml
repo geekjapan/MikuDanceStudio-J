@@ -97,6 +97,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup run 1.95.0 rustc -Vv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Rust の数学検証ツールを D3DX9 と UCRT の取得値に照合
+        run: rustup run 1.95.0 python -I tools/oracle/test_math_oracles.py
       - name: Compare Rust camera refresh with the production C++ body
         working-directory: rust
         env:

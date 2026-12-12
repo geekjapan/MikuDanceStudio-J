@@ -195,6 +195,7 @@ impl Device {
             .and_then(|i| self.surfaces[i].staged_depth)
             .unwrap_or(1.0);
         let persistent = special
+            && self.surfaces[MAIN].texture.sample_count() == 1
             && self.surfaces[MAIN].staged_color.is_some()
             && self.surfaces[MAIN_DEPTH_SURFACE].staged_depth.is_some();
         let viewport = (self.vp.width, self.vp.height);

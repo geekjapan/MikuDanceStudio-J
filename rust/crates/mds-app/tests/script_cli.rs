@@ -649,3 +649,103 @@ fn a_refused_lip_sync_preserves_the_input_and_its_neighbor() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn direct_picture_loading_reports_the_dialog_and_stops_at_a_truncated_dds() {
+    let dir = std::env::temp_dir().join(format!("mds-script-picture-{}", std::process::id()));
+    let input = dir.join("input");
+    let exe = stage(&input, "script");
+    let script = dir.join("commands.txt");
+    let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n".to_vec();
+    hdr.extend([2, 2, 0, 8, 136, 128, 136, 80, 136, 32, 136, 128]);
+    fs::write(input.join("planar.hdr"), hdr).unwrap();
+    fs::write(input.join("bad.dds"), b"DDS \0\0\0\0").unwrap();
+    fs::write(
+        &script,
+        concat!(
+            "load background picture .\\planar.hdr\n",
+            "save pmm one.pmm\n",
+            "load background picture bad.dds\n",
+            "save pmm two.pmm\n"
+        ),
+    )
+    .unwrap();
+    for (lang, text) in [
+        (0, "BMPファイル読込: BMPファイルを読み込めませんでした"),
+        (1, "open BMP file: Cannot open BMP file"),
+    ] {
+        fs::write(
+            input.join("Data/mmconfig.ini"),
+            format!("0 0 2552 1698 0 640 360 250 {lang}\n"),
+        )
+        .unwrap();
+        let out = dir.join(format!("out-{lang}"));
+        fs::create_dir(&out).unwrap();
+        let run = invoke(&exe, &script, &out);
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        let message = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            message.contains(&format!(
+                "line 3 (load background picture): message box: {text}"
+            )),
+            "{message}"
+        );
+        let saved = mds_formats::pmm::Pmm::read(&fs::read(out.join("one.pmm")).unwrap()).unwrap();
+        assert_eq!(saved.picture.offset, [0, 499]);
+        assert_eq!(saved.picture.scale, 160.);
+        assert!(!out.join("two.pmm").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn background_movie_diagnostics_distinguish_opening_and_decoding() {
+    let dir = std::env::temp_dir().join(format!("mds-script-movie-{}", std::process::id()));
+    let input = dir.join("input");
+    let exe = stage(&input, "script");
+    let script = dir.join("commands.txt");
+    let h264 =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../mds-media/tests/fixtures/bgmovie/h264.avi");
+    fs::copy(h264, input.join("h264.avi")).unwrap();
+    fs::write(input.join("invalid.avi"), b"invalid").unwrap();
+    for (name, jp, en) in [
+        (
+            "invalid.avi",
+            "AVIファイルが読み込めません",
+            "Cannot open AVI file!!",
+        ),
+        (
+            "h264.avi",
+            "AVIファイルを読み込めません",
+            "Cannot open AVI file",
+        ),
+    ] {
+        fs::write(
+            &script,
+            format!("load background movie {name}\nsave pmm hidden.pmm\n"),
+        )
+        .unwrap();
+        for (lang, caption, message) in [(0, "AVIデータ読込", jp), (1, "open AVI file", en)] {
+            fs::write(
+                input.join("Data/mmconfig.ini"),
+                format!("0 0 2552 1698 0 640 360 250 {lang}\n"),
+            )
+            .unwrap();
+            let out = dir.join(format!("out-{name}-{lang}"));
+            fs::create_dir(&out).unwrap();
+            let run = invoke(&exe, &script, &out);
+            assert_eq!(run.status.code(), Some(1), "{run:?}");
+            let message = format!(
+                "mds-script: line 1 (load background movie): message box: {caption}: {message}"
+            );
+            assert!(
+                String::from_utf8_lossy(&run.stderr)
+                    .lines()
+                    .any(|s| s == message),
+                "{run:?}"
+            );
+            assert!(!out.join("hidden.pmm").exists());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

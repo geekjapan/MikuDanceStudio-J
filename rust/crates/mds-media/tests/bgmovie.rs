@@ -219,7 +219,7 @@ fn solid(w: usize, h: usize, bpp: usize, seed: u8, bottom_up: bool) -> (Vec<u8>,
             let at = row * stride + x * bpp / 8;
             stored[at..at + 3].copy_from_slice(&[b, g, r]);
             if bpp == 32 {
-                stored[at + 3] = 0x40; // never read
+                stored[at + 3] = 0x40; // AVI は不透明、背景画像はこの値を保持する。
             }
             rgba.extend([r, g, b, 255]);
         }
@@ -632,7 +632,12 @@ fn solid_dib_file(bpp: usize) -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn bmp_decodes_both_depths() {
     for bpp in [24, 32] {
-        let (file, want) = solid_dib_file(bpp);
+        let (file, mut want) = solid_dib_file(bpp);
+        if bpp == 32 {
+            for alpha in want[3..].iter_mut().step_by(4) {
+                *alpha = 0x40;
+            }
+        }
         let pic = picture::decode(&file).unwrap();
         assert_eq!((pic.width, pic.height), (5, 3));
         assert_eq!(pic.rgba, want, "{bpp} bit");
@@ -657,12 +662,12 @@ fn bmp_png_and_jpeg_equal_ffmpeg() {
 }
 
 #[test]
-fn picture_formats_d3dx_reads_but_this_port_does_not_are_unsupported() {
-    let tga = picture::decode(&read("picture.tga")).unwrap_err();
-    assert!(matches!(tga, PictureError::Unsupported(_)), "{tga:?}");
+fn tga_matches_bmp_and_bad_picture_files_do_not_load() {
+    let tga = picture::decode(&read("picture.tga")).unwrap();
+    assert_eq!(tga, picture::decode(&read("picture.bmp")).unwrap());
     assert_eq!(
         picture::decode(b"DDS \0\0\0\0").unwrap_err(),
-        PictureError::Unsupported("DDS".into())
+        PictureError::Open
     );
     assert!(picture::decode(&read("picture.png")[..40]).unwrap_err() == PictureError::Open);
     assert!(picture::decode(&[]).unwrap_err() != PictureError::Open);

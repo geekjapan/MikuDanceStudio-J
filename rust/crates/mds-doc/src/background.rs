@@ -37,7 +37,7 @@ impl Document {
             Err(e) => {
                 self.pmm.avi.path = fixed_path("");
                 self.pmm.avi.enabled = 0;
-                Err(Error::Format(e.message(true)))
+                Err(Error::BackgroundMovie(e))
             }
             Ok(m) => {
                 let (offset, scale) = self.place_background(m.info().width, m.info().height)?;
@@ -58,7 +58,7 @@ impl Document {
         match mds_media::picture::decode(data) {
             Err(e) => {
                 self.pmm.picture.path = fixed_path("");
-                Err(Error::Format(e.message(true)))
+                Err(Error::BackgroundPicture(e))
             }
             Ok(p) => {
                 let (offset, scale) = self.place_background(p.width as i32, p.height as i32)?;

@@ -1,0 +1,16 @@
+[package]
+name = "mds-image"
+description = "D3DX9 texture headers and CPU image decoders shared by background pictures and effects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["pixels"]
+pixels = ["dep:image", "dep:oxideav-hdr", "dep:half"]
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["bmp", "tga"], optional = true }
+oxideav-hdr = { version = "=0.0.7", default-features = false, optional = true }
+half = { version = "2", optional = true }

@@ -94,6 +94,7 @@ pub struct Loaded {
     pub file: PathBuf,
     pub stamp: Option<SystemTime>,
     pub effect: Effect,
+    active: bool,
     log_size: usize,
     pub owner: usize,
 }
@@ -466,7 +467,20 @@ impl Host {
             .iter()
             .position(|l| l.file == file && l.owner == owner && l.binding == binding)
         {
+            self.effects[i].active = true;
             return Some(i);
+        }
+        // 自分へ戻る DefaultEffect は無限に別インスタンスを作らず、通常描画に戻す。
+        let mut ancestor = binding.turn;
+        while let Some((id, _)) = ancestor {
+            let parent = self.effects.iter().find(|p| p.id == id)?;
+            if parent.file == file
+                && parent.owner == owner
+                && parent.binding.subset == binding.subset
+            {
+                return None;
+            }
+            ancestor = parent.binding.turn;
         }
         // The effect's includes and textures may sit anywhere above it (`..\ray.conf`), so the
         // root it resolves below is the file system's.
@@ -502,6 +516,7 @@ impl Host {
                     binding,
                     file: file.to_path_buf(),
                     stamp: stamp(file),
+                    active: true,
                     log_size: effect.sas.log.len(),
                     effect,
                     owner,
@@ -669,6 +684,9 @@ impl Host {
         let assignment = |o: usize| f.assignments.get(o).unwrap_or(&default);
 
         // The assigned effects, loaded: (object, effect) per distinct file of each object.
+        for l in &mut self.effects {
+            l.active = false;
+        }
         let mut assigned: Vec<(usize, usize)> = Vec::new();
         let mut failed_subsets = HashSet::new();
         for o in 0..self.objects.len() {
@@ -756,7 +774,15 @@ impl Host {
 
         // The offscreen turns: each target of each loaded effect, every object drawn as its rows
         // and the dialog's overrides say.
-        for c in 0..self.effects.len() {
+        // 子は必ず親の後に作られる。計画中に末尾へ追加した子のターゲットも
+        // このフレームから処理し、今回の割り当てから外れた親子には触れない。
+        let mut cursor = 0;
+        while cursor < self.effects.len() {
+            let c = cursor;
+            cursor += 1;
+            if !self.effects[c].active {
+                continue;
+            }
             let owner = self.effects[c].owner;
             let targets: Vec<usize> = (0..self.effects[c].effect.sas.resources.len())
                 .filter(|&r| self.effects[c].effect.sas.resources[r].semantic == SEM_OFFSCREEN)
@@ -888,6 +914,7 @@ impl Host {
                 skipped.push(e);
             }
         }
+        self.effects.retain(|l| l.active);
         for l in &mut self.effects {
             l.effect.tick_animes(gpu, scene.time);
             // MmeFlushSasLogDelta。実行エラーはログにだけ追加し、出力は続ける。
@@ -1639,7 +1666,7 @@ mod tests {
         let mut next = FrameReport::default();
         next.shader_warning(Path::new("a.fx"), message.into());
         next.load_failure(Path::new("a.fx"), "invalid Script", false);
-        assert_eq!(next.warnings, [first.clone()]);
+        assert_eq!(next.warnings, std::slice::from_ref(&first));
         assert_eq!(next.dialog, Some(first));
         assert_eq!(next.log, [message, "a.fx: invalid Script"]);
     }

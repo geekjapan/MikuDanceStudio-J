@@ -346,7 +346,10 @@ impl Model {
             m.ambient = s.ambient;
             m.specular = s.specular;
             m.power = s.specular_power;
-            m.edge_color = s.edge_color;
+            // PMD の輪郭頂点は読み込み時の不透明な黒を保つ。材質で輪郭色を変えるのは PMX。
+            if skin.is_pmx() {
+                m.edge_color = s.edge_color;
+            }
         }
     }
 }

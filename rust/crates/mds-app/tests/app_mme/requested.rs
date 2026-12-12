@@ -155,8 +155,11 @@ fn shadow_probe(dir: &Path, pmm: &Pmm, frames: &[&str]) {
 }
 
 fn check_index(dir: &Path, frame: u32, param: &str, expected: i32) {
+    check_parameter(dir, frame, &format!("param {param} - 0 2 1x1x0 {expected}"));
+}
+
+fn check_parameter(dir: &Path, frame: u32, expected: &str) {
     let probe = fs::read_to_string(dir.join(format!("shadow-{frame}.mme.txt"))).unwrap();
-    let expected = format!("param {param} - 0 2 1x1x0 {expected}");
     assert!(
         probe.lines().any(|s| s == expected),
         "expected {expected} in {probe}"
@@ -175,6 +178,7 @@ fn self_shadow_runs_the_object_ss_loop_for_each_toon_model() {
             pmm.models[i].toon = toon;
             shadow_probe(&dir, &pmm, &["0"]);
             check_index(&dir, 0, "Idx", index);
+            check_parameter(&dir, 0, "param EdgeColor EDGECOLOR 1 3 1x4x0 0 0 0 1");
         }
     }
     fs::remove_dir_all(dir).unwrap();

@@ -379,3 +379,31 @@ fn cpp_dump_saves_the_first_frame_before_reporting_a_missing_shadow_map() {
     assert_eq!(std::fs::read_dir(out).unwrap().count(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn native_dump_stops_before_output_when_an_accessory_needs_replacement() {
+    if Gpu::new().expect("device").is_none() {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    }
+    let dir = scratch("frame-dump-missing-accessory");
+    stage_golden2(&dir);
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let target = out.join("accessory-0.png");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::remove_file(dir.join("floor.x")).unwrap();
+    for flag in ["--mds-frame-dump", "--mds-frame-dump-4096"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_mds-app"))
+            .arg(flag)
+            .arg(dir.join("accessory.pmm"))
+            .arg(&out)
+            .arg("0")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("floor.x"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

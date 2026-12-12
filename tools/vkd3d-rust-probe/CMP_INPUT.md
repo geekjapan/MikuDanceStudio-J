@@ -12,9 +12,14 @@ The checked-in contract admits only `x86_64-unknown-linux-gnu` with the immutabl
 current 5ab native library `3ef0f20c…201ab6`, original `spirv.c`
 `8b3aaa79…7dab41e`, complete configured source/header manifests and the existing
 48 positive plus two negative native output pairs. It binds the full prepared
-TAR inventory, ten HLSL inputs, current compiler patch and all 27 destinations.
+TAR inventory, ten HLSL inputs, archived 5ab compiler patch and all 27 destinations.
 The original producer compiler binary identity is unproven. This is a finite
 immutable library/output contract, not a reproducible producer profile.
+
+統合版 `linux-x64-5ab-3ef0-finite-cmp-integrated-v2` は、診断記録を追加した
+`probe.py` とネイティブ単独実行に対応した `shader_driver.rs` の SHA-256 を
+固定する。5ab の保存済みツール、入力、出力の検査条件は維持する。現行の
+ネイティブプロファイルをこの実験の入力に置き換えることはできない。
 
 Only the CMP branch in `spirv_compiler_emit_movc` changes. Two `uint32_t` helper
 results become explicit statements, zero first and bool type second. Each helper

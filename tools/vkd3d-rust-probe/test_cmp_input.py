@@ -315,6 +315,18 @@ class CmpInputTests(unittest.TestCase):
             (output / 'result.json').write_text('{}')
         return {'exit_code': 0, 'timed_out': False, 'custody_status': 'clean'}
 
+    def test_wrapper_refuses_changed_helpers_before_writing_or_launching(self):
+        args = self.wrapper_args()
+        for name in self.contract['bound_helpers']:
+            with self.subTest(helper=name), ExitStack() as stack:
+                retained, launched = self.wrapper_patches(stack, args)
+                stack.enter_context(patch.dict(self.contract['bound_helpers'], {name: '0' * 64}))
+                with self.assertRaisesRegex(ValueError, 'frozen probe/comparator/compiler helper differs'):
+                    wrapper.run(args)
+                retained.assert_not_called()
+                launched.assert_not_called()
+                self.assertFalse(args.artifacts.exists())
+
     def test_wrapper_legal_baseline_and_full_domain_prewrite_refusals(self):
         args = self.wrapper_args()
         with ExitStack() as stack:

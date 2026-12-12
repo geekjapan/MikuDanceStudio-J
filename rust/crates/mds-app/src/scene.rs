@@ -46,17 +46,23 @@ pub fn meshes(doc: &Document, dir: &Path) -> Result<Vec<Mesh>, String> {
     doc.models
         .iter()
         .zip(&doc.pmm.models)
-        .map(|(file, m)| {
-            let mut mesh = match file {
-                ModelFile::Pmx(pmx) => Mesh::from_pmx(pmx),
-                ModelFile::Pmd(pmd) => Mesh::from_pmd(pmd),
-                ModelFile::Missing => Err(format!("{}: model file not found", m.path.text)),
-            }?;
-            mesh.load_textures(beside(&resolve(dir, &m.path.text)));
-            mesh.set_edge_scale(m.edge_scale);
-            Ok(mesh)
-        })
+        .map(|(file, m)| model_mesh(file, m, dir))
         .collect()
+}
+
+pub(crate) fn model_mesh(
+    file: &ModelFile,
+    model: &mds_formats::pmm::Model,
+    dir: &Path,
+) -> Result<Mesh, String> {
+    let mut mesh = match file {
+        ModelFile::Pmx(pmx) => Mesh::from_pmx(pmx),
+        ModelFile::Pmd(pmd) => Mesh::from_pmd(pmd),
+        ModelFile::Missing => Err(format!("{}: model file not found", model.path.text)),
+    }?;
+    mesh.load_textures(beside(&resolve(dir, &model.path.text)));
+    mesh.set_edge_scale(model.edge_scale);
+    Ok(mesh)
 }
 
 /// What a document draws that its files hold: the model meshes, the accessory meshes and the
@@ -287,9 +293,15 @@ pub(crate) fn with_stage_at<R>(
     let pmm = &doc.pmm;
     let models = &shot.physics.scene.models;
     let mut poses = Vec::with_capacity(pmm.models.len());
-    for pair in posed_meshes(doc, assets, shot.physics) {
+    let mut additive_models = Vec::with_capacity(pmm.models.len());
+    for (record, pair) in pmm
+        .models
+        .iter()
+        .zip(posed_meshes(doc, assets, shot.physics))
+    {
         let (model, mesh) = pair?;
         if model.visible != 0 {
+            additive_models.push(record.post_load == 1);
             poses.push((mesh, scene::pose_of(model)));
         }
     }
@@ -313,6 +325,7 @@ pub(crate) fn with_stage_at<R>(
         .collect();
     let [width, height] = shot.size;
     let stage = Stage {
+        additive_models: &additive_models,
         accessories: &accessories,
         ..scene::stage_at(pmm, shot.frame)
     };

@@ -210,6 +210,7 @@ fn form_id() -> Id {
 /// Opens `form`, replacing the one that is open.
 pub fn open(ctx: &Ctx, form: Form) -> Result<(), String> {
     let egui = ctx.egui.as_ref().ok_or("no window")?;
+    egui.memory_mut(|m| m.stop_text_input());
     egui.data_mut(|d| d.insert_temp(form_id(), Some(form)));
     Ok(())
 }
@@ -249,6 +250,14 @@ pub fn submit(ctx: &mut Ctx) -> Result<(), String> {
     r
 }
 
+// pass はショートカット処理より先に走る。確定・取り消しを押したパスも
+// 入力をフォームに留め、同じ Enter でフレームを登録しない。
+pub(super) fn blocks_shortcuts(egui: &egui::Context) -> bool {
+    let pass = egui.cumulative_pass_nr();
+    egui.data(|d| d.get_temp::<u64>(form_id().with("pass"))) == Some(pass)
+        || current(egui).is_some()
+}
+
 /// Draws the open form: a window with the message, one row per edit box, and OK and cancel.
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let Some(egui) = ctx.egui.clone() else {
@@ -257,6 +266,11 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let Some(mut form) = current(&egui) else {
         return;
     };
+    if super::dialog::modal(&egui) {
+        return;
+    }
+    let pass = egui.cumulative_pass_nr();
+    egui.data_mut(|d| d.insert_temp(form_id().with("pass"), pass));
     let pick = |t: Text| help::pick(&egui, t.0, t.1);
     let (mut ok, mut cancel) = (false, false);
     egui::Window::new(pick(form.title))
@@ -264,6 +278,8 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ui.ctx(), |ui| {
+            let layer = ui.layer_id();
+            ui.memory_mut(|m| m.set_modal_layer(layer));
             if let Some(m) = form.message {
                 ui.label(pick(m));
             }
@@ -279,6 +295,10 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 cancel = ui.button(help::pick(&egui, "ｷｬﾝｾﾙ", "cancel")).clicked();
             });
         });
+    if super::app_focused(&egui) {
+        cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        ok |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+    }
     if cancel {
         close(&egui);
         return;

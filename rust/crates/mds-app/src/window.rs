@@ -44,14 +44,24 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
             }
             let state = cc.wgpu_render_state.as_ref().ok_or("no wgpu renderer")?;
             let max = state.adapter.limits().max_texture_dimension_2d as i32;
+            let mut viewport = WindowViewport::new(state)?;
+            let screenshot = Screenshot::from_env();
+            let (editor, status) = ui::file::prepare_startup(
+                editor,
+                screenshot.is_none().then_some(&cc.egui_ctx),
+                &mut viewport,
+            );
+            if screenshot.is_some() && pmm.is_some() && editor.path.is_none() {
+                return Err(status.into());
+            }
             Ok(Box::new(App {
                 max_texture_size: [max; 2],
-                viewport: WindowViewport::new(state)?,
+                viewport,
                 view_rect: None,
-                status: pmm.map_or_else(String::new, |p| p.display().to_string()),
+                status,
                 editor,
                 clock: Instant::now(),
-                screenshot: Screenshot::from_env(),
+                screenshot,
             }))
         }),
     )
@@ -182,6 +192,10 @@ impl Screenshot {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        ui::split_tab_input(ctx, raw);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Set every pass: opening a scene builds a new document.
         self.editor.doc.edit.max_texture_size = Some(self.max_texture_size);

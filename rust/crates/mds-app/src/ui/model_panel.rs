@@ -222,9 +222,12 @@ fn load_dialog(ctx: &mut Ctx) -> Result<(), String> {
 
 /// `LoadModelFile` with the path as the dialog returns it (the PMM stores it as given).
 pub fn load(ctx: &mut Ctx, path: &str, data: Vec<u8>) -> Result<(), String> {
-    ctx.editor.apply(Command::LoadModel {
-        path: path.into(),
-        data,
+    ctx.editor.add_model(path.into(), data, |models, added| {
+        super::file::prepare_models(
+            ctx.egui.as_ref(),
+            ctx.viewport.as_deref_mut(),
+            models.iter().chain([added]),
+        )
     })
 }
 
@@ -316,10 +319,18 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     });
 }
 
+// PumpTabCycle は英語名の編集中に対象モデルを切り替えない。
+pub(super) fn can_cycle(egui: &egui::Context, ctx: &Ctx) -> bool {
+    !ctx.editor.playing() && !super::dialog::is_open(egui, "IDD_ENGLISH_NAMES")
+}
+
 /// Tab and Shift+Tab are one-shot chords ([`super::keys`]); the extra key left of Z, VK 226, is
 /// egui's `IntlBackslash` and has no chord name, so it is read here as the C++ reads it.
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
-    if ui.ctx().egui_wants_keyboard_input() {
+    if !super::keyboard_active(ui.ctx())
+        || ui.ctx().egui_wants_keyboard_input()
+        || !can_cycle(ui.ctx(), ctx)
+    {
         return;
     }
     let shift = ui.input(|i| {

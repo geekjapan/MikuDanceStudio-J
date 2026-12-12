@@ -283,7 +283,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
         let Some(state) = selected(ctx).map(|a| a.state.clone()) else {
             return;
         };
-        parent_row(ui, ctx, state.parent_model, state.parent_bone, &mut errors);
+        let parent_bone = parent_row(ui, ctx, state.parent_model, state.parent_bone, &mut errors);
         let values: [f64; 8] = [
             state.position[0].into(),
             state.position[1].into(),
@@ -294,6 +294,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
             state.scale.into(),
             opacity_of(state.opacity_visible).into(),
         ];
+        let mut fields = [egui::Id::NULL; 8];
         egui::Grid::new("accessory-panel-edits").show(ui, |ui| {
             for (i, (label, value)) in EDIT_LABELS.iter().zip(values).enumerate() {
                 if i == 0 {
@@ -314,12 +315,16 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                         7 => drag.range(0.0..=1.0),
                         _ => drag,
                     };
-                    if ui.add(drag).changed() {
+                    let response = ui.add(drag);
+                    fields[i] = response.id;
+                    if response.changed() {
                         errors.extend(set_field(ctx, i as u8, v).err());
                     }
                 });
             }
         });
+        super::tab_to(ui, parent_bone, fields[0]);
+        super::tab_group(ui, &fields);
         ui.horizontal(|ui| {
             for (id, label, on) in [
                 ("ctl:476", "表示", state.opacity_visible & 1 != 0),
@@ -343,7 +348,13 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
 }
 
 /// The combos 474 (ground, then the models in combo order) and 475 (the bones of the parent).
-fn parent_row(ui: &mut egui::Ui, ctx: &mut Ctx, model: i32, bone: i32, errors: &mut Vec<String>) {
+fn parent_row(
+    ui: &mut egui::Ui,
+    ctx: &mut Ctx,
+    model: i32,
+    bone: i32,
+    errors: &mut Vec<String>,
+) -> egui::Id {
     let mut models: Vec<(u8, u8, String)> = ctx
         .editor
         .doc
@@ -368,7 +379,7 @@ fn parent_row(ui: &mut egui::Ui, ctx: &mut Ctx, model: i32, bone: i32, errors: &
             .iter()
             .find(|(_, s, _)| i32::from(*s) == model)
             .map_or("地面", |(_, _, n)| n.as_str());
-        egui::ComboBox::from_id_salt("accessory-panel-parent")
+        let model_row = egui::ComboBox::from_id_salt("accessory-panel-parent")
             .selected_text(text)
             .show_ui(ui, |ui| {
                 if ui.selectable_label(model < 0, "地面").clicked() {
@@ -383,7 +394,7 @@ fn parent_row(ui: &mut egui::Ui, ctx: &mut Ctx, model: i32, bone: i32, errors: &
                     }
                 }
             });
-        egui::ComboBox::from_id_salt("accessory-panel-bone")
+        let bone_row = egui::ComboBox::from_id_salt("accessory-panel-bone")
             .selected_text(bones.get(bone.max(0) as usize).map_or("", String::as_str))
             .show_ui(ui, |ui| {
                 for (i, name) in bones.iter().enumerate() {
@@ -392,7 +403,10 @@ fn parent_row(ui: &mut egui::Ui, ctx: &mut Ctx, model: i32, bone: i32, errors: &
                     }
                 }
             });
-    });
+        super::tab_to(ui, model_row.response.id, bone_row.response.id);
+        bone_row.response.id
+    })
+    .inner
 }
 
 pub fn pass(_ui: &mut egui::Ui, _ctx: &mut Ctx) {}

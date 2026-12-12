@@ -1418,6 +1418,7 @@ impl Host {
         let f = drawn.f;
         let n_models = f.pmm.models.len();
         let mut models = Vec::new();
+        let mut additive_models = Vec::new();
         let mut accessories = Vec::new();
         let mut model_masks = Vec::new();
         let mut accessory_masks = Vec::new();
@@ -1425,6 +1426,7 @@ impl Host {
             let o = p.o;
             match &self.objects[o].kind {
                 Kind::Model(shape) => {
+                    additive_models.push(f.pmm.models.get(o).is_some_and(|m| m.post_load == 1));
                     models.push((&shape.mesh, drawn.poses[o].as_ref()));
                     model_masks.push(p.host.as_slice());
                 }
@@ -1464,6 +1466,7 @@ impl Host {
             },
         };
         let stage = Stage {
+            additive_models: &additive_models,
             accessories: &accessories,
             ground_shadow: None,
             shadow_map: f.shadow_map,

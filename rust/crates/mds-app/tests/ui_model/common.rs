@@ -1,3 +1,4 @@
+use egui::{Event, Key, Modifiers};
 use mds_app::editor::Editor;
 use mds_app::ui::{model_panel, Ctx};
 use mds_doc::{Command, Document};
@@ -72,4 +73,22 @@ pub fn assert_saved(editor: &Editor, script: &str, file: &str) {
         got.len(),
         want.len()
     );
+}
+
+// tests/input_sequence_test.cpp と同じ一回の入力処理に複数のキーを渡す。
+pub fn press(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+pub fn selected_bones(e: &Editor) -> Vec<usize> {
+    let m = e.doc.selected_model().unwrap();
+    (0..m.bone_pose.len())
+        .filter(|&i| m.bone_pose[i].flags[2] != 0)
+        .collect()
 }

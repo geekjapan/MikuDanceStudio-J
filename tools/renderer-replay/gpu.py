@@ -8,6 +8,7 @@ import sys
 from common import (FIXTURES, HERE, ORACLE, ROOT, SAMPLES, VERSION, built, command, compile_test,
                     patch, receipt, require, sample, source_copy)
 
+FAILURES = {"skin_0", "skin_30"}
 GATES = ["selfshadow-0", "selfshadow-30", "selfshadow4096-0", "selfshadow4096-30",
          "groundshadow-0", "groundshadow-30", "accessory-0", "accessory-30",
          "skin-0", "skin-30", "background-0", "perspective-0", "perspective-30"]
@@ -16,7 +17,8 @@ CONTRACT = {
     "dimensions": (640, 360),
     "gates": {stem.replace("-", "_"): stem for stem in GATES},
     "calls": {**{stem.replace("-", "_"): 1 for stem in GATES},
-              "grid_lines": 11, "selfshadow_0_map_4096": 2, "shadow_map_display_draws_the_map_in_gray": 4},
+              "grid_lines": 11, "selfshadow_0_map_4096": 2, "shadow_map_display_draws_the_map_in_gray": 4,
+              "the_cube_adds_to_the_background_only_while_enabled": 4},
     "pixel": [sample.fbits(.5)] * 2,
     "offsets": [[sample.fbits(x / 16) for x in pair] for pair in OFFSETS],
 }
@@ -81,7 +83,9 @@ def observer(root, observed):
     if not observed:
         return
     text = (ROOT / sample.RENDERER).read_text(encoding="utf-8")
-    shadow = text.index("        if self_shadow_map(stage).is_some() {\n")
+    guard = "        if projected.is_none() && self_shadow_map(stage).is_some() {\n"
+    require(text.count(guard) == 1, "標準シャドウマップを生成する分岐を確認してください")
+    shadow = text.index(guard)
     scope = text[shadow:text.index("        {\n            let mut pass = encoder.begin_render_pass", shadow)]
     require(scope.count("pass.draw") == 1 and "pass.set_pipeline(&pipelines.shadow);" in scope,
             "シャドウマップの描画箇所が変化した")
@@ -98,7 +102,7 @@ def observer(root, observed):
         ("        self.queue.write_buffer(&index_buf, 0, &index_data);\n        let mut uploaded = HashMap::new();\n",
          "        let prepared: &Vec<(u32, u32)> = &ranges;\n        draws::prepare(&index_data, prepared);\n"),
         (scope[:draw], "                        draws::draw(index, mesh, m);\n"),
-        ("        if self_shadow_map(stage).is_some() {\n", "            draws::begin(self, frame, stage, shift, samples);\n"),
+        (guard, "            draws::begin(self, frame, stage, shift, samples);\n"),
     ])
     patch(root, sample.RENDERER, additions)
     module = root / sample.MODULE
@@ -149,6 +153,21 @@ def acquire(out, tmp, env):
 def read_trace(log):
     return [(tag, sample.load_json(value)) for line in log.splitlines() if line.startswith("RR ")
             for _, tag, value in [line.split(" ", 2)]]
+
+
+def shadow_device_calls(candidates, trace):
+    # 旧版の候補記録は MME に渡す前。床の状態を保存した後の実描画を別に検査する。
+    require(len(candidates) == 3 and candidates[0] == ["A", "0", "0", "0", "0", "0"],
+            "床の描画候補が変化した")
+    expected = ["SetIndices", "Capture"]
+    for slot, row in enumerate(candidates[1:]):
+        require(row[:3] == ["M", str(slot), "0"] and len(row) == 6, "モデルの順序が違う")
+        start, count, cull = map(int, row[3:])
+        require(count % 3 == 0, "インデックス数が三角形に対応しない")
+        expected.extend([f"CullMode {cull}", "SetIndices",
+                         f"DrawIndexedPrimitive 4 0 0 16 {start} {count // 3}"])
+    require(trace == expected, "旧版の実描画と候補が対応しない")
+    return candidates[1:]
 
 
 def draw_report(log, variant="canonical"):
@@ -202,6 +221,8 @@ def draw_report(log, variant="canonical"):
 
     lines = (ORACLE / "shadow.txt").read_text(encoding="ascii").split("\n\n")[0].splitlines()
     old_calls = [line.split()[2:] for line in lines if line.startswith("CALL ")]
+    device_trace = (ORACLE / "shadow-device.txt").read_text(encoding="ascii").splitlines()
+    submitted = shadow_device_calls(old_calls, device_trace)
     calls = []
     for x, y in OFFSETS:
         check("encode", [sample.fbits(.5 - x / 16), sample.fbits(.5 - y / 16), 1])
@@ -209,12 +230,13 @@ def draw_report(log, variant="canonical"):
         check("model", [1, 0, 0, 42, 30, one])
         check("accessory", [0, 0, one, one])
         draws = [["M", *map(str, take("draw"))] for _ in range(2)]
-        require(old_calls == [["A", "0", "0", "0", "0", "0"], *draws], "描画順・範囲・カリングが変化した")
+        require(submitted == draws, "描画順・範囲・カリングが変化した")
         calls.append(draws)
     require(next(rows, None) is None, "余分な描画記録")
     require(differences == [[i // 8, i % 8, bits, bits - 1] for i, bits in enumerate(geometry["upload"])
                             if i % 8 in (0, 2)], "床のアップロードの差が従来と異なる")
-    return {"old_calls": old_calls, "observed_calls": calls, "missing": old_calls[0],
+    return {"old_calls": old_calls, "device_draws": submitted, "observed_calls": calls,
+            "captured": old_calls[0],
             "upload_differences": differences, "uninitialized": "UV"}
 
 
@@ -225,10 +247,10 @@ def golden_log(directory):
     stderr = (directory / "golden2.stderr").read_text(encoding="utf-8")
     require(not re.search("SKIP|validation error|wgpu error", stderr + stdout, re.I), "GPU が実行されていない")
     outcomes = re.findall(r"^test (\w+) \.\.\. (ok|FAILED)$", stdout, re.M)
-    expected = {k: "FAILED" if k in sample.FAILURES else "ok" for k in CONTRACT["calls"]}
+    expected = {k: "FAILED" if k in FAILURES else "ok" for k in CONTRACT["calls"]}
     require(len(outcomes) == len(expected) and dict(outcomes) == expected, "golden2 の結果が変化した")
     summary = re.findall(r"^test result: (.+)$", stdout, re.M)
-    require(len(summary) == 1 and re.fullmatch(r"FAILED\. 13 passed; 3 failed; 0 ignored; 0 measured; "
+    require(len(summary) == 1 and re.fullmatch(rf"FAILED\. {len(expected) - len(FAILURES)} passed; {len(FAILURES)} failed; 0 ignored; 0 measured; "
             r"0 filtered out; finished in [0-9]+\.[0-9]{2}s", summary[0]), "golden2 が未完了")
     adapters = re.findall(r"^SAMPLE_ADAPTER (.+)\|(\w+)$", stderr, re.M)
     require(len(adapters) == len(expected) and {test for _, test in adapters} == expected.keys(),
@@ -290,6 +312,6 @@ def verify(out):
     require(len({tuple(row["lut"]) for row in rows.values()}) == 1, "色変換テーブルが呼び出しごとに変化した")
     variants = {v: variant_report(out / v, device) for v in ("scale", "winding")}
     images = sample.image_analysis(control / "png", observed / "png", FIXTURES / "golden2", CONTRACT,
-                                   [before, after], out / "samples", rows, out / "replay")
+                                   [before, after], out / "samples", rows, out / "replay", failures=FAILURES)
     return {"device": device, "calls": len(rows), "samples": sum(len(r["samples"]) for r in rows.values()),
             "images": images, "shadow": draw_report(after), "variants": variants}

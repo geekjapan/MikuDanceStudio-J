@@ -21,7 +21,7 @@
 //!   effects draw; their depth goes into the target's depth stencil with MME's matrices, so an
 //!   effect object behind them is hidden as in MMEffect, where both share one depth buffer.
 //!
-//! Not ported: the background picture and the projected ground shadow under the effect objects;
+//! 未移植の箇所は、エフェクト対象の物体の下に落ちる地面影と次の輪郭処理。
 //! the host's edge pass of a subset whose effect has no edge technique (`mds-render` draws the
 //! edge with the object). The models are skinned by `mds-render` for the host's draws and here
 //! for the effects' and the depth's: `mds-render` takes no skinned vertices.
@@ -191,6 +191,13 @@ struct Item {
 struct Standard {
     renderer: Renderer,
     scratch: Option<wgpu::Texture>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandardPass {
+    Scene,
+    Offscreen,
+    ShadowMap,
 }
 
 /// 読み込み時のダイアログと、描画を継続できる診断を区別する。
@@ -868,7 +875,8 @@ impl Host {
                 .iter()
                 .map(|(o, mask)| (*o, mask.as_slice()))
                 .collect();
-            if let Err(e) = self.draw_standard(gpu, &target, &list, &drawn, true) {
+            if let Err(e) = self.draw_standard(gpu, &target, &list, &drawn, StandardPass::ShadowMap)
+            {
                 skipped.push(e);
             }
         }
@@ -965,7 +973,12 @@ impl Host {
             .filter(|p| p.host.contains(&true))
             .map(|p| (p.o, &p.host[..]))
             .collect();
-        if let Err(e) = self.draw_standard(gpu, target, &host, drawn, false) {
+        let pass = if turn.is_some() {
+            StandardPass::Offscreen
+        } else {
+            StandardPass::Scene
+        };
+        if let Err(e) = self.draw_standard(gpu, target, &host, drawn, pass) {
             skipped.push(e);
         }
         if !host.is_empty() && plans.iter().any(|p| !p.effects.is_empty()) {
@@ -1010,9 +1023,13 @@ impl Host {
         target: &Target,
         list: &[(usize, &[bool])],
         drawn: &Drawn,
-        display: bool,
+        pass: StandardPass,
     ) -> Result<(), String> {
-        if list.is_empty() && !display {
+        let display = pass == StandardPass::ShadowMap;
+        // DrawPreModelQuads は MME が全材質を描く場合も、シーン冒頭に一度実行する。
+        let background = pass == StandardPass::Scene
+            && (drawn.stage.picture.is_some() || drawn.stage.movie.is_some());
+        if list.is_empty() && !display && !background {
             return Ok(());
         }
         for &(o, mask) in list {
@@ -1091,6 +1108,12 @@ impl Host {
             shadow_map: f.shadow_map,
             shadow_map_display: display.then_some([0.0, 0.0, w as f32, h as f32]),
             grid: false,
+            picture: if background {
+                drawn.stage.picture
+            } else {
+                None
+            },
+            movie: if background { drawn.stage.movie } else { None },
             ..drawn.stage
         };
         let standard = match &mut self.standard {

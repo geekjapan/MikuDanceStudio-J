@@ -73,6 +73,7 @@ use crate::scene::{self, read_model, Assets, Shot};
 use crate::ui::dialog::AviSettings;
 use crate::{audio, file};
 use mds_doc::{Command, Document, ModelFile};
+use mds_media::movie::PlaybackState;
 use mds_media::wav::Wave;
 use mds_physics::PhysicsScene;
 use mds_render::{CameraFrame, Frame, Light, ShadowMapSize, Stage};
@@ -356,6 +357,7 @@ impl Editor {
             LoadWave { data, .. } => Some(Wave::from_bytes(data.clone())),
             _ => None,
         };
+        let reload_movie = matches!(&cmd, LoadBackgroundMovie { .. });
         let files = Files::of(&self.doc);
         let physics = &mut self.physics;
         self.doc
@@ -410,6 +412,9 @@ impl Editor {
         if now.accessories != files.accessories {
             self.assets.accessories = Assets::load_accessories(&self.doc, &self.dir);
             self.mme.objects_changed(&self.doc);
+        }
+        if reload_movie || now.movie != files.movie {
+            self.assets.movie = scene::movie(&self.doc, &self.dir);
         }
         if now.picture != files.picture {
             self.assets.picture = scene::picture(&self.doc, &self.dir);
@@ -811,19 +816,28 @@ impl Editor {
             samples: &mds_render::SAMPLES_8X,
             picture_viewport: None,
         };
-        let px = match self.mme.active() {
-            true => self.mme.render(
-                &self.doc,
-                &self.physics,
-                &self.view_while(frame, r.size(), 1.0 / r.settings.fps, true)?,
-            )?,
-            false => {
-                let light = self.light_while(frame, true)?;
-                scene::with_stage_lit(&self.doc, &self.assets, &shot, light, |f, s| {
-                    mds_render::render_frame_with(r.gpu(), f, &self.render_stage(s, r.size()))
-                })??
-            }
-        };
+        let light = self.light_while(frame, true)?;
+        let px = scene::with_stage_at(
+            &self.doc,
+            &self.assets,
+            &shot,
+            light,
+            recording_time(r),
+            |f, s| {
+                let stage = self.render_stage(s, r.size());
+                if self.mme.active() {
+                    self.mme.render_with_stage(
+                        &self.doc,
+                        &self.physics,
+                        &self.view_while(frame, r.size(), 1.0 / r.settings.fps, true)?,
+                        stage,
+                        false,
+                    )
+                } else {
+                    mds_render::render_frame_with(r.gpu(), f, &stage)
+                }
+            },
+        )??;
         r.write(&px)?;
         r.n += 1;
         let s = &r.settings;
@@ -946,9 +960,28 @@ impl Editor {
             picture_viewport: None,
         };
         let light = self.light(shot.frame)?;
-        scene::with_stage_lit(&self.doc, &self.assets, &shot, light, |frame, stage| {
-            draw(frame, &self.render_stage(stage, size))
-        })
+        let time = if let Some(r) = self.recording.as_ref() {
+            recording_time(r)
+        } else if let Some(p) = self.playback {
+            PlaybackState {
+                playback_active: true,
+                cursor_seconds: p.cursor,
+                ..Default::default()
+            }
+        } else {
+            PlaybackState {
+                current_frame: shot.frame as i32,
+                ..Default::default()
+            }
+        };
+        scene::with_stage_at(
+            &self.doc,
+            &self.assets,
+            &shot,
+            light,
+            time,
+            |frame, stage| draw(frame, &self.render_stage(stage, size)),
+        )
     }
 
     fn render_stage<'a>(&self, stage: &Stage<'a>, [width, height]: [u32; 2]) -> Stage<'a> {
@@ -962,6 +995,18 @@ impl Editor {
             ]),
             ..*stage
         }
+    }
+}
+
+// 同じ録画フレームの画面再描画でサンプルを重ねて進めない。
+fn recording_time(r: &Recording) -> PlaybackState {
+    PlaybackState {
+        playback_active: true,
+        frame_step: true,
+        record_fps: r.settings.fps,
+        cursor_seconds: r.cursor,
+        sequential_sample: r.settings.start_frame.wrapping_add(r.n as i32),
+        ..Default::default()
     }
 }
 
@@ -985,6 +1030,7 @@ fn wave_of(doc: &Document, dir: &Path) -> Option<Arc<Wave>> {
 struct Files {
     models: Vec<(u8, String)>,
     accessories: Vec<(u8, String)>,
+    movie: (u32, String),
     picture: (u32, String),
 }
 
@@ -1002,6 +1048,7 @@ impl Files {
                 .iter()
                 .map(|a| (a.slot, a.path.text.clone()))
                 .collect(),
+            movie: (p.avi.enabled, p.avi.path.text.clone()),
             picture: (p.picture.enabled, p.picture.path.text.clone()),
         }
     }

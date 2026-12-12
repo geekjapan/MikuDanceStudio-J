@@ -175,6 +175,8 @@ pub struct Stage<'a> {
     pub accessories: &'a [AccessoryDraw<'a>],
     /// The background picture, drawn behind everything.
     pub picture: Option<Picture<'a>>,
+    /// 背景画像の上、グリッドとモデルの下に重ねる AVI の表示フレーム。
+    pub movie: Option<Picture<'a>>,
     /// The self-shadow map's size.
     pub shadow_map: ShadowMapSize,
     /// The ground grid and the axes (the PMM view flag `ground_grid`): gray lines 5 units apart
@@ -228,6 +230,7 @@ impl Stage<'_> {
             }),
             accessories: &[],
             picture: None,
+            movie: None,
             shadow_map: ShadowMapSize::default(),
             grid: false,
             shadow_map_display: None,

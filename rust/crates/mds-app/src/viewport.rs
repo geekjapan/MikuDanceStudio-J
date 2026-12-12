@@ -74,9 +74,16 @@ impl Viewport {
             self.last_mme = Some(now);
             let shot = editor.view(editor.shown_frame(), size, elapsed)?;
             let (doc, physics) = (&editor.doc, &editor.physics);
-            editor
-                .mme
-                .render_into(&self.device, &self.queue, doc, physics, &shot, texture)?;
+            editor.with_stage(size, &[[0.0, 0.0]], |_, stage| {
+                editor.mme.render_into_with_stage(
+                    (&self.device, &self.queue),
+                    doc,
+                    physics,
+                    &shot,
+                    texture,
+                    *stage,
+                )
+            })??;
             return Ok((texture, view, resized));
         }
         let renderer = &mut self.renderer;
@@ -97,7 +104,8 @@ pub fn media_viewport([left, top, right, bottom]: [i32; 4]) -> mds_media::backgr
         hide_right: left,
         hide_top: top,
         hide_bottom: bottom,
-        view_scale: (f64::from(right - left) * 1.2 / 1280.0) as f32,
+        view_scale: (f64::from(right - left) * 1.2 / f64::from(mds_render::picture::OVERLAY_WIDTH))
+            as f32,
     }
 }
 

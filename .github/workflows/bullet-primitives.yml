@@ -17,11 +17,13 @@ jobs:
   pure:
     name: Native-free Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-24.04' && 90 || 15 }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CXX: 'false'
     defaults:
       run:
         shell: bash
@@ -35,11 +37,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bullet-pure"
           { git rev-parse HEAD; uname -a; rustup run 1.95.0 rustc -Vv; python3 --version; } 2>&1 | tee "$RUNNER_TEMP/bullet-pure/provenance.log"
-          git ls-files --stage recipes/bullet275/bullet-src/src rust/crates/mds-bullet rust/crates/mds-bullet-sys/shim rust/crates/mds-crtmath 'tools/bullet-rust-*' > "$RUNNER_TEMP/bullet-pure/source-manifest.txt"
+          git ls-files --stage rust/crates/mds-bullet rust/crates/mds-crtmath tools/bullet-rust-dbvt-check/fixtures.rs tools/bullet-rust-dbvt-check/native-topdown-nontermination.tsv tools/bullet-replay/primitives > "$RUNNER_TEMP/bullet-pure/source-manifest.txt"
       - name: Check all frozen fixtures without native code
         run: |
           set -o pipefail
-          python3 tools/bullet-rust-math-check/check.py --rust-only --out-dir "$RUNNER_TEMP/bullet-pure" 2>&1 | tee "$RUNNER_TEMP/bullet-pure/check.log"
+          python3 -I -B tools/bullet-replay/primitives/test_check.py -v 2>&1 | tee "$RUNNER_TEMP/bullet-pure/helper-tests.log"
+          args=()
+          if [[ "${{ github.event_name }}" == workflow_dispatch && "${{ matrix.os }}" == ubuntu-24.04 ]]; then
+            args+=(--mutations)
+          fi
+          python3 -I -B tools/bullet-replay/primitives/check.py --out-dir "$RUNNER_TEMP/bullet-pure" "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/bullet-pure/check.log"
       - name: Save native-free evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -17,6 +17,8 @@
 //!
 //! The window sets `EditState::max_texture_size` from the device for menu 212.
 
+pub mod window;
+
 use super::camera_panel::{atof, window_text};
 use super::edit::{self, Form};
 use super::help;

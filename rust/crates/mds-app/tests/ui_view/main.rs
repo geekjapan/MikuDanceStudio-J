@@ -5,3 +5,4 @@ mod help;
 mod labels;
 mod rig;
 mod view;
+mod window;

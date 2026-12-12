@@ -31,6 +31,12 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             install_cjk_font(&cc.egui_ctx);
+            if let Some(root) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(PathBuf::from))
+            {
+                ui::help::set_english(&cc.egui_ctx, ui::help::startup_english(&root));
+            }
             // The passes run on this thread, which owns the sound (`mds_app::audio`).
             #[cfg(feature = "audio")]
             if let Err(e) = mds_app::audio::open_device() {

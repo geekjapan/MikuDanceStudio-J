@@ -6,11 +6,14 @@
 mod dialogs;
 mod physics_dialog;
 
+pub mod parse;
+
 use crate::frame::FrameLoop;
 use crate::navigation::{DragButton, Modifiers};
 use crate::{Command, Document, Error, GlobalTrack, PhysicsField, SelectAll, ViewOption};
 use dialogs::{AccessoryOrderDialog, EnglishDialog, ModelOrderDialog, OutsideParentDialog};
 use physics_dialog::PhysicsDialog;
+use std::borrow::BorrowMut;
 use std::collections::BTreeMap;
 
 /// ViewDrag sends both endpoints through MAKELPARAM. HandleMouseMove
@@ -35,39 +38,27 @@ pub struct Saved {
 }
 
 /// A document and the out directory of one script.
-pub struct Runner {
-    pub doc: Document,
+pub struct Runner<H = Document> {
+    pub doc: H,
     pub out: BTreeMap<String, Vec<u8>>,
     /// The self-shadow range edit (561), once a script typed into it.
     shadow_range: Option<String>,
     gravity_open: bool,
-    /// The dialog the `dialog` lines drive, while it is open.
+    /// A modal dialog takes precedence over the two independent modeless windows.
     dialog: Option<Dialog>,
+    english: Option<EnglishDialog>,
+    physics: Option<PhysicsDialog>,
     frames: FrameLoop,
 }
 
 /// The dialogs of the `... open` commands.
 enum Dialog {
-    /// Menu 262, modeless.
-    Physics(PhysicsDialog),
-    /// Menu 259, modeless.
-    English(EnglishDialog),
     /// Menus 288 and 289, modal.
     ModelOrder(ModelOrderDialog),
     /// Menu 249, modal.
     AccessoryOrder(AccessoryOrderDialog),
     /// Button 442, modal.
     OutsideParent(OutsideParentDialog),
-}
-
-impl Dialog {
-    /// The frame loop does not run while a modal dialog is up.
-    fn modal(&self) -> bool {
-        matches!(
-            self,
-            Dialog::ModelOrder(_) | Dialog::AccessoryOrder(_) | Dialog::OutsideParent(_)
-        )
-    }
 }
 
 impl Default for Runner {
@@ -139,15 +130,66 @@ fn e(e: Error) -> String {
     e.to_string()
 }
 
+const SCRIPT_CENTER: (i32, i32) = (1265, 515);
+
+/// A document-only replay and the application's live editor share the command handlers.
+pub trait Host: BorrowMut<Document> {
+    /// Win32 points in the hidden script window, independent of the
+    /// dimensions used to position media in a host's back buffer.
+    fn drag_center(&self) -> (i32, i32) {
+        SCRIPT_CENTER
+    }
+
+    fn apply_command(&mut self, cmd: Command) -> Result<(), String> {
+        self.borrow_mut().apply(cmd).map_err(e)
+    }
+
+    fn load(
+        &mut self,
+        _path: &str,
+        data: &[u8],
+        read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        self.borrow_mut().load_scene(data, read).map_err(e)
+    }
+
+    fn advance(
+        &mut self,
+        frames: &mut FrameLoop,
+        read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        let read = |p: &str| read(p).ok_or_else(|| format!("model file not found: {p}"));
+        frames.pump(self.borrow_mut(), 1.0 / 30.0, read)
+    }
+}
+impl Host for Document {
+    fn drag_center(&self) -> (i32, i32) {
+        self.edit.viewport.map_or(SCRIPT_CENTER, |v| {
+            (
+                v.hide_right.midpoint(v.hide_left),
+                v.hide_top.midpoint(v.hide_bottom),
+            )
+        })
+    }
+}
+
 impl Runner {
     /// The scene the application starts with.
     pub fn new() -> Runner {
+        Runner::with_host(Document::startup())
+    }
+}
+
+impl<H: Host> Runner<H> {
+    pub fn with_host(host: H) -> Runner<H> {
         Runner {
-            doc: Document::startup(),
+            doc: host,
             out: BTreeMap::new(),
             shadow_range: None,
             gravity_open: false,
             dialog: None,
+            english: None,
+            physics: None,
             frames: FrameLoop::default(),
         }
     }
@@ -161,10 +203,8 @@ impl Runner {
         line: &str,
         read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<Vec<Saved>, String> {
-        self.doc.edit.reported = None;
         let saved = self.step(line, read)?;
-        let modal = self.dialog.as_ref().is_some_and(Dialog::modal);
-        if !modal && !words(line)?.first().is_none_or(|w| w.starts_with('#')) {
+        if !self.modal() && !words(line)?.first().is_none_or(|w| w.starts_with('#')) {
             self.pump(read)?;
         }
         Ok(saved)
@@ -179,16 +219,24 @@ impl Runner {
         Ok(())
     }
 
-    fn frame(&mut self, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(), String> {
-        let read = |p: &str| read(p).ok_or_else(|| format!("model file not found: {p}"));
-        self.frames.pump(&mut self.doc, 1.0 / 30.0, read)
+    pub fn frame(&mut self, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(), String> {
+        self.doc.advance(&mut self.frames, read)
     }
 
-    fn step(
+    pub fn model_dialog_open(&self) -> bool {
+        !self.modal() && (self.english.is_some() || self.physics.is_some())
+    }
+
+    pub fn modal(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    pub fn step(
         &mut self,
         line: &str,
         read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<Vec<Saved>, String> {
+        self.doc.borrow_mut().edit.reported = None;
         let w = words(line)?;
         if w.is_empty() || w[0].starts_with('#') {
             return Ok(Vec::new());
@@ -196,7 +244,7 @@ impl Runner {
         let w: Vec<&str> = w.iter().map(String::as_str).collect();
         let mut load = |p: &str| -> Result<Vec<u8>, String> {
             match p.strip_prefix("out/") {
-                Some(name) => self.out.get(name).cloned(),
+                Some(name) => self.out.get(name).cloned().or_else(|| read(p)),
                 None => read(p),
             }
             .ok_or_else(|| format!("input file not found: {p}"))
@@ -205,19 +253,36 @@ impl Runner {
             ["new"] => Command::NewScene,
             ["load", "pmm", p] => {
                 let data = load(p)?;
-                self.doc.load_scene(&data, |m| read(m)).map_err(e)?;
+                self.doc.load(p, &data, read)?;
                 return Ok(Vec::new());
             }
             ["save", "pmm", name] => {
-                let bytes = self.doc.save().map_err(e)?;
+                let bytes = self.doc.borrow().save().map_err(e)?;
                 return Ok(self.saved(name, bytes));
             }
             ["select", "camera"] => Command::SelectCameraMode,
             ["frame", f] => Command::SetFrame(atol(f, 8) as u32),
+            // 位置と角度の欄はカメラとボーンで共用する。距離欄はカメラ操作時だけ読み取る。
+            ["bone", what @ ("position" | "rotation"), x, y, z]
+            | ["camera", what @ ("position" | "rotation"), x, y, z]
+                if self.doc.borrow().selected_model().is_some() =>
+            {
+                let base = if *what == "position" { 0 } else { 3 };
+                for (i, v) in [x, y, z].into_iter().enumerate() {
+                    let cmd = Command::BoneReadoutEdit {
+                        axis: base + i as u8,
+                        value: atof(v, 100),
+                    };
+                    self.doc.apply_command(cmd)?;
+                }
+                return Ok(Vec::new());
+            }
+            ["bone", "position" | "rotation", ..] => return Err("no model selected".into()),
+            ["camera", "distance", _] if !self.doc.borrow().camera_mode() => return Ok(Vec::new()),
             ["camera", "position", x, y, z] => {
                 for (axis, v) in [x, y, z].into_iter().enumerate() {
                     let mut v = atof(v, 100);
-                    if axis == 2 && self.doc.pmm.appearance.camera_parent_model >= 0 {
+                    if axis == 2 && self.doc.borrow().pmm.appearance.camera_parent_model >= 0 {
                         v = -v;
                     }
                     self.camera(|s| s[axis] = v as f32)?;
@@ -241,7 +306,7 @@ impl Runner {
             }
             ["camera", "fov", f] => {
                 let f = atol(f, 8) as f32;
-                let p = &self.doc.pmm;
+                let p = &self.doc.borrow().pmm;
                 let mut position = [0.0; 3];
                 position.copy_from_slice(&p.camera_state[..3]);
                 let rotation = [p.camera_state[6], p.camera_state[7], p.camera_state[8]];
@@ -268,13 +333,18 @@ impl Runner {
                 return Ok(Vec::new());
             }
             ["shadow", "mode", m] => Command::SetSelfShadow {
-                mode: m.parse().map_err(|_| "bad mode")?,
-                distance: self.doc.pmm.physics_interval,
+                mode: match *m {
+                    "0" => 0,
+                    "1" => 1,
+                    "2" => 2,
+                    _ => return Err("the self-shadow mode is 0, 1, or 2".into()),
+                },
+                distance: self.doc.borrow().pmm.physics_interval,
             },
             ["shadow", "range", v] => {
                 self.shadow_range = Some(v.to_string());
                 Command::SetSelfShadow {
-                    mode: self.doc.edit.self_shadow_mode,
+                    mode: self.doc.borrow().edit.self_shadow_mode,
                     distance: ((10000.0 - atof(v, 8)) / 100000.0) as f32,
                 }
             }
@@ -285,10 +355,9 @@ impl Runner {
                 if let Some(text) = &self.shadow_range {
                     let v = atof(text, 8) as f32;
                     let distance = ((10000.0 - f64::from(v)) / 100000.0) as f32;
-                    let mode = self.doc.edit.self_shadow_mode;
+                    let mode = self.doc.borrow().edit.self_shadow_mode;
                     self.doc
-                        .apply(Command::SetSelfShadow { mode, distance })
-                        .map_err(e)?;
+                        .apply_command(Command::SetSelfShadow { mode, distance })?;
                 }
                 Command::RegisterGlobalKeys(vec![GlobalTrack::SelfShadow])
             }
@@ -305,8 +374,7 @@ impl Runner {
                 for (i, v) in [x, y, z].into_iter().enumerate() {
                     let v = atof(v, 256) as f32;
                     self.doc
-                        .apply(Command::SetGravityChannel(1 + i as u8, v))
-                        .map_err(e)?;
+                        .apply_command(Command::SetGravityChannel(1 + i as u8, v))?;
                 }
                 return Ok(Vec::new());
             }
@@ -331,24 +399,29 @@ impl Runner {
                 _ => return Err("unknown select all".into()),
             }),
             ["save", "vmd", name] => {
-                let model = self.doc.selected_model();
-                let bytes = crate::vmd_save::save(&self.doc.pmm, model);
+                let model = self.doc.borrow().selected_model();
+                let bytes = crate::vmd_save::save(&self.doc.borrow().pmm, model);
                 return Ok(self.saved(name, bytes));
             }
             ["save", "vpd", name] => {
-                let bytes = self.doc.save_pose().map_err(e)?;
+                let bytes = self.doc.borrow_mut().save_pose().map_err(e)?;
                 return Ok(self.saved(name, bytes));
             }
             ["save", "pmd", name] => {
                 // The C++ runner answers the save dialog with `.\<name>`
                 // (script3/README.md, "Saved PMDs").
-                let bytes = self.doc.save_pmd(&format!(".\\{name}")).map_err(e)?;
+                let bytes = self
+                    .doc
+                    .borrow_mut()
+                    .save_pmd(&format!(".\\{name}"))
+                    .map_err(e)?;
                 return Ok(self.saved(name, bytes));
             }
             ["load", "vpd", p] => Command::LoadPose(load(p)?),
             ["select", "model", name] => {
                 let m = self
                     .doc
+                    .borrow()
                     .pmm
                     .models
                     .iter()
@@ -362,7 +435,11 @@ impl Runner {
             },
             ["select", "bone", name] => {
                 // `SelectDisplayBone`: that bone only.
-                let m = self.doc.selected_model().ok_or("no model selected")?;
+                let m = self
+                    .doc
+                    .borrow()
+                    .selected_model()
+                    .ok_or("no model selected")?;
                 let b = m
                     .bone_names
                     .iter()
@@ -370,15 +447,7 @@ impl Runner {
                     .ok_or_else(|| format!("the selected model has no bone {name}"))?;
                 Command::SelectBones(vec![b as u32])
             }
-            ["bone", what @ ("position" | "rotation"), x, y, z] => {
-                let base = if *what == "position" { 0 } else { 3 };
-                for (i, v) in [x, y, z].into_iter().enumerate() {
-                    let cmd = Command::BoneReadoutEdit {
-                        axis: base + i as u8,
-                        value: atof(v, 100),
-                    };
-                    self.doc.apply(cmd).map_err(e)?;
-                }
+            ["register", "bone"] if self.doc.borrow().selected_model().is_none() => {
                 return Ok(Vec::new());
             }
             ["register", "bone"] => Command::RegisterBoneKeys,
@@ -407,6 +476,7 @@ impl Runner {
             ["select", "accessory", name] => {
                 let a = self
                     .doc
+                    .borrow()
                     .pmm
                     .accessories
                     .iter()
@@ -421,7 +491,7 @@ impl Runner {
                         field: base + i as u8,
                         value: atof(v, 8),
                     };
-                    self.doc.apply(cmd).map_err(e)?;
+                    self.doc.apply_command(cmd)?;
                 }
                 return Ok(Vec::new());
             }
@@ -439,6 +509,7 @@ impl Runner {
                 } else {
                     let m = self
                         .doc
+                        .borrow()
                         .pmm
                         .models
                         .iter()
@@ -447,13 +518,12 @@ impl Runner {
                     Some(m.slot)
                 };
                 self.doc
-                    .apply(Command::SetAccessoryParentModel(slot))
-                    .map_err(e)?;
+                    .apply_command(Command::SetAccessoryParentModel(slot))?;
                 if *bone == "-" {
                     return Ok(Vec::new());
                 }
                 let m = slot
-                    .and_then(|s| self.doc.pmm.models.iter().find(|m| m.slot == s))
+                    .and_then(|s| self.doc.borrow().pmm.models.iter().find(|m| m.slot == s))
                     .ok_or("a parent bone without a parent model")?;
                 let b = m
                     .bone_names
@@ -462,9 +532,14 @@ impl Runner {
                     .ok_or_else(|| format!("no bone {bone}"))?;
                 Command::SetAccessoryParentBone(b as u32)
             }
-            ["register", "accessory"] => Command::RegisterGlobalKeys(vec![GlobalTrack::Accessory(
-                self.doc.pmm.selected_accessory_slot,
-            )]),
+            ["register", "accessory"] => {
+                let pmm = &self.doc.borrow().pmm;
+                let slot = pmm.selected_accessory_slot;
+                if !pmm.accessories.iter().any(|a| a.slot == slot) {
+                    return Ok(Vec::new());
+                }
+                Command::RegisterGlobalKeys(vec![GlobalTrack::Accessory(slot)])
+            }
             ["select", "morph", lane, name] => {
                 let lane = lane_of(lane)?;
                 Command::SelectMorphLane {
@@ -476,7 +551,11 @@ impl Runner {
                 // Edits 506/511/516/521 (`CommitEditControl`): the lane's
                 // selected morph, if any.
                 let lane = lane_of(lane)?;
-                let m = self.doc.selected_model().ok_or("no model selected")?;
+                let m = self
+                    .doc
+                    .borrow()
+                    .selected_model()
+                    .ok_or("no model selected")?;
                 let morph = m.selection.selected_morphs[usize::from(lane)];
                 if morph < 0 {
                     return Ok(Vec::new());
@@ -488,13 +567,26 @@ impl Runner {
             }
             ["register", "morph", lane] => {
                 let lane = lane_of(lane)?;
-                let m = self.doc.selected_model().ok_or("no model selected")?;
+                let m = self
+                    .doc
+                    .borrow()
+                    .selected_model()
+                    .ok_or("no model selected")?;
                 Command::RegisterMorphKey(m.selection.selected_morphs[usize::from(lane)])
             }
             ["load", "vmd", p] => Command::LoadMotion(load(p)?),
             ["copy"] => Command::Copy,
-            ["paste"] => Command::Paste,
-            ["paste", "reverse"] => Command::PasteMirrored,
+            ["paste"] | ["paste", "reverse"] => {
+                let (cmd, control) = if w.len() == 1 {
+                    (Command::Paste, 421)
+                } else {
+                    (Command::PasteMirrored, 422)
+                };
+                if self.doc.borrow().paste_runs(&cmd) == Some(false) {
+                    return Err(format!("control {control} is disabled"));
+                }
+                cmd
+            }
             ["paste", "different"] => Command::PasteToSelectedBone,
             ["delete"] => Command::DeleteSelectedKeys,
             ["line", op, track] => Command::FrameLine {
@@ -561,14 +653,18 @@ impl Runner {
             }
             ["camera", "reference", m] => Command::SetCameraReference(atol(m, 8) as u8),
             ["delete", "model"] => {
-                let m = self.doc.selected_model().ok_or("no model selected")?;
+                let m = self
+                    .doc
+                    .borrow()
+                    .selected_model()
+                    .ok_or("no model selected")?;
                 Command::DeleteModel(m.slot)
             }
             ["drag", _, frames] => Command::MoveSelectedKeys(atol(frames, 100) as i32),
             ["load", "lip", "sync", p] => {
                 // `ApplyModelComboSelection` grays menu 224 in camera mode
                 // (`ui_model_reload.cpp` 453).
-                if self.doc.camera_mode() {
+                if self.doc.borrow().camera_mode() {
                     return Err("menu item 224 is disabled".into());
                 }
                 let data = load(p)?;
@@ -581,16 +677,29 @@ impl Runner {
             ["undo"] => Command::Undo,
             ["redo"] => Command::Redo,
             ["physics", "model", "open"] => {
-                return self.open(|doc| Ok(Dialog::Physics(PhysicsDialog::open(doc)?)));
+                if self.physics.is_none() {
+                    self.physics = Some(PhysicsDialog::open(self.doc.borrow_mut())?);
+                }
+                return Ok(Vec::new());
             }
             ["english", "open"] => {
-                return self.open(|doc| Ok(Dialog::English(EnglishDialog::open(doc)?)));
+                if self.english.is_none() {
+                    self.english = Some(EnglishDialog::open(self.doc.borrow_mut())?);
+                }
+                return Ok(Vec::new());
             }
             ["model", which @ ("draw" | "calc"), "order", "open"] => {
                 let calc = *which == "calc";
+                if self.doc.borrow().pmm.models.is_empty() {
+                    let id = if calc { 289 } else { 288 };
+                    return Err(format!("menu item {id} is disabled"));
+                }
                 return self.open(|doc| Ok(Dialog::ModelOrder(ModelOrderDialog::open(doc, calc))));
             }
             ["accessory", "order", "open"] => {
+                if self.doc.borrow().pmm.accessories.is_empty() {
+                    return Err("menu item 249 is disabled".into());
+                }
                 return self
                     .open(|doc| Ok(Dialog::AccessoryOrder(AccessoryOrderDialog::open(doc))));
             }
@@ -598,17 +707,7 @@ impl Runner {
                 return self.open(|doc| Ok(Dialog::OutsideParent(OutsideParentDialog::open(doc)?)));
             }
             ["dialog", rest @ ..] => {
-                let doc = &mut self.doc;
-                let closed = match self.dialog.as_mut().ok_or("no dialog is open")? {
-                    Dialog::Physics(d) => d.run(doc, rest)?,
-                    Dialog::English(d) => d.run(doc, rest)?,
-                    Dialog::ModelOrder(d) => d.run(doc, rest)?,
-                    Dialog::AccessoryOrder(d) => d.run(doc, rest)?,
-                    Dialog::OutsideParent(d) => d.run(doc, rest)?,
-                };
-                if closed {
-                    self.dialog = None;
-                }
+                self.dialog_step(rest)?;
                 return Ok(Vec::new());
             }
             ["view", "drag", button, modifier, dx, dy] => {
@@ -625,27 +724,25 @@ impl Runner {
                     _ => return Err(format!("bad view drag modifier {modifier}")),
                 };
                 let pixels = |v: &str| v.parse::<i32>().map_err(|_| format!("bad pixel delta {v}"));
-                // Use the measured Win32 script window centre when no host supplies a viewport.
-                let (x, y) = self.doc.edit.viewport.map_or((1265, 515), |v| {
-                    (
-                        v.hide_right.midpoint(v.hide_left),
-                        v.hide_top.midpoint(v.hide_bottom),
-                    )
-                });
+                let (x, y) = self.doc.drag_center();
                 let (dx, dy) = (drag_delta(x, pixels(dx)?), drag_delta(y, pixels(dy)?));
                 // ViewDrag advances one frame each on press, hold and release.
                 self.frame(read)?;
-                if let Some(cmd) = self.doc.viewport_drag(button, dx, dy, modifiers, false) {
-                    self.doc.apply(cmd).map_err(e)?;
+                if let Some(cmd) = self
+                    .doc
+                    .borrow()
+                    .viewport_drag(button, dx, dy, modifiers, false)
+                {
+                    self.doc.apply_command(cmd)?;
                 }
                 self.pump(read)?;
                 return Ok(Vec::new());
             }
             ["physics", "drag", what, axis, modifier, dy] => {
-                let Some(Dialog::Physics(d)) = self.dialog.as_mut() else {
+                let Some(d) = self.physics.as_mut() else {
                     return Err("the physics model dialog is not open".into());
                 };
-                if self.doc.camera_mode() {
+                if self.doc.borrow().camera_mode() {
                     return Err("the record drag is a model-mode drag".into());
                 }
                 let axis = match *axis {
@@ -660,7 +757,7 @@ impl Runner {
                     ("move", _) => PhysicsField::Position,
                     _ => return Err(format!("bad drag {what}")),
                 };
-                d.drag(&mut self.doc, field, axis, atol(dy, 20) as i32)?;
+                d.drag(self.doc.borrow_mut(), field, axis, atol(dy, 20) as i32)?;
                 return Ok(Vec::new());
             }
             ["load", "background", what @ ("movie" | "picture"), p] => {
@@ -671,18 +768,21 @@ impl Runner {
                 }
             }
             ["toggle", "background", "movie"] => {
-                Command::ShowBackgroundMovie(self.doc.pmm.avi.enabled == 0)
+                Command::ShowBackgroundMovie(self.doc.borrow().pmm.avi.enabled == 0)
             }
             ["toggle", "background", "picture"] => {
-                Command::ShowBackgroundPicture(self.doc.pmm.picture.enabled == 0)
+                Command::ShowBackgroundPicture(self.doc.borrow().pmm.picture.enabled == 0)
             }
             ["toggle", "black", "background"] => Command::SetViewOption {
                 option: ViewOption::BlackBackground,
-                on: self.doc.pmm.appearance.black_background == 0,
+                on: self.doc.borrow().pmm.appearance.black_background == 0,
             },
             // The refusal is a box; no file is written.
             ["save", "pmd", "refused", name] => {
-                return match self.doc.save_pmd(&format!(".\\{name}")) {
+                if self.doc.borrow().selected_model().is_none() {
+                    return Err("the handler showed no box".into());
+                }
+                return match self.doc.borrow_mut().save_pmd(&format!(".\\{name}")) {
                     Err(_) => Ok(Vec::new()),
                     Ok(_) => Err(format!("{name} was saved, not refused")),
                 };
@@ -700,6 +800,7 @@ impl Runner {
                     .ok_or_else(|| format!("bad toon slot {slot}"))?;
                 let path = &self
                     .doc
+                    .borrow()
                     .selected_model()
                     .ok_or("no model selected")?
                     .path
@@ -720,8 +821,41 @@ impl Runner {
             }
             _ => return Err("not ported".into()),
         };
-        self.doc.apply(cmd).map_err(e)?;
+        self.doc.apply_command(cmd)?;
         Ok(Vec::new())
+    }
+
+    /// `ModelessDialog` in script_mode.cpp permits opening both windows, but
+    /// needs an unambiguous destination for each `dialog` command.
+    fn dialog_step(&mut self, rest: &[&str]) -> Result<(), String> {
+        if let Some(dialog) = &mut self.dialog {
+            let closed = match dialog {
+                Dialog::ModelOrder(d) => d.run(self.doc.borrow_mut(), rest)?,
+                Dialog::AccessoryOrder(d) => d.run(self.doc.borrow_mut(), rest)?,
+                Dialog::OutsideParent(d) => d.run(&mut self.doc, rest)?,
+            };
+            if closed {
+                self.dialog = None;
+            }
+            return Ok(());
+        }
+        match (&mut self.english, &mut self.physics) {
+            (Some(_), Some(_)) => {
+                return Err("both the English name and the physics model dialogs are open".into());
+            }
+            (Some(d), None) => {
+                if d.run(self.doc.borrow_mut(), rest)? {
+                    self.english = None;
+                }
+            }
+            (None, Some(d)) => {
+                if d.run(&mut self.doc, rest)? {
+                    self.physics = None;
+                }
+            }
+            (None, None) => return Err("no dialog is open".into()),
+        }
+        Ok(())
     }
 
     fn open(
@@ -731,7 +865,7 @@ impl Runner {
         if self.dialog.is_some() {
             return Err("a dialog is open".into());
         }
-        self.dialog = Some(open(&mut self.doc)?);
+        self.dialog = Some(open(self.doc.borrow_mut())?);
         Ok(Vec::new())
     }
 
@@ -739,9 +873,9 @@ impl Runner {
     /// morphs of panel `lane + 1`, case-insensitive), then the first morph
     /// of that name, as `MorphRowSelect` matches it.
     fn lane_morph(&self, lane: u8, name: &str) -> Result<u32, String> {
-        let i = self.doc.active().ok_or("no model selected")?;
-        let names = &self.doc.pmm.models[i].morph_names;
-        let panels: Vec<u8> = match &self.doc.models[i] {
+        let i = self.doc.borrow().active().ok_or("no model selected")?;
+        let names = &self.doc.borrow().pmm.models[i].morph_names;
+        let panels: Vec<u8> = match &self.doc.borrow().models[i] {
             crate::ModelFile::Pmx(p) => p.morphs.iter().map(|m| m.panel).collect(),
             crate::ModelFile::Pmd(p) => p.morphs.iter().map(|m| m.panel).collect(),
             crate::ModelFile::Missing => return Err("the model file is missing".into()),
@@ -766,7 +900,7 @@ impl Runner {
     /// One commit of a camera readout edit (`CommitEditControlTail`, VA
     /// 0x0044BEF0): the other values stay.
     fn camera(&mut self, f: impl FnOnce(&mut [f32; 9])) -> Result<(), String> {
-        let p = &self.doc.pmm;
+        let p = &self.doc.borrow().pmm;
         let mut s = p.camera_state;
         f(&mut s);
         let cmd = Command::SetCamera {
@@ -776,27 +910,27 @@ impl Runner {
             fov: p.settings.camera_fov,
             perspective: p.camera_perspective != 0,
         };
-        self.doc.pmm.camera_state[3..5].copy_from_slice(&s[3..5]);
-        self.doc.apply(cmd).map_err(e)
+        self.doc.borrow_mut().pmm.camera_state[3..5].copy_from_slice(&s[3..5]);
+        self.doc.apply_command(cmd)
     }
 
     /// One commit of a light edit (`CommitEditControl`, VA 0x00463640).
     fn light(&mut self, f: impl FnOnce(&mut [f32; 6])) -> Result<(), String> {
-        let mut l = self.doc.pmm.light_state;
+        let mut l = self.doc.borrow().pmm.light_state;
         f(&mut l);
         let cmd = Command::SetLight {
             color: [l[0], l[1], l[2]],
             direction: [l[3], l[4], l[5]],
         };
-        self.doc.apply(cmd).map_err(e)
+        self.doc.apply_command(cmd)
     }
 
     /// `LoadVsqFile`, and the `.txt` it writes beside the VSQ (`L"wt"`:
     /// CRLF lines), named after the VSQ. The refusal of a drop in camera
     /// mode is an info box, not a failed step.
     fn lip_sync(&mut self, path: &str, vsq: &[u8], dropped: bool) -> Result<Vec<Saved>, String> {
-        let run = match self.doc.lip_sync(vsq, dropped) {
-            Err(Error::NotApplicable(_)) if dropped && self.doc.camera_mode() => {
+        let run = match self.doc.borrow_mut().lip_sync(vsq, dropped) {
+            Err(Error::NotApplicable(_)) if dropped && self.doc.borrow().camera_mode() => {
                 return Ok(Vec::new());
             }
             r => r.map_err(e)?,

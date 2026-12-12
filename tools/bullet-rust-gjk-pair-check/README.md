@@ -221,3 +221,15 @@ This discovery run failed at the unknown provenance guard. Its mutation gate was
 `not-run`. The observation supplies no successful measured-profile receipt or
 final-head native acceptance. Fresh exact-head hosted capture, compiled mutations,
 suite baselines, final integrity, and independent acceptance remain `UNRUN`.
+
+### Linux x64 ランナーの再測定
+
+| カーネル | 実測のコミット | Actions run | artifact |
+| --- | --- | --- | --- |
+| 7.0.0-1018-aws | 760205869e7cfb87da18baaf56834cb1b4fffd3a | [48942698372](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/48942698372) | 16603491213 |
+| 7.0.0-1020-azure | 4f5ee6e3e3f4539829391efcd5dcab7ee330392b | [48942808151](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/48942808151) | 16603476115 |
+
+両方で実行前後のソースが一致し、3コマンドと12本のTSVの行数・ハッシュが
+従来の Linux x64 記録と一致した。検証用10ファイルを除いた472ファイルは
+macOS の追加測定と同じ LF の内容である。両実行は未登録のカーネルのため
+変異試験の前で停止した。この記録は変異試験の合格を意味しない。

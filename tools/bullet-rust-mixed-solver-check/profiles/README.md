@@ -19,3 +19,12 @@ The new profiles bind 217 producer files. This conservative set includes all Bul
 `replay_profiles.py` verifies the ZIP digest, old source manifest, reconstructed producer hashes, frozen fixtures, exact instrumented observer, full inventories, raw captures, schema, schedule and branch coverage. It streams trace members directly from the ZIP. Run it with `--artifacts-dir` and `--receipt`; optional `--hosts` resumes selected hosts without rereading completed captures. The receipt retains each completed host even if a later host fails.
 
 These captures are observations, not four-host mutation receipts. New workflow execution must still run a clean compiled baseline, all 19 compiled semantic mutants and focused Clippy. Compiler, configuration and malformed-capture failures abort without reporting a caught mutant. The historical Apple clang 21 profile and its original producer hashes and legacy-prefix guards remain unchanged.
+
+### Windows x64 の MSVC 19.44.35230
+
+[run 48942975296](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/48942975296)
+の artifact 16604295399 では 19.44.35229 の記録と比べて、コンパイラのバナーだけが変わった。
+入力と出力の6ファイル、実装の219ファイル、観測用ソース、バナー以外の環境情報が一致した。
+浮動小数点の NaN の符号差954語は値・位置・順序まで同一だった。
+この実行はコンパイラの照合で停止しており、変異試験を含む合格記録には使わない。
+`measured_banners` に記録した文字列と生バイトの SHA-256 の両方を照合する。

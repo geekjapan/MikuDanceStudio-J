@@ -14,6 +14,7 @@ from zipfile import ZipFile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check
+import controls
 import mutations
 
 
@@ -61,6 +62,30 @@ class Replay(unittest.TestCase):
         (self.work / "source.json").write_text(json.dumps(records), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "不足"):
             check.stage_traces(self.work, self.work)
+
+    def test_wake_comparison_detects_missing_and_unexpected_branches(self):
+        data = b"I 7\nO sleep 2\nO wake_A_before\nO wake_A_after\n"
+        rows = controls.wake_rows(data)
+        self.assertNotIn(b"sleep", rows)
+        controls.compare_wake(rows, rows, "test")
+        for bad in (rows[:4], rows + b"O wake_B_after\n", rows.replace(b"_A", b"_B"), rows.rstrip()):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "ケース 7"):
+                controls.compare_wake(rows, bad, "test")
+
+    def test_wake_observer_needs_both_call_sites(self):
+        src = (check.ROOT / check.BULLET / "src/core/islands.rs").read_text(encoding="utf-8")
+        test = (check.ROOT / check.TESTS / "pure_bullet/islands.rs").read_text(encoding="utf-8")
+        self.assertEqual(controls.instrument(src, test)[0].count("crate::wake("), 4)
+        for bad in (src + src, src.replace("activate(false,", "activate(true,", 1)):
+            with self.assertRaises(ValueError):
+                controls.instrument(bad, test)
+
+    def test_signed_zero_matches_the_old_failure(self):
+        data = json.loads((HERE / "linux-x64/source.json").read_bytes())
+        raw = (check.ROOT / check.TESTS / "gjk_epa_data/raw-native-linux-x64.tsv").read_bytes()
+        self.assertNotEqual(controls.sha(raw), data["signed_zero"]["native"])
+        self.assertEqual(controls.sha(raw.replace(b"00000000", b"80000000", 1)),
+                         data["signed_zero"]["native"])
 
     def test_summary_rejects_missing_duplicate_and_ignored(self):
         log = (b"test a ... ok\r\ntest b - should panic ... ok\r\n"

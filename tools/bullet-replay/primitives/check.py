@@ -16,6 +16,7 @@ from zipfile import ZipFile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
+import controls
 import mutations
 
 BULLET = Path("rust/crates/mds-bullet")
@@ -50,6 +51,7 @@ def stage_traces(work, source=HERE / "linux-x64"):
         if (hashlib.sha256(data).hexdigest() != record["sha256"]
                 or len(data) != record["bytes"] or len(data.splitlines()) != record["lines"]):
             raise ValueError(f"既存の固定データが一致しません ({path.name})")
+    controls.stage(work, metadata["wake"])
     return metadata
 
 
@@ -80,6 +82,7 @@ def verify_archive(archive, work, metadata):
         for name, record in metadata["fixed"].items():
             if hashlib.sha256(saved.read(name)).hexdigest() != record["sha256"]:
                 raise ValueError(f"元の固定データと一致しません ({name})")
+        controls.verify_sources(saved, metadata)
         for case, expected in mutations.checksums().items():
             group, name = case.split("/")
             log = saved.read(f"{group}/mutations/{name}/test.log").decode("utf-8")
@@ -198,6 +201,10 @@ def main():
         if full:
             filters = ["replay_linux_x64_trace", *(name.replace("-", "_") + "::" for name in PROFILES)]
             summary["full"] = run_tests(exe, trace_env(work, env), filters, out / "full.log", full=True)
+            controls.check_zero(exe, work, work / TESTS, env, records["signed_zero"], out)
+            summary["signed_zero"] = records["signed_zero"]["diagnostic"]
+            observer = controls.build_observer(RUSTC, work, work / BULLET, crt, env)
+            summary["wake"] = controls.check_wake(observer, work, env, out)
         if args.mutations:
             def build():
                 return compile_tests(work, env, crt, mutation=True)

@@ -138,7 +138,8 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
     if let Some(r) = &ctx.editor.recording {
         *ctx.status = crate::record::title(r.n, &r.settings, english(ctx));
-        let esc = !ui.ctx().egui_wants_keyboard_input()
+        let esc = super::viewport_active(ui.ctx())
+            && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none());
         if esc {
             ctx.run("key:Esc@recording");

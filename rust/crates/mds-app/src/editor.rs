@@ -86,6 +86,31 @@ enum CameraPass {
     Playing { cursor: f32 },
 }
 
+/// 表示を切っている間も数える。再生カーソルや PMM の上限値とは独立。
+#[derive(Default, Clone, Copy)]
+struct FrameRate {
+    elapsed: f32,
+    frames: i32,
+    fps: i32,
+}
+
+impl FrameRate {
+    fn tick(&mut self, dt: f32) {
+        // frame_driver.cpp:371。ちょうど 1 秒では更新しない。
+        self.elapsed += dt;
+        if self.elapsed > 1.0 {
+            self.fps = match self.frames - 1 {
+                29 => 30,
+                59 => 60,
+                n => n,
+            };
+            self.elapsed = 0.0;
+            self.frames = 0;
+        }
+        self.frames += 1;
+    }
+}
+
 pub struct Editor {
     pub doc: Document,
     /// `EnvFileName`, where Save writes. New scene keeps it, as `ResetAppState` does.
@@ -118,6 +143,7 @@ pub struct Editor {
     /// When Auto Reload last polled the effect files.
     last_reload_ms: u64,
     last_pump_ms: Option<u64>,
+    frame_rate: FrameRate,
     /// An edit while playing left the live models' keys behind the document's.
     keys_stale: bool,
     /// Menu 299 on and the English names dialog closed: gate A may close ([`Editor::message`]).
@@ -177,6 +203,7 @@ impl Editor {
             physics_opens: 1,
             playback: None,
             last_pump_ms: None,
+            frame_rate: FrameRate::default(),
             keys_stale: false,
             low_power: false,
             message_seen: 1,
@@ -220,6 +247,7 @@ impl Editor {
         new.auto_interpolation = old.auto_interpolation;
         new.physics_checkbox = old.physics_checkbox;
         fresh.last_pump_ms = self.last_pump_ms;
+        fresh.frame_rate = self.frame_rate;
         fresh.low_power = self.low_power;
         fresh.message_seen = self.message_seen;
         fresh.floor = self.floor;
@@ -768,6 +796,10 @@ impl Editor {
         }
     }
 
+    pub(crate) fn frames_per_second(&self) -> i32 {
+        self.frame_rate.fps
+    }
+
     /// WinMain が次の画面更新まで待つミリ秒数。録画は出力側の時刻で進む。
     pub fn display_wait_ms(&self, now_ms: u64) -> u64 {
         let Some(last) = self.last_pump_ms else {
@@ -806,6 +838,7 @@ impl Editor {
 
     fn pump_inner(&mut self, now_ms: u64, dt: f32) -> Result<(), String> {
         self.last_pump_ms = Some(now_ms);
+        self.frame_rate.tick(dt);
         let gate = self.render_gate();
         if self.mme.switches.auto_reload && now_ms >= self.last_reload_ms + 100 {
             self.last_reload_ms = now_ms;

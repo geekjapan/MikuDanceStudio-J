@@ -12,6 +12,26 @@ Windows Win32 and Intel macOS are unsupported and are excluded from the CI matri
 
 The official Actions are pinned to release commit SHAs. No repository secrets or self-hosted runners are required.
 
+## Keyframe pool verification
+
+**Keyframe pool verification** は `mds-edit`、`mds-formats`、`mds-math`、ツール、
+検証手順、ワークスペース設定の変更時と手動実行時に Ubuntu で動く。
+Rust のバージョンは `rust/rust-toolchain.toml` に従う。
+
+1. 実際の編集処理でボーン、モーフ、表示キーの操作を深さ 4 まで探索する。
+   リンクの破損、範囲外アクセス、追跡範囲による探索の打ち切りは失敗とする。
+   表示 1,000 件、モーフ 20,000 件まで埋めた後の貼り付けも検証する。
+2. 旧 C++ 版から採取した `rust/crates/mds-edit/tests/data/keypool-depth4.txt` の
+   SHA-256 を確認し、Rust の出力とバイト単位で照合する。この基準ファイルは生成し直さない。
+3. 一時コピーで表示キーのセレクター検査を外す。フレーム 0 の貼り付けが最短の違反となり、
+   該当行での配列の範囲外アクセスを確認できたときだけ成功とする。
+4. `keypool_replay` で基準ファイルを読み、全状態と全遷移を再生する。
+
+`keyframe-pool-<sha>` に実行したコミット、コンパイラー、探索・変異・比較・再生ログと
+出力を保存する。キャンセルされた実行や抜けのある記録は合格と数えない。
+[検証手順](../.claude/skills/verify-keyframe-pool/SKILL.md) に対象範囲、除外事項、
+旧版から独立に採取する方法を記載した。
+
 ## Verification limits
 
 The Rust build artifacts contain the application executable only. They are not standalone installers: MME requires the matching vkd3d-shader shared library at runtime, and Linux requires the application system libraries. These jobs verify compilation and linking; the Linux test job verifies runtime behavior separately. The C++ application targets Windows only.

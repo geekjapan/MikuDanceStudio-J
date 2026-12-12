@@ -3,7 +3,9 @@
 //! With no adapter, every test reports SKIP, which is not a pass.
 
 use mds_formats::pmx::Pmx;
-use mds_render::{Camera, Frame, Gpu, Light, Mesh, Pose, Renderer, PIXEL_OFFSET_D3D9};
+use mds_render::{
+    Camera, Frame, Gpu, Light, Mesh, Pose, Renderer, SelfShadow, Stage, PIXEL_OFFSET_D3D9,
+};
 
 const W: u32 = 128;
 const H: u32 = 96;
@@ -17,10 +19,14 @@ fn gpu_or_skip() -> Option<Gpu> {
     gpu
 }
 
-fn morph4() -> Mesh {
+fn morph4_pmx() -> Pmx {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../tests/fixtures/rust/morph4.pmx");
-    Mesh::from_pmx(&Pmx::read(&std::fs::read(path).unwrap()).unwrap()).unwrap()
+    Pmx::read(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn morph4() -> Mesh {
+    Mesh::from_pmx(&morph4_pmx()).unwrap()
 }
 
 fn morph_pose(mesh_morphs: usize, weight: f32) -> Pose {
@@ -115,6 +121,55 @@ fn render_into(gpu: &Gpu, renderer: &mut Renderer, f: &Frame, samples: u32) -> V
     read(gpu, &texture)
 }
 
+fn coincident_triangles(flags: u8, alpha: f32) -> Mesh {
+    let mut pmx = morph4_pmx();
+    pmx.indices = vec![0, 1, 2, 2, 1, 0];
+    pmx.morphs.clear();
+    pmx.materials.truncate(1);
+    let m = &mut pmx.materials[0];
+    m.face_vertex_count = 6;
+    m.flags = flags;
+    m.edge_color = [1.0, 0.0, 0.0, 1.0];
+    m.edge_size = 0.0;
+    m.ambient = [0.0, 1.0, 0.0];
+    m.diffuse = [0.0, 0.0, 0.0, alpha];
+    m.specular = [0.0; 3];
+    pmx.vertices[0].position = [-0.5, 0.0, 0.0];
+    pmx.vertices[1].position = [0.5, 0.0, 0.0];
+    pmx.vertices[2].position = [0.0, 1.0, 0.0];
+    Mesh::from_pmx(&pmx).unwrap()
+}
+
+/// 同じ位置に表裏の三角形を置く。幅 0 の輪郭と本体は深度が一致する。
+/// 旧 RenderModelsFixed は輪郭だけ LESS、RenderModelsEffect は LESSEQUAL。
+#[test]
+fn coincident_outline_depends_on_the_model_pass() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mesh = coincident_triangles(0x10, 1.0);
+    let models = [(&mesh, None)];
+    let mut f = frame(&models);
+    f.toon = false;
+    let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
+    let mut center = |self_shadow| {
+        let stage = Stage {
+            self_shadow,
+            ..Stage::default()
+        };
+        let px = renderer.render_frame_with(&f, &stage).unwrap();
+        let i = (H / 2 * W + W / 2) as usize * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    assert_eq!(center(None), [0, 255, 0]);
+    assert_eq!(
+        center(Some(SelfShadow {
+            mode: 2,
+            distance: 0.0,
+        })),
+        [255, 0, 0]
+    );
+    assert_eq!(center(None), [0, 255, 0]);
+}
+
 #[test]
 fn render_into_equals_render_frame_and_keeps_its_pipelines() {
     let Some(gpu) = gpu_or_skip() else { return };
@@ -128,7 +183,7 @@ fn render_into_equals_render_frame_and_keeps_its_pipelines() {
     let frame_a = frame(&models_a);
     let a1 = render_into(&gpu, &mut renderer, &frame_a, 1);
     let built = renderer.pipelines_created();
-    assert_eq!(built, 8);
+    assert_eq!(built, 14);
     assert!(covered(&a1) > 100, "the model should cover some pixels");
     assert_eq!(a1, gpu_frame(&gpu, &frame_a), "render_into vs render_frame");
 
@@ -162,7 +217,7 @@ fn render_frame_on_gpu_reuses_pipelines() {
     let f = frame(&models);
     let first = gpu_frame(&gpu, &f);
     let built = gpu.pipelines_created();
-    assert_eq!(built, 8);
+    assert_eq!(built, 14);
     assert_eq!(gpu_frame(&gpu, &f), first);
     assert_eq!(gpu.pipelines_created(), built);
 }
@@ -191,11 +246,11 @@ fn multisampled_render_resolves_into_the_target() {
     let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
     let px = render_into(&gpu, &mut renderer, &f, 4);
     assert!(covered(&px) > 100);
-    assert_eq!(renderer.pipelines_created(), 8);
+    assert_eq!(renderer.pipelines_created(), 14);
     render_into(&gpu, &mut renderer, &f, 1);
-    assert_eq!(renderer.pipelines_created(), 16, "one set per sample count");
+    assert_eq!(renderer.pipelines_created(), 28, "one set per sample count");
     render_into(&gpu, &mut renderer, &f, 4);
-    assert_eq!(renderer.pipelines_created(), 16);
+    assert_eq!(renderer.pipelines_created(), 28);
     assert!(renderer
         .render_into(
             &target(gpu.device()).create_view(&Default::default()),
@@ -203,4 +258,80 @@ fn multisampled_render_resolves_into_the_target() {
             3
         )
         .is_err());
+}
+
+/// The window path with the grid, the self-shadow map and its display, multisampled: the grid
+/// changes the picture, and the display's rectangle is gray.
+#[test]
+fn render_into_draws_the_grid_and_the_shadow_map_display() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mesh = morph4();
+    let models = [(&mesh, None)];
+    let f = frame(&models);
+    let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
+    let mut draw = |stage: &Stage| {
+        let texture = target(gpu.device());
+        let view = texture.create_view(&Default::default());
+        renderer.render_into_with(&view, &f, stage, 4).unwrap();
+        read(&gpu, &texture)
+    };
+    let shadow = Stage {
+        self_shadow: Some(SelfShadow {
+            mode: 1,
+            distance: 0.01125,
+        }),
+        ..Stage::default()
+    };
+    let plain = draw(&shadow);
+    let shown = draw(&Stage {
+        grid: true,
+        shadow_map_display: Some([0.0, 0.0, 32.0, 32.0]),
+        ..shadow
+    });
+    assert_ne!(plain, shown);
+    for y in 1..31 {
+        for x in 1..31 {
+            let p = &shown[((y * W + x) * 4) as usize..][..3];
+            assert!(p[0] == p[1] && p[1] == p[2], "({x}, {y}): {p:?}");
+        }
+    }
+}
+
+#[test]
+fn additive_models_leave_the_destination_and_skip_outlines() {
+    use mds_render::probe::{observe, Kind};
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
+    let shadow = Some(SelfShadow {
+        mode: 2,
+        distance: 0.0,
+    });
+    for (self_shadow, flags, alpha, bodies, green) in [
+        (None, 0x10, 1.0, 1, 255),
+        (None, 0x10, 0.5, 2, 255),
+        (shadow, 0x10, 0.5, 1, 128),
+        (shadow, 0x11, 0.5, 1, 255),
+        (shadow, 0x10, 1.0, 1, 255),
+    ] {
+        let mesh = coincident_triangles(flags, alpha);
+        let models = [(&mesh, None)];
+        let mut f = frame(&models);
+        f.toon = false;
+        f.background = [17, 0, 89, 255];
+        let stage = Stage {
+            additive_models: &[true],
+            self_shadow,
+            ..Default::default()
+        };
+        let draws = observe(&gpu, &f, &stage).unwrap();
+        assert!(!draws.iter().any(|d| d.kind == Kind::Edge));
+        assert_eq!(
+            draws.iter().filter(|d| d.kind == Kind::Body).count(),
+            bodies
+        );
+        let px = renderer.render_frame_with(&f, &stage).unwrap();
+        let i = (H / 2 * W + W / 2) as usize * 4;
+        assert_eq!([px[i], px[i + 2], px[i + 3]], [17, 89, 255]);
+        assert!(px[i + 1].abs_diff(green) <= 1, "{} vs {green}", px[i + 1]);
+    }
 }

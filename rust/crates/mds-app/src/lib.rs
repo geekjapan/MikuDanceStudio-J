@@ -25,6 +25,7 @@
 
 pub mod actions;
 pub mod audio;
+mod camera_track;
 pub mod dump;
 pub mod editor;
 pub mod file;
@@ -33,5 +34,6 @@ pub mod navigation;
 pub mod playback;
 pub mod record;
 pub mod scene;
+pub mod script;
 pub mod ui;
 pub mod viewport;

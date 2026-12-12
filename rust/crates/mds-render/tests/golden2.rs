@@ -103,6 +103,16 @@ fn accessories_of(pmm: &Pmm) -> Vec<AccessoryMesh> {
 }
 
 fn render_at(gpu: &Gpu, pmm: &Pmm, frame: u32, shadow_map: ShadowMapSize) -> (Vec<u8>, View) {
+    render_with_display(gpu, pmm, frame, shadow_map, None)
+}
+
+fn render_with_display(
+    gpu: &Gpu,
+    pmm: &Pmm,
+    frame: u32,
+    shadow_map: ShadowMapSize,
+    shadow_map_display: Option<[f32; 4]>,
+) -> (Vec<u8>, View) {
     let meshes: Vec<Mesh> = pmm
         .models
         .iter()
@@ -142,6 +152,7 @@ fn render_at(gpu: &Gpu, pmm: &Pmm, frame: u32, shadow_map: ShadowMapSize) -> (Ve
         accessories: &draws,
         picture,
         shadow_map,
+        shadow_map_display,
         ..scene::stage_at(pmm, frame)
     };
     let models: Vec<_> = meshes
@@ -192,7 +203,7 @@ fn picture_rect(pmm: &Pmm, image: &Image) -> [f32; 4] {
         pmm.picture.scale,
         pmm.picture.offset,
         [v[6], v[7], v[8], v[9]],
-        pmm.settings.render_width as u32,
+        mds_render::picture::OVERLAY_WIDTH,
     )
     .rect
 }
@@ -305,10 +316,14 @@ fn score(px: &[u8], gold: &[u8], mask: &[bool], name: &str, dir: Option<&Path>) 
 }
 
 fn gate(scene: &str, frame: u32) {
+    gate_map(scene, scene, frame, ShadowMapSize::default());
+}
+
+fn gate_map(scene: &str, stem: &str, frame: u32, size: ShadowMapSize) {
     let Some(gpu) = gpu_or_skip() else { return };
     let pmm = pmm(scene);
-    let (px, view) = render_at(&gpu, &pmm, frame, ShadowMapSize::default());
-    let name = format!("{scene}-{frame}");
+    let (px, view) = render_at(&gpu, &pmm, frame, size);
+    let name = format!("{stem}-{frame}");
     let (w, h, gold) = read_png(&golden2().join(format!("{name}.png")));
     assert_eq!((w, h), (W, H));
     let mask = grid_mask(&view);
@@ -326,19 +341,87 @@ fn gate(scene: &str, frame: u32) {
     assert!(s.passes(), "{name}: {s:?}");
 }
 
+/// Every golden2 image and frame.
+const IMAGES: [(&str, u32); 11] = [
+    ("selfshadow", 0),
+    ("selfshadow", 30),
+    ("groundshadow", 0),
+    ("groundshadow", 30),
+    ("accessory", 0),
+    ("accessory", 30),
+    ("skin", 0),
+    ("skin", 30),
+    ("background", 0),
+    ("perspective", 0),
+    ("perspective", 30),
+];
+
+/// One multisample of the gray grid line over white is 8 to 11 levels.
+const ONE_SAMPLE: u8 = 11;
+
+/// The grid and the axes against every golden2 image, on the pixels [`grid_mask`] leaves out of
+/// [`gate`]: at least [`GRID_MIN_CLOSE`] of them within the tolerance, and at most
+/// [`GRID_MAX_OFF`] further than [`ONE_SAMPLE`]. Measured: 0.994 to 1 within 4, and up to 91
+/// pixels beyond one sample (`perspective-0`), where the y axis meets the flat chain models in
+/// their own plane (which wins is a matter of depth rounding) and where single samples of the
+/// slanted lines fall on the other side of a pixel edge. Without the grid an image has thousands.
 #[test]
-#[ignore = "within 4 is 0.99977 (51 px over, 21 allowed): single pixels on slanted ground-shadow edges"]
+fn grid_lines() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut failed = Vec::new();
+    for (scene, frame) in IMAGES {
+        let pmm = pmm(scene);
+        let (px, view) = render_at(&gpu, &pmm, frame, ShadowMapSize::default());
+        let name = format!("{scene}-{frame}");
+        let (_, _, gold) = read_png(&golden2().join(format!("{name}.png")));
+        let mask = grid_mask(&view);
+        let lines: Vec<usize> = (0..W * H).filter(|&i| mask[i]).collect();
+        let diffs: Vec<u8> = lines.iter().map(|&i| pixel_diff(&px, &gold, i)).collect();
+        let close = diffs.iter().filter(|&&d| d <= LIMITS.tolerance).count();
+        let off = diffs.iter().filter(|&&d| d > ONE_SAMPLE).count();
+        eprintln!(
+            "{name} grid: {} px, within {} {:.5}, beyond one sample {off}, max {}",
+            lines.len(),
+            LIMITS.tolerance,
+            close as f64 / lines.len() as f64,
+            diffs.iter().max().unwrap()
+        );
+        if off > GRID_MAX_OFF || (close as f64) < GRID_MIN_CLOSE * lines.len() as f64 {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+const GRID_MAX_OFF: usize = 100;
+const GRID_MIN_CLOSE: f64 = 0.99;
+
+#[test]
 fn groundshadow_0() {
     gate("groundshadow", 0);
 }
 
 #[test]
-#[ignore = "within 4 is 0.99977 (50 px over, 21 allowed): single pixels on slanted ground-shadow edges"]
 fn groundshadow_30() {
     gate("groundshadow", 30);
 }
 
-/// No golden image has the 4096 map. It must render, change the picture (the map is used), and
+#[test]
+fn selfshadow4096_0() {
+    gate_map("selfshadow", "selfshadow4096", 0, ShadowMapSize::Texels4096);
+}
+
+#[test]
+fn selfshadow4096_30() {
+    gate_map(
+        "selfshadow",
+        "selfshadow4096",
+        30,
+        ShadowMapSize::Texels4096,
+    );
+}
+
+/// The larger map must render, change the picture (the map is used), and
 /// keep it close to the 2048 map's; the 2048 render after it checks that the map is made again.
 #[test]
 fn selfshadow_0_map_4096() {
@@ -358,13 +441,48 @@ fn selfshadow_0_map_4096() {
     assert!(close > 0.99, "{close}");
 }
 
+/// The self-shadow map display has no golden image: inside its rectangle the picture is the
+/// map's depth in gray, with the models' depth darker than the white of the empty map; outside
+/// it the picture is the one without the display. A frame without self-shadow draws no display.
+#[test]
+fn shadow_map_display_draws_the_map_in_gray() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let rect = [10.0, 20.0, 330.0, 340.0];
+    let inside = |i: usize| {
+        let (x, y) = ((i % W) as f32, (i / W) as f32);
+        x >= rect[0] + 1.0 && x <= rect[2] - 2.0 && y >= rect[1] + 1.0 && y <= rect[3] - 2.0
+    };
+    let near_rect = |i: usize| {
+        let (x, y) = ((i % W) as f32, (i / W) as f32);
+        x >= rect[0] - 2.0 && x <= rect[2] + 1.0 && y >= rect[1] - 2.0 && y <= rect[3] + 1.0
+    };
+    let scene = pmm("selfshadow");
+    let (plain, _) = render_at(&gpu, &scene, 0, ShadowMapSize::default());
+    let (shown, _) = render_with_display(&gpu, &scene, 0, ShadowMapSize::default(), Some(rect));
+    let mut dark = 0;
+    for i in 0..W * H {
+        let p = &shown[i * 4..i * 4 + 3];
+        if inside(i) {
+            assert!(p[0] == p[1] && p[1] == p[2], "pixel {i}: {p:?}");
+            dark += usize::from(p[0] < 250);
+        } else if !near_rect(i) {
+            assert_eq!(p, &plain[i * 4..i * 4 + 3], "pixel {i}");
+        }
+    }
+    assert!(dark > 100, "{dark} dark pixels");
+    // Self-shadow is off in the ground shadow scene.
+    let off = pmm("groundshadow");
+    let (a, _) = render_at(&gpu, &off, 0, ShadowMapSize::default());
+    let (b, _) = render_with_display(&gpu, &off, 0, ShadowMapSize::default(), Some(rect));
+    assert_eq!(a, b);
+}
+
 #[test]
 fn selfshadow_0() {
     gate("selfshadow", 0);
 }
 
 #[test]
-#[ignore = "within 4 is 0.99998, but max 56: 3 pixels where a shadow map texel edge falls 1 px off"]
 fn selfshadow_30() {
     gate("selfshadow", 30);
 }
@@ -381,13 +499,13 @@ fn accessory_30() {
 }
 
 #[test]
-#[ignore = "within 4 is 0.99927, max 107: a 23 px sliver and the translucent faces' edges"]
+#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 130 画素（許容 20）、最大 47"]
 fn skin_0() {
     gate("skin", 0);
 }
 
 #[test]
-#[ignore = "within 4 is 0.99889: the translucent faces and their edges"]
+#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 211 画素（許容 20）、最大 47"]
 fn skin_30() {
     gate("skin", 30);
 }
@@ -405,4 +523,25 @@ fn perspective_0() {
 #[test]
 fn perspective_30() {
     gate("perspective", 30);
+}
+
+#[test]
+fn the_cube_adds_to_the_background_only_while_enabled() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut p = pmm("accessory");
+    let mut draw = |flag| {
+        p.accessories[0].state.additive = flag;
+        render_at(&gpu, &p, 0, ShadowMapSize::default()).0
+    };
+    let normal = draw(0);
+    let sum = draw(1);
+    let changed = normal
+        .chunks_exact(4)
+        .zip(sum.chunks_exact(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .inspect(|(a, b)| assert!((0..3).all(|c| a[c] <= b[c])))
+        .count();
+    assert!(changed > 100, "{changed}");
+    assert_eq!(draw(2), normal);
+    assert_eq!(draw(0), normal);
 }

@@ -3189,7 +3189,7 @@ unsafe extern "C" fn vsir_signature_element_cleanup(mut e: *mut vsir_signature_e
 unsafe extern "C" fn vkd3d_shader_instruction_make_nop(
     mut ins: *mut vkd3d_shader_instruction,
 ) {
-    let mut location: vkd3d_shader_location = (*ins).location;
+    let mut location: vkd3d_shader_location = (*crate::required(ins)).location;
     vsir_instruction_init(ins, &raw mut location, vkd3d_shader_opcode::VSIR_OP_NOP);
 }
 #[inline]
@@ -4702,7 +4702,7 @@ unsafe extern "C" fn dxil_block_init(
     let mut ret: vkd3d_result = vkd3d_result::VKD3D_OK;
     (*block).parent = parent;
     (*block).level = if !parent.is_null() {
-        (*parent).level.wrapping_add(1 as ::core::ffi::c_uint)
+        (*crate::required(parent)).level.wrapping_add(1 as ::core::ffi::c_uint)
     } else {
         0 as ::core::ffi::c_uint
     };
@@ -5148,7 +5148,7 @@ unsafe extern "C" fn sm6_parser_type_table_init(
             ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
         );
     }
-    (*sm6).p.location.line = (*block).id.0;
+    (*sm6).p.location.line = (*crate::required(block)).id.0;
     type_count = 0 as size_t;
     i = 0 as size_t;
     while i < (*block).record_count {
@@ -5765,7 +5765,7 @@ unsafe extern "C" fn sm6_type_is_void(mut r#type: *const sm6_type) -> bool {
 }
 #[inline]
 unsafe extern "C" fn sm6_type_is_integer(mut r#type: *const sm6_type) -> bool {
-    return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0;
+    return (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0;
 }
 unsafe extern "C" fn sm6_type_is_bool_i16_i32_i64(mut r#type: *const sm6_type) -> bool {
     return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0
@@ -5819,21 +5819,21 @@ unsafe extern "C" fn sm6_type_is_double(mut r#type: *const sm6_type) -> bool {
 }
 #[inline]
 unsafe extern "C" fn sm6_type_is_floating_point(mut r#type: *const sm6_type) -> bool {
-    return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_FLOAT.0;
+    return (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_FLOAT.0;
 }
 unsafe extern "C" fn sm6_type_is_scalar(mut r#type: *const sm6_type) -> bool {
-    return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0
+    return (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0
         || (*r#type).class.0 == sm6_type_class::TYPE_CLASS_FLOAT.0
         || (*r#type).class.0 == sm6_type_class::TYPE_CLASS_POINTER.0;
 }
 #[inline]
 unsafe extern "C" fn sm6_type_is_numeric(mut r#type: *const sm6_type) -> bool {
-    return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0
+    return (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0
         || (*r#type).class.0 == sm6_type_class::TYPE_CLASS_FLOAT.0;
 }
 #[inline]
 unsafe extern "C" fn sm6_type_is_pointer(mut r#type: *const sm6_type) -> bool {
-    return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_POINTER.0;
+    return (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_POINTER.0;
 }
 unsafe extern "C" fn sm6_type_is_aggregate(mut r#type: *const sm6_type) -> bool {
     return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_STRUCT.0
@@ -5863,15 +5863,15 @@ unsafe extern "C" fn sm6_type_is_numeric_aggregate(mut r#type: *const sm6_type) 
     };
 }
 unsafe extern "C" fn sm6_type_is_array(mut r#type: *const sm6_type) -> bool {
-    return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_ARRAY.0;
+    return (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_ARRAY.0;
 }
 #[inline]
 unsafe extern "C" fn sm6_type_is_struct(mut r#type: *const sm6_type) -> bool {
-    return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_STRUCT.0;
+    return (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_STRUCT.0;
 }
 #[inline]
 unsafe extern "C" fn sm6_type_is_function(mut r#type: *const sm6_type) -> bool {
-    return (*r#type).class.0 == sm6_type_class::TYPE_CLASS_FUNCTION.0;
+    return (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_FUNCTION.0;
 }
 #[inline]
 unsafe extern "C" fn sm6_type_is_function_pointer(mut r#type: *const sm6_type) -> bool {
@@ -6334,7 +6334,7 @@ unsafe extern "C" fn sm6_type_get_element_type_at_index(
     mut r#type: *const sm6_type,
     mut elem_idx: uint64_t,
 ) -> *const sm6_type {
-    match (*r#type).class {
+    match (*crate::required(r#type)).class {
         sm6_type_class::TYPE_CLASS_ARRAY | sm6_type_class::TYPE_CLASS_VECTOR => {
             if elem_idx >= (*r#type).u.array.count as uint64_t {
                 return ::core::ptr::null::<sm6_type>();
@@ -6413,7 +6413,7 @@ unsafe extern "C" fn sm6_type_max_vector_size(
     return (if 4usize
         .wrapping_mul(::core::mem::size_of::<uint32_t>())
         .wrapping_mul(8usize)
-        .wrapping_div((*r#type).u.width as usize) <= 4usize
+        .wrapping_div((*crate::required(r#type)).u.width as usize) <= 4usize
     {
         4usize
             .wrapping_mul(::core::mem::size_of::<uint32_t>())
@@ -6518,7 +6518,7 @@ unsafe extern "C" fn sm6_parser_symtab_init(mut sm6: *mut sm6_parser) -> vkd3d_r
             ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
         );
     }
-    (*sm6).p.location.line = (*block).id.0;
+    (*sm6).p.location.line = (*crate::required(block)).id.0;
     i = 0 as size_t;
     count = 0 as size_t;
     while i < (*block).record_count {
@@ -6659,7 +6659,7 @@ unsafe extern "C" fn sm6_parser_get_global_symbol_name(
 }
 #[inline]
 unsafe extern "C" fn sm6_value_is_function_dcl(mut value: *const sm6_value) -> bool {
-    return (*value).value_type.0 == sm6_value_type::VALUE_TYPE_FUNCTION.0;
+    return (*crate::required(value)).value_type.0 == sm6_value_type::VALUE_TYPE_FUNCTION.0;
 }
 unsafe extern "C" fn sm6_value_is_invalid(mut value: *const sm6_value) -> bool {
     return (*value).value_type.0 == sm6_value_type::VALUE_TYPE_INVALID.0;
@@ -6717,7 +6717,7 @@ unsafe extern "C" fn sm6_parser_get_current_value(
 }
 #[inline]
 unsafe extern "C" fn sm6_value_is_register(mut value: *const sm6_value) -> bool {
-    match (*value).value_type {
+    match (*crate::required(value)).value_type {
         sm6_value_type::VALUE_TYPE_SSA
         | sm6_value_type::VALUE_TYPE_ICB
         | sm6_value_type::VALUE_TYPE_IDXTEMP
@@ -6733,13 +6733,13 @@ unsafe extern "C" fn sm6_value_is_handle(mut value: *const sm6_value) -> bool {
 }
 #[inline]
 unsafe extern "C" fn sm6_value_is_constant(mut value: *const sm6_value) -> bool {
-    return (*value).value_type.0 == sm6_value_type::VALUE_TYPE_CONSTANT.0;
+    return (*crate::required(value)).value_type.0 == sm6_value_type::VALUE_TYPE_CONSTANT.0;
 }
 unsafe extern "C" fn sm6_value_is_constant_array(mut value: *const sm6_value) -> bool {
-    return (*value).value_type.0 == sm6_value_type::VALUE_TYPE_CONSTANT_ARRAY.0;
+    return (*crate::required(value)).value_type.0 == sm6_value_type::VALUE_TYPE_CONSTANT_ARRAY.0;
 }
 unsafe extern "C" fn sm6_value_is_constant_zero(mut value: *const sm6_value) -> bool {
-    if (*value).value_type.0 != sm6_value_type::VALUE_TYPE_CONSTANT.0 {
+    if (*crate::required(value)).value_type.0 != sm6_value_type::VALUE_TYPE_CONSTANT.0 {
         return r#false != 0;
     }
     match (*(*value).r#type).class {
@@ -6754,7 +6754,7 @@ unsafe extern "C" fn sm6_value_is_constant_zero(mut value: *const sm6_value) -> 
 }
 #[inline]
 unsafe extern "C" fn sm6_value_is_undef(mut value: *const sm6_value) -> bool {
-    match (*value).value_type {
+    match (*crate::required(value)).value_type {
         sm6_value_type::VALUE_TYPE_UNDEFINED | sm6_value_type::VALUE_TYPE_INVALID => {
             return r#true != 0;
         }
@@ -6778,7 +6778,7 @@ unsafe extern "C" fn sm6_value_vector_is_constant_or_undef(
     return r#true != 0;
 }
 unsafe extern "C" fn sm6_value_is_ssa(mut value: *const sm6_value) -> bool {
-    return (*value).value_type.0 == sm6_value_type::VALUE_TYPE_SSA.0;
+    return (*crate::required(value)).value_type.0 == sm6_value_type::VALUE_TYPE_SSA.0;
 }
 unsafe extern "C" fn sm6_value_is_numeric_array(mut value: *const sm6_value) -> bool {
     match (*value).value_type {
@@ -6802,7 +6802,7 @@ unsafe extern "C" fn sm6_value_get_constant_uint(
         );
         return UINT_MAX;
     }
-    if (*(*value).r#type).class.0 != sm6_type_class::TYPE_CLASS_INTEGER.0 {
+    if (*(*crate::required(value)).r#type).class.0 != sm6_type_class::TYPE_CLASS_INTEGER.0 {
         vkd3d_shader_parser_warning_(
             &raw mut (*sm6).p,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_DXIL_INVALID_CONSTANT,
@@ -6934,7 +6934,7 @@ unsafe extern "C" fn instruction_init_with_resource(
 ) {
     let mut kind: dxil_resource_kind = (*(*resource).u.handle.d).kind;
     vsir_instruction_init(ins, &raw mut (*dxil).p.location, opcode);
-    (*ins).resource_type = shader_resource_type_from_dxil_resource_kind(kind);
+    (*crate::required(ins)).resource_type = shader_resource_type_from_dxil_resource_kind(kind);
     (*ins).raw = kind.0 == dxil_resource_kind::RESOURCE_KIND_RAWBUFFER.0;
     (*ins).structured = kind.0 == dxil_resource_kind::RESOURCE_KIND_STRUCTUREDBUFFER.0;
 }
@@ -6956,7 +6956,7 @@ unsafe extern "C" fn instruction_src_params_alloc(
         );
         return ::core::ptr::null_mut::<vsir_src_operand>();
     }
-    (*ins).src = params;
+    (*crate::required(ins)).src = params;
     (*ins).src_count = count as size_t;
     return params;
 }
@@ -6978,7 +6978,7 @@ unsafe extern "C" fn instruction_dst_params_alloc(
         );
         return ::core::ptr::null_mut::<vsir_dst_operand>();
     }
-    (*ins).dst = dst;
+    (*crate::required(ins)).dst = dst;
     (*ins).dst_count = count as size_t;
     return dst;
 }
@@ -6997,7 +6997,7 @@ unsafe extern "C" fn vsir_data_type_from_dxil(
     mut dxil: *mut sm6_parser,
 ) -> vsir_data_type {
     let mut is_signed: bool = type_flags & DXIL_TYPE_SIGNED as uint32_t != 0;
-    if (*r#type).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0 {
+    if (*crate::required(r#type)).class.0 == sm6_type_class::TYPE_CLASS_INTEGER.0 {
         match (*r#type).u.width {
             1 => return vsir_data_type::VSIR_DATA_BOOL,
             8 => {
@@ -7143,7 +7143,7 @@ unsafe extern "C" fn vsir_operand_from_dxil_value(
 ) {
     let mut scalar_type: *const sm6_type = ::core::ptr::null::<sm6_type>();
     let mut data_type: vsir_data_type = vsir_data_type::VSIR_DATA_BOOL;
-    scalar_type = sm6_type_get_scalar_type((*value).r#type, 0 as ::core::ffi::c_uint);
+    scalar_type = sm6_type_get_scalar_type((*crate::required(value)).r#type, 0 as ::core::ffi::c_uint);
     data_type = vsir_data_type_from_dxil(scalar_type, type_flags, dxil);
     match (*value).value_type {
         sm6_value_type::VALUE_TYPE_SSA => {
@@ -7258,7 +7258,7 @@ unsafe extern "C" fn vsir_operand_from_dxil_value(
             vsir_operand_init(
                 reg,
                 vsir_register_type(
-                    (if (*scalar_type).u.width == 64 as ::core::ffi::c_uint {
+                    (if (*crate::required(scalar_type)).u.width == 64 as ::core::ffi::c_uint {
                         vsir_register_type::VSIR_REGISTER_IMMCONST64.0
                             as ::core::ffi::c_int
                     } else {
@@ -7374,7 +7374,7 @@ unsafe extern "C" fn vsir_operand_init_constant_u32(
     (*reg).u.immconst_u32[0usize] = value as uint32_t;
 }
 unsafe extern "C" fn dst_param_init(mut param: *mut vsir_dst_operand) {
-    (*param).write_mask = VKD3DSP_WRITEMASK_0 as uint32_t;
+    (*crate::required(param)).write_mask = VKD3DSP_WRITEMASK_0 as uint32_t;
     (*param).modifiers = 0 as uint32_t;
     (*param).shift = 0 as ::core::ffi::c_uint;
 }
@@ -7382,7 +7382,7 @@ unsafe extern "C" fn dst_param_init_with_mask(
     mut param: *mut vsir_dst_operand,
     mut mask: ::core::ffi::c_uint,
 ) {
-    (*param).write_mask = mask as uint32_t;
+    (*crate::required(param)).write_mask = mask as uint32_t;
     (*param).modifiers = 0 as uint32_t;
     (*param).shift = 0 as ::core::ffi::c_uint;
 }
@@ -7391,7 +7391,7 @@ unsafe extern "C" fn dst_param_init_scalar(
     mut param: *mut vsir_dst_operand,
     mut component_idx: ::core::ffi::c_uint,
 ) {
-    (*param).write_mask = ((1 as ::core::ffi::c_uint) << component_idx) as uint32_t;
+    (*crate::required(param)).write_mask = ((1 as ::core::ffi::c_uint) << component_idx) as uint32_t;
     (*param).modifiers = 0 as uint32_t;
     (*param).shift = 0 as ::core::ffi::c_uint;
 }
@@ -7399,14 +7399,14 @@ unsafe extern "C" fn dst_param_init_vector(
     mut param: *mut vsir_dst_operand,
     mut component_count: ::core::ffi::c_uint,
 ) {
-    (*param).write_mask = ((1 as ::core::ffi::c_uint) << component_count)
+    (*crate::required(param)).write_mask = ((1 as ::core::ffi::c_uint) << component_count)
         .wrapping_sub(1 as ::core::ffi::c_uint) as uint32_t;
     (*param).modifiers = 0 as uint32_t;
     (*param).shift = 0 as ::core::ffi::c_uint;
 }
 #[inline]
 unsafe extern "C" fn src_param_init(mut param: *mut vsir_src_operand) {
-    (*param).swizzle = ((vkd3d_shader_swizzle_component::VKD3D_SHADER_SWIZZLE_X.0
+    (*crate::required(param)).swizzle = ((vkd3d_shader_swizzle_component::VKD3D_SHADER_SWIZZLE_X.0
         as ::core::ffi::c_int)
         << (8 as ::core::ffi::c_uint).wrapping_mul(0 as ::core::ffi::c_uint)
         | (vkd3d_shader_swizzle_component::VKD3D_SHADER_SWIZZLE_X.0
@@ -7466,13 +7466,13 @@ unsafe extern "C" fn src_param_init_from_value(
     mut dxil: *mut sm6_parser,
 ) {
     src_param_init(param);
-    vsir_operand_from_dxil_value(&raw mut (*param).reg, src, type_flags, dxil);
+    vsir_operand_from_dxil_value(&raw mut (*crate::required(param)).reg, src, type_flags, dxil);
 }
 unsafe extern "C" fn src_param_init_vector_from_reg(
     mut param: *mut vsir_src_operand,
     mut reg: *const vsir_operand,
 ) {
-    (*param).swizzle = (if (*reg).dimension.0 == vsir_dimension::VSIR_DIMENSION_VEC4.0 {
+    (*crate::required(param)).swizzle = (if (*reg).dimension.0 == vsir_dimension::VSIR_DIMENSION_VEC4.0 {
         (vkd3d_shader_swizzle_component::VKD3D_SHADER_SWIZZLE_X.0 as ::core::ffi::c_int)
             << (8 as ::core::ffi::c_uint).wrapping_mul(0 as ::core::ffi::c_uint)
             | (vkd3d_shader_swizzle_component::VKD3D_SHADER_SWIZZLE_Y.0
@@ -7630,7 +7630,7 @@ unsafe extern "C" fn instruction_dst_param_init_ssa_scalar(
     }
     dst_param_init(param);
     sm6_parser_init_ssa_value(dxil, dst);
-    vsir_operand_from_dxil_value(&raw mut (*param).reg, dst, type_flags, dxil);
+    vsir_operand_from_dxil_value(&raw mut (*crate::required(param)).reg, dst, type_flags, dxil);
     return r#true != 0;
 }
 unsafe extern "C" fn instruction_dst_param_init_ssa_vector(
@@ -7649,7 +7649,7 @@ unsafe extern "C" fn instruction_dst_param_init_ssa_vector(
     dst_param_init_vector(vsir_dst, component_count);
     sm6_parser_init_ssa_value(dxil, dxil_dst);
     vsir_operand_from_dxil_value(
-        &raw mut (*vsir_dst).reg,
+        &raw mut (*crate::required(vsir_dst)).reg,
         dxil_dst,
         0 as uint32_t,
         dxil,
@@ -7671,7 +7671,7 @@ unsafe extern "C" fn instruction_dst_param_init_uint_temp_vector(
         vsir_data_type::VSIR_DATA_U32,
         1 as ::core::ffi::c_uint,
     );
-    (*dst).write_mask = VKD3DSP_WRITEMASK_ALL as uint32_t;
+    (*crate::required(dst)).write_mask = VKD3DSP_WRITEMASK_ALL as uint32_t;
     (*dst).reg.idx[0usize].offset = 0 as ::core::ffi::c_uint;
     (*dst).reg.dimension = vsir_dimension::VSIR_DIMENSION_VEC4;
     return r#true != 0;
@@ -7898,7 +7898,7 @@ unsafe extern "C" fn sm6_value_validate_is_pointer(
     mut value: *const sm6_value,
     mut sm6: *mut sm6_parser,
 ) -> bool {
-    if !sm6_type_is_pointer((*value).r#type) {
+    if !sm6_type_is_pointer((*crate::required(value)).r#type) {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
@@ -7915,7 +7915,7 @@ unsafe extern "C" fn sm6_value_validate_is_numeric(
     mut value: *const sm6_value,
     mut sm6: *mut sm6_parser,
 ) -> bool {
-    if !sm6_type_is_numeric((*value).r#type) {
+    if !sm6_type_is_numeric((*crate::required(value)).r#type) {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
@@ -7932,7 +7932,7 @@ unsafe extern "C" fn sm6_value_validate_is_bool(
     mut value: *const sm6_value,
     mut sm6: *mut sm6_parser,
 ) -> bool {
-    let mut r#type: *const sm6_type = (*value).r#type;
+    let mut r#type: *const sm6_type = (*crate::required(value)).r#type;
     if !sm6_type_is_bool(r#type) {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
@@ -7955,7 +7955,7 @@ unsafe extern "C" fn sm6_value_validate_is_pointer_to_i32(
     mut value: *const sm6_value,
     mut sm6: *mut sm6_parser,
 ) -> bool {
-    if !sm6_type_is_pointer((*value).r#type)
+    if !sm6_type_is_pointer((*crate::required(value)).r#type)
         || !sm6_type_is_i32((*(*value).r#type).u.pointer.r#type)
     {
         vkd3d_shader_parser_error_(
@@ -7975,7 +7975,7 @@ unsafe extern "C" fn sm6_value_validate_is_i32(
     mut value: *const sm6_value,
     mut sm6: *mut sm6_parser,
 ) -> bool {
-    if !sm6_type_is_i32((*value).r#type) {
+    if !sm6_type_is_i32((*crate::required(value)).r#type) {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
@@ -8278,7 +8278,7 @@ unsafe extern "C" fn sm6_parser_declare_function(
         );
         return r#false != 0;
     }
-    ret_type = (*(*r#type).u.function).ret_type;
+    ret_type = (*(*crate::required(r#type)).u.function).ret_type;
     (*r#fn).r#type = sm6_type_get_pointer_to_type(
         r#type,
         bitcode_address_space::ADDRESS_SPACE_DEFAULT,
@@ -8524,8 +8524,8 @@ unsafe extern "C" fn sm6_parser_init_constexpr_gep(
         }
         operands[j as usize] = (*sm6).values.offset(value as isize);
         if value > (*sm6).value_count as uint64_t {
-            (*operands[j as usize]).r#type = elem_type;
-        } else if (*operands[j as usize]).r#type != elem_type {
+            (*crate::required(operands[j as usize])).r#type = elem_type;
+        } else if (*crate::required(operands[j as usize])).r#type != elem_type {
             vkd3d_shader_parser_warning_(
                 &raw mut (*sm6).p,
                 vkd3d_shader_error::VKD3D_SHADER_WARNING_DXIL_TYPE_MISMATCH,
@@ -8539,12 +8539,12 @@ unsafe extern "C" fn sm6_parser_init_constexpr_gep(
         i = i.wrapping_add(2 as ::core::ffi::c_uint);
         j = j.wrapping_add(1);
     }
-    *dst = *operands[0usize];
+    *dst = *crate::required(operands[0usize]);
     index = sm6_get_value_index(sm6, dst);
     if index.is_null() {
         return vkd3d_result::VKD3D_ERROR_INVALID_SHADER;
     }
-    if !(*index).index.is_null() {
+    if !(*crate::required(index)).index.is_null() {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
@@ -8567,7 +8567,7 @@ unsafe extern "C" fn sm6_parser_init_constexpr_gep(
         return vkd3d_result::VKD3D_ERROR_INVALID_SHADER;
     }
     if !sm6_value_is_constant(operands[2usize])
-        || !sm6_type_is_integer((*operands[2usize]).r#type)
+        || !sm6_type_is_integer((*crate::required(operands[2usize])).r#type)
     {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
@@ -8579,7 +8579,7 @@ unsafe extern "C" fn sm6_parser_init_constexpr_gep(
         );
         return vkd3d_result::VKD3D_ERROR_INVALID_SHADER;
     }
-    ptr_type = (*operands[0usize]).r#type;
+    ptr_type = (*crate::required(operands[0usize])).r#type;
     if !sm6_type_is_pointer(ptr_type) {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
@@ -8726,7 +8726,7 @@ unsafe extern "C" fn sm6_parser_constants_init(
                             ::core::mem::size_of::<sm6_constant_data>(),
                         );
                     } else if sm6_type_is_struct(r#type) {
-                        if (*(*r#type).u.struc).elem_count
+                        if (*(*crate::required(r#type)).u.struc).elem_count
                             > VKD3D_VEC4_SIZE as ::core::ffi::c_uint
                         {
                             vkd3d_shader_parser_error_(
@@ -8830,7 +8830,7 @@ unsafe extern "C" fn sm6_parser_constants_init(
                                 .as_ptr() as *const ::core::ffi::c_char,
                             [
                                 crate::c2rust_stable_varargs::Slot {
-                                    integer: ((*r#type).class.0) as u32 as u64,
+                                    integer: ((*crate::required(r#type)).class.0) as u32 as u64,
                                 },
                                 crate::c2rust_stable_varargs::Slot {
                                     integer: (value_idx) as u64,
@@ -8845,7 +8845,7 @@ unsafe extern "C" fn sm6_parser_constants_init(
                         *(&raw const (*record).operands as *const uint64_t)
                             .offset(0isize),
                     );
-                    if (*r#type).u.width <= 32 as ::core::ffi::c_uint {
+                    if (*crate::required(r#type)).u.width <= 32 as ::core::ffi::c_uint {
                         (*dst).u.constant.immconst.immconst_u32[0usize] = (value
                             as ::core::ffi::c_ulonglong
                             & ((1 as ::core::ffi::c_ulonglong) << (*r#type).u.width)
@@ -8876,7 +8876,7 @@ unsafe extern "C" fn sm6_parser_constants_init(
                                 .as_ptr() as *const ::core::ffi::c_char,
                             [
                                 crate::c2rust_stable_varargs::Slot {
-                                    integer: ((*r#type).class.0) as u32 as u64,
+                                    integer: ((*crate::required(r#type)).class.0) as u32 as u64,
                                 },
                                 crate::c2rust_stable_varargs::Slot {
                                     integer: (value_idx) as u64,
@@ -8889,7 +8889,7 @@ unsafe extern "C" fn sm6_parser_constants_init(
                     (*dst).value_type = sm6_value_type::VALUE_TYPE_CONSTANT;
                     value = *(&raw const (*record).operands as *const uint64_t)
                         .offset(0isize);
-                    if (*r#type).u.width <= 32 as ::core::ffi::c_uint {
+                    if (*crate::required(r#type)).u.width <= 32 as ::core::ffi::c_uint {
                         (*dst).u.constant.immconst.immconst_u32[0usize] = (value
                             as ::core::ffi::c_ulonglong
                             & ((1 as ::core::ffi::c_ulonglong) << (*r#type).u.width)
@@ -8911,7 +8911,7 @@ unsafe extern "C" fn sm6_parser_constants_init(
                         );
                         return vkd3d_result::VKD3D_ERROR_INVALID_SHADER;
                     }
-                    if (*(*r#type).u.struc).elem_count
+                    if (*(*crate::required(r#type)).u.struc).elem_count
                         > VKD3D_VEC4_SIZE as ::core::ffi::c_uint
                     {
                         vkd3d_shader_parser_error_(
@@ -9000,7 +9000,7 @@ unsafe extern "C" fn sm6_parser_constants_init(
                     }
                     if !dxil_record_validate_operand_count(
                         record,
-                        (*r#type).u.array.count,
+                        (*crate::required(r#type)).u.array.count,
                         (*r#type).u.array.count,
                         sm6,
                     ) {
@@ -9227,7 +9227,7 @@ unsafe extern "C" fn sm6_parser_declare_icb(
     if ins.is_null() {
         return;
     }
-    (*ins).declaration.icb = ::core::ptr::with_exposed_provenance_mut::<
+    (*crate::required(ins)).declaration.icb = ::core::ptr::with_exposed_provenance_mut::<
         ::core::ffi::c_void,
     >(init as intptr_t as usize) as *const vkd3d_shader_immediate_constant_buffer;
     (*dst).value_type = sm6_value_type::VALUE_TYPE_ICB;
@@ -9276,7 +9276,7 @@ unsafe extern "C" fn sm6_parser_declare_indexable_temp(
     }
     let c2rust_fresh24 = (*sm6).indexable_temp_count;
     (*sm6).indexable_temp_count = (*sm6).indexable_temp_count.wrapping_add(1);
-    (*ins).declaration.indexable_temp.register_idx = c2rust_fresh24;
+    (*crate::required(ins)).declaration.indexable_temp.register_idx = c2rust_fresh24;
     (*ins).declaration.indexable_temp.register_size = count;
     (*ins).declaration.indexable_temp.alignment = alignment;
     (*ins).declaration.indexable_temp.data_type = data_type;
@@ -9304,7 +9304,7 @@ unsafe extern "C" fn sm6_parser_declare_tgsm_raw(
     if ins.is_null() {
         return;
     }
-    dst_param_init(&raw mut (*ins).declaration.tgsm_raw.reg);
+    dst_param_init(&raw mut (*crate::required(ins)).declaration.tgsm_raw.reg);
     (*dst).value_type = sm6_value_type::VALUE_TYPE_GROUPSHAREDMEM;
     let c2rust_fresh38 = (*dxil).tgsm_count;
     (*dxil).tgsm_count = (*dxil).tgsm_count.wrapping_add(1);
@@ -9317,7 +9317,7 @@ unsafe extern "C" fn sm6_parser_declare_tgsm_raw(
         dxil,
     );
     (*ins).declaration.tgsm_raw.alignment = alignment;
-    byte_count = (*elem_type).u.width.wrapping_div(CHAR_BIT as ::core::ffi::c_uint);
+    byte_count = (*crate::required(elem_type)).u.width.wrapping_div(CHAR_BIT as ::core::ffi::c_uint);
     if byte_count == 2 as ::core::ffi::c_uint {
         byte_count = 4 as ::core::ffi::c_uint;
     }
@@ -9375,12 +9375,12 @@ unsafe extern "C" fn sm6_parser_declare_tgsm_structured(
     if ins.is_null() {
         return;
     }
-    dst_param_init(&raw mut (*ins).declaration.tgsm_structured.reg);
+    dst_param_init(&raw mut (*crate::required(ins)).declaration.tgsm_structured.reg);
     (*dst).value_type = sm6_value_type::VALUE_TYPE_GROUPSHAREDMEM;
     let c2rust_fresh37 = (*dxil).tgsm_count;
     (*dxil).tgsm_count = (*dxil).tgsm_count.wrapping_add(1);
     (*dst).u.groupsharedmem.id = c2rust_fresh37;
-    (*dst).structure_stride = (*elem_type)
+    (*dst).structure_stride = (*crate::required(elem_type))
         .u
         .width
         .wrapping_div(CHAR_BIT as ::core::ffi::c_uint);
@@ -9455,7 +9455,7 @@ unsafe extern "C" fn sm6_parser_declare_global(
         return r#false != 0;
     }
     if sm6_type_is_array(r#type) {
-        if !sm6_type_is_scalar((*r#type).u.array.elem_type) {
+        if !sm6_type_is_scalar((*crate::required(r#type)).u.array.elem_type) {
             vkd3d_shader_parser_error_(
                 &raw mut (*sm6).p,
                 vkd3d_shader_error::VKD3D_SHADER_ERROR_DXIL_NOT_IMPLEMENTED,
@@ -9485,7 +9485,7 @@ unsafe extern "C" fn sm6_parser_declare_global(
                 as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*r#type).class.0) as u32 as u64,
+                    integer: ((*crate::required(r#type)).class.0) as u32 as u64,
                 },
             ]
                 .as_ptr(),
@@ -9527,7 +9527,7 @@ unsafe extern "C" fn sm6_parser_declare_global(
             );
             return r#false != 0;
         }
-        address_space = (*r#type).u.pointer.addr_space.0 as uint64_t;
+        address_space = (*crate::required(r#type)).u.pointer.addr_space.0 as uint64_t;
     }
     init = *(&raw const (*record).operands as *const uint64_t).offset(2isize);
     if init != 0 {
@@ -9780,7 +9780,7 @@ unsafe extern "C" fn sm6_parser_declare_global(
                     as *const ::core::ffi::c_char,
                 [
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*scalar_type).class.0) as u32 as u64,
+                        integer: ((*crate::required(scalar_type)).class.0) as u32 as u64,
                     },
                 ]
                     .as_ptr(),
@@ -9867,7 +9867,7 @@ unsafe extern "C" fn resolve_forward_initialiser(
         );
         return ::core::ptr::null::<vkd3d_shader_immediate_constant_buffer>();
     } else if sm6_value_is_constant_array(value) {
-        let mut elements: *const uint64_t = (*value).u.constant_array.elements;
+        let mut elements: *const uint64_t = (*crate::required(value)).u.constant_array.elements;
         let mut icb: *mut vkd3d_shader_immediate_constant_buffer = ::core::ptr::null_mut::<
             vkd3d_shader_immediate_constant_buffer,
         >();
@@ -10068,7 +10068,7 @@ unsafe extern "C" fn resolve_forward_zero_initialiser(
         );
         return r#false != 0;
     } else if sm6_value_is_constant_array(value) as ::core::ffi::c_int != 0
-        && (*value).u.constant_array.elements.is_null()
+        && (*crate::required(value)).u.constant_array.elements.is_null()
         || sm6_value_is_constant_zero(value) as ::core::ffi::c_int != 0
     {
         return r#true != 0
@@ -10196,7 +10196,7 @@ unsafe extern "C" fn sm6_parser_globals_init(mut sm6: *mut sm6_parser) -> vkd3d_
     }
     ins = vsir_program_iterator_head(&raw mut it);
     while !ins.is_null() {
-        if (*ins).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_INDEXABLE_TEMP.0
+        if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_INDEXABLE_TEMP.0
             && !(*ins).declaration.indexable_temp.initialiser.is_null()
         {
             (*ins).declaration.indexable_temp.initialiser = resolve_forward_initialiser(
@@ -10249,7 +10249,7 @@ unsafe extern "C" fn sm6_parser_globals_init(mut sm6: *mut sm6_parser) -> vkd3d_
         if (*value).value_type.0 == sm6_value_type::VALUE_TYPE_ICB.0 {
             icb = resolve_forward_initialiser((*value).u.icb.data_id as size_t, sm6);
             if !icb.is_null() {
-                (*value).u.icb.id = (*icb).register_idx;
+                (*value).u.icb.id = (*crate::required(icb)).register_idx;
             } else {
                 (*value).u.icb.id = 0 as ::core::ffi::c_uint;
             }
@@ -10770,7 +10770,7 @@ unsafe extern "C" fn sm6_parser_emit_alloca(
     packed_operands &= !(ALLOCA_FLAG_IN_ALLOCA | ALLOCA_FLAG_EXPLICIT_TYPE);
     if !sm6_type_is_array(r#type[0usize])
         || {
-            elem_type = (*r#type[0usize]).u.array.elem_type;
+            elem_type = (*crate::required(r#type[0usize])).u.array.elem_type;
             !sm6_type_is_numeric(elem_type)
         }
     {
@@ -10875,7 +10875,7 @@ unsafe extern "C" fn sm6_parser_emit_alloca(
     sm6_parser_declare_indexable_temp(
         sm6,
         elem_type,
-        (*r#type[0usize]).u.array.count,
+        (*crate::required(r#type[0usize])).u.array.count,
         alignment,
         r#true != 0,
         0 as ::core::ffi::c_uint,
@@ -10919,7 +10919,7 @@ unsafe extern "C" fn sm6_parser_emit_atomicrmw(
     if ptr.is_null() || !sm6_value_validate_is_pointer_to_i32(ptr, dxil) {
         return;
     }
-    (*dst).r#type = (*(*ptr).r#type).u.pointer.r#type as *const sm6_type;
+    (*dst).r#type = (*(*crate::required(ptr)).r#type).u.pointer.r#type as *const sm6_type;
     src = sm6_parser_get_value_by_ref(dxil, record, (*dst).r#type, &raw mut i);
     if src.is_null() {
         return;
@@ -11019,7 +11019,7 @@ unsafe extern "C" fn sm6_parser_emit_atomicrmw(
     if fixup.is_null() {
         return;
     }
-    (*fixup).ptr = ptr;
+    (*crate::required(fixup)).ptr = ptr;
     (*fixup).src = src;
     (*fixup).op = op;
     (*fixup).is_volatile = is_volatile;
@@ -11108,7 +11108,7 @@ unsafe extern "C" fn sm6_parser_fixup_atomicrmw(
     }
     if (*ptr).structure_stride != 0 {
         if !reg.idx[1usize].rel_addr.is_null() {
-            regs[0usize] = (*reg.idx[1usize].rel_addr).reg;
+            regs[0usize] = (*crate::required(reg.idx[1usize].rel_addr)).reg;
         } else {
             vsir_operand_init_constant_u32(
                 (&raw mut regs as *mut vsir_operand).offset(0isize),
@@ -11134,7 +11134,7 @@ unsafe extern "C" fn sm6_parser_fixup_atomicrmw(
         return;
     }
     vsir_instruction_init(ins, &raw mut (*dxil).p.location, (*fixup).op);
-    (*ins).flags = (if (*fixup).is_volatile as ::core::ffi::c_int != 0 {
+    (*crate::required(ins)).flags = (if (*fixup).is_volatile as ::core::ffi::c_int != 0 {
         vkd3d_shader_atomic_rmw_flags::VKD3DARF_VOLATILE.0 as ::core::ffi::c_int
     } else {
         0 as ::core::ffi::c_int
@@ -11381,7 +11381,7 @@ unsafe extern "C" fn sm6_parser_emit_binop(
     if a.is_null() {
         return;
     }
-    b = sm6_parser_get_value_by_ref(sm6, record, (*a).r#type, &raw mut i);
+    b = sm6_parser_get_value_by_ref(sm6, record, (*crate::required(a)).r#type, &raw mut i);
     if b.is_null() {
         return;
     }
@@ -11397,7 +11397,7 @@ unsafe extern "C" fn sm6_parser_emit_binop(
     i = i.wrapping_add(1);
     code = *(&raw const (*record).operands as *const uint64_t)
         .offset(c2rust_fresh20 as isize);
-    opcode = map_binary_op(code, (*a).r#type, (*b).r#type, sm6, &raw mut aux_opcode);
+    opcode = map_binary_op(code, (*a).r#type, (*crate::required(b)).r#type, sm6, &raw mut aux_opcode);
     if opcode.0 == vkd3d_shader_opcode::VSIR_OP_INVALID.0 {
         return;
     }
@@ -11457,7 +11457,7 @@ unsafe extern "C" fn sm6_parser_emit_binop(
                     & dxil_fast_fp_flags::FP_ALLOW_UNSAFE_ALGEBRA.0 as ::core::ffi::c_int
                         as uint64_t == 0
                 {
-                    (*ins).flags |= VKD3DSI_PRECISE_X as uint32_t;
+                    (*crate::required(ins)).flags |= VKD3DSI_PRECISE_X as uint32_t;
                 }
                 flags
                     &= !(dxil_fast_fp_flags::FP_ALLOW_UNSAFE_ALGEBRA.0
@@ -11550,7 +11550,7 @@ unsafe extern "C" fn sm6_parser_emit_binop(
         || opcode.0 == vkd3d_shader_opcode::VSIR_OP_ISHR.0
         || opcode.0 == vkd3d_shader_opcode::VSIR_OP_USHR.0
     {
-        (*ins).flags |= VKD3DSI_SHIFT_UNMASKED as uint32_t;
+        (*crate::required(ins)).flags |= VKD3DSI_SHIFT_UNMASKED as uint32_t;
     }
     if !instruction_dst_param_init_ssa_scalar(ins, type_flags, sm6) {
         vkd3d_shader_instruction_make_nop(ins);
@@ -11822,7 +11822,7 @@ unsafe extern "C" fn sm6_parser_emit_reg_composite_construct(
                 break '_error;
             }
             dst_param_init_scalar(dst_param, i);
-            (*dst_param).reg = *reg;
+            (*crate::required(dst_param)).reg = *reg;
             i = i.wrapping_add(1);
         }
         return r#true != 0;
@@ -12439,7 +12439,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_barrier(
         vkd3d_shader_opcode::VSIR_OP_SYNC,
     );
     flags = dxil_sync_flags(sm6_value_get_constant_uint(*operands.offset(0isize), dxil));
-    (*ins).flags = (flags.0
+    (*crate::required(ins)).flags = (flags.0
         & (dxil_sync_flags::SYNC_THREAD_GROUP.0 as ::core::ffi::c_int
             | dxil_sync_flags::SYNC_THREAD_GROUP_UAV.0 as ::core::ffi::c_int)
             as ::core::ffi::c_uint) as uint32_t;
@@ -12671,7 +12671,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_cbuffer_load(
         return;
     }
     src_param_init_vector_from_handle(sm6, src_param, &raw const (*buffer).u.handle);
-    (*src_param).reg.idx_count = 3 as ::core::ffi::c_uint;
+    (*crate::required(src_param)).reg.idx_count = 3 as ::core::ffi::c_uint;
     register_index_address_init(
         (&raw mut (*src_param).reg.idx as *mut vsir_register_index).offset(2isize),
         *operands.offset(1isize),
@@ -12729,7 +12729,7 @@ unsafe extern "C" fn sm6_parser_dcl_register_builtin(
         if ins.is_null() {
             return;
         }
-        dst_param = &raw mut (*ins).declaration.dst;
+        dst_param = &raw mut (*crate::required(ins)).declaration.dst;
         vsir_operand_init(
             &raw mut (*dst_param).reg,
             reg_type,
@@ -12774,7 +12774,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_input_register_mov(
         1 as ::core::ffi::c_uint,
     );
     vsir_operand_init(
-        &raw mut (*src_param).reg,
+        &raw mut (*crate::required(src_param)).reg,
         reg_type,
         data_type,
         0 as ::core::ffi::c_uint,
@@ -12919,7 +12919,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_stream(
         );
     }
     vsir_operand_init_with_id(
-        &raw mut (*src_param).reg,
+        &raw mut (*crate::required(src_param)).reg,
         vsir_register_type::VSIR_REGISTER_STREAM,
         vsir_data_type::VSIR_DATA_UNUSED,
         i,
@@ -13015,7 +13015,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_domain_location(
         3 as ::core::ffi::c_uint,
     );
     vsir_operand_init(
-        &raw mut (*src_param).reg,
+        &raw mut (*crate::required(src_param)).reg,
         vsir_register_type::VSIR_REGISTER_TESSCOORD,
         vsir_data_type::VSIR_DATA_F32,
         0 as ::core::ffi::c_uint,
@@ -13353,7 +13353,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_compute_builtin(
         return;
     }
     vsir_operand_init(
-        &raw mut (*src_param).reg,
+        &raw mut (*crate::required(src_param)).reg,
         reg_type,
         vsir_data_type::VSIR_DATA_U32,
         0 as ::core::ffi::c_uint,
@@ -13497,7 +13497,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_get_dimensions(
         &raw const (*resource).u.handle,
     );
     if is_texture != 0 {
-        (*ins).flags = VKD3DSI_RESINFO_UINT as uint32_t;
+        (*crate::required(ins)).flags = VKD3DSI_RESINFO_UINT as uint32_t;
         src_param_init_from_value(
             src_params.offset(0isize),
             *operands.offset(1isize),
@@ -13520,7 +13520,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_get_dimensions(
                 &raw mut (*sm6).p.location,
                 vkd3d_shader_opcode::VSIR_OP_SAMPLE_INFO,
             );
-            (*ins).flags = VKD3DSI_SAMPLE_INFO_UINT as uint32_t;
+            (*crate::required(ins)).flags = VKD3DSI_SAMPLE_INFO_UINT as uint32_t;
             src_params = instruction_src_params_alloc(
                 ins,
                 1 as ::core::ffi::c_uint,
@@ -13749,7 +13749,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_load_input(
     }
     if !dxil_copy_template_operand(
         sm6,
-        &raw mut (*src_param).reg,
+        &raw mut (*crate::required(src_param)).reg,
         &raw const (*params.offset(row_index as isize)).reg,
     ) {
         vkd3d_shader_instruction_make_nop(ins);
@@ -14210,7 +14210,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_raw_buffer_store(
     sm6_register_from_handle(
         sm6,
         &raw const (*resource).u.handle,
-        &raw mut (*dst_param).reg,
+        &raw mut (*crate::required(dst_param)).reg,
     );
     (*dst_param).reg.alignment = alignment;
 }
@@ -14439,7 +14439,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_buffer_store(
     sm6_register_from_handle(
         sm6,
         &raw const (*resource).u.handle,
-        &raw mut (*dst_param).reg,
+        &raw mut (*crate::required(dst_param)).reg,
     );
 }
 unsafe extern "C" fn sm6_parser_emit_dx_get_sample_count(
@@ -14463,14 +14463,14 @@ unsafe extern "C" fn sm6_parser_emit_dx_get_sample_count(
         &raw mut (*dxil).p.location,
         vkd3d_shader_opcode::VSIR_OP_SAMPLE_INFO,
     );
-    (*ins).flags = VKD3DSI_SAMPLE_INFO_UINT as uint32_t;
+    (*crate::required(ins)).flags = VKD3DSI_SAMPLE_INFO_UINT as uint32_t;
     src_param = instruction_src_params_alloc(ins, 1 as ::core::ffi::c_uint, dxil);
     if src_param.is_null() {
         vkd3d_shader_instruction_make_nop(ins);
         return;
     }
     vsir_operand_init(
-        &raw mut (*src_param).reg,
+        &raw mut (*crate::required(src_param)).reg,
         vsir_register_type::VSIR_REGISTER_RASTERIZER,
         vsir_data_type::VSIR_DATA_F32,
         0 as ::core::ffi::c_uint,
@@ -14520,7 +14520,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_get_sample_pos(
         src_param_init_vector_from_handle(
             dxil,
             src_params.offset(0isize),
-            &raw const (*resource).u.handle,
+            &raw const (*crate::required(resource)).u.handle,
         );
         src_param_init_from_value(
             src_params.offset(1isize),
@@ -14564,7 +14564,7 @@ unsafe extern "C" fn instruction_set_texel_offset(
     mut count: ::core::ffi::c_uint,
     mut sm6: *mut sm6_parser,
 ) {
-    (*ins).texel_offset.u = sm6_value_get_texel_offset(*operands.offset(0isize), sm6)
+    (*crate::required(ins)).texel_offset.u = sm6_value_get_texel_offset(*operands.offset(0isize), sm6)
         as ::core::ffi::c_schar;
     (*ins).texel_offset.v = sm6_value_get_texel_offset(*operands.offset(1isize), sm6)
         as ::core::ffi::c_schar;
@@ -14903,7 +14903,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_sample_index(
     }
     if !dxil_copy_template_operand(
         dxil,
-        &raw mut (*src_param).reg,
+        &raw mut (*crate::required(src_param)).reg,
         &raw mut (*(*dxil).input_params.offset(element_idx as isize)).reg,
     ) {
         vkd3d_shader_instruction_make_nop(ins);
@@ -15074,7 +15074,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_store_output(
     } else {
         &raw mut (*(*dxil).output_params.offset(row_index as isize)).reg
     };
-    if !dxil_copy_template_operand(dxil, &raw mut (*dst_param).reg, template) {
+    if !dxil_copy_template_operand(dxil, &raw mut (*crate::required(dst_param)).reg, template) {
         vkd3d_shader_instruction_make_nop(ins);
         return;
     }
@@ -15399,7 +15399,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_texture_load(
     );
     i = 0 as ::core::ffi::c_uint;
     while i < VKD3D_VEC4_SIZE as ::core::ffi::c_uint {
-        (*ins).resource_data_type[i as usize] = (*(*resource).u.handle.d)
+        (*crate::required(ins)).resource_data_type[i as usize] = (*(*resource).u.handle.d)
             .resource_data_type;
         i = i.wrapping_add(1);
     }
@@ -15567,7 +15567,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_texture_store(
     sm6_register_from_handle(
         dxil,
         &raw const (*resource).u.handle,
-        &raw mut (*dst_param).reg,
+        &raw mut (*crate::required(dst_param)).reg,
     );
     dst_param_init_with_mask(dst_param, write_mask);
 }
@@ -15758,7 +15758,7 @@ unsafe extern "C" fn sm6_parser_emit_dx_wave_op(
         return;
     }
     vsir_instruction_init(ins, &raw mut (*dxil).p.location, opcode);
-    (*ins).flags = (if op.0 == dx_intrinsic_opcode::DX_WAVE_PREFIX_OP.0 {
+    (*crate::required(ins)).flags = (if op.0 == dx_intrinsic_opcode::DX_WAVE_PREFIX_OP.0 {
         VKD3DSI_WAVE_PREFIX
     } else {
         0 as ::core::ffi::c_int
@@ -17733,7 +17733,7 @@ unsafe extern "C" fn sm6_parser_emit_call(
         );
         return;
     }
-    if !r#type.is_null() && r#type != (*(*fn_value).r#type).u.pointer.r#type {
+    if !r#type.is_null() && r#type != (*(*crate::required(fn_value)).r#type).u.pointer.r#type {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_WARN;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -17746,7 +17746,7 @@ unsafe extern "C" fn sm6_parser_emit_call(
             ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
         );
     }
-    r#type = (*(*fn_value).r#type).u.pointer.r#type as *const sm6_type;
+    r#type = (*(*crate::required(fn_value)).r#type).u.pointer.r#type as *const sm6_type;
     if !sm6_type_is_void((*(*r#type).u.function).ret_type) {
         (*dst).r#type = (*(*r#type).u.function).ret_type;
     }
@@ -17842,7 +17842,7 @@ unsafe extern "C" fn sm6_parser_emit_call(
         return;
     }
     op_value = operands[0usize];
-    if !sm6_value_is_constant(op_value) || !sm6_type_is_integer((*op_value).r#type) {
+    if !sm6_value_is_constant(op_value) || !sm6_type_is_integer((*crate::required(op_value)).r#type) {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
@@ -17897,14 +17897,14 @@ unsafe extern "C" fn dxil_map_cast_op(
                     integer: ((*from).class.0) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*to).class.0) as u32 as u64,
+                    integer: ((*crate::required(to)).class.0) as u32 as u64,
                 },
             ]
                 .as_ptr(),
         );
         return vkd3d_shader_opcode::VSIR_OP_INVALID;
     }
-    if (*to).u.width == 8 as ::core::ffi::c_uint
+    if (*crate::required(to)).u.width == 8 as ::core::ffi::c_uint
         || (*from).u.width == 8 as ::core::ffi::c_uint
     {
         vkd3d_shader_parser_error_(
@@ -18078,13 +18078,13 @@ unsafe extern "C" fn sm6_parser_emit_cast(
     }
     (*dst).r#type = r#type;
     if sm6_type_is_pointer(r#type) {
-        *dst = *value;
+        *dst = *crate::required(value);
         (*dst).r#type = r#type;
         return;
     }
     op = dxil_map_cast_op(
         *(&raw const (*record).operands as *const uint64_t).offset(i as isize),
-        (*value).r#type,
+        (*crate::required(value)).r#type,
         &raw mut src_type_flags,
         r#type,
         &raw mut dst_type_flags,
@@ -18109,7 +18109,7 @@ unsafe extern "C" fn sm6_parser_emit_cast(
         return;
     }
     if op.0 == vkd3d_shader_opcode::VSIR_OP_MOV.0 {
-        (*src_param).reg.data_type = (*(*ins).dst.offset(0isize)).reg.data_type;
+        (*crate::required(src_param)).reg.data_type = (*(*crate::required(ins)).dst.offset(0isize)).reg.data_type;
     }
 }
 unsafe extern "C" fn sm6_map_cmp2_op(mut code: uint64_t) -> *const sm6_cmp_info {
@@ -18378,7 +18378,7 @@ unsafe extern "C" fn sm6_parser_emit_cmp2(
     if a.is_null() {
         return;
     }
-    b = sm6_parser_get_value_by_ref(dxil, record, (*a).r#type, &raw mut i);
+    b = sm6_parser_get_value_by_ref(dxil, record, (*crate::required(a)).r#type, &raw mut i);
     if b.is_null() {
         return;
     }
@@ -18391,7 +18391,7 @@ unsafe extern "C" fn sm6_parser_emit_cmp2(
         return;
     }
     type_a = (*a).r#type;
-    type_b = (*b).r#type;
+    type_b = (*crate::required(b)).r#type;
     is_int = sm6_type_is_bool_i16_i32_i64(type_a);
     is_fp = sm6_type_is_floating_point(type_a);
     let c2rust_fresh14 = i;
@@ -18439,7 +18439,7 @@ unsafe extern "C" fn sm6_parser_emit_cmp2(
         );
     }
     cmp = sm6_map_cmp2_op(code);
-    if cmp.is_null() || (*cmp).opcode.0 == 0
+    if cmp.is_null() || (*crate::required(cmp)).opcode.0 == 0
         || (*cmp).opcode.0 == vkd3d_shader_opcode::VSIR_OP_INVALID.0
     {
         vkd3d_shader_parser_error_(
@@ -18473,7 +18473,7 @@ unsafe extern "C" fn sm6_parser_emit_cmp2(
             & dxil_fast_fp_flags::FP_ALLOW_UNSAFE_ALGEBRA.0 as ::core::ffi::c_int
                 as uint64_t == 0
         {
-            (*ins).flags |= VKD3DSI_PRECISE_X as uint32_t;
+            (*crate::required(ins)).flags |= VKD3DSI_PRECISE_X as uint32_t;
         }
         flags
             &= !(dxil_fast_fp_flags::FP_ALLOW_UNSAFE_ALGEBRA.0 as ::core::ffi::c_int)
@@ -18591,7 +18591,7 @@ unsafe extern "C" fn sm6_parser_emit_cmpxchg(
     new = sm6_parser_get_value_by_ref(
         dxil,
         record,
-        (*(*ptr).r#type).u.pointer.r#type,
+        (*(*crate::required(ptr)).r#type).u.pointer.r#type,
         &raw mut i,
     );
     if cmp.is_null() || new.is_null() {
@@ -18718,7 +18718,7 @@ unsafe extern "C" fn sm6_parser_emit_cmpxchg(
     if fixup.is_null() {
         return;
     }
-    (*fixup).ptr = ptr;
+    (*crate::required(fixup)).ptr = ptr;
     (*fixup).cmp = cmp;
     (*fixup).new = new;
     (*fixup).is_volatile = is_volatile;
@@ -18782,7 +18782,7 @@ unsafe extern "C" fn sm6_parser_fixup_cmpxchg(
         &raw mut (*dxil).p.location,
         vkd3d_shader_opcode::VSIR_OP_IMM_ATOMIC_CMP_EXCH,
     );
-    (*ins).flags = (if (*fixup).is_volatile as ::core::ffi::c_int != 0 {
+    (*crate::required(ins)).flags = (if (*fixup).is_volatile as ::core::ffi::c_int != 0 {
         vkd3d_shader_atomic_rmw_flags::VKD3DARF_VOLATILE.0 as ::core::ffi::c_int
     } else {
         0 as ::core::ffi::c_int
@@ -18854,7 +18854,7 @@ unsafe extern "C" fn sm6_parser_emit_extractval(
         );
         return;
     }
-    r#type = (*src).r#type;
+    r#type = (*crate::required(src)).r#type;
     if !sm6_type_is_aggregate(r#type) {
         vkd3d_shader_parser_error_(
             &raw mut (*dxil).p,
@@ -18910,7 +18910,7 @@ unsafe extern "C" fn sm6_parser_emit_extractval(
         vkd3d_shader_instruction_make_nop(ins);
         return;
     }
-    vsir_operand_from_dxil_value(&raw mut (*src_param).reg, src, 0 as uint32_t, dxil);
+    vsir_operand_from_dxil_value(&raw mut (*crate::required(src_param)).reg, src, 0 as uint32_t, dxil);
     src_param_init_scalar(src_param, elem_idx as ::core::ffi::c_uint);
     if !instruction_dst_param_init_ssa_scalar(ins, 0 as uint32_t, dxil) {
         vkd3d_shader_instruction_make_nop(ins);
@@ -18956,12 +18956,12 @@ unsafe extern "C" fn sm6_parser_emit_gep(
     {
         return;
     }
-    *dst = *src;
+    *dst = *crate::required(src);
     index = sm6_get_value_index(dxil, dst);
     if index.is_null() {
         return;
     }
-    if !(*index).index.is_null() {
+    if !(*crate::required(index)).index.is_null() {
         vkd3d_shader_parser_error_(
             &raw mut (*dxil).p,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_DXIL_INVALID_OPERAND,
@@ -19121,9 +19121,9 @@ unsafe extern "C" fn sm6_parser_emit_load(
         return;
     }
     if elem_type.is_null() {
-        elem_type = (*(*ptr).r#type).u.pointer.r#type as *const sm6_type;
+        elem_type = (*(*crate::required(ptr)).r#type).u.pointer.r#type as *const sm6_type;
     } else {
-        pointee_type = (*(*ptr).r#type).u.pointer.r#type as *const sm6_type;
+        pointee_type = (*(*crate::required(ptr)).r#type).u.pointer.r#type as *const sm6_type;
         if elem_type != pointee_type {
             vkd3d_shader_parser_warning_(
                 &raw mut (*dxil).p,
@@ -19177,7 +19177,7 @@ unsafe extern "C" fn sm6_parser_emit_load(
     if fixup.is_null() {
         return;
     }
-    (*fixup).ptr = ptr;
+    (*crate::required(fixup)).ptr = ptr;
     (*fixup).alignment = alignment;
 }
 unsafe extern "C" fn sm6_parser_fixup_load(
@@ -19246,7 +19246,7 @@ unsafe extern "C" fn sm6_parser_fixup_load(
             return;
         }
         if !reg.idx[1usize].rel_addr.is_null() {
-            *src_params.offset(0isize) = *reg.idx[1usize].rel_addr as vsir_src_operand;
+            *src_params.offset(0isize) = *crate::required(reg.idx[1usize].rel_addr) as vsir_src_operand;
         } else {
             src_param_make_constant_uint(
                 src_params.offset(0isize),
@@ -19364,7 +19364,7 @@ unsafe extern "C" fn sm6_parser_emit_phi(
                 .as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*r#type).class.0) as u32 as u64,
+                    integer: ((*crate::required(r#type)).class.0) as u32 as u64,
                 },
             ]
                 .as_ptr(),
@@ -19412,7 +19412,7 @@ unsafe extern "C" fn sm6_parser_emit_phi(
                 );
                 break '_done;
             } else {
-                if (*src).r#type != r#type {
+                if (*crate::required(src)).r#type != r#type {
                     vkd3d_shader_parser_warning_(
                         &raw mut (*dxil).p,
                         vkd3d_shader_error::VKD3D_SHADER_WARNING_DXIL_TYPE_MISMATCH,
@@ -19588,7 +19588,7 @@ unsafe extern "C" fn sm6_parser_emit_store(
     if !sm6_value_validate_is_numeric(src, dxil) {
         return;
     }
-    if (*(*ptr).r#type).u.pointer.r#type != (*src).r#type {
+    if (*(*crate::required(ptr)).r#type).u.pointer.r#type != (*crate::required(src)).r#type {
         vkd3d_shader_parser_warning_(
             &raw mut (*dxil).p,
             vkd3d_shader_error::VKD3D_SHADER_WARNING_DXIL_TYPE_MISMATCH,
@@ -19643,7 +19643,7 @@ unsafe extern "C" fn sm6_parser_emit_store(
     if fixup.is_null() {
         return;
     }
-    (*fixup).ptr = ptr;
+    (*crate::required(fixup)).ptr = ptr;
     (*fixup).src = src;
     (*fixup).alignment = alignment;
 }
@@ -19718,7 +19718,7 @@ unsafe extern "C" fn sm6_parser_fixup_store(
             return;
         }
         if !reg.idx[1usize].rel_addr.is_null() {
-            *src_params.offset(0isize) = *reg.idx[1usize].rel_addr as vsir_src_operand;
+            *src_params.offset(0isize) = *crate::required(reg.idx[1usize].rel_addr) as vsir_src_operand;
         } else {
             src_param_make_constant_uint(
                 src_params.offset(0isize),
@@ -19770,7 +19770,7 @@ unsafe extern "C" fn sm6_parser_fixup_store(
         return;
     }
     dst_param_init(dst_param);
-    (*dst_param).reg = reg;
+    (*crate::required(dst_param)).reg = reg;
     (*dst_param).reg.alignment = (*fixup).alignment;
     if (*dst_param).reg.r#type.0 != vsir_register_type::VSIR_REGISTER_IDXTEMP.0 {
         (*dst_param).reg.idx_count = 1 as ::core::ffi::c_uint;
@@ -19839,7 +19839,7 @@ unsafe extern "C" fn sm6_parser_emit_switch(
                 .as_ptr(),
         );
     }
-    if (*src).r#type != r#type {
+    if (*crate::required(src)).r#type != r#type {
         vkd3d_shader_parser_warning_(
             &raw mut (*dxil).p,
             vkd3d_shader_error::VKD3D_SHADER_WARNING_DXIL_TYPE_MISMATCH,
@@ -19858,7 +19858,7 @@ unsafe extern "C" fn sm6_parser_emit_switch(
                 .as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*r#type).class.0) as u32 as u64,
+                    integer: ((*crate::required(r#type)).class.0) as u32 as u64,
                 },
             ]
                 .as_ptr(),
@@ -19904,7 +19904,7 @@ unsafe extern "C" fn sm6_parser_emit_switch(
             vkd3d_shader_instruction_make_nop(ins);
             return;
         }
-        if (*src).r#type != r#type {
+        if (*crate::required(src)).r#type != r#type {
             vkd3d_shader_parser_warning_(
                 &raw mut (*dxil).p,
                 vkd3d_shader_error::VKD3D_SHADER_WARNING_DXIL_TYPE_MISMATCH,
@@ -20003,7 +20003,7 @@ unsafe extern "C" fn sm6_parser_emit_vselect(
             src[2usize] = sm6_parser_get_value_by_ref(
                 dxil,
                 record,
-                (*src[1usize]).r#type,
+                (*crate::required(src[1usize])).r#type,
                 &raw mut i,
             );
             src[2usize].is_null()
@@ -20028,7 +20028,7 @@ unsafe extern "C" fn sm6_parser_emit_vselect(
         }
         i = i.wrapping_add(1);
     }
-    (*dst).r#type = (*src[1usize]).r#type;
+    (*dst).r#type = (*crate::required(src[1usize])).r#type;
     if !sm6_value_validate_is_bool(src[0usize], dxil) {
         return;
     }
@@ -20063,7 +20063,7 @@ unsafe extern "C" fn sm6_parser_emit_vselect(
 unsafe extern "C" fn sm6_metadata_value_is_node(
     mut m: *const sm6_metadata_value,
 ) -> bool {
-    return !m.is_null() && (*m).r#type.0 == sm6_metadata_type::VKD3D_METADATA_NODE.0;
+    return !m.is_null() && (*crate::required(m)).r#type.0 == sm6_metadata_type::VKD3D_METADATA_NODE.0;
 }
 unsafe extern "C" fn sm6_metadata_value_is_value(
     mut m: *const sm6_metadata_value,
@@ -20405,7 +20405,7 @@ unsafe extern "C" fn metadata_attachment_record_apply(
                     .as_ptr(),
             );
         } else {
-            name = (*m).u.kind.name;
+            name = (*crate::required(m)).u.kind.name;
             m = sm6_parser_metadata_get_value(
                 dxil,
                 *(&raw const (*record).operands as *const uint64_t)
@@ -20422,7 +20422,7 @@ unsafe extern "C" fn metadata_attachment_record_apply(
                     ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
                 );
             } else {
-                node = (*m).u.node;
+                node = (*crate::required(m)).u.node;
                 if strcmp(name, b"dx.precise\0".as_ptr() as *const ::core::ffi::c_char)
                     == 0
                 {
@@ -20443,7 +20443,7 @@ unsafe extern "C" fn metadata_attachment_record_apply(
                             it,
                         );
                         while !ins.is_null() {
-                            (*ins).flags
+                            (*crate::required(ins)).flags
                                 |= (if sm6_type_is_scalar((*dst).r#type)
                                     as ::core::ffi::c_int != 0
                                 {
@@ -21248,7 +21248,7 @@ unsafe extern "C" fn sm6_function_emit_instructions(
     mut dxil: *mut sm6_parser,
 ) -> vkd3d_result {
     let mut it: vsir_program_iterator = vsir_program_iterator(
-        &raw mut (*function).instructions,
+        &raw mut (*crate::required(function)).instructions,
     );
     let mut program: *mut vsir_program = (*dxil).program;
     let mut dst: *mut vkd3d_shader_instruction = ::core::ptr::null_mut::<
@@ -21279,7 +21279,7 @@ unsafe extern "C" fn sm6_function_emit_instructions(
             );
             return (*dxil).p.status;
         }
-        *dst = *src;
+        *dst = *crate::required(src);
         src = vsir_program_iterator_next(&raw mut it);
     }
     return (*dxil).p.status;
@@ -21705,7 +21705,7 @@ unsafe extern "C" fn sm6_parser_metadata_init(
                         return vkd3d_result::VKD3D_ERROR_INVALID_SHADER;
                     }
                     (*m).u.value = value;
-                    if (*value).r#type != (*m).value_type {
+                    if (*crate::required(value)).r#type != (*m).value_type {
                         vkd3d_shader_parser_warning_(
                             &raw mut (*sm6).p,
                             vkd3d_shader_error::VKD3D_SHADER_WARNING_DXIL_TYPE_MISMATCH,
@@ -22298,7 +22298,7 @@ unsafe extern "C" fn sm6_parser_resources_load_common_info(
         );
         return ::core::ptr::null_mut::<vkd3d_shader_resource>();
     }
-    (*ins).resource_type = resource_type;
+    (*crate::required(ins)).resource_type = resource_type;
     if m.is_null() {
         (*ins).opcode = vkd3d_shader_opcode(
             (if is_uav as ::core::ffi::c_int != 0 {
@@ -22429,7 +22429,7 @@ unsafe extern "C" fn init_resource_declaration(
     mut id: ::core::ffi::c_uint,
     mut range: *const vsir_register_range,
 ) {
-    let mut param: *mut vsir_dst_operand = &raw mut (*resource).reg;
+    let mut param: *mut vsir_dst_operand = &raw mut (*crate::required(resource)).reg;
     (*param).modifiers = 0 as uint32_t;
     (*param).shift = 0 as ::core::ffi::c_uint;
     vsir_operand_init(
@@ -22519,7 +22519,7 @@ unsafe extern "C" fn sm6_parser_resources_load_srv(
     }
     (*d).kind = dxil_resource_kind(kind);
     (*d).resource_data_type = vsir_data_type(
-        if (*ins).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL.0 {
+        if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL.0 {
             (*ins).declaration.semantic.resource_data_type[0usize].0
         } else {
             vsir_data_type::VSIR_DATA_UNUSED.0
@@ -22636,16 +22636,16 @@ unsafe extern "C" fn sm6_parser_resources_load_uav(
         vkd3d_shader_opcode::VSIR_OP_INVALID,
     );
     if values[1usize] != 0 {
-        (*ins).flags = vkd3d_shader_uav_flags::VKD3DSUF_GLOBALLY_COHERENT.0
+        (*crate::required(ins)).flags = vkd3d_shader_uav_flags::VKD3DSUF_GLOBALLY_COHERENT.0
             as ::core::ffi::c_int as uint32_t;
     }
     if values[2usize] != 0 {
-        (*ins).flags
+        (*crate::required(ins)).flags
             |= vkd3d_shader_uav_flags::VKD3DSUF_ORDER_PRESERVING_COUNTER.0
                 as ::core::ffi::c_int as uint32_t;
     }
     if values[3usize] != 0 {
-        (*ins).flags
+        (*crate::required(ins)).flags
             |= vkd3d_shader_uav_flags::VKD3DSUF_RASTERISER_ORDERED_VIEW.0
                 as ::core::ffi::c_int as uint32_t;
     }
@@ -22662,7 +22662,7 @@ unsafe extern "C" fn sm6_parser_resources_load_uav(
     }
     (*d).kind = dxil_resource_kind(values[0usize]);
     (*d).resource_data_type = vsir_data_type(
-        if (*ins).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_UAV_TYPED.0 {
+        if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_UAV_TYPED.0 {
             (*ins).declaration.semantic.resource_data_type[0usize].0
         } else {
             vsir_data_type::VSIR_DATA_UNUSED.0
@@ -22742,7 +22742,7 @@ unsafe extern "C" fn sm6_parser_resources_load_cbv(
         &raw mut (*sm6).p.location,
         vkd3d_shader_opcode::VSIR_OP_DCL_CONSTANT_BUFFER,
     );
-    (*ins).resource_type = vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_BUFFER;
+    (*crate::required(ins)).resource_type = vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_BUFFER;
     (*ins).declaration.cb.size = buffer_size;
     (*ins).declaration.cb.src.swizzle = ((vkd3d_shader_swizzle_component::VKD3D_SHADER_SWIZZLE_X
         .0 as ::core::ffi::c_int)
@@ -22824,7 +22824,7 @@ unsafe extern "C" fn sm6_parser_resources_load_sampler(
         &raw mut (*sm6).p.location,
         vkd3d_shader_opcode::VSIR_OP_DCL_SAMPLER,
     );
-    (*ins).resource_type = vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_NONE;
+    (*crate::required(ins)).resource_type = vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_NONE;
     if !sm6_metadata_get_uint_value(
         sm6,
         *(&raw const (*node).operands as *const *mut sm6_metadata_value).offset(6isize),
@@ -23040,7 +23040,7 @@ unsafe extern "C" fn sm6_parser_descriptor_type_init(
     if ret.0 < 0 as ::core::ffi::c_int {
         vsir_instruction_init(
             ins,
-            &raw mut (*ins).location,
+            &raw mut (*crate::required(ins)).location,
             vkd3d_shader_opcode::VSIR_OP_NOP,
         );
     }
@@ -23059,7 +23059,7 @@ unsafe extern "C" fn sm6_parser_resources_init(
     if m.is_null() {
         return vkd3d_result::VKD3D_OK;
     }
-    node = (*m).u.node;
+    node = (*crate::required(m)).u.node;
     if (*node).operand_count != SHADER_DESCRIPTOR_TYPE_COUNT {
         vkd3d_shader_parser_error_(
             &raw mut (*sm6).p,
@@ -23811,7 +23811,7 @@ unsafe extern "C" fn sm6_parser_emit_global_flags(
     if ins.is_null() {
         return;
     }
-    (*ins).declaration.global_flags = global_flags;
+    (*crate::required(ins)).declaration.global_flags = global_flags;
     (*(*sm6).program).global_flags = global_flags;
 }
 unsafe extern "C" fn sm6_parser_emit_thread_group(
@@ -23914,7 +23914,7 @@ unsafe extern "C" fn sm6_parser_emit_thread_group(
     if ins.is_null() {
         return vkd3d_result::VKD3D_ERROR_OUT_OF_MEMORY;
     }
-    (*ins).declaration.thread_group_size.x = group_sizes[0usize];
+    (*crate::required(ins)).declaration.thread_group_size.x = group_sizes[0usize];
     (*ins).declaration.thread_group_size.y = group_sizes[1usize];
     (*ins).declaration.thread_group_size.z = group_sizes[2usize];
     (*(*sm6).program).thread_group_size = (*ins).declaration.thread_group_size;
@@ -23932,7 +23932,7 @@ unsafe extern "C" fn sm6_parser_emit_dcl_count(
     if ins.is_null() {
         return;
     }
-    (*ins).declaration.count = count;
+    (*crate::required(ins)).declaration.count = count;
 }
 unsafe extern "C" fn sm6_parser_emit_dcl_primitive_topology(
     mut dxil: *mut sm6_parser,
@@ -23947,7 +23947,7 @@ unsafe extern "C" fn sm6_parser_emit_dcl_primitive_topology(
     if ins.is_null() {
         return;
     }
-    (*ins).declaration.primitive_type.r#type = primitive_type;
+    (*crate::required(ins)).declaration.primitive_type.r#type = primitive_type;
     (*ins).declaration.primitive_type.patch_vertex_count = patch_vertex_count;
 }
 unsafe extern "C" fn sm6_parser_emit_dcl_tessellator_domain(
@@ -23984,7 +23984,7 @@ unsafe extern "C" fn sm6_parser_emit_dcl_tessellator_domain(
     if ins.is_null() {
         return;
     }
-    (*ins).declaration.tessellator_domain = tessellator_domain;
+    (*crate::required(ins)).declaration.tessellator_domain = tessellator_domain;
     (*(*sm6).program).tess_domain = tessellator_domain;
 }
 unsafe extern "C" fn sm6_parser_validate_control_point_count(
@@ -24047,7 +24047,7 @@ unsafe extern "C" fn sm6_parser_emit_dcl_tessellator_partitioning(
     if ins.is_null() {
         return;
     }
-    (*ins).declaration.tessellator_partitioning = tessellator_partitioning;
+    (*crate::required(ins)).declaration.tessellator_partitioning = tessellator_partitioning;
     (*(*sm6).program).tess_partitioning = tessellator_partitioning;
 }
 unsafe extern "C" fn sm6_parser_emit_dcl_tessellator_output_primitive(
@@ -24084,7 +24084,7 @@ unsafe extern "C" fn sm6_parser_emit_dcl_tessellator_output_primitive(
     if ins.is_null() {
         return;
     }
-    (*ins).declaration.tessellator_output_primitive = primitive;
+    (*crate::required(ins)).declaration.tessellator_output_primitive = primitive;
     (*(*sm6).program).tess_output_primitive = primitive;
 }
 unsafe extern "C" fn sm6_parser_emit_dcl_max_tessellation_factor(
@@ -24130,7 +24130,7 @@ unsafe extern "C" fn sm6_parser_emit_dcl_max_tessellation_factor(
     if ins.is_null() {
         return;
     }
-    (*ins).declaration.max_tessellation_factor = max_tessellation_factor;
+    (*crate::required(ins)).declaration.max_tessellation_factor = max_tessellation_factor;
 }
 unsafe extern "C" fn sm6_parser_gs_properties_init(
     mut sm6: *mut sm6_parser,
@@ -24607,7 +24607,7 @@ unsafe extern "C" fn sm6_parser_entry_point_init(
     );
     let mut node: *const sm6_metadata_node = ::core::ptr::null::<sm6_metadata_node>();
     let mut entry_node: *const sm6_metadata_node = if !m.is_null() {
-        (*m).u.node
+        (*crate::required(m)).u.node
     } else {
         ::core::ptr::null_mut::<sm6_metadata_node>()
     };
@@ -24619,7 +24619,7 @@ unsafe extern "C" fn sm6_parser_entry_point_init(
     let mut tag: ::core::ffi::c_uint = 0;
     let mut value: *const sm6_value = ::core::ptr::null::<sm6_value>();
     let mut ret: vkd3d_result = vkd3d_result::VKD3D_OK;
-    if entry_node.is_null() || (*entry_node).operand_count < 2 as ::core::ffi::c_uint
+    if entry_node.is_null() || (*crate::required(entry_node)).operand_count < 2 as ::core::ffi::c_uint
         || {
             m = *(&raw const (*entry_node).operands as *const *mut sm6_metadata_value)
                 .offset(0isize);
@@ -24958,7 +24958,7 @@ unsafe extern "C" fn sm6_function_get_denorm_mode(
     mut function: *const sm6_function,
     mut dxil: *mut sm6_parser,
 ) -> vkd3d_shader_denormal_mode {
-    let mut attribs_id: ::core::ffi::c_uint = (*(*function).declaration)
+    let mut attribs_id: ::core::ffi::c_uint = (*(*crate::required(function)).declaration)
         .u
         .function
         .attribs_id;

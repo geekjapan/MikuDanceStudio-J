@@ -1182,7 +1182,7 @@ pub unsafe extern "C" fn vkd3d_shader_serialize_dxbc(
             .as_ptr(),
     );
     if !messages.is_null() {
-        *messages = ::core::ptr::null_mut::<::core::ffi::c_char>();
+        *crate::required(messages) = ::core::ptr::null_mut::<::core::ffi::c_char>();
     }
     put_u32(&raw mut buffer, TAG_DXBC);
     checksum_position = bytecode_get_size(&raw mut buffer);

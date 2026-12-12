@@ -27,8 +27,6 @@ pub mod capture;
 pub mod d3dx;
 #[cfg(all(windows, feature = "dxopenni"))]
 pub mod dll;
-#[cfg(all(windows, feature = "dxopenni"))]
-pub mod window;
 pub mod error;
 pub mod joints;
 pub mod names;
@@ -36,6 +34,8 @@ pub mod pose;
 pub mod register;
 pub mod sensor;
 pub mod session;
+#[cfg(all(windows, feature = "dxopenni"))]
+pub mod window;
 
 pub use capture::{Bone, Capture, IkChain, SetupOptions, TraceSample};
 pub use error::Error;

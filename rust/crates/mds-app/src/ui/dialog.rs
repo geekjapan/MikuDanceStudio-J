@@ -36,8 +36,7 @@
 //!   and rejects a frame rate of 0 or less, which the C++ does not check.
 //! * A command that fails keeps its dialog open with the error on the status line (the C++ closes
 //!   it and the handler returns with nothing changed).
-//! * The outside parent dialog shows the readout of the result on a copy of the document; the PMM
-//!   holds the Japanese bone names only, so the English names are not shown.
+//! * 外部親の相対位置と回転は文書の複製で計算する。
 //! * The physics model dialog edits a dense scratch list (`EditState::physics_scratch`): after a
 //!   delete and an add the new body is `BODY_<count>`, where the C++ reuses a free slot. The
 //!   committed model rebuilds the live physics world, and the rigid body and joint names are
@@ -49,7 +48,7 @@
 
 use super::camera_panel::{atof, atol, in_camera_mode, window_text};
 use super::viewport::{self, RecordTarget};
-use super::{help, model_panel, timeline, Ctx};
+use super::{bone_panel, help, model_panel, timeline, Ctx};
 use crate::actions::{self, Action};
 use egui::{Align2, Context, Id, Key};
 use mds_doc::{Command, EnglishName, GlobalTrack, ModelFile, OutsideParent};
@@ -1943,16 +1942,10 @@ fn op_init(ctx: &Ctx) -> Form {
     };
     let (m, en) = (&doc.pmm.models[i], en_ui(ctx));
     let mut op = Op::default();
-    for (k, &b) in m.selector_bones.iter().enumerate() {
-        let name = usize::try_from(b)
-            .ok()
-            .and_then(|b| m.bone_names.get(b))
-            .map_or_else(String::new, |n| n.text.clone());
-        op.selectors.push(if k == 0 {
-            tr(en, "ルート", "root").into()
-        } else {
-            name
-        });
+    op.selectors.push(tr(en, "ルート", "root").into());
+    for &b in m.selector_bones.iter().skip(1) {
+        op.selectors
+            .push(bone_panel::bone_name(doc, i, b as usize, en).into());
     }
     op.links = m
         .selector_pose
@@ -2002,48 +1995,41 @@ fn op_bones(ctx: &Ctx, op: &mut Op) {
     let Some((slot, _)) = op.kind.checked_sub(2).and_then(|k| op.models.get(k)) else {
         return;
     };
-    let doc = &ctx.editor.doc;
-    let names = doc
-        .pmm
-        .models
-        .iter()
-        .find(|m| m.slot == *slot)
-        .map(|m| &m.bone_names);
-    op.bones = doc
-        .accessory_parent_bones(*slot)
+    op.bones = bone_panel::parent_bones(ctx.editor, *slot, en_ui(ctx))
         .into_iter()
-        .map(|b| {
-            let name = names
-                .and_then(|n| n.get(b as usize))
-                .map_or_else(String::new, |n| n.text.clone());
-            (b, name)
-        })
+        .map(|(i, name)| (i, name.to_owned()))
         .collect();
 }
 
 /// `SyncSelectAttachCombo`: the combos show the record of the selector, and the readout follows.
 fn op_sync(ctx: &Ctx, f: &mut Form) {
     let op = &mut f.op;
-    op.bone = 0;
-    match op
+    let record = op
         .links
         .get(op.selector)
         .copied()
-        .unwrap_or(OutsideParent::None)
-    {
+        .unwrap_or(OutsideParent::None);
+    match record {
         OutsideParent::None => op.kind = 0,
         OutsideParent::Ground => op.kind = 1,
-        OutsideParent::Bone { model, bone } => {
+        OutsideParent::Bone { model, .. } => {
             op.kind = op
                 .models
                 .iter()
                 .position(|(s, _)| *s == model)
                 .map_or(0, |k| k + 2);
-            op_bones(ctx, op);
-            op.bone = op.bones.iter().position(|(b, _)| *b == bone).unwrap_or(0);
         }
     }
     op_bones(ctx, op);
+    // 保存済みボーンが候補外なら、先頭を選ばず未選択にする。
+    op.bone = match record {
+        OutsideParent::Bone { bone, .. } => op
+            .bones
+            .iter()
+            .position(|(b, _)| *b == bone)
+            .unwrap_or(op.bones.len()),
+        _ => 0,
+    };
     op_refresh(ctx, f);
 }
 
@@ -2173,7 +2159,7 @@ fn op_body(ui: &mut egui::Ui, ctx: &mut Ctx, f: &mut Form, en: bool) -> Done {
             ui.vertical(|ui| {
                 ui.label(tr(en, "外部親ボーン", "target bone"));
                 let mut items = names(&op.bones);
-                if items.is_empty() {
+                if op.kind < 2 {
                     items.push("------".into());
                 }
                 bone = combo_box(ui, "mds.dialog.op.bone", &items, op.bone, 120.0);

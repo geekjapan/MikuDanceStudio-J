@@ -2,3 +2,19 @@
 name = "bt-proto"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.95"
+license = "MIT AND Zlib"
+publish = false
+
+[lib]
+name = "mds_bullet_core"
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[features]
+default = ["det-math"]
+det-math = ["mds-crtmath/det-math"]
+
+[dependencies]
+mds-crtmath = { package = "p1-math", path = "math" }

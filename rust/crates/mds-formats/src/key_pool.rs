@@ -64,6 +64,14 @@ impl<K: Key> KeyPool<K> {
         &self.records
     }
 
+    /// 先頭キーと格納済みの追加レコードをプール番号順に返す。
+    /// キーだけを変更でき、欠番は飛ばす。
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut K> {
+        self.heads
+            .iter_mut()
+            .chain(self.records.iter_mut().map(|(_, key)| key))
+    }
+
     fn first_free(&self) -> u32 {
         self.heads.len() as u32
     }
@@ -263,6 +271,21 @@ mod tests {
         p.insert(4, K(20, 2, 0)).unwrap();
         p.insert(5, K(0, 0, 0)).unwrap();
         p
+    }
+
+    #[test]
+    fn values_mut_visits_heads_and_stored_keys_without_renumbering() {
+        let mut p = pool();
+        p.remove(3);
+        p.heads_mut()[1].2 = 0;
+        for (key, value) in p.values_mut().zip(10..) {
+            key.0 = value;
+        }
+        assert_eq!(p.heads(), [K(10, 0, 2), K(11, 0, 0)]);
+        assert_eq!(
+            p.records(),
+            [(2, K(12, 0, 4)), (4, K(13, 2, 0)), (5, K(14, 0, 0))]
+        );
     }
 
     #[test]

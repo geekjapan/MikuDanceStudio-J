@@ -269,6 +269,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 .data(|d| d.get_temp(key))
                 .unwrap_or_else(|| format!("{value:5.4}"));
             let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(60.0));
+            super::tab_to(ui, response.id, response.id);
             if response.lost_focus() {
                 ui.data_mut(|d| d.remove::<String>(key));
                 if let Err(e) = commit(ctx, lane, &text) {

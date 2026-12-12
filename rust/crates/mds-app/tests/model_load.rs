@@ -117,3 +117,71 @@ fn swapping_worlds_discards_the_previous_fractional_step() {
 
 #[path = "model_load/gpu.rs"]
 mod gpu;
+
+fn empty_model(pmx: bool) -> Vec<u8> {
+    if pmx {
+        // PMX 2.0、UTF-16、全インデックス幅 1。文字列 4 件と各配列の長さを 0 にする。
+        let mut bytes = b"PMX ".to_vec();
+        bytes.extend(2.0f32.to_le_bytes());
+        bytes.extend([8, 0, 0, 1, 1, 1, 1, 1, 1]);
+        bytes.resize(bytes.len() + (4 + 9) * 4, 0);
+        bytes
+    } else {
+        // PMD 1.0、モデル名・コメント・各配列は空。ボーン表示枠の後で終了。
+        let mut bytes = b"Pmd".to_vec();
+        bytes.extend(1.0f32.to_le_bytes());
+        bytes.resize(bytes.len() + 20 + 256 + 3 * 4 + 3 * 2 + 2 + 4, 0);
+        bytes
+    }
+}
+
+#[test]
+fn models_without_bones_survive_a_project_round_trip() {
+    for (path, pmx) in [("empty.pmd", false), ("empty.pmx", true)] {
+        let data = empty_model(pmx);
+        let mut editor = Editor::empty();
+        editor.apply(load(path, data.clone())).unwrap();
+        let bytes = editor.doc.save().unwrap();
+        let doc = mds_doc::Document::load(&bytes, |_| Some(data.clone())).unwrap();
+        let mut opened = Editor::new(doc, None).unwrap();
+        opened.seek(10).unwrap();
+        let model = &opened.doc.pmm.models[0];
+        assert!(model.bone_pose.is_empty());
+        assert!(model.bone_keys.heads().is_empty());
+        assert_eq!(model.selection.selected_bone, 0);
+        assert_eq!(model.name.text, if pmx { "Null_00" } else { "" });
+        assert_eq!(model.name_en.text, if pmx { "Null_01" } else { "" });
+        assert!(opened.physics.scene.models[0].bones.is_empty());
+    }
+}
+
+#[test]
+fn model_header_selects_the_format_even_after_renaming() {
+    for (name, renamed) in [("chain8.pmd", "file.pmx"), ("chain8.pmx", "file.pmd")] {
+        let mut editor = Editor::empty();
+        let data = fixture(name);
+        editor.apply(load(renamed, data.clone())).unwrap();
+        let bytes = editor.doc.save().unwrap();
+        let doc = mds_doc::Document::load(&bytes, |_| Some(data.clone())).unwrap();
+        assert_eq!(doc.pmm.models[0].path.text, renamed);
+        assert_eq!(doc.pmm.models[0].bone_pose.len(), 8);
+    }
+}
+
+#[test]
+fn unsupported_pmx_headers_leave_the_live_model_untouched() {
+    let mut editor = Editor::empty();
+    editor
+        .apply(load("live.pmd", fixture("chain8.pmd")))
+        .unwrap();
+    let before = editor.doc.save().unwrap();
+    let mut utf8 = empty_model(true);
+    utf8[9] = 1;
+    let mut newer = utf8.clone();
+    newer[4..8].copy_from_slice(&2.1f32.to_le_bytes());
+    for (data, reason) in [(utf8, "UTF16"), (newer, "2.0")] {
+        let error = editor.apply(load("new.pmx", data)).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(editor.doc.save().unwrap(), before);
+    }
+}

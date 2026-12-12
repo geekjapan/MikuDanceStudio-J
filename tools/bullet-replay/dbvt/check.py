@@ -221,6 +221,25 @@ def check_consumers(folder, files):
     return data
 
 
+def check_windows_report(report, data):
+    identity = report['identity']
+    if (identity['GITHUB_SHA'] != data['checkout'] or identity['GITHUB_RUN_ID'] != str(data['run_id'])
+            or report['observation'] != 'complete' or report['compatibility'] != 'PASS'):
+        raise ValueError('Windows の計測元または完了状態が異なります')
+    expected = {'select', 'inline_aabb', 'archive_merge', 'archive_intersect'}
+    comparisons = report['comparisons']
+    if set(comparisons) != expected or any(v is not True for v in comparisons.values()):
+        raise ValueError('Windows の比較結果が不足または不一致です')
+    if len(report['archives_before']) != 4 or report['archives_before'] != report['archives_after']:
+        raise ValueError('Windows の計測前後でライブラリが異なります')
+    units = {'btDbvt', 'btDbvtBroadphase', 'btCompoundShape', 'btCompoundCollisionAlgorithm',
+             'scene_create', 'probe'}
+    profiles = report['profiles']
+    if set(profiles) != units or any(profile[k] != 'sse' for profile in profiles.values()
+                                     for k in ('Select', 'Intersect', 'Merge')):
+        raise ValueError('Windows の SSE 設定が異なります')
+
+
 def check_numeric(folder):
     data = json.loads((NUMERIC / 'provenance.json').read_bytes())
     required = {'inputs.tsv', 'inline-aabb.tsv', 'archive-merge.tsv', 'archive-intersect.tsv', 'select.tsv'}
@@ -234,6 +253,16 @@ def check_numeric(folder):
         if digest(archive.read_bytes()) != data['zip_sha256']:
             raise ValueError('Windows 数値検査の ZIP の SHA-256 が異なります')
         with ZipFile(archive) as z:
+            check_windows_report(json.loads(z.read('report.json')), data)
+            for name in ('native-source-association.json', 'rust-binary.json'):
+                if json.loads(z.read(name)) != data[name]:
+                    raise ValueError(f'Windows の計測元が異なります ({name})')
+            for name, expected in data['commands_and_results'].items():
+                if json.loads(z.read(name)) != expected:
+                    raise ValueError(f'Windows の実行内容が異なります ({name})')
+            for name, expected in data['source_sha256'].items():
+                if digest(z.read(name)) != expected:
+                    raise ValueError(f'Windows の計測ソースが異なります ({name})')
             for name, source in data['members'].items():
                 if digest(z.read(source['member'])) != source['sha256']:
                     raise ValueError(f'Windows の数値記録が元の ZIP と異なります ({name})')

@@ -4,7 +4,9 @@
 //! (`src/app/key_ladder.cpp:68` and `:79`, `src/app/pump_edit_keys.cpp:298`).
 //!
 //! 表示上限は PMM の値を参照し、メニューからも同じ値を変更する。
-//! その他の表示設定は egui が保持し、プロジェクトを開いたときに初期化する。
+//! PMM に保存する表示フラグはメニューとパネルで同じ文書コマンドを使う。
+//! 画面固有の設定は egui のメモリに保持する。
+//! ビューポートのアンチエイリアスはメニュー 277 で切り替える。
 //!
 //! Through document commands: the output size dialog (212, `ScreenSizeDlgProc`,
 //! `command_file_menu.cpp:436`; a [`super::edit::Form`] that stays open while the size is refused),
@@ -13,8 +15,7 @@
 //! `command_view_menu.cpp:550`: the slider 0 to 200 sets the selected model's edge scale as it
 //! moves) and the edge color (286, `command_view_menu.cpp:1464`: the color picker in a window).
 //!
-//! The size limit of 212 is `EditState::max_texture_size`, which the shell has to set from its
-//! device; it is `None`, so nothing is refused, until it does.
+//! The window sets `EditState::max_texture_size` from the device for menu 212.
 
 use super::camera_panel::{atof, window_text};
 use super::edit::{self, Form};
@@ -78,6 +79,7 @@ impl ViewOptions {
     fn seed(editor: &Editor, previous: Option<&ViewOptions>) -> ViewOptions {
         let p = &editor.doc.pmm;
         let mut o = previous.cloned().unwrap_or_else(|| ViewOptions {
+            antialias: true,
             mipmap: true,
             frame_normalization: 100,
             ..ViewOptions::default()
@@ -128,6 +130,17 @@ fn update<R>(ctx: &mut Ctx, f: impl FnOnce(&mut ViewOptions) -> R) -> Result<R, 
 }
 
 macro_rules! flip {
+    ($field:ident, $option:ident) => {
+        |c: &mut Ctx| {
+            let egui = c.egui.as_ref().ok_or("no window")?;
+            let on = !options(egui, c.editor).$field;
+            c.editor.apply(Command::SetViewOption {
+                option: mds_doc::ViewOption::$option,
+                on,
+            })?;
+            update(c, |o| o.$field = on)
+        }
+    };
     ($field:ident) => {
         |c: &mut Ctx| update(c, |o| o.$field = !o.$field)
     };
@@ -140,13 +153,17 @@ macro_rules! fps {
 }
 
 const ACTIONS: &[Action] = &[
-    Action::run("menu:211", flip!(info), false),
-    Action::run("ctl:551", flip!(info), false),
-    Action::run("menu:215", flip!(axes), false),
-    Action::run("ctl:557", flip!(axes), false),
-    Action::run("menu:221", flip!(ground_shadow), false),
-    Action::run("menu:254", flip!(ground_shadow_transparent), false),
-    Action::run("menu:279", flip!(self_shadow), false),
+    Action::run("menu:211", flip!(info, Information), false),
+    Action::run("ctl:551", flip!(info, Information), false),
+    Action::run("menu:215", flip!(axes, CoordinateAxis), false),
+    Action::run("ctl:557", flip!(axes, CoordinateAxis), false),
+    Action::run("menu:221", flip!(ground_shadow, GroundShadow), false),
+    Action::run(
+        "menu:254",
+        flip!(ground_shadow_transparent, GroundShadowTransparency),
+        false,
+    ),
+    Action::run("menu:279", flip!(self_shadow, SelfShadow), false),
     Action::run("menu:248", open_shadow_color, false),
     Action::run("menu:212", screen_size, true),
     Action::run("menu:247", toggle_follow_camera, true),
@@ -367,7 +384,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     ui.add_enabled_ui(!camera, |ui| item(ui, ctx, "menu:253", None));
     item(ui, ctx, "menu:286", None);
     ui.separator();
-    item(ui, ctx, "menu:277", Some(o.antialias));
+    let available = ctx.viewport.as_ref().is_none_or(|v| v.supports_antialias());
+    ui.add_enabled_ui(available, |ui| {
+        item(ui, ctx, "menu:277", Some(available && o.antialias))
+    });
     ui.separator();
     item(ui, ctx, "menu:298", Some(o.mipmap));
     ui.separator();

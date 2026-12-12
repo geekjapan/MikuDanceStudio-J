@@ -102,7 +102,7 @@ impl Target {
         ))
     }
 
-    fn with_formats(
+    pub(crate) fn with_formats(
         gpu: &Gpu,
         (w, h): (u32, u32),
         color: wgpu::TextureFormat,

@@ -18,6 +18,9 @@
 
 mod editor;
 mod menu;
+mod probe;
+mod requested;
+mod textures;
 mod window;
 
 use std::path::{Path, PathBuf};

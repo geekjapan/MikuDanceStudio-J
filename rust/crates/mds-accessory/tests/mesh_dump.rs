@@ -359,3 +359,35 @@ fn every_fixture_equals_its_windows_dump() {
         failed.join("\n")
     );
 }
+
+#[test]
+fn dump_recreates_the_complete_windows_files() {
+    let mut count = 0;
+    let mut errors = Vec::new();
+    for entry in std::fs::read_dir(fixtures().join("dump")).unwrap() {
+        let expected = entry.unwrap().path();
+        if expected.extension().is_none_or(|e| e != "txt") {
+            continue;
+        }
+        let input = fixtures().join(expected.file_stem().unwrap());
+        let actual = mesh::dump::describe(&input).unwrap();
+        let expected = std::fs::read_to_string(&expected).unwrap();
+        if actual != expected {
+            let n = expected
+                .lines()
+                .zip(actual.lines())
+                .take_while(|(a, b)| a == b)
+                .count();
+            errors.push(format!(
+                "{}:{} expected {:?}, got {:?}",
+                input.display(),
+                n + 1,
+                expected.lines().nth(n),
+                actual.lines().nth(n)
+            ));
+        }
+        count += 1;
+    }
+    assert_eq!(count, 30);
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}

@@ -25,13 +25,15 @@ fn toggle_play(ctx: &mut Ctx) -> Result<(), String> {
 
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let playing = ctx.editor.playing();
-    super::button(ui, ctx, "ctl:408", if playing { "stop" } else { "play" });
+    let play = super::action_button(ui, ctx, "ctl:408", if playing { "stop" } else { "play" });
     let o = &mut ctx.editor.options;
     ui.add_enabled_ui(!playing, |ui| {
         ui.label("play");
-        ui.add(egui::DragValue::new(&mut o.start_frame).range(0..=99_999));
+        let start = ui.add(egui::DragValue::new(&mut o.start_frame).range(0..=99_999));
         ui.label("to");
-        ui.add(egui::DragValue::new(&mut o.stop_frame).range(0..=99_999));
+        let stop = ui.add(egui::DragValue::new(&mut o.stop_frame).range(0..=99_999));
+        super::tab_to(ui, play, start.id);
+        super::tab_group(ui, &[start.id, stop.id]);
         ui.checkbox(&mut o.from_current, "from current");
         ui.checkbox(&mut o.stop_at_playhead, "stop at playhead");
     });

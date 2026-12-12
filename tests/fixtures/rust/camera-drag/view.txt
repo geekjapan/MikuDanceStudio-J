@@ -1,0 +1,34 @@
+# カメラを回転し、各修飾キーで視点を移動する。
+camera position 1 2 3
+camera rotation 10 -20 5
+camera distance 40
+camera fov 30
+view drag right none 24 -12
+save pmm orbit.pmm
+view drag right shift -6 15
+save pmm shift-orbit.pmm
+view drag right ctrl 40 -25
+save pmm distance.pmm
+view drag middle none 17 -9
+save pmm free-pan.pmm
+view drag middle shift -11 7
+save pmm free-shift.pmm
+view drag middle ctrl 19 3
+save pmm free-ctrl.pmm
+
+# モデルを親に持つカメラの奥行きと視野角を変える。
+load pmm v1_rig.pmm
+select camera
+camera rotation 10 -20 5
+camera distance 40
+camera fov 30
+camera position 1 2 0.3
+view drag middle none 17 -9
+save pmm parent-threshold.pmm
+camera position 1 2 0.4
+view drag middle shift -11 7
+save pmm parent-shift.pmm
+camera fov 60
+camera position 1 2 3
+view drag middle ctrl 19 3
+save pmm parent-ctrl.pmm

@@ -1,300 +1,117 @@
 ---
 name: verify-keyframe-pool
-description: Check that a change keeps the model keyframe pools (bone/morph/display key tracks in key_registrars.cpp and model_keyframe_edit.cpp) well-formed. Use when you touch key registration, paste, VMD key insertion, key deletion, searchCursor, the Reset*KeyCursor functions, BoneKey/MorphKey/DisplayKey, or their pool capacities.
+description: MikuDanceStudio のキー登録、貼り付け、削除、検索カーソル、プール容量を変更したときに、ボーン、モーフ、表示キーのリンクと保存内容を旧 C++ 版の実測値と照合する。
 ---
 
-# Verify the keyframe pools
+# キーフレームのプールを検証する
 
-## What is checked
+## 手元で確認する
 
-Property: after any sequence of keyframe commands, every key track is a
-well-formed chain. Each track starts at its own head record (bone `i` and
-morph `i` at index `i`, display at index 0). Heads stay at frame 0. `next`
-and `previous` agree. Frames strictly increase. Chains end. No record sits on
-two tracks or is another track's head. Every non-head record with
-`frame != 0` is on a track. No pool access goes out of bounds.
-
-Harm if it breaks: keys move to the wrong bone or vanish, the corrupted
-motion is saved into .vmd/.pmm, a cyclic chain hangs playback, or a pool
-access reads or writes past the heap allocation.
-
-How: `tools/keypool_check/keypool_check.cpp` links the real, unmodified
-sources and does a breadth-first search over every command sequence up to
-the depth. It removes duplicate states and checks the property after each
-command, so each reported trace is a shortest one. AddressSanitizer catches
-out-of-bounds accesses. Each command replays the call order of the real UI
-handler:
-
-| Harness command | Real code it replays |
-|---|---|
-| paste bone/morph/display key | `PasteSelectedKeyframes`, `src/window/frame_clipboard.cpp:506-769`: clear marks, `ResetBoneKeyCursor` + `RegisterBoneKey`, `ResetMorphKeyCursor` + `RegisterMorphKeyFromRecord`, `ResetDisplayKeyCursor` + `RegisterDisplayKeyFromRecord`. VMD load (`vmd_load.cpp`) and frame-range apply use the same reset-then-register shape. The display key is what the copy step builds: the IK bone's flag, selector 0 under the root name ルート, and selector 1 under bone0's name, with pairs that need no slot fixup. |
-| reverse paste boneN | command 422, `PasteMirroredBoneKeyframes`, `frame_clipboard.cpp:782-862`: clear marks, open an undo slot, `ResetBoneKeyCursor`, `RegisterMirroredBoneKey` |
-| paste a bone key to selected boneN | `MDS_CMD_PASTE_AT_DIFFERENT_FRAME`, `command_file_menu.cpp:1494-1593`: clear marks, open an undo slot, `ResetBoneKeyCursor`, `RegisterBoneKey(..., 1)` with `selectedBone = N` |
-| register button: boneN | case 500 (`kRegisterFrameButton`), `src/window/command_frame_register.cpp:375` → `RegisterSelectedBoneKeys(model, frame, mode = PlaybackPhysicsMode)` → `RegisterBonePoseAtFrame`. Before it, the physics step leaves a frame-dependent `ikBackup` on bone0. |
-| register morphN | cases 524-527 (`kRegisterMorphButton0-3`), `command_frame_register.cpp:496-543` → `RegisterMorphKeyCurrent` |
-| register display key | case 438 (`kRegisterModelDisplayButton`), `command_frame_edit.cpp:1548-1561` → `RegisterDisplayKeyCurrent` |
-| click boneN key | harness stand-in for a timeline click: clear marks, set `allocated = 1` on that key |
-| delete selected keys | `DeleteMarkedModelKeys` |
-
-The initial state replays `add_model.cpp:57-63` (memset 0, `ModelInitDefaults`,
-so `searchCursor == 0`) and the pool tail of `pmx_load.cpp:1672-1709`. bone0
-(右b) is a Move bone with a rigid body. bone1 (左b) is the IK bone and a
-FixedAxis bone with axis (0.48, 0.6, 0.64) and `trans` (1, 0.25, 0). The two
-names make reverse paste map each bone onto the other. There are two
-selectors: the root (bone -1) and one for bone0, with link (2, 1). The bone
-table has exactly `boneCount` records, as in the loaders. The root selector
-has no bone name and is skipped during display paste.
-
-The search runs once per configuration of (auto-interpolation checkbox 530,
-physics checkbox 499, mode): {0,0,2}, {1,1,2}, {1,0,1}, {0,1,0}. Together they
-reach every arm of the physics-pose test in `RegisterBonePoseAtFrame`. The
-shim reads checkboxes from `g_checked`. The D3DX stand-in uses mds-math's
-arithmetic and the RSQRT table that `run.sh` extracts from
-`rust/crates/mds-math/src/estimate_table.rs`. The build uses
-`-ffp-contract=off`, because Apple clang fuses `a*b+c` and MSVC x64 does not.
-
-Two pool-full runs follow the search. Each fills the display pool (1000) or
-the morph pool (20000) with its own-scan registrar, then pastes one key.
-
-## Scope and bounds
-
-- Verified: 2 bones, 2 morphs, 1 IK chain, 2 selectors, frames 0..2, 49
-  commands, every command sequence up to depth 4 in each of the 4
-  configurations (12319 states and 121814 transitions per configuration, 0
-  cut; depth 5: 50023 states and 603631 transitions per configuration).
-  Each pool is tracked over its first 24 records. A state whose cursor or
-  links leave that window is cut and counted ("bound, not a finding").
-- Layout: x64 only (`-D_M_X64 -D_WIN64 -fshort-wchar` on clang). The x86
-  layout (`kBoneKeyCapacity` 300000) is not built.
-- Not covered: undo/redo record restore (`UndoModelEdit`/`RedoModelEdit`),
-  `MarkRedundantModelKeys`, the VMD byte parser itself, the bone pool at
-  capacity, multi-key pastes, the PMD twist-axis normalize (the harness model
-  is PMX), the effects of `NotifyBonePhysicsMode` on the physics engine (a
-  stub here), mode 3 (it takes mode 2's branch), and the paste slot fixup for
-  `modelIndex >= 0`.
-- Not modeled as commands, though they call the covered registrars:
-  `vsq_load.cpp`, `command_file_menu.cpp`, `dialog_select_ops.cpp`,
-  `oni_skeleton_pump.cpp`, `audio_pose_helpers.cpp`, `frame_line_edit.cpp`,
-  and `ui_editor_click.cpp`. Their call orders are not replayed.
-- A pass covers this bounded model of the commands, not the whole app.
-
-## Run
+リポジトリ直下で Rust 1.95.0、Python 3 と POSIX シェルを使う。
+`run.sh` は `mds-edit` の実際の編集処理を呼び、操作列を幅優先で探索する。
+基準ファイルは旧 C++ 版から独立に採取した。出力には必ず別のパスを指定する。
 
 ```sh
-tools/keypool_check/run.sh        # depth 4, about 2.5 min on an M-series Mac
-tools/keypool_check/run.sh 5      # deeper, about 15-20 min
-```
-
-Needs `clang++` with AddressSanitizer. Confirmed with Apple clang 21.0.0.
-Exit 0 means PASS; exit 1 prints each violation once with its shortest trace.
-Full ASan reports go to `${TMPDIR:-/tmp}/keypool_check/asan.log`.
-Use a unique `TMPDIR` for each concurrent run: `run.sh` reuses that directory.
-
-### Hosted verification
-
-For heavy validation, use `.github/workflows/keyframe-pool.yml` (the
-**Keyframe pool verification** workflow). It runs on relevant source,
-harness, and Rust replay changes, or `workflow_dispatch`. It runs the
-unchanged verifier at depth 4, rejects ASan findings and tracked-window
-cuts, compares the generated dump byte-for-byte with the committed Rust
-fixture, and replays that fixture with `cargo test --locked -p mds-edit
---test keypool_replay`.
-
-It also runs the real-source mutation check:
-
-```sh
+set -eu
+out=$(mktemp -d)
+tools/keypool_check/run.sh 4 --dump "$out/depth4.txt" > "$out/depth4.log"
+cat "$out/depth4.log"
+if grep -Eq 'VIOLATION|cut at tracked-window bound' "$out/depth4.log"; then exit 1; fi
+cmp rust/crates/mds-edit/tests/data/keypool-depth4.txt "$out/depth4.txt"
+(cd rust && cargo test --locked -p mds-edit -- --nocapture)
 python3 -m unittest discover -s tools/keypool_check -p 'test_*.py'
-python3 tools/keypool_check/check_selector_mutation.py /tmp/keypool-mutation-evidence
+python3 tools/keypool_check/check_selector_mutation.py "$out/mutation"
 ```
 
-The helper requires exactly one production selector guard, removes it in a
-disposable source copy, then runs `run.sh 1` with isolated output. Success
-requires exit 1, the display-paste shortest trace, and one ASan report with
-a symbolized `RegisterDisplayKeyFromRecord` fault frame in
-`key_registrars.cpp` and a heap-buffer-overflow SUMMARY. Linux may name the
-`strcmp` interceptor in that SUMMARY; the source frame must be in the same
-report. Compiler failures, unrelated
-crashes, and successful mutated runs fail the check. The checkout is never
-mutated, including on interruption. Its output directory must be unique
-per concurrent invocation.
+4 設定の各行で 12,319 状態、121,814 遷移、打ち切り 0 件を確認する。
+表示 1,000 件とモーフ 20,000 件を埋めた後の貼り付けは両方とも `ok`、
+最後は `result: PASS` になる。深さ 5 も調べる場合は `tools/keypool_check/run.sh 5` を使う。
 
-The always-uploaded `keyframe-pool-<sha>` artifact contains the checked
-commit, compiler version, baseline and mutation logs, ASan reports, generated
-dump, oracle comparison, and Rust replay log when those steps ran. Missing
-or skipped evidence is not PASS. Require a successful workflow for the
-actual tested commit before claiming hosted verification or advancing sync.
+`keypool_replay` は旧版の操作一覧、初期状態、状態間の差分、全遷移を再生する。
+基準ファイルの SHA-256 は `fa3ab370962892e45011deb10327ab0112b0056e81942588c398bb0e365d4069`。
+Rust で生成した出力を基準にコピーすると、同じ誤りを両側に持ち込む。差が出たら最初の異なる
+`S` 行の親番号と操作番号をたどり、`C` 行のコマンドを確認する。`T` 行ではコマンド順に
+遷移先を比較し、`-` があれば追跡上限で打ち切った理由を調べる。
 
-Linux hosted CPUs may expose floating-point differences from the Apple
-clang baseline even with `-ffp-contract=off` and the shared RSQRT table.
-Investigate a dump mismatch; do not replace the fixture, lower the depth,
-weaken checks, or accept a known finding to turn the job green.
+## 検証する条件
 
-`run.sh 4 --dump FILE` also writes every explored state with its operation
-trace. `mds-edit` replays that dump in `cargo test`, so after a change to the
-pools or the commands, regenerate it and rerun the Rust test:
+各トラックは所定の先頭レコードから始まり、先頭のフレームは 0 のまま動かない。
+ボーンとモーフの先頭番号は各トラックの番号、表示キーの先頭は 0。
+`next` と `previous` が対応し、フレームは厳密に増加し、末尾で必ず終了する。
+他トラックの先頭へのリンク、共有、循環、どのトラックにも属さない使用中レコードは違反。
+各操作の後に `KeyPool::validate_tracks` を実行する。上限到達後の貼り付けは
+`Error::Full` を返し、リンクが保たれることも確認する。
+
+入力はボーン 2 本、モーフ 2 件、IK 1 本、セレクター 2 件の PMX。
+右b は移動と物理、左b は IK と固定軸を持つ。ルートのボーン番号は -1。
+表示キーを貼り付ける際はルートを読み飛ばし、ボーン 0 だけをクリップボードの名前で照合する。
+
+| 操作 | `mds-edit` で呼ぶ処理 |
+|---|---|
+| ボーン、モーフ、表示の貼り付け | `Tracks::paste_with` |
+| 反転貼り付け、選択ボーンへの貼り付け | `Tracks::paste_bones` と `BoneTarget` |
+| ボーン登録 | `Tracks::register_selected_bone_keys_with` |
+| モーフ登録 | `Tracks::clear_marks` と `Tracks::register_morph_current` |
+| 表示登録 | `Tracks::clear_marks` と `Tracks::register_display_current` |
+| ボーンキーのクリック | 選択を解除し、該当レコードの `allocated` を 1 にする |
+| 選択キー削除 | `Tracks::delete_marked` |
+
+自動補間、物理チェック、物理モードは順に `(0,0,2)`、`(1,1,2)`、`(1,0,1)`、`(0,1,0)`。
+フレーム 0〜2 の 49 操作を対象とする。各プールの先頭 24 件のフレーム、前後リンク、選択、
+共通の検索カーソルで状態を区別する。同じ状態に至る複数の経路があれば、最短経路の
+座標、回転、補間、表示情報を記録する。
+
+カメラ、照明、セルフ影、重力、アクセサリの各プール、取り消しとやり直し、複数キーの
+同時貼り付け、ボーン容量上限、別モデルへの接続補正、PMD の軸補正、物理エンジンへの通知、
+モード 3、VMD の読み取り、UI の全呼び出し順は対象外。
+
+## 異常を検出できることを確認する
+
+`check_selector_mutation.py` は一時コピー内の `register.rs` でセレクター検査を
+添字アクセスに置き換え、独立した Cargo 出力先で深さ 1 を実行する。
+終了コード 1、変更した行で長さ 2 に対する添字 4294967295 の範囲外アクセス 3 件、
+最短操作 `1. paste display key at frame 0`、既存出力の保持をすべて確認する。
+コンパイル失敗、他の panic、検出漏れは失敗。元の作業ツリーは書き換えない。
+
+`rust/crates/mds-edit/src/`、`mds-formats/src/key_pool.rs`、登録側の初期値や呼び出し順を
+変更した場合は、`examples/support/keypool.rs` の `rig`、`apply`、`snapshot` と
+`examples/keypool_check.rs` の操作一覧を実装と照合する。違反時は最短操作を実際の呼び出しで
+再現し、検証器のずれと製品の不具合を切り分ける。
+
+## 旧版から独立に再採取する
+
+旧 C++ 版を手元で照合するときだけ、Git 履歴と AddressSanitizer 付き clang++ を使う。
+Linux x64 または Apple Silicon で、対象コミットの内容を一時ディレクトリに展開する。
 
 ```sh
-tools/keypool_check/run.sh 4 --dump rust/crates/mds-edit/tests/data/keypool-depth4.txt
-(cd rust && cargo test -p mds-edit)
+set -eu
+out=$(mktemp -d)
+ref=3e6c4f96d02a191ad3ceb599bf27fc67cbb794c9
+git archive "$ref" tools/keypool_check include src/model rust/crates/mds-math/src/estimate_table.rs > "$out/source.tar"
+tar -xf "$out/source.tar" -C "$out"
+TMPDIR="$out" "$out/tools/keypool_check/run.sh" 4 --dump "$out/native.txt"
+test ! -s "$out/keypool_check/asan.log"
+cmp rust/crates/mds-edit/tests/data/keypool-depth4.txt "$out/native.txt"
 ```
 
-## Baseline at the sync commit
+## CI と同期記録
 
-At the sync commit the check PASSES: no violation at depth 4, and both
-pool-full runs print `ok`. Depth 5 was not rerun after the selector guard
-change. Any violation is a new problem.
+[Keyframe pool verification](../../../.github/workflows/keyframe-pool.yml) の成果物
+`keyframe-pool-<sha>` でコミット、コンパイラー、探索、比較、変異、再生の記録を確認する。
+対象ファイルの変更を読み、探索条件と操作表が実装に対応し、該当コミットで実行が成功したときに
+同期記録を進める。実行の省略やキャンセルは合格に含めない。
 
-Display paste skips selector bone indices outside `[0, boneCount)`. The root
-selector has bone index -1; its pair stays unchanged. Valid bone selectors
-still use the first matching clipboard name. The depth-4 dump is unchanged.
-The search uses an exactly sized bone table and treats every ASan finding as
-a failure. Restoring the old unguarded selector lookup fails at depth 1:
-`1. paste display key at frame 0`, an ASan read before the bone table.
-`run.sh` keeps `redzone=1024` so that read lands in a redzone.
+Rust 版の Sync commit は `bdb3aa62215b99b661372f87191331064d916c8f`。
+[実行 48960441385](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/48960441385)
+の成果物番号は `16610951400`、ZIP の SHA-256 は
+`7049578bba6706fd560091c3ac3c0b3c3b9530cf09e843ab7afba82384f6e011`。
+Rust 1.95.0（Linux x86_64）で深さ 4 の全 4 設定を探索し、各設定で 12,319 状態、
+121,814 遷移を確認した。出力は旧版の基準データとバイト単位で一致した。
+セレクターの検査を外した場合はフレーム 0 への表示キーの貼り付け 1 回で異常を検出し、
+通常版での再生試験は成功した。
 
-These earlier findings are fixed. If one comes back, a change undid its fix:
-
-- Display paste reading `bones[-1]` for the root selector. The selector
-  lookup now skips negative and out-of-range bone indices before forming a
-  pointer into the bone table.
-- A bone head record taken as a free record (`head record moved off frame 0`,
-  `links into the head record of track N`). The shared `searchCursor` can hold
-  another pool's position. `kfa::AllocateFromCursor`
-  (`src/model/keyframe_common.hpp`) never starts below the first non-head
-  record. All cursor-based registrars and `RegisterBonePoseAtFrame` use it.
-- A read one past a full pool. `AllocateFromCursor` stops at capacity before
-  it reads.
-- An invalid access in `RegisterMorphKeyFromRecord`'s name scan. The scan now
-  steps one `MorphRecord` at a time (`++mrec`).
-
-## Does my change touch the verified code?
-
-Run the check if the diff touches any of these:
-
-- `src/model/keyframe_common.hpp`: `AllocateFromCursor`.
-- `src/model/key_registrars.cpp`: `ResetBoneKeyCursor`, `ResetMorphKeyCursor`,
-  `RegisterBoneKey`, `RegisterMorphKeyFromRecord`, `RegisterMorphKeyCurrent`,
-  `RegisterDisplayKeyFromRecord`, `RegisterDisplayKeyCurrent`.
-- `src/model/model_keyframe_edit.cpp`: `AppendBoneKeyToUndo`,
-  `RegisterBonePoseAtFrame`, `RegisterSelectedBoneKeys`,
-  `DeleteMarkedModelKeys`, `ResetDisplayKeyCursor`, `RegisterMirroredBoneKey`,
-  `FindMirroredBone`, `RebuildBoneInterpolation`.
-- `src/window/command_file_menu.cpp` (paste to selected bone),
-  `src/model/bone_sort.cpp` (selector bones),
-  `include/mikudancestudio/bone_layout.hpp`, and
-  `include/mikudancestudio/panel_controls.hpp` (checkbox ids).
-- `src/model/model_init.cpp`: `ModelInitDefaults`.
-- `include/mikudancestudio/model.hpp` (`BoneKey`, `MorphKey`, `DisplayKey`,
-  capacities) and `include/mikudancestudio/model_layout.hpp` (`searchCursor`).
-- Any new writer of `searchCursor`, or a new caller that registers keys:
-  `git grep -n "searchCursor\|Register.*Key" src`.
-- The call orders in the table above (`frame_clipboard.cpp` paste,
-  `command_frame_register.cpp` cases 500/524-527, `command_frame_edit.cpp`
-  case 438), and the pool
-  setup in `add_model.cpp` / `pmx_load.cpp` / `pmd_load.cpp`.
-
-List what changed in the covered files since the sync commit:
-
-```sh
-git diff --stat 4e5432f -- src/model/keyframe_common.hpp src/model/key_registrars.cpp src/model/model_keyframe_edit.cpp src/model/model_init.cpp include/mikudancestudio/model.hpp include/mikudancestudio/model_layout.hpp include/mikudancestudio/ported_funcs.hpp include/mikudancestudio/bone_layout.hpp include/mikudancestudio/panel_controls.hpp src/window/command_file_menu.cpp src/model/bone_sort.cpp src/window/command_frame_edit.cpp src/window/command_frame_register.cpp src/window/frame_clipboard.cpp src/window/frame_range_apply.cpp src/model/vmd_load.cpp src/model/add_model.cpp src/model/pmx_load.cpp src/model/pmd_load.cpp
-```
-
-Use the sync commit from the coverage record below as the base.
-
-## Real bug or modeling error?
-
-When a violation appears, open the trace and replay it by hand in the real
-functions.
-
-- Real bug: each step maps to the handler in the table, and the real call
-  order produces the broken link. Report it in the code's words, for example:
-  "after paste, the register button takes bone 1's head record". Do not weaken
-  `CheckPool` or remove commands to make it pass, and do not change product
-  code unless asked.
-- Modeling error: the harness drifted from the code. Typical causes: a
-  handler's call order changed but the harness `Apply`/`Paste` did not, a
-  struct field was renamed, or the initial state no longer matches the
-  loaders. Fix the harness, then rerun.
-- `(bound, not a finding)`: the state left the 24-record window. Raise
-  `kWindow` if this happens on a short trace.
-- Link errors such as `Undefined symbols` mean the real `ported_funcs.hpp`
-  signatures drifted from `tools/keypool_check/shim/mikudancestudio/ported_funcs.hpp`.
-  Copy the new signature into the shim.
-- A crash with no trace (SEGV) usually means an index escaped far out of
-  bounds. Rerun with a smaller depth to find the step.
-
-## When a change is intended
-
-If you change a handler's call order, add a key command, or change pool
-setup, update `Apply`/`Paste`/`BuildModel` in `keypool_check.cpp` and the
-table above in the same change. If the property itself changes (for example,
-heads no longer pinned at frame 0), edit `CheckPool` and the property text
-here together.
-
-## Maintenance audit for hosted CI
-
-At `f15981b`, the covered source files are unchanged from sync `4e5432f`.
-The covered-file history from the earlier sync `7b847da` contains only
-`4e5432f`: the selector index guard changed; no covered function moved and
-no new writer of `searchCursor` or the three model pools appeared. A wider
-`src`/`include` diff search found a new read of pool selection flags in
-`src/tools/script_mode.cpp` (`SelectedKeyRow`), not a new pool writer. The
-other changes do not alter the modeled handlers or initialization.
-
-Camera, light, self-shadow, gravity, and accessory global pools (including
-`global_key_registration.cpp` and PMM global-pool loaders) remain outside
-this model. Existing unmodeled model-pool callers, undo/redo, and other
-limits listed above remain uncovered. This workflow does not prove them.
-
-The source at `4e5432f` was checked at depth 4 and by removing the selector
-guard; its regenerated oracle matched the committed fixture. No property or
-bound changed in the later CI maintenance work. The earlier hosted run
-`40355765898` exposed Linux ASan output-format drift: the fault frame and
-`heap-buffer-overflow` SUMMARY appeared in the same report, but the receipt
-helper expected another SUMMARY format. This was verification output drift,
-not a product bug or a changed property. The helper was corrected to accept
-the actual report structure.
-
-Hosted run [`40399429308`](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/40399429308)
-passed on tested checkout `7006c9a4200d03efafbb643e54d24e207f2e95b4`
-(artifact `12689415482`, ZIP SHA-256
-`e79b9bde293ac11a7e63ddfd1010865ef8e2cb3acfbb417ecf84585d949cbaa1`). The
-Ubuntu run used clang 18.1.3 and built the real native C++ sources with
-AddressSanitizer. All four configurations completed depth 4 with 12,319
-states and 121,814 transitions each, zero cuts and zero violations. The
-baseline ASan log was empty; the display-1000 and morph-20000 capacity checks
-passed. The generated oracle matched the committed fixture byte-for-byte
-(SHA-256 `fa3ab370962892e45011deb10327ab0112b0056e81942588c398bb0e365d4069`),
-and the Rust 1.95 replay passed (1 passed, 0 failed, 0 ignored).
-
-The disposable mutation removed the real selector guard. It exited 1 with
-the shortest trace `paste display key at frame 0`; all 24 ASan reports tied a
-`RegisterDisplayKeyFromRecord` source frame at `key_registrars.cpp:739` to a
-`heap-buffer-overflow` SUMMARY in the same report. The corrected receipt
-helper accepted this evidence. The workflow's 258-file input closure,
-including covered native sources, harness, workflow, skill, Rust replay
-crates, workspace manifest/lock, and toolchain, has manifest SHA-256
-`6a001b779dd625f7e811c3222fc67cae9efc0e7706b346c48978ba9ae0b13437`; the
-audit confirmed that closure is identical at current `main`
-`32878816e41cf19207affb9a7f47d1da5e8966bf`. This establishes that current
-`main` has the same checked inputs. The workflow itself was executed on
-`7006c9a`, not on current `main`.
-
-No local checker, mutation, or full suite was rerun for this documentation
-audit. Undo/redo, global pools, multi-key paste, bone-pool capacity,
-depth 5 and above, non-x64 layouts, and native UI remain outside the verified
-model.
-
-## Coverage record
-
-Sync commit: `7006c9a4200d03efafbb643e54d24e207f2e95b4`. The successful
-hosted workflow checked this exact commit and confirmed the files and
-functions listed under "Does my change touch the verified code?". The audit
-read the covered-file history since the prior sync commit `4e5432f` and
-confirmed that the table, initial state, and baseline still describe the
-covered code. Current `main` has the same audited workflow input closure, but
-was not itself the workflow checkout.
-
-Move the sync commit forward only after the check runs successfully at the new
-commit, the covered-file diff since the old sync commit is read, and the
-table, initial state, and baseline are confirmed to describe the code.
+旧 C++ 版の Sync commit は `06c1d0678ebf2abf62271a34d39311b2880757f7`。
+[実行 40570323822](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/40570323822)
+の成果物番号は `12765327787`、ZIP の SHA-256 は
+`82bdf0f606425037c85be052bbf58a978d41e15e2517d6588a20d0670a5c9186`。
+旧版の詳細は `git show 3e6c4f96:.claude/skills/verify-keyframe-pool/SKILL.md` で参照できる。

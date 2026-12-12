@@ -1,0 +1,58 @@
+{
+  "virtual-substitute": [
+    [
+      "src/core/shape.rs",
+      "    pub fn supporting_vertex_nonvirtual(self, direction: Vec3) -> Option<Vec3> {\n        let [x, y, z] = direction.0;\n        let v = if (y * y + z * z) + x * x < f32::EPSILON * f32::EPSILON {\n            Vec3([-1.0; 3])\n        } else {\n            direction\n        }\n        .normalize();\n        self.supporting_vertex_without_margin_nonvirtual(v)\n            .map(|support| support.add(v.scale(self.margin())))\n    }\n\n",
+      "    pub fn supporting_vertex_nonvirtual(self, direction: Vec3) -> Option<Vec3> { self.supporting_vertex(direction) }\n"
+    ]
+  ],
+  "sphere-radius-without-margin": [
+    [
+      "src/core/shape.rs",
+      "            Self::Sphere { .. } => Vec3::ZERO,\n",
+      "            Self::Sphere { radius } => direction.normalize().scale(radius),\n"
+    ]
+  ],
+  "capsule-margin-removal": [
+    [
+      "src/core/shape.rs",
+      "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))\n                        .sub(v.scale(CONVEX_MARGIN));\n",
+      "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))\n                        ;\n"
+    ]
+  ],
+  "cap-greater-equal": [
+    [
+      "src/core/shape.rs",
+      "                    let dot = vertex.dot(v);\n                    if dot > maximum {\n",
+      "                    let dot = vertex.dot(v);\n                    if dot >= maximum {\n"
+    ]
+  ],
+  "capsule-threshold-equal": [
+    [
+      "src/core/shape.rs",
+      "                let v = if length2 < 0.0001 {\n",
+      "                let v = if length2 <= 0.0001 {\n"
+    ]
+  ],
+  "capsule-length-association": [
+    [
+      "src/core/shape.rs",
+      "                let length2 = (z * z + y * y) + x * x;\n",
+      "                let length2 = (x * x + y * y) + z * z;\n"
+    ]
+  ],
+  "capsule-radius-association": [
+    [
+      "src/core/shape.rs",
+      "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))\n                        .sub(v.scale(CONVEX_MARGIN));\n",
+      "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius - CONVEX_MARGIN));\n"
+    ]
+  ],
+  "margin-length-association": [
+    [
+      "src/core/shape.rs",
+      "        let v = if (y * y + z * z) + x * x < f32::EPSILON * f32::EPSILON {\n",
+      "        let v = if (x * x + y * y) + z * z < f32::EPSILON * f32::EPSILON {\n"
+    ]
+  ]
+}

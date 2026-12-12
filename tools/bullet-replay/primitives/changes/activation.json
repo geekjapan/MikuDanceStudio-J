@@ -1,0 +1,86 @@
+{
+  "sticky-state4": [
+    [
+      "src/core/activation.rs",
+      "            ActivationState::DisableDeactivation | ActivationState::DisableSimulation\n",
+      "            ActivationState::DisableSimulation\n"
+    ]
+  ],
+  "sticky-state5": [
+    [
+      "src/core/activation.rs",
+      "            ActivationState::DisableDeactivation | ActivationState::DisableSimulation\n",
+      "            ActivationState::DisableDeactivation\n"
+    ]
+  ],
+  "sleep-time-inclusive": [
+    [
+      "src/core/activation.rs",
+      "        ) || self.deactivation_time > settings.time\n",
+      "        ) || self.deactivation_time >= settings.time\n"
+    ]
+  ],
+  "linear-speed-inclusive": [
+    [
+      "src/core/activation.rs",
+      "        if linear.length2() < self.linear_sleeping_threshold * self.linear_sleeping_threshold\n",
+      "        if linear.length2() <= self.linear_sleeping_threshold * self.linear_sleeping_threshold\n"
+    ]
+  ],
+  "angular-speed-inclusive": [
+    [
+      "src/core/activation.rs",
+      "            && angular.length2() < self.angular_sleeping_threshold * self.angular_sleeping_threshold\n",
+      "            && angular.length2() <= self.angular_sleeping_threshold * self.angular_sleeping_threshold\n"
+    ]
+  ],
+  "activate-static": [
+    [
+      "src/core/activation.rs",
+      "        if force || classification == CollisionClassification::Dynamic {\n",
+      "        if force || classification != CollisionClassification::Kinematic {\n"
+    ]
+  ],
+  "activate-kinematic": [
+    [
+      "src/core/activation.rs",
+      "        if force || classification == CollisionClassification::Dynamic {\n",
+      "        if force || classification != CollisionClassification::Static {\n"
+    ]
+  ],
+  "activate-both-flags": [
+    [
+      "src/core/activation.rs",
+      "        if force || classification == CollisionClassification::Dynamic {\n",
+      "        if force || classification == CollisionClassification::Dynamic || classification == CollisionClassification::StaticAndKinematic {\n"
+    ]
+  ],
+  "sleep-no-zeroing": [
+    [
+      "src/core/activation.rs",
+      "                    *angular = Vec3::ZERO;\n                    *linear = Vec3::ZERO;\n",
+      "                    let _ = (angular, linear);\n"
+    ]
+  ],
+  "sleep-zeroing-order": [
+    [
+      "src/core/activation.rs",
+      "                if self.state == ActivationState::IslandSleeping {\n",
+      "                if self.state == ActivationState::WantsDeactivation {\n"
+    ]
+  ],
+  "world-query-before-update": [
+    [
+      "src/core/activation.rs",
+      "        self.update_deactivation(time_step, *linear, *angular);\n",
+      "        let _ = time_step;\n"
+    ]
+  ],
+  "state-zero-inactive": [
+    [
+      "src/core/activation.rs",
+      "            ActivationState::IslandSleeping | ActivationState::DisableSimulation\n",
+      "            ActivationState::Moving | ActivationState::IslandSleeping | ActivationState::DisableSimulation\n"
+    ]
+  ]
+}

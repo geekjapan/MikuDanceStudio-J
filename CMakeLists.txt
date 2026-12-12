@@ -623,17 +623,7 @@ if(BUILD_TESTING)
     add_test(NAME frame_dump_args COMMAND frame_dump_args_test)
     add_executable(script_parse_test src/tools/script_parse_test.cpp)
     add_test(NAME script_parse COMMAND script_parse_test)
-    # RM-3 oracle tools for the Windows host (runbook in tools/oracle/math_vectors.cpp).
-    add_executable(math_vectors tools/oracle/math_vectors.cpp)
-    target_include_directories(math_vectors PRIVATE include tools/oracle)
-    target_link_libraries(math_vectors PRIVATE D3DXRuntime)
-    add_executable(fx_reflect tools/oracle/fx_reflect.cpp)
-    target_link_libraries(fx_reflect PRIVATE D3DXRuntime d3d9 user32)
-    # MME pass-plan dump (wave 2 slice passplan): runs the engine's effect loader
-    # and SAS parser on a HAL device, no test registered (needs the console session).
-    add_executable(mme_passplan tools/oracle/mme_passplan.cpp)
-    target_include_directories(mme_passplan PRIVATE third_party/mmeffect/src/mmeffect)
-    target_link_libraries(mme_passplan PRIVATE mikudancestudio_core MMEffect dsound)
+    include(tools/oracle/fx/targets.cmake)
     add_test(NAME d3dx_pe_imports COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_d3dx_imports.py
         $<TARGET_FILE:MikuDanceStudio>)

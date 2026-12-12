@@ -1,0 +1,600 @@
+{
+  "dispatcher": {
+    "both-body-exclusions": [
+      [
+        "dispatcher.rs",
+        "    (objects[a].activation.is_active() || objects[b].activation.is_active())",
+        "    !objects[b].constraints.iter().any(|c|c.bodies.contains(&a))\n        && (objects[a].activation.is_active() || objects[b].activation.is_active())"
+      ]
+    ],
+    "contact-clone-copyback": [
+      [
+        "runner.rs",
+        "                let mut views = dispatcher\n                    .manifolds_mut()\n                    .iter_mut()\n                    .map(DispatcherManifold::contact_view)\n                    .collect::<Vec<_>>();",
+        "                let mut copied = dispatcher.manifolds().iter()\n                    .map(|m| m.manifold.contacts().to_vec()).collect::<Vec<_>>();\n                let mut views = dispatcher.manifolds().iter().zip(copied.iter_mut())\n                    .map(|(m, points)|core::contact_solver::ContactManifold {\n                        bodies: m.bodies, points, processing_threshold: m.processing_threshold,\n                    }).collect::<Vec<_>>();"
+      ],
+      [
+        "runner.rs",
+        "                drop(views);",
+        "                drop(views);\n                for (m, points) in dispatcher.manifolds_mut().iter_mut().zip(copied) {\n                    m.manifold.contacts_mut().copy_from_slice(&points);\n                }"
+      ]
+    ],
+    "delayed-release": [
+      [
+        "dispatcher.rs",
+        "        let index = self.algorithms[key.0 as usize]",
+        "        return;\n        let index = self.algorithms[key.0 as usize]"
+      ]
+    ],
+    "drop-empty-manifolds": [
+      [
+        "dispatcher.rs",
+        "        algorithm.manifold_index = Some(self.manifolds.len());",
+        "        if objects[a].contact.world.origin.sub(objects[b].contact.world.origin).length2() > 100.0 { return; }\n        algorithm.manifold_index = Some(self.manifolds.len());"
+      ]
+    ],
+    "inactive-clear": [
+      [
+        "dispatcher.rs",
+        "        if !needs_collision(input_bodies, objects) {\n            return;",
+        "        if !needs_collision(input_bodies, objects) {\n            if let Some(key) = *pair_algorithm { if let Some(i) = self.algorithms[key.0 as usize].as_ref().unwrap().manifold_index { self.manifolds[i].manifold.clear_contacts(); } }\n            return;"
+      ]
+    ],
+    "no-response-generation": [
+      [
+        "runner.rs",
+        "                    dispatcher.near_pair(key, proxies.map(|p| p.0 as usize), &views);",
+        "                    if proxies.iter().all(|p| objects[p.0 as usize].contact_response) {\n                        dispatcher.near_pair(key, proxies.map(|p| p.0 as usize), &views);\n                    }"
+      ]
+    ],
+    "omit-moved-owner-update": [
+      [
+        "dispatcher.rs",
+        "            if let Some(moved) = self.manifolds.get(index) {",
+        "            if let Some(moved) = self.manifolds.get(usize::MAX) {"
+      ]
+    ],
+    "per-pair-simplex": [
+      [
+        "dispatcher.rs",
+        "&mut self.simplex,",
+        "&mut VoronoiSimplexSolver::default(),"
+      ]
+    ],
+    "plane-endpoint-reversal": [
+      [
+        "dispatcher.rs",
+        "            bodies,\n            manifold:",
+        "            bodies: [a, b],\n            manifold:"
+      ]
+    ],
+    "recreate-algorithm": [
+      [
+        "dispatcher.rs",
+        "        if !needs_collision(input_bodies, objects) {",
+        "        if let Some(old) = pair_algorithm.take() { self.release(old); }\n        if !needs_collision(input_bodies, objects) {"
+      ]
+    ],
+    "stable-remove": [
+      [
+        "dispatcher.rs",
+        "            self.manifolds.swap_remove(index);\n            if let Some(moved) = self.manifolds.get(index) {\n                self.algorithms[moved.owner.0 as usize]\n                    .as_mut()\n                    .unwrap()\n                    .manifold_index = Some(index);\n            }",
+        "            self.manifolds.remove(index);\n            for j in index..self.manifolds.len() { self.algorithms[self.manifolds[j].owner.0 as usize].as_mut().unwrap().manifold_index = Some(j); }"
+      ]
+    ]
+  },
+  "mixed": {
+    "callback-omit": [
+      [
+        "solver.rs",
+        "            }\n            for &joint in self.selection.joints {\n                let constraint = &joints[joint];\n                let ids = constraint.bodies.map(|i| {\n                    self.bodies\n                        .companion_id(i)\n                        .or_else(|| (bodies[i].snapshot().inverse_mass == 0.0).then_some(0))\n                });\n                observe(\n                    self,\n                    SolveEvent::Obsolete {\n                        phase: Phase::Before,\n                        iteration,\n                        joint,\n                        bodies: ids,\n                    },\n                );\n                let [a_id, b_id] = constraint\n                    .bodies\n                    .map(|i| self.bodies.get_or_init(bodies, i));\n                let ids = [Some(a_id?), Some(b_id?)];\n                observe(\n                    self,\n                    SolveEvent::Obsolete {\n                        phase: Phase::After,\n                        iteration,\n                        joint,\n                        bodies: ids,\n                    },\n                );\n            }\n            for index in 0..self.normals.len() {\n",
+        "            }\n            let _ = (bodies,joints,self.selection);\n            for index in 0..self.normals.len() {\n"
+      ]
+    ],
+    "callback-preregister": [
+      [
+        "solver.rs",
+        "        }\n        build_rows(\n",
+        "        }\n        for j in joints.iter() { for i in j.bodies { solver.bodies.get_or_init(bodies, i).unwrap(); } }\n        build_rows(\n"
+      ]
+    ],
+    "carry-joint-impulse": [
+      [
+        "runner.rs",
+        "        for step in 0..steps {",
+        "        let mut previous_impulses = Vec::new();\n        for step in 0..steps {"
+      ],
+      [
+        "runner.rs",
+        "            emit(\n                &mut trace,\n                &format!(\"{case}\\t{step}\\t0\\t-1\\t-1\"),",
+        "            for (row, &impulse) in s.joint_rows.iter_mut().zip(&previous_impulses) {\n                row.applied_impulse = impulse;\n            }\n            emit(\n                &mut trace,\n                &format!(\"{case}\\t{step}\\t0\\t-1\\t-1\"),"
+      ],
+      [
+        "runner.rs",
+        "            let mut end = snapshot(&s, &bodies, &manifolds);",
+        "            previous_impulses = s.joint_rows.iter().map(|row| row.applied_impulse).collect();\n            let mut end = snapshot(&s, &bodies, &manifolds);"
+      ]
+    ],
+    "contact-setup-first": [
+      [
+        "solver.rs",
+        "        };\n        for &index in selection.joints {\n",
+        "        };\n        build_rows(\n            bodies,\n            manifolds,\n            selection.manifolds,\n            dt,\n            &mut solver.bodies,\n            &mut solver.normals,\n            &mut solver.frictions,\n        )?;\n        for &index in selection.joints {\n"
+      ],
+      [
+        "solver.rs",
+        "        }\n        build_rows(\n            bodies,\n            manifolds,\n            selection.manifolds,\n            dt,\n            &mut solver.bodies,\n            &mut solver.normals,\n            &mut solver.frictions,\n        )?;\n        Ok(solver)\n",
+        "        }\n\n        Ok(solver)\n"
+      ]
+    ],
+    "duplicate-body": [
+      [
+        "solver.rs",
+        "    ) -> Result<usize, UninitializedSolverSlot> {\n        if let Some(id) = self.companion_id(original) {\n            self.workspace.slot(id)?;\n",
+        "    ) -> Result<usize, UninitializedSolverSlot> {\n        if let Some(id) = None::<usize> {\n            self.workspace.slot(id)?;\n"
+      ]
+    ],
+    "duplicate-writeback": [
+      [
+        "solver.rs",
+        "                let state = bodies[i].snapshot();\n                bodies[i].set_linear_velocity(state.linear_velocity.add(solver_body.delta_linear));\n                bodies[i]\n",
+        "                let state = bodies[i].snapshot();\n                bodies[i].set_linear_velocity(state.linear_velocity.add(solver_body.delta_linear).add(solver_body.delta_linear));\n                bodies[i]\n"
+      ]
+    ],
+    "friction-order": [
+      [
+        "solver.rs",
+        "            }\n            for index in 0..self.frictions.len() {\n                let normal = self.normals[self.frictions[index].normal_index];\n",
+        "            }\n            for index in (0..self.frictions.len()).rev() {\n                let normal = self.normals[self.frictions[index].normal_index];\n"
+      ]
+    ],
+    "friction-skip": [
+      [
+        "solver.rs",
+        "                let normal = self.normals[self.frictions[index].normal_index];\n                if normal.numeric.applied_impulse > 0.0 {\n                    let limit = normal.friction * normal.numeric.applied_impulse;\n",
+        "                let normal = self.normals[self.frictions[index].normal_index];\n                if true {\n                    let limit = normal.friction * normal.numeric.applied_impulse;\n"
+      ]
+    ],
+    "lateral-writeback": [
+      [
+        "solver.rs",
+        "            manifolds[mi].points[pi].applied_impulse = row.numeric.applied_impulse;\n        }\n",
+        "            manifolds[mi].points[pi].applied_impulse = row.numeric.applied_impulse;\n            manifolds[mi].points[pi].lateral_impulses[0] = self.frictions[mi].numeric.applied_impulse;\n        }\n"
+      ]
+    ],
+    "lifetime-writeback": [
+      [
+        "solver.rs",
+        "            manifolds[mi].points[pi].applied_impulse = row.numeric.applied_impulse;\n        }\n",
+        "            manifolds[mi].points[pi].applied_impulse = row.numeric.applied_impulse;\n            manifolds[mi].points[pi].lifetime += 1;\n        }\n"
+      ]
+    ],
+    "normal-upper-clamp": [
+      [
+        "solver.rs",
+        "                    self.mode,\n                    true,\n                );\n",
+        "                    self.mode,\n                    false,\n                );\n"
+      ]
+    ],
+    "register-after-point-acceptance": [
+      [
+        "contact_solver.rs",
+        "        }\n        let [a_id, b_id] = manifold.bodies.map(|i| pool.get_or_init(bodies, i));\n        let ids = [a_id?, b_id?];\n        if ids == [0, 0] {\n            continue;\n        }\n        let [a, b] = manifold.bodies.map(|i| bodies[i].snapshot());\n",
+        "        }\n        let [a, b] = manifold.bodies.map(|i| bodies[i].snapshot());\n"
+      ],
+      [
+        "contact_solver.rs",
+        "            }\n            let rel = [\n",
+        "            }\n        let [a_id, b_id] = manifold.bodies.map(|i| pool.get_or_init(bodies, i));\n        let ids = [a_id?, b_id?];\n        if ids == [0, 0] {\n            continue;\n        }\n            let rel = [\n"
+      ]
+    ],
+    "register-masszero-kinematic": [
+      [
+        "solver.rs",
+        "        let state = bodies[original].snapshot();\n        if state.inverse_mass == 0.0 {\n            return Ok(0);\n",
+        "        let state = bodies[original].snapshot();\n        if state.inverse_mass == 0.0 && !state.is_kinematic {\n            return Ok(0);\n"
+      ]
+    ],
+    "separate-full-solves": [
+      [
+        "runner.rs",
+        "                &mut joints,\n                &mut manifolds,\n                selection,\n",
+        "                &mut joints,\n                &mut [],\n                GroupSelection { manifolds: &[], ..selection },\n"
+      ],
+      [
+        "runner.rs",
+        "            s.writeback(&mut bodies, &mut manifolds);",
+        "            s.writeback(&mut bodies, &mut manifolds);\n            let mut contacts = GroupSolver::setup(\n                &mut workspace, &mut objects, &bodies, &mut [], &mut manifolds,\n                GroupSelection { joints: &[], ..selection }, dt, mode,\n            ).unwrap();\n            contacts.iterate(&bodies, &[], |_, _| {}).unwrap();\n            contacts.writeback(&mut bodies, &mut manifolds);"
+      ]
+    ],
+    "ten-joint-then-ten-contact": [
+      [
+        "solver.rs",
+        "            }\n            for index in 0..self.normals.len() {\n",
+        "            }\n\n        }\n        for iteration in 0..10 {\n            for index in 0..self.normals.len() {\n"
+      ]
+    ],
+    "warmstart-0.0": [
+      [
+        "contact_solver.rs",
+        "                    * normal.diagonal_inverse;\n            normal.applied_impulse = point.applied_impulse * 0.85;\n            for (side, &id) in ids.iter().enumerate() {\n",
+        "                    * normal.diagonal_inverse;\n            normal.applied_impulse = point.applied_impulse * 0.0;\n            for (side, &id) in ids.iter().enumerate() {\n"
+      ]
+    ],
+    "warmstart-1.0": [
+      [
+        "contact_solver.rs",
+        "                    * normal.diagonal_inverse;\n            normal.applied_impulse = point.applied_impulse * 0.85;\n            for (side, &id) in ids.iter().enumerate() {\n",
+        "                    * normal.diagonal_inverse;\n            normal.applied_impulse = point.applied_impulse * 1.0;\n            for (side, &id) in ids.iter().enumerate() {\n"
+      ]
+    ],
+    "wrong-angular-factor": [
+      [
+        "solver.rs",
+        "    let angular_a = match mode {\n        SolverMode::Simd => row.angular_components[0].scale(impulse),\n        SolverMode::Scalar => product(row.angular_components[0], a.angular_factor.scale(impulse)),\n",
+        "    let angular_a = match mode {\n        SolverMode::Simd => product(row.angular_components[0], a.angular_factor.scale(impulse)),\n        SolverMode::Scalar => product(row.angular_components[0], a.angular_factor.scale(impulse)),\n"
+      ],
+      [
+        "solver.rs",
+        "    let angular_b = match mode {\n        SolverMode::Simd => row.angular_components[1].scale(impulse),\n        SolverMode::Scalar => product(row.angular_components[1], b.angular_factor.scale(impulse)),\n",
+        "    let angular_b = match mode {\n        SolverMode::Simd => product(row.angular_components[1], b.angular_factor.scale(impulse)),\n        SolverMode::Scalar => product(row.angular_components[1], b.angular_factor.scale(impulse)),\n"
+      ]
+    ],
+    "wrong-mode": [
+      [
+        "solver.rs",
+        "            frictions: Vec::new(),\n            mode,\n        };\n",
+        "            frictions: Vec::new(),\n            mode: { let _ = mode; SolverMode::Scalar },\n        };\n"
+      ]
+    ]
+  },
+  "motion": {
+    "activation-active-only": [
+      [
+        "world_objects.rs",
+        "    pub fn update_activation_state(&mut self, dt: f32, settings: DeactivationSettings) {\n        for &i in &self.non_static {",
+        "    pub fn update_activation_state(&mut self, dt: f32, settings: DeactivationSettings) {\n        for &i in &self.non_static {\n            if !self.objects[i].activation.is_active() { continue; }"
+      ]
+    ],
+    "activation-all-bodies": [
+      [
+        "world_objects.rs",
+        "    pub fn update_activation_state(&mut self, dt: f32, settings: DeactivationSettings) {\n        for &i in &self.non_static {",
+        "    pub fn update_activation_state(&mut self, dt: f32, settings: DeactivationSettings) {\n        for i in 0..self.bodies.len() {"
+      ]
+    ],
+    "activation-default-settings": [
+      [
+        "world_objects.rs",
+        "            object.activation.update_activation_state(\n                dt,\n                object.classification,\n                &mut linear,\n                &mut angular,\n                settings,\n            );",
+        "            object.activation.update_activation_state(\n                dt,\n                object.classification,\n                &mut linear,\n                &mut angular,\n                DeactivationSettings::default(),\n            );"
+      ]
+    ],
+    "activation-dynamic-only": [
+      [
+        "world_objects.rs",
+        "    pub fn update_activation_state(&mut self, dt: f32, settings: DeactivationSettings) {\n        for &i in &self.non_static {",
+        "    pub fn update_activation_state(&mut self, dt: f32, settings: DeactivationSettings) {\n        for &i in &self.non_static {\n            if self.objects[i].classification != CollisionClassification::Dynamic { continue; }"
+      ]
+    ],
+    "activation-force-setter": [
+      [
+        "activation.rs",
+        "        if !matches!(\n            self.state,\n            ActivationState::DisableDeactivation | ActivationState::DisableSimulation\n        ) {\n            self.state = state;\n        }",
+        "        self.force_activation_state(state);"
+      ]
+    ],
+    "activation-inclusive-time": [
+      [
+        "activation.rs",
+        "self.deactivation_time > settings.time",
+        "self.deactivation_time >= settings.time"
+      ]
+    ],
+    "activation-omit-angular": [
+      [
+        "world_objects.rs",
+        "            self.bodies[i].set_angular_velocity(angular);\n            self.bodies[i].set_linear_velocity(linear);\n        }\n    }\n\n    pub fn clear_forces",
+        "            self.bodies[i].set_linear_velocity(linear);\n        }\n    }\n\n    pub fn clear_forces"
+      ]
+    ],
+    "activation-omit-kernel": [
+      [
+        "world_objects.rs",
+        "            object.activation.update_activation_state(\n                dt,\n                object.classification,\n                &mut linear,\n                &mut angular,\n                settings,\n            );",
+        ""
+      ]
+    ],
+    "activation-omit-linear": [
+      [
+        "world_objects.rs",
+        "            self.bodies[i].set_angular_velocity(angular);\n            self.bodies[i].set_linear_velocity(linear);\n        }\n    }\n\n    pub fn clear_forces",
+        "            self.bodies[i].set_angular_velocity(angular);\n        }\n    }\n\n    pub fn clear_forces"
+      ]
+    ],
+    "activation-omit-velocities": [
+      [
+        "world_objects.rs",
+        "            self.bodies[i].set_angular_velocity(angular);\n            self.bodies[i].set_linear_velocity(linear);\n        }\n    }\n\n    pub fn clear_forces",
+        "        }\n    }\n\n    pub fn clear_forces"
+      ]
+    ],
+    "activation-zero-dt": [
+      [
+        "world_objects.rs",
+        "    pub fn update_activation_state(&mut self, dt: f32, settings: DeactivationSettings) {\n        for &i in &self.non_static {",
+        "    pub fn update_activation_state(&mut self, dt: f32, settings: DeactivationSettings) {\n        if dt == 0.0 { return; }\n        for &i in &self.non_static {"
+      ]
+    ],
+    "activation-zero-wants": [
+      [
+        "activation.rs",
+        "if self.state == ActivationState::IslandSleeping {",
+        "if self.state == ActivationState::WantsDeactivation {"
+      ]
+    ],
+    "clear-membership": [
+      [
+        "world_objects.rs",
+        "for &i in &self.non_static {\n            self.bodies[i].clear_forces();",
+        "for i in 0..self.bodies.len() {\n            self.bodies[i].clear_forces();"
+      ]
+    ],
+    "gravity-ignore-active": [
+      [
+        "world_objects.rs",
+        "if self.objects[i].activation.is_active() {\n                self.bodies[i].apply_gravity();",
+        "if true {\n                self.bodies[i].apply_gravity();"
+      ]
+    ],
+    "prediction-active-guard": [
+      [
+        "world_objects.rs",
+        "if self.data[i].collision_flags & 3 == 0 {\n                self.bodies[i].integrate_velocities(dt);",
+        "if self.data[i].collision_flags & 3 == 0 && self.objects[i].activation.is_active() {\n                self.bodies[i].integrate_velocities(dt);"
+      ]
+    ],
+    "prediction-omit-damping": [
+      [
+        "world_objects.rs",
+        "self.bodies[i].apply_damping(dt);",
+        ""
+      ]
+    ],
+    "prediction-world-target": [
+      [
+        "world_objects.rs",
+        "self.bodies[i].set_interpolation_world_transform(predicted);",
+        "self.bodies[i].set_world_transform(predicted);"
+      ]
+    ],
+    "save-membership": [
+      [
+        "world_objects.rs",
+        "for i in 0..self.bodies.len() {\n            if self.data[i].collision_flags & 2",
+        "for &i in &self.non_static {\n            if self.data[i].collision_flags & 2"
+      ]
+    ],
+    "save-motion-source": [
+      [
+        "world_objects.rs",
+        "let world = self.data[i].motion.get_world_transform();",
+        "let world = self.bodies[i].snapshot().world;"
+      ]
+    ],
+    "save-sleep-guard": [
+      [
+        "world_objects.rs",
+        "&& self.objects[i].activation.state != ActivationState::IslandSleeping",
+        "&& self.objects[i].activation.is_active()"
+      ]
+    ],
+    "sync-body-source": [
+      [
+        "world_objects.rs",
+        "let interpolated = state.interpolation_world.integrate(",
+        "let interpolated = state.world.integrate("
+      ]
+    ],
+    "sync-ignore-all": [
+      [
+        "world_objects.rs",
+        "if synchronize_all {",
+        "if synchronize_all && false {"
+      ]
+    ],
+    "sync-ignore-hit": [
+      [
+        "world_objects.rs",
+        "local_time * self.objects[i].hit_fraction,",
+        "local_time,"
+      ]
+    ],
+    "velocity-transpose": [
+      [
+        "math.rs",
+        ".multiply(self.basis.inverse())\n            .rotation()",
+        ".multiply(self.basis.transpose())\n            .rotation()"
+      ]
+    ]
+  },
+  "objects": {
+    "all-joints-disable-collisions": [
+      [
+        "world_objects.rs",
+        "let disable_collisions = mmd_uid.is_none() && desc.disable_collisions;",
+        "let disable_collisions = true;"
+      ]
+    ],
+    "filter-sign-loss": [
+      [
+        "world_objects.rs",
+        "filter: filter.unwrap_or(",
+        "filter: filter.map(|v| v.map(|x| x & 0x7fff)).unwrap_or("
+      ]
+    ],
+    "floor-mask-toggle": [
+      [
+        "world_objects.rs",
+        "self.set_flags(0, if on { 1 } else { -1 });",
+        "self.data[0].filter[1] = if on { -1 } else { 0 };"
+      ]
+    ],
+    "global-zero-normalize": [
+      [
+        "world_objects.rs",
+        "if mmd && v == 0.0 { 0.0 } else { v }",
+        "if v == 0.0 { 0.0 } else { v }"
+      ]
+    ],
+    "ignore-active": [
+      [
+        "world_objects.rs",
+        "self.gravity = gravity;\n        for &i in &self.non_static {\n            if self.objects[i].activation.is_active()",
+        "self.gravity = gravity;\n        for &i in &self.non_static {\n            if true"
+      ]
+    ],
+    "motion-body-confusion": [
+      [
+        "world_objects.rs",
+        "self.data[i].motion.set_world_transform(world);\n        Ok(())",
+        "self.bodies[i].set_world_transform(world);\n        Ok(())"
+      ]
+    ],
+    "omit-mmd-equilibrium": [
+      [
+        "world_objects.rs",
+        "if mmd_uid.is_some() && state.springs.iter().any(|s| s.enabled)",
+        "if false && state.springs.iter().any(|s| s.enabled)"
+      ]
+    ],
+    "public-equilibrium-calculation": [
+      [
+        "world_objects.rs",
+        "if mmd_uid.is_some() && state.springs.iter().any(|s| s.enabled)",
+        "if state.springs.iter().any(|s| s.enabled)"
+      ]
+    ],
+    "rebuild-nonstatic": [
+      [
+        "world_objects.rs",
+        "self.gravity = gravity;\n        for &i in &self.non_static {",
+        "self.gravity = gravity;\n        let rebuilt: Vec<_> = self.bodies.iter().enumerate().filter(|(_, b)| !b.snapshot().is_static && !b.snapshot().is_kinematic).map(|(i, _)| i).collect();\n        for &i in &rebuilt {"
+      ]
+    ],
+    "reseat-interpolation-write": [
+      [
+        "world_objects.rs",
+        "self.bodies[i].set_interpolation_velocities(Vec3::ZERO, Vec3::ZERO);\n        Ok(())",
+        "self.bodies[i].set_interpolation_velocities(Vec3::ZERO, Vec3::ZERO);\n        self.bodies[i].set_interpolation_world_transform(world);\n        Ok(())"
+      ]
+    ],
+    "stop-interpolation-clear": [
+      [
+        "world_objects.rs",
+        "let mut world = self.bodies[i].snapshot().world;\n        world.origin = origin;",
+        "self.bodies[i].set_interpolation_velocities(Vec3::ZERO, Vec3::ZERO);\n        let mut world = self.bodies[i].snapshot().world; world.origin = origin;"
+      ]
+    ]
+  },
+  "persistent": {
+    "append-keeps-old-slot": [
+      [
+        "solver.rs",
+        "        if index < self.slots.len() {\n            self.slots[index] = body;\n        } else {\n",
+        "        if index < self.slots.len() {\n            let _ = body;\n        } else {\n"
+      ]
+    ],
+    "capacity-plus-one": [
+      [
+        "solver.rs",
+        "            self.slots.truncate(self.live_len);\n            self.native_capacity = if index == 0 { 1 } else { 2 * index };\n        }\n",
+        "            self.slots.truncate(self.live_len);\n            self.native_capacity = if index == 0 { 1 } else { index + 1 };\n        }\n"
+      ]
+    ],
+    "joint-angular-reset": [
+      [
+        "solver.rs",
+        "                body.delta_linear = Vec3::ZERO;\n                body.delta_angular = Vec3::ZERO;\n            }\n",
+        "                body.delta_linear = Vec3::ZERO;\n            }\n"
+      ]
+    ],
+    "joint-delta-reset": [
+      [
+        "solver.rs",
+        "            let ids = [a_id?, b_id?];\n            for id in ids {\n                let body = solver.bodies.slot_mut(id);\n                body.delta_linear = Vec3::ZERO;\n                body.delta_angular = Vec3::ZERO;\n            }\n            for &row in rows.as_slice() {\n",
+        "            let ids = [a_id?, b_id?];\n            for &row in rows.as_slice() {\n"
+      ]
+    ],
+    "joint-linear-reset": [
+      [
+        "solver.rs",
+        "                let body = solver.bodies.slot_mut(id);\n                body.delta_linear = Vec3::ZERO;\n                body.delta_angular = Vec3::ZERO;\n",
+        "                let body = solver.bodies.slot_mut(id);\n                body.delta_angular = Vec3::ZERO;\n"
+      ]
+    ],
+    "live-capacity-conflation": [
+      [
+        "solver.rs",
+        "    pub fn live_entries(&self) -> &[SolverBody] {\n        &self.slots[..self.live_len]\n    }\n",
+        "    pub fn live_entries(&self) -> &[SolverBody] {\n        &self.slots[..]\n    }\n"
+      ]
+    ],
+    "per-group-companion-reset": [
+      [
+        "solver.rs",
+        "    ) -> Result<Self, UninitializedSolverSlot> {\n        assert_eq!(workspace.live_len, 0, \"unfinished solver group\");\n        if !selection.joints.is_empty() || !selection.manifolds.is_empty() {\n",
+        "    ) -> Result<Self, UninitializedSolverSlot> {\n        assert_eq!(workspace.live_len, 0, \"unfinished solver group\"); for o in objects.iter_mut() {o.companion_id=-1;}\n        if !selection.joints.is_empty() || !selection.manifolds.is_empty() {\n"
+      ]
+    ],
+    "reorder-global-joints": [
+      [
+        "solver.rs",
+        "        };\n        for &index in selection.joints {\n            let joint = &mut joints[index];\n",
+        "        };\n        for &index in selection.joints.iter().rev() {\n            let joint = &mut joints[index];\n"
+      ]
+    ],
+    "reorder-global-manifolds": [
+      [
+        "contact_solver.rs",
+        ") -> Result<(), super::solver::UninitializedSolverSlot> {\n    for &mi in selection {\n        let manifold = &mut manifolds[mi];\n",
+        ") -> Result<(), super::solver::UninitializedSolverSlot> {\n    for &mi in selection.iter().rev() {\n        let manifold = &mut manifolds[mi];\n"
+      ]
+    ],
+    "retained-zeroing": [
+      [
+        "solver.rs",
+        "    fn drop(&mut self) {\n        self.workspace.live_len = 0;\n    }\n",
+        "    fn drop(&mut self) {\n        self.workspace.live_len = 0; for b in &mut self.workspace.slots { b.delta_linear=Vec3::ZERO; b.delta_angular=Vec3::ZERO; }\n    }\n"
+      ]
+    ],
+    "retired-writeback": [
+      [
+        "solver.rs",
+        "        }\n        for solver_body in self.bodies.live_entries() {\n            if let Some(i) = solver_body.original {\n",
+        "        }\n        for solver_body in &self.bodies.workspace.slots {\n            if let Some(i) = solver_body.original {\n"
+      ]
+    ],
+    "simultaneous-alias-write": [
+      [
+        "solver.rs",
+        "    bodies[ib].delta_linear = match mode {\n        SolverMode::Simd => bodies[ib].delta_linear.sub(linear_b.scale(impulse)),\n        SolverMode::Scalar => bodies[ib]\n",
+        "    bodies[ib].delta_linear = match mode {\n        SolverMode::Simd => b.delta_linear.sub(linear_b.scale(impulse)),\n        SolverMode::Scalar => bodies[ib]\n"
+      ]
+    ],
+    "step-workspace-clearing": [
+      [
+        "runner.rs",
+        "for step in 0..2 {",
+        "for step in 0..2 { workspace = SolverWorkspace::default();"
+      ]
+    ],
+    "wrong-endpoint-mass": [
+      [
+        "contact_solver.rs",
+        "            for (side, &id) in ids.iter().enumerate() {\n                let original = manifold.bodies[side];\n                let state = bodies[original].snapshot();\n",
+        "            for (side, &id) in ids.iter().enumerate() {\n                let original = pool.slot(id).unwrap().original.unwrap_or(manifold.bodies[side]);\n                let state = bodies[original].snapshot();\n"
+      ]
+    ]
+  }
+}

@@ -141,10 +141,27 @@ pub struct PassStates {
     /// in the edge pass.
     pub cull: Option<u32>,
     pub blend: Option<wgpu::BlendState>,
+    blend_explicit: bool,
+    dest_explicit: bool,
+    separate_alpha: bool,
     pub write_mask: [wgpu::ColorWrites; 4],
 }
 
 impl PassStates {
+    pub(crate) fn blend_for(&self, enabled: bool, additive: bool) -> Option<wgpu::BlendState> {
+        if !enabled && !self.blend_explicit {
+            return None;
+        }
+        let mut blend = self.blend?;
+        if additive && !self.dest_explicit {
+            blend.color.dst_factor = wgpu::BlendFactor::One;
+            if !self.separate_alpha {
+                blend.alpha = blend.color;
+            }
+        }
+        Some(blend)
+    }
+
     pub fn read(states: &[StateAssignment]) -> PassStates {
         let mut s = PassStates {
             z_enable: true,
@@ -152,10 +169,12 @@ impl PassStates {
             z_func: None,
             cull: None,
             blend: None,
+            blend_explicit: false,
+            dest_explicit: false,
+            separate_alpha: false,
             write_mask: [wgpu::ColorWrites::ALL; 4],
         };
         let mut blend_on = true;
-        let mut separate = false;
         let mut color = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::SrcAlpha,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -176,10 +195,18 @@ impl PassStates {
                         _ => number(v).unwrap_or(3),
                     })
                 }
-                "alphablendenable" => blend_on = number(v).is_none_or(|n| n != 0),
-                "separatealphablendenable" => separate = number(v).is_some_and(|n| n != 0),
+                "alphablendenable" => {
+                    s.blend_explicit = true;
+                    blend_on = number(v).is_none_or(|n| n != 0);
+                }
+                "separatealphablendenable" => s.separate_alpha = number(v).is_some_and(|n| n != 0),
                 "srcblend" => color.src_factor = blend_factor(v).unwrap_or(color.src_factor),
-                "destblend" => color.dst_factor = blend_factor(v).unwrap_or(color.dst_factor),
+                "destblend" => {
+                    if let Some(factor) = blend_factor(v) {
+                        s.dest_explicit = true;
+                        color.dst_factor = factor;
+                    }
+                }
                 "blendop" => color.operation = blend_op(v).unwrap_or(color.operation),
                 "srcblendalpha" => alpha.src_factor = blend_factor(v).unwrap_or(alpha.src_factor),
                 "destblendalpha" => alpha.dst_factor = blend_factor(v).unwrap_or(alpha.dst_factor),
@@ -198,7 +225,7 @@ impl PassStates {
         if blend_on {
             s.blend = Some(wgpu::BlendState {
                 color,
-                alpha: if separate { alpha } else { color },
+                alpha: if s.separate_alpha { alpha } else { color },
             });
         }
         s

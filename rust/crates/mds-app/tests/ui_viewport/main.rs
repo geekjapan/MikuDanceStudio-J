@@ -6,6 +6,8 @@
 //! origin, bones 5 to 7 with rigid bodies) in the start-up camera (target (0, 10, 0), distance
 //! -45, no rotation), on an 800 x 600 viewport: bone `k` sits at x 400, y about 548 - 24.6 k.
 
+mod drag_precision;
+mod geometry;
 mod math;
 mod mouse;
 mod replay;
@@ -145,7 +147,7 @@ impl Rig {
     /// The screen point of bone `k` on [`SIZE`].
     pub fn bone_at(&self, k: usize) -> [f32; 2] {
         let r = viewport::rig(&self.e).unwrap();
-        let view = self.e.camera.view(SIZE[0] as u32, SIZE[1] as u32);
+        let view = self.e.camera_view(SIZE.map(|v| v as u32));
         let ([x, y], _) = viewport::screen(&r, &view, SIZE.map(|v| v as i32))[k].unwrap();
         [x as f32, y as f32]
     }

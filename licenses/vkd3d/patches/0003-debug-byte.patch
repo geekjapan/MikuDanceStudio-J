@@ -1,0 +1,29 @@
+vkd3d-shader 2.1: format each diagnostic byte as an unsigned value.
+
+This modification to vkd3d-shader 2.1 is under LGPL-2.1 or later.
+tools/vkd3d/build.sh applies it in the vkd3d-2.1 source directory with patch -p1.
+
+D3DBC comments may contain binary data. Promote the input through unsigned
+char so isprint() receives a valid byte and each hexadecimal escape uses
+the two digits that debugstr_an() reserves, also on signed-char hosts.
+
+--- a/libs/vkd3d-common/debug.c
++++ b/libs/vkd3d-common/debug.c
+@@ -289,7 +289,7 @@ const char *debugstr_an(const char *str, size_t n)
+ {
+     char *buffer, *ptr;
+     int escape_char;
+-    char c;
++    unsigned int c;
+
+     if (!str)
+         return "(null)";
+@@ -301,7 +301,7 @@ const char *debugstr_an(const char *str, size_t n)
+     *ptr++ = '"';
+     while (n-- && ptr <= buffer + VKD3D_DEBUG_BUFFER_SIZE - 8)
+     {
+-        c = *str++;
++        c = (unsigned char)*str++;
+
+         if ((escape_char = get_escape_char(c)))
+         {

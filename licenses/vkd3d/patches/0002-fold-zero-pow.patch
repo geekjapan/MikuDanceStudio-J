@@ -1,0 +1,107 @@
+vkd3d-shader 2.1: fold zero raised to a positive constant in legacy HLSL.
+
+This modification to vkd3d-shader 2.1 is under LGPL-2.1 or later.
+tools/vkd3d/build.sh applies it in the vkd3d-2.1 source directory with patch -p1.
+
+For SM1-3, preserve the float or half pow operation until its two operands
+have been constant-propagated. Fold a zero base with a positive exponent to
+exactly zero. Other constant lanes keep the log2, multiply, exp2 arithmetic
+and its invalid logarithm diagnostic. Nonconstant operations use the same
+instruction sequence as before. An explicit log2(0) still reports E5027.
+
+--- a/libs/vkd3d-shader/hlsl.h
++++ b/libs/vkd3d-shader/hlsl.h
+@@ -798,6 +798,7 @@
+     HLSL_OP2_MOD,
+     HLSL_OP2_MUL,
+     HLSL_OP2_NEQUAL,
++    HLSL_OP2_POW,
+     HLSL_OP2_RSHIFT,
+     /* SLT(a, b) retrieves 1.0 if (a < b), else 0.0. Only used for SM1-SM3 target vertex shaders. */
+     HLSL_OP2_SLT,
+--- a/libs/vkd3d-shader/hlsl.c
++++ b/libs/vkd3d-shader/hlsl.c
+@@ -3885,6 +3885,7 @@
+         [HLSL_OP2_MOD]         = "%",
+         [HLSL_OP2_MUL]         = "*",
+         [HLSL_OP2_NEQUAL]      = "!=",
++        [HLSL_OP2_POW]         = "pow",
+         [HLSL_OP2_RSHIFT]      = ">>",
+         [HLSL_OP2_SLT]         = "slt",
+ 
+--- a/libs/vkd3d-shader/hlsl.y
++++ b/libs/vkd3d-shader/hlsl.y
+@@ -4569,6 +4569,12 @@
+ 
+     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
+         return false;
++
++    /* In SM1-3 the intermediate log2(0) cannot be encoded even when the
++     * final power is finite. Keep the operands together until constant folding. */
++    if (ctx->profile->major_version < 4 && (params->args[0]->data_type->e.numeric.type == HLSL_TYPE_FLOAT
++            || params->args[0]->data_type->e.numeric.type == HLSL_TYPE_HALF))
++        return !!add_binary_arithmetic_expr(ctx, params->instrs, HLSL_OP2_POW, params->args[0], params->args[1], loc);
+ 
+     if (!(log = add_unary_arithmetic_expr(ctx, params->instrs, HLSL_OP1_LOG2, params->args[0], loc)))
+         return NULL;
+--- a/libs/vkd3d-shader/hlsl_constant_ops.c
++++ b/libs/vkd3d-shader/hlsl_constant_ops.c
+@@ -1637,6 +1637,26 @@
+             success = fold_nequal(ctx, &res, instr->data_type, arg1, arg2);
+             break;
+ 
++        case HLSL_OP2_POW:
++            for (i = 0; i < instr->data_type->e.numeric.dimx; ++i)
++            {
++                float base = arg1->value.u[i].f, exponent = arg2->value.u[i].f;
++                if (base == 0.0f && exponent > 0.0f)
++                {
++                    res.u[i].f = 0.0f;
++                }
++                else
++                {
++                    float log = log2f(base);
++                    if (!isfinite(log))
++                        hlsl_error(ctx, &instr->loc, VKD3D_SHADER_ERROR_HLSL_NON_FINITE_RESULT,
++                                "Infinities and NaNs are not allowed by the shader model.");
++                    res.u[i].f = exp2f(exponent * log);
++                }
++            }
++            success = true;
++            break;
++
+         case HLSL_OP2_RSHIFT:
+             success = fold_rshift(ctx, &res, instr->data_type, arg1, arg2);
+             break;
+--- a/libs/vkd3d-shader/hlsl_codegen.c
++++ b/libs/vkd3d-shader/hlsl_codegen.c
+@@ -6104,6 +6104,21 @@
+     return ret;
+ }
+ 
++/* Retain the original lowering for powers that were not constant. */
++static struct hlsl_ir_node *lower_pow(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, struct hlsl_block *block)
++{
++    struct hlsl_ir_node *log, *mul;
++    struct hlsl_ir_expr *expr;
++
++    if (instr->type != HLSL_IR_EXPR || hlsl_ir_expr(instr)->op != HLSL_OP2_POW)
++        return NULL;
++    expr = hlsl_ir_expr(instr);
++
++    log = hlsl_block_add_unary_expr(ctx, block, HLSL_OP1_LOG2, expr->operands[0].node, &instr->loc);
++    mul = hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_MUL, expr->operands[1].node, log);
++    return hlsl_block_add_unary_expr(ctx, block, HLSL_OP1_EXP2, mul, &instr->loc);
++}
++
+ /* Lower SQRT to RSQ + RCP. */
+ static struct hlsl_ir_node *lower_sqrt(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, struct hlsl_block *block)
+ {
+@@ -16777,6 +16792,7 @@
+     loop_unrolling_execute(ctx, body);
+     hlsl_run_const_passes(ctx, body);
+ 
++    replace_ir(ctx, lower_pow, body);
+     remove_unreachable_code(ctx, body);
+     hlsl_transform_ir(ctx, normalize_switch_cases, body, NULL);
+ 

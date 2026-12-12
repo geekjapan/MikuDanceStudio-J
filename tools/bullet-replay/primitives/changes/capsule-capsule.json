@@ -1,0 +1,40 @@
+{
+  "extra-margin": [
+    [
+      "src/core/contact.rs",
+      "    let distance = (len2.sqrt() - ra) - rb;\n",
+      "    let distance = (len2.sqrt() - (ra + 0.04)) - (rb + 0.04);\n"
+    ]
+  ],
+  "fixed-tangent": [
+    [
+      "src/core/contact.rs",
+      "    let normal = if len2 <= f32::EPSILON * f32::EPSILON {\n",
+      "    let normal = if true { Vec3([1.0, 0.0, 0.0]) } else if len2 <= f32::EPSILON * f32::EPSILON {\n"
+    ]
+  ],
+  "inclusive-threshold": [
+    [
+      "src/core/contact.rs",
+      "                    if distance < self.threshold {\n",
+      "                    if distance <= self.threshold {\n"
+    ],
+    [
+      "src/core/contact.rs",
+      "        if distance < self.threshold {\n",
+      "        if distance <= self.threshold {\n"
+    ]
+  ],
+  "omit-recompute": [
+    [
+      "src/core/contact.rs",
+      "        tb = -hb;\n        ta = clamp_a(tb * dot + at);\n",
+      "        tb = -hb;\n        let _ = (tb, dot, at);\n"
+    ],
+    [
+      "src/core/contact.rs",
+      "        ta = clamp_a(tb * dot + at);\n",
+      "        let _ = (tb, dot, at);\n"
+    ]
+  ]
+}

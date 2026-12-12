@@ -354,6 +354,7 @@ impl Editor {
                 | SelectAccessory(_)
                 | ToggleDisplayGroup(_)
                 | SetEditMode(_)
+                | SetViewOption { .. }
                 | SelectAllBones
                 | SelectUnregisteredBones
                 | CopyBonePose
@@ -463,6 +464,19 @@ impl Editor {
             .prepare_camera_frame(anchors, matches!(pass, CameraPass::Playing { .. }));
         self.camera = scene::camera_frame(frame);
         self.camera_offset = frame.offset;
+    }
+
+    pub fn output_size(&self) -> [u32; 2] {
+        let s = &self.doc.pmm.settings;
+        [s.render_width, s.render_height].map(|v| v.max(1) as u32)
+    }
+
+    pub(crate) fn window_projection(&self, size: [u32; 2]) -> [u32; 2] {
+        if self.doc.edit.viewport.is_some() {
+            self.output_size()
+        } else {
+            size
+        }
     }
 
     pub fn camera_view(&self, [width, height]: [u32; 2]) -> mds_render::View {

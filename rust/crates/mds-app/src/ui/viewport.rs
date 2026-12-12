@@ -969,7 +969,7 @@ struct Overlay {
 fn overlay(editor: &Editor, size: [i32; 2]) -> Overlay {
     let rig = rig(editor).filter(|_| size[0] > 0 && size[1] > 0);
     let screen = rig.as_ref().map_or_else(Vec::new, |r| {
-        let view = editor.camera_view(size.map(|v| v as u32));
+        let view = editor.camera_view(editor.window_projection(size.map(|v| v as u32)));
         screen(r, &view, size)
     });
     let center = rig
@@ -1260,8 +1260,24 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
             button(ui, ctx, a.id, b.label());
         }
     });
-    let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let ppp = ui.ctx().pixels_per_point();
+    let available = ui.available_rect_before_wrap();
+    let bounds = [
+        available.left(),
+        available.top(),
+        available.right(),
+        available.bottom(),
+    ]
+    .map(|v| (v * ppp).round() as i32);
+    let [l, t, r, b] = crate::viewport::fit_viewport(bounds, ctx.editor.output_size());
+    if l >= r || t >= b {
+        ctx.editor.doc.edit.viewport = None;
+        return;
+    }
+    ctx.editor.doc.edit.viewport = Some(crate::viewport::media_viewport([l, t, r, b]));
+    let point = |x: i32, y: i32| egui::pos2(x as f32 / ppp, y as f32 / ppp);
+    let rect = Rect::from_min_max(point(l, t), point(r, b));
+    let response = ui.allocate_rect(rect, Sense::click_and_drag());
     let (pressed, released, down) = ui.input(|i| {
         let p = &i.pointer;
         (p.primary_pressed(), p.primary_released(), p.primary_down())
@@ -1320,13 +1336,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     };
     input(ctx, &i);
 
-    let size = [(rect.width() * ppp) as u32, (rect.height() * ppp) as u32];
-    if let Some(viewport) = ctx
-        .viewport
-        .as_deref_mut()
-        .filter(|_| size[0] > 0 && size[1] > 0)
-    {
-        match viewport.show(ctx.editor, size) {
+    let size = [(r - l) as u32, (b - t) as u32];
+    if let Some(viewport) = ctx.viewport.as_deref_mut() {
+        let aa = super::view::options(ui.ctx(), ctx.editor).antialias;
+        match viewport.show_with_antialias(ctx.editor, size, aa) {
             Ok(texture) => {
                 let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                 ui.painter().image(texture, rect, uv, Color32::WHITE);

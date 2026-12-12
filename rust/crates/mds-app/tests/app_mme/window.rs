@@ -241,6 +241,18 @@ fn resizing_the_viewport_preserves_old_images_and_restores_the_same_frame() {
     let (same, _, changed) = viewport.draw(&editor, SIZE, 1).unwrap();
     assert!(!changed);
     assert_eq!(&a, same);
+    let (aa, _, changed) = viewport.draw(&editor, SIZE, 4).unwrap();
+    assert!(!changed);
+    assert!(read(device, queue, aa) != pixels);
+    let (same, _, changed) = viewport.draw(&editor, SIZE, 1).unwrap();
+    assert!(!changed);
+    assert!(read(device, queue, same) == pixels);
+    assert!(!editor
+        .mme
+        .log
+        .borrow()
+        .iter()
+        .any(|line| line.contains("wgpu errors")));
     let (b, _, changed) = viewport.draw(&editor, [128, 128], 1).unwrap();
     assert!(changed);
     assert_ne!(&a, b);
@@ -254,5 +266,41 @@ fn resizing_the_viewport_preserves_old_images_and_restores_the_same_frame() {
     let (reset, _, _) = viewport.draw(&editor, SIZE, 1).unwrap();
     assert_eq!(editor.mme.loaded(), 1);
     assert!(read(device, queue, reset) == pixels);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn window_samples_survive_post_and_offscreen_passes() {
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter (not a pass)");
+        return;
+    };
+    let lib = vkd3d_lib();
+    if let Err(e) = mds_shader::vkd3d::Vkd3d::open(&lib) {
+        eprintln!("SKIP: vkd3d-shader not loaded: {e} (not a pass)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mds-window-aa-{}", std::process::id()));
+    let (device, queue) = (gpu.device(), gpu.queue());
+    let mut viewport = mds_app::viewport::Viewport::new(device, queue).unwrap();
+    for name in ["post", "main", "offscreen", "objects"] {
+        stage(name, &dir, std::path::Path::new(""));
+        let mut editor = Editor::open(&dir.join(format!("{name}.pmm"))).unwrap();
+        editor.mme.vkd3d = Some(lib.clone());
+        for samples in [4, 1] {
+            let (target, _, _) = viewport.draw(&editor, SIZE, samples).unwrap();
+            let pixels = read(device, queue, target);
+            let log = editor.mme.log.borrow();
+            assert!(
+                !log.iter()
+                    .any(|line| line.contains("wgpu errors") || line.contains("skipped draws")),
+                "{name}: {log:?}"
+            );
+            assert!(
+                pixels.chunks_exact(4).any(|p| p != &pixels[..4]),
+                "{name}: {log:?}"
+            );
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

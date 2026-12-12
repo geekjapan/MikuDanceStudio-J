@@ -62,6 +62,12 @@ pub struct View<'a> {
     pub size: [u32; 2],
 }
 
+pub(crate) struct WindowTarget<'a> {
+    pub texture: &'a wgpu::Texture,
+    pub resolution: [u32; 2],
+    pub samples: Option<u32>,
+}
+
 /// The effects of a document and their assignment.
 pub struct Mme {
     pub switches: Switches,
@@ -553,7 +559,11 @@ impl Mme {
             doc,
             physics,
             view,
-            texture,
+            WindowTarget {
+                texture,
+                resolution: view.size,
+                samples: None,
+            },
             stage_at(&doc.pmm, view.frame),
         )
     }
@@ -564,14 +574,19 @@ impl Mme {
         doc: &Document,
         physics: &PhysicsScene,
         view: &View,
-        texture: &wgpu::Texture,
+        target: WindowTarget<'_>,
         stage: Stage<'_>,
     ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view.size, Some(device))?;
-        self.frame(rt, doc, physics, view, stage, None);
+        rt.host.window_samples = target.samples;
+        let viewport = Viewport {
+            resolution: target.resolution.into(),
+            size: view.size.into(),
+        };
+        self.frame(rt, doc, physics, view, stage, Some(viewport));
         let Runtime { gpu, host, .. } = rt;
-        host.output_into(gpu, texture)
+        host.output_into(gpu, target.texture)
     }
 
     /// 初期化が失敗したフレーム以降も、旧版と同じく成功するまで試す。

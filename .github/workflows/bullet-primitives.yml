@@ -37,7 +37,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bullet-pure"
           { git rev-parse HEAD; uname -a; rustup run 1.95.0 rustc -Vv; python3 --version; } 2>&1 | tee "$RUNNER_TEMP/bullet-pure/provenance.log"
-          git ls-files --stage rust/crates/mds-bullet rust/crates/mds-crtmath tools/bullet-rust-dbvt-check/fixtures.rs tools/bullet-rust-dbvt-check/native-topdown-nontermination.tsv tools/bullet-replay/primitives > "$RUNNER_TEMP/bullet-pure/source-manifest.txt"
+          git ls-files --stage rust/crates/mds-bullet rust/crates/mds-crtmath tools/bullet-rust-dbvt-check/fixtures.rs tools/bullet-rust-dbvt-check/native-topdown-nontermination.tsv tools/bullet-replay/primitives docs/prototypes/p1-bullet > "$RUNNER_TEMP/bullet-pure/source-manifest.txt"
       - name: Check all frozen fixtures without native code
         run: |
           set -o pipefail
@@ -47,6 +47,12 @@ jobs:
             args+=(--mutations)
           fi
           python3 -I -B tools/bullet-replay/primitives/check.py "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/bullet-pure/check.log"
+      - name: Replay the scalar P1 chain in both math modes
+        run: |
+          set -euo pipefail
+          args=(--release --locked --offline --manifest-path docs/prototypes/p1-bullet/rs/Cargo.toml)
+          cargo +1.95.0 test "${args[@]}" -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bullet-pure/p1-det.log"
+          cargo +1.95.0 test "${args[@]}" --no-default-features -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bullet-pure/p1-plain.log"
       - name: Save native-free evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

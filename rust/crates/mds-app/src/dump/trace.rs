@@ -27,6 +27,11 @@ pub fn run_trace(args: &[String]) -> Result<(), String> {
     if doc.pmm.models.is_empty() {
         return Err("the PMM loaded no model".into());
     }
+    let (mme, dialog) = crate::mme::Mme::autoload_report(&doc, Some(pmm));
+    if let Some(message) = dialog {
+        return Err(message);
+    }
+    mme.validate_effects(super::MME_BACKBUFFER)?;
     let dir = pmm.parent().unwrap_or(Path::new("."));
     let mut physics = PhysicsScene::new(&doc.pmm, |p| scene::read_model(dir, p))?;
 
@@ -42,5 +47,6 @@ pub(super) fn read_project(pmm: &Path) -> Result<mds_doc::Document, String> {
         let path = scene::resolve(dir, &accessory.path.text);
         mds_accessory::vac::load_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    super::checked_media(&doc, dir)?;
     Ok(doc)
 }

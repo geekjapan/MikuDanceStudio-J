@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """剛体の作業番号をグループ間で再利用する場面を旧版と照合する。"""
 import argparse
-from itertools import zip_longest
+from collections import Counter
+from itertools import groupby, zip_longest
 import json
 from pathlib import Path
 import platform
@@ -92,6 +93,30 @@ def compare(actual, expected, name):
             raise ValueError(f"{name} の {i} 行目に相違があります  観測 {a!r}  基準 {b!r}")
 
 
+def reversed_events(observed):
+    def phase(row):
+        if row.startswith(b"access setup_"):
+            return "setup"
+        if row.startswith(b"access finish "):
+            return "finish"
+        return None
+
+    groups = Counter()
+    changed = {"setup": 0, "finish": 0}
+    result = []
+    for name, rows in groupby(observed.splitlines(keepends=True), phase):
+        block = list(rows)
+        if name:
+            groups[name, len(block)] += 1
+            changed[name] += sum(a != b for a, b in zip(block, reversed(block)))
+            block.reverse()
+        result.extend(block)
+    require(groups == {("setup", 2): 108, ("finish", 2): 48, ("finish", 3): 36, ("finish", 4): 12},
+            f"逆順にする参照のまとまりが不正です {groups}")
+    require(changed == {"setup": 216, "finish": 216}, f"逆順の観測件数に相違があります {changed}")
+    return b"".join(result)
+
+
 def replay(work, out, expected):
     summaries = {}
     for variant, exe in build.variants(work):
@@ -102,7 +127,10 @@ def replay(work, out, expected):
             (out / f"{name}.stderr").write_bytes(result.stderr)
             require(result.returncode == 0, f"検証器の実行に失敗しました {name}")
             compare(result.stdout, expected["reset" if variant == "reset" else "original"], name)
-            events = b"" if variant == "original" else expected[variant + "-events"]
+            if variant == "reverse":
+                events = reversed_events(expected["observed-events"])
+            else:
+                events = b"" if variant == "original" else expected[variant + "-events"]
             compare(result.stderr, events, name + " の参照記録")
             summaries[name] = dict(states=reference.sha(result.stdout), events=reference.sha(result.stderr))
             print(name, f"{len(reference.SCENES)} scenes", flush=True)

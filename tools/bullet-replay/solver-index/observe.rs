@@ -1,6 +1,6 @@
 use crate::core::contact_solver::ContactManifold;
 use crate::core::islands::IslandObject;
-use crate::core::solver::{GroupSelection, GroupSolver, Phase, RowKind, SolveEvent, SolverBodies};
+use crate::core::solver::{GroupSelection, GroupSolver, SolverBodies};
 use crate::{GROUP, IDS};
 
 fn id(index: usize) -> usize {
@@ -73,29 +73,12 @@ pub fn setup(solver: &GroupSolver<'_, '_>) {
     }
 }
 
-pub fn iteration(solver: &GroupSolver<'_, '_>, event: SolveEvent) {
-    if let SolveEvent::Row {
-        kind,
-        phase: Phase::Before,
-        index,
-        ..
-    } = event
-    {
-        let (phase, mut ids) = match kind {
-            RowKind::Normal => ("normal", solver.normals[index].numeric.bodies),
-            RowKind::Friction => ("friction", solver.frictions[index].numeric.bodies),
-            _ => panic!("この場面にはジョイントがありません"),
-        };
-        // 引数を評価する順だけが処理系により異なる。向きは row 行でも比較する。
-        ids.sort_unstable();
-        for i in ids {
-            access(&solver.bodies, phase, i);
-        }
-    }
-}
-
-pub fn finish(pool: &SolverBodies<'_>) {
-    for i in 0..pool.live_len() {
-        access(pool, "finish", i);
+pub fn resolve(pool: &SolverBodies<'_>, mut ids: [usize; 2], lower_only: bool) {
+    // この 36 場面にはジョイントがなく、下限だけを持つ行は接触法線に対応する。
+    let phase = if lower_only { "normal" } else { "friction" };
+    // 引数の評価順は処理系により異なる。接触の向きは row 行で比較する。
+    ids.sort_unstable();
+    for i in ids {
+        access(pool, phase, i);
     }
 }

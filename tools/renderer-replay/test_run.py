@@ -163,6 +163,31 @@ class Captured(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.verify(self.out, True)
 
+    def test_gpu_skin_depth(self):
+        # 基点 aea1dd2f の 2 枚は超過数と最大誤差の両方で不合格。
+        # 合否が同じでも個別投影の誤差に戻った場合は検出する。
+        report = common.sample.load_json((EVIDENCE / "result.json").read_bytes())
+        images = {row["test"]: row for row in report["images"]}
+        for test, peak, error, over, total in (
+            ("skin_0", [327, 237], 78, 147, 6935),
+            ("skin_30", [360, 148], 112, 245, 7225),
+        ):
+            with self.subTest(test=test):
+                image = images[test]
+                metrics = image["metrics"]
+                maxima = image["maxima"]
+                self.assertEqual(maxima["documented_point"], peak)
+                self.assertEqual(maxima["documented_error"], error)
+                self.assertEqual(metrics["pixels"], 205206)
+                self.assertLessEqual(metrics["max"], 48)
+                self.assertLess(metrics["over4"], over)
+                self.assertLess(metrics["sum"], total)
+                point, = [p for p in image["points"] if [p["x"], p["y"]] == peak]
+                self.assertFalse(point["masked"])
+                observed = max(abs(point["observer"][k] - point["golden"][k]) for k in range(3))
+                self.assertEqual(maxima["actual_point_error"], observed)
+                self.assertLess(observed, error)
+
     def test_gpu_rejects_draw_changes(self):
         log = (EVIDENCE / "observed/golden2.stderr").read_text(encoding="utf-8")
         gpu.draw_report(log)

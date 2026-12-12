@@ -48,9 +48,9 @@ menu:283	menu	モデル非表示(&A)	character Non-display mode(&A)	src/window/c
 menu:253	menu	エッジ太さ(&E)	thickness of edge line(&E)	src/window/command_view_menu.cpp:832	view	ui::view::open_edge_thickness
 menu:286	menu	エッジ色(&B)	edge line color(&B)	src/window/command_view_menu.cpp:1464	view	ui::view::open_outline_color
 menu:277	menu	アンチエイリアス(&H)	anti-aliasing(&H)	src/window/command_view_menu.cpp:1327	view	ui::view::update
-menu:298	menu	ミップマップ(異方性フィルタ)(&M)	mipmap(anisotropic)(&M)	src/window/command_view_menu.cpp:1696	view	
+menu:298	menu	ミップマップ(異方性フィルタ)(&M)	mipmap(anisotropic)(&M)	src/window/command_view_menu.cpp:1696	view	ui::view::update
 menu:279	menu	セルフシャドウ表示(&P)	self-shadow(&P)	src/window/command_view_menu.cpp:1352	view	Command::SetViewOption
-menu:287	menu	ワイヤーフレーム表示(&R)	wire frame(&R)	src/window/command_view_menu.cpp:1500	view	
+menu:287	menu	ワイヤーフレーム表示(&R)	wire frame(&R)	src/window/command_view_menu.cpp:1500	view	ui::view::update
 menu:290	menu	フルスクリーン表示(Alt+Enter)	full screen(Alt+Enter)	src/window/command_view_menu.cpp:1540	view	ui::view::toggle_fullscreen
 menu:234	menu	fps無制限	fps no limit	src/window/command_file_menu.cpp:1913	view	Command::SetFpsLimit
 menu:235	menu	30fps制限	max fps restricted to 30fps	src/window/command_file_menu.cpp:1920	view	Command::SetFpsLimit
@@ -64,10 +64,10 @@ menu:213	menu	背景AVIファイル読込(&L)	load background AVI file(&L)	src/w
 menu:232	menu	背景画像ファイル読込(&R)	load background picture file(&R)	src/window/command_file_menu.cpp:1829	background	ui::background::load_picture
 menu:216	menu	背景AVI表示(&A)	show background AVI file(&A)	src/window/command_dispatch.cpp:541	background	ui::background::show_movie
 menu:233	menu	背景画像表示(&P)	show background picture file(&P)	src/window/command_file_menu.cpp:1893	background	ui::background::show_picture
-menu:243	menu	ｽｸﾘｰﾝ用ｷｬﾌﾟﾁｬOFF(&V)	screen capture mode OFF(&V)	src/window/command_file_menu.cpp:2053	background	
-menu:244	menu	ON･モード１(全画面) (&M)	ON.mode01(&M)	src/window/command_file_menu.cpp:2063	background	
-menu:245	menu	ON･モード２(4:3比率) (&N)	ON.mode02(&N)	src/window/command_file_menu.cpp:2072	background	
-menu:246	menu	ON･モード３(背景AVI) (&B)	ON.mode03(&B)	src/window/command_file_menu.cpp:2081	background	
+menu:243	menu	ｽｸﾘｰﾝ用ｷｬﾌﾟﾁｬOFF(&V)	screen capture mode OFF(&V)	src/window/command_file_menu.cpp:2053	background	ui::background::capture
+menu:244	menu	ON･モード１(全画面) (&M)	ON.mode01(&M)	src/window/command_file_menu.cpp:2063	background	ui::background::capture
+menu:245	menu	ON･モード２(4:3比率) (&N)	ON.mode02(&N)	src/window/command_file_menu.cpp:2072	background	ui::background::capture
+menu:246	menu	ON･モード３(背景AVI) (&B)	ON.mode03(&B)	src/window/command_file_menu.cpp:2081	background	ui::background::capture
 menu:226	menu	リップフレーム全て削除	delete all mouse frame	src/window/command_file_menu.cpp:1323	expression	ui::expression::delete_lip
 menu:224	menu	vsqによるリップシンク	lip-sync with .VSQ file	src/window/command_file_menu.cpp:1147	expression	ui::expression::load_vsq
 menu:225	menu	リップフレーム時間シフト	time shifting mouse frame	src/window/command_file_menu.cpp:1242	expression	ui::expression::shift_lip
@@ -144,7 +144,7 @@ ctl:438	button	登　録	register	src/window/command_frame_edit.cpp:1548	model-p
 ctl:439	checkbox	<kModelVisibleCheckbox>	<kModelVisibleCheckbox>	src/window/command_frame_edit.cpp:1566	model-panel	ui::model_panel::flip
 ctl:440	toggle	影	shadow	src/window/command_frame_edit.cpp:1577	model-panel	ui::model_panel::flip
 ctl:441	toggle	加算	Add-syn	src/window/command_frame_edit.cpp:1585	model-panel	ui::model_panel::flip
-ctl:442	button	外	OP	src/window/command_frame_edit.cpp:1655	model-panel	
+ctl:442	button	外	OP	src/window/command_frame_edit.cpp:1655	model-panel	ui::model_panel::open_outside_parent
 ctl:443	combo	<kIkChainCombo>	<kIkChainCombo>	~src/window/command_dispatch.cpp:153	model-panel	ui::model_panel::show
 ctl:444	radio	<kIkOnRadio>	<kIkOnRadio>	src/window/command_frame_edit.cpp:1598	model-panel	ui::model_panel::ik
 ctl:445	radio	<kIkOffRadio>	<kIkOffRadio>	src/window/command_frame_edit.cpp:1608	model-panel	ui::model_panel::ik
@@ -152,7 +152,7 @@ ctl:446	toggle	パース	perspect	src/window/command_frame_edit.cpp:1627	camera-
 ctl:447	slider	<kFovSlider>	<kFovSlider>	~src/window/ui_hscroll.cpp:232	camera-panel	ui::camera_panel::set_fov
 ctl:448	edit	<kFovEdit>	<kFovEdit>	~src/window/ui_edit_commit.cpp:324	camera-panel	ui::camera_panel::commit_fov
 ctl:449	combo	<kMainComboNormal>	<kMainComboNormal>	~src/window/command_dispatch.cpp:210	bone-panel	ui::bone_panel::set_camera_parent_model
-ctl:450	combo	<kBoneRegisterCombo>	<kBoneRegisterCombo>	~src/window/command_dispatch.cpp:213	bone-panel	
+ctl:450	combo	<kBoneRegisterCombo>	<kBoneRegisterCombo>	~src/window/command_dispatch.cpp:213	bone-panel	ui::bone_panel::set_camera_parent_bone
 ctl:451	button	初期化	reset	src/window/command_panel_toggles.cpp:331	camera-panel	ui::camera_panel::reset
 ctl:452	button	登　録	register	src/window/command_panel_toggles.cpp:391	camera-panel	ui::camera_panel::register
 ctl:453	button	－	-	src/window/command_panel_toggles.cpp:357	camera-panel	Command::SetPanelExpanded
@@ -289,7 +289,7 @@ dlg:IDD_TOON_TEXTURE	dialog	トゥーンテクスチャ	toon texture	src/window/
 dlg:IDD_PHYSICS_MODEL	dialog	物理演算モデル	physics model	src/window/command_view_menu.cpp:973	dialog	
 dlg:IDD_GRAVITY	dialog	重力設定	gravity setting	src/window/command_view_menu.cpp:1124	dialog	ui::dialog::gravity_body
 dlg:IDD_MODEL_DRAW_ORDER	dialog	モデル描画順設定	model disply order	src/window/command_view_menu.cpp:1519	dialog	ui::dialog::draw_order_body
-dlg:IDD_OUTSIDE_PARENT	dialog	外部親設定	outside parent(OP) setting	src/window/command_frame_edit.cpp:1351	dialog	
+dlg:IDD_OUTSIDE_PARENT	dialog	外部親設定	outside parent(OP) setting	src/window/command_frame_edit.cpp:1351	dialog	ui::dialog::op_body
 dlg:IDD_MODEL_CALCULATE_ORDER	dialog	モデル計算順設定	model calculate order	src/window/command_view_menu.cpp:1532	dialog	ui::dialog::calc_order_body
 dlg:IDD_PHYSICS_FRAME_CONVERSION	dialog	物理ON/OFFフレーム変換	change physics ON/OFF frame	src/window/command_view_menu.cpp:1227	dialog	ui::dialog::physics_body
 dlg:IDD_PMM_MISSING_MODEL	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1056	dialog	
@@ -354,15 +354,15 @@ mouse:ctrl-rmb-drag	mouse		Ctrl + right drag: dolly the camera distance	src/app/
 mouse:mmb-drag	mouse		Middle drag: pan the view offsets (model mode) or the camera target; Shift fast, Ctrl fine	src/app/pump_navigation.cpp:367	viewport	ui::viewport::view_drag
 mouse:wheel	mouse		Wheel: dolly the camera distance or the camera target; over the timeline strip while playing it scrolls the strip	src/window/ui_scroll_mouse.cpp:154	viewport	
 mouse:timeline-margin-click	mouse		Click the margin column of a row to toggle its display flag	src/window/ui_editor_click.cpp:439	timeline	ui::timeline::click_margin
-mouse:timeline-name-click	mouse		Click a bone/morph row name to select the row and insert a key	src/window/ui_editor_click.cpp:461	timeline	
+mouse:timeline-name-click	mouse		Click a bone/morph row name to select the row and insert a key	src/window/ui_editor_click.cpp:461	timeline	ui::timeline::click_name
 mouse:timeline-cell-click	mouse		Click timeline cells to select keys or ranges	src/window/ui_editor_click.cpp:685	timeline	ui::timeline::click_cell
 mouse:timeline-frame-strip-click	mouse		Click the frame strip to set the current frame	src/window/ui_editor_click.cpp:801	timeline	ui::timeline::click_strip
 mouse:timeline-name-rect-click	mouse		Click the bone/morph name rectangles to insert a key and mark the row	src/window/ui_editor_click.cpp:934	timeline	ui::timeline::click_plus
-mouse:timeline-dblclick	mouse		Double click the frame strip to jump to that frame and reload the models	src/window/ui_mouse_misc.cpp:91	timeline	
+mouse:timeline-dblclick	mouse		Double click the frame strip to jump to that frame and reload the models	src/window/ui_mouse_misc.cpp:91	timeline	ui::timeline::click_strip
 mouse:timeline-key-drag	mouse		Drag selected keys sideways to move them to other frames	src/window/ui_mousemove.cpp:340	timeline	ui::timeline::move_keys
-mouse:timeline-hover	mouse		Hover highlight of timeline rows and cells	src/window/ui_mousemove.cpp:406	timeline	
+mouse:timeline-hover	mouse		Hover highlight of timeline rows and cells	src/window/ui_mousemove.cpp:406	timeline	ui::timeline::grid
 mouse:curve-point-drag	mouse		Drag the interpolation curve control points	src/window/ui_mousemove.cpp:626	timeline	ui::timeline::drag_curve_point
-mouse:sidebar-resize	mouse		Drag the sidebar edge to resize it	src/window/ui_mousemove.cpp:297	view	
+mouse:sidebar-resize	mouse		Drag the sidebar edge to resize it	src/window/ui_mousemove.cpp:297	view	ui::timeline::sidebar
 mouse:rmb-dblclick	mouse		Right double click: switch the panel mode and park the cursor on the viewport tools	src/window/ui_mouse_misc.cpp:284	viewport	
 mouse:tool-view-dolly	mouse		Top-right view tool 1: left drag dollies the camera distance	src/app/frame_modes.cpp:527	viewport	ui::viewport::input
 mouse:tool-view-pan	mouse		Top-right view tool 2: left drag pans the view offsets (model mode) or the camera target	src/app/frame_modes.cpp:530	viewport	ui::viewport::input

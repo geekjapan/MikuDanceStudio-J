@@ -33,11 +33,16 @@ pub fn run_trace(args: &[String]) -> Result<(), String> {
     file::write_atomic(out, |writer| physics.write_trace(writer, frames))
 }
 
-/// The PMM loader asks for a replacement file on a missing or unreadable
-/// accessory. No dialog can be answered in the native headless modes.
+/// 非表示の診断モードではモデルやアクセサリの代替ファイルを選択できない。
+/// モデルを描画しないメッシュ出力でも、PMM の読み込みが完了するまでは書き込まない。
 pub(super) fn read_project(pmm: &Path) -> Result<mds_doc::Document, String> {
     let doc = file::read(pmm)?;
     let dir = pmm.parent().unwrap_or(Path::new("."));
+    for (file, model) in doc.models.iter().zip(&doc.pmm.models) {
+        if matches!(file, mds_doc::ModelFile::Missing) {
+            return Err(format!("{}: model file not found", model.path.text));
+        }
+    }
     for accessory in &doc.pmm.accessories {
         let path = scene::resolve(dir, &accessory.path.text);
         mds_accessory::vac::load_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;

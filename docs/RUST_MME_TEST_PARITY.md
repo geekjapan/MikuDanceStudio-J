@@ -134,6 +134,7 @@ Pmd0 = objects.fx
 ```
 
 - `selfshadow-0.mme.txt` と `selfshadow-30.mme.txt` で `param Idx - 0 2 1x1x0 1` を確認する。先頭モデルへの割り当てを `Pmd1` に変えても同じ。両モデルとも PMM の `toon` が 1 のときだけ `object_ss` が動く。0 または 2 を読み込んだ場合の `Idx` は 0。
+- この入力の輪郭色は PMX と PMD のどちらも `param EdgeColor EDGECOLOR 1 3 1x4x0 0 0 0 1`。PMD はスキニング後も読み込み時の不透明な黒を保つ。PMX の更新後の材質色は `mds-mmert/tests/material_textures.rs` の `sampled_slots_follow_the_draw_snapshot_without_sticking` で確認する。
 - 試験では影を切るキーを 2 フレームに置く。0 フレームは緑、2 フレームは赤。読み込み時の編集モードが 0 または 1 なら 0 フレームで `Plain` は既に 1、2 以上なら −1。影の距離はこの手法の選択に影響しない。
 - アクセサリーに割り当てた場合は、0 フレームでは保存した影の状態、再生が進んだらキーの値を使う。本体の手法がない場合は標準描画に戻り、輪郭用の手法は独立して選ぶ。
 - ウィンドウ試験は編集中、再生中、停止後に描画したテクスチャ、各描画前後の PMM、別名で保存したプロジェクトの再読み込みを照合する。

@@ -45,7 +45,7 @@ pub enum Entry {
         keys: Vec<(u32, Option<BoneKey>)>,
     },
     /// `SnapshotPoseBeforeFrameChange` (VA 0x004A0080): every bone's pose and
-    /// the frame left.
+    /// the frame at the time of the snapshot.
     BonePoseWithFrame { frame: u32, pose: Vec<PoseSnapshot> },
 }
 
@@ -57,9 +57,13 @@ pub struct History {
     pub redo: [Entry; SLOTS],
     pub cursor: usize,
     pub latest: usize,
-    /// `undoDirty` / `redoDirty`, which enable the buttons and Ctrl+Z/X.
+    /// Ctrl+Z / Ctrl+X always use undoDirty / redoDirty.
     pub undo_dirty: bool,
     pub redo_dirty: bool,
+    /// RefreshFrameContext sets 400 and 401 without changing either dirty bit.
+    /// Undo and redo can then update just one button, so keep both states.
+    pub undo_button: bool,
+    pub redo_button: bool,
 }
 
 /// The saved pose of `bones` as an undo snapshot.
@@ -105,13 +109,34 @@ fn restore_keys(pool: &mut KeyPool<BoneKey>, keys: &[(u32, Option<BoneKey>)]) {
 }
 
 impl History {
-    /// `AdvanceUndo` and the store of a new entry; disables redo.
-    pub fn push(&mut self, entry: Entry) {
+    fn set_undo(&mut self, enabled: bool) {
+        self.undo_dirty = enabled;
+        self.undo_button = enabled;
+    }
+
+    fn set_redo(&mut self, enabled: bool) {
+        self.redo_dirty = enabled;
+        self.redo_button = enabled;
+    }
+
+    /// AdvanceUndo updates the ring. The caller controls the buttons.
+    pub(crate) fn advance(&mut self, entry: Entry) {
         self.cursor = (self.cursor + 1) % SLOTS;
         self.latest = self.cursor;
         self.undo[self.cursor] = entry;
         self.undo_dirty = true;
         self.redo_dirty = false;
+    }
+
+    pub(crate) fn sync_buttons(&mut self) {
+        self.undo_button = self.undo_dirty;
+        self.redo_button = self.redo_dirty;
+    }
+
+    /// An edit that enables undo and disables redo.
+    pub fn push(&mut self, entry: Entry) {
+        self.advance(entry);
+        self.sync_buttons();
     }
 
     /// 削除後の SeekModelFrame が作る姿勢は、古い側の枠だけが上書きされた後の
@@ -188,9 +213,9 @@ impl History {
             }
         }
         if matches!(self.undo[self.cursor], Entry::Empty) || self.cursor == self.latest {
-            self.undo_dirty = false;
+            self.set_undo(false);
         }
-        self.redo_dirty = true;
+        self.set_redo(true);
         frame
     }
 
@@ -202,7 +227,7 @@ impl History {
             let c = self.cursor;
             match &self.redo[c] {
                 Entry::Empty => {
-                    self.redo_dirty = false;
+                    self.set_redo(false);
                     break;
                 }
                 Entry::BonePose(pose) => {
@@ -226,9 +251,9 @@ impl History {
             }
         }
         if self.cursor == self.latest {
-            self.redo_dirty = false;
+            self.set_redo(false);
         }
-        self.undo_dirty = true;
+        self.set_undo(true);
         frame
     }
 }

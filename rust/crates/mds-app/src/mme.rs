@@ -176,6 +176,14 @@ pub fn emm_path(pmm: &Path) -> PathBuf {
     pmm.with_extension("emm")
 }
 
+/// 非再生時にボーン操作中なら、旧版の EffectRenderEnabled は固定描画を選ぶ。
+pub(crate) fn edit_stage<'a>(doc: &Document, mut stage: Stage<'a>) -> Stage<'a> {
+    if doc.pmm.timeline.edit_mode < 2 {
+        stage.self_shadow = None;
+    }
+    stage
+}
+
 impl Mme {
     /// No effects: the scene of a document without an EMM and without effect files beside its
     /// objects.

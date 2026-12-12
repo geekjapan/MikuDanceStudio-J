@@ -53,7 +53,7 @@ jobs:
           args=(--release --locked --offline --manifest-path docs/prototypes/p1-bullet/rs/Cargo.toml)
           cargo +1.95.0 test "${args[@]}" -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bullet-pure/p1-det.log"
           cargo +1.95.0 test "${args[@]}" --no-default-features -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bullet-pure/p1-plain.log"
-      - name: Check relative output directories with CDPATH set
+      - name: Check P1 output under another project with CDPATH set
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -63,6 +63,8 @@ jobs:
             mkdir -p "$base/alternate/out/p1/run-$(uname -m)-$mode"
           done
           cd "$base"
+          mkdir -p out/.cargo
+          printf '[build]\ntarget = "no-such-target-p1"\n' > out/.cargo/config.toml
           CDPATH="$base/alternate" sh "$proto/linux_run.sh" out/p1
           for mode in plain det; do
             trace="out/p1/run-$(uname -m)-$mode/trace.txt"

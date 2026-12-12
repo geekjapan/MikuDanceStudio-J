@@ -38,13 +38,26 @@ fn direct(base: &Path, stored: &str) -> Option<PathBuf> {
         .or_else(|| paths.iter().find_map(|p| resolve_path_ci(p)))
 }
 
+fn project_userfile(project: &Path, suffix: &str) -> Option<PathBuf> {
+    // PathToProjectDir は PMM パスの最初の UserFile より前だけを残す。
+    let dir = if project.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        project
+    };
+    let absolute = std::path::absolute(dir).ok()?;
+    let (prefix, _) = absolute.to_str()?.split_once("UserFile")?;
+    direct(Path::new(""), &format!("{prefix}{suffix}"))
+}
+
 fn locate(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool) -> PathBuf {
-    // ResolveUserFilePath は保存された絶対名がまだ有効な場合も UserFile を先に試す。
-    if let Some(index) = stored.find("UserFile") {
-        for base in app.into_iter().chain([project]) {
-            if let Some(file) = direct(base, &stored[index..]) {
-                return file;
-            }
+    let suffix = stored.find("UserFile").map(|i| &stored[i..]);
+    if let Some(suffix) = suffix {
+        if let Some(file) = app
+            .and_then(|root| direct(root, suffix))
+            .or_else(|| project_userfile(project, suffix))
+        {
+            return file;
         }
     }
 
@@ -75,6 +88,9 @@ fn locate(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool)
     }
 
     // 別の OS に移したプロジェクトは PMM からの相対名と同じファイル名でも開ける。
+    if let Some(file) = suffix.and_then(|name| direct(project, name)) {
+        return file;
+    }
     if !absolute && !drive {
         if let Some(file) = direct(project, stored) {
             return file;
@@ -96,7 +112,7 @@ mod tests {
     }
 
     #[test]
-    fn userfile_moves_with_the_app_then_with_the_project_before_the_original() {
+    fn userfile_prefers_the_app_then_a_shared_userfile_tree_then_the_original() {
         let dir = std::env::temp_dir().join(format!("mds-userfile-{}", std::process::id()));
         let app = dir.join("app");
         let project = dir.join("project");
@@ -105,11 +121,19 @@ mod tests {
         let stored = original.to_str().unwrap();
         let a = put(&app, name);
         let b = put(&project, name);
+        let nested = project.join("UserFile/Project");
+        fs::create_dir_all(&nested).unwrap();
         assert_eq!(locate(&project, stored, Some(&app), true), a);
+        assert_eq!(locate(&nested, stored, Some(&app), true), a);
         fs::remove_file(a).unwrap();
-        assert_eq!(locate(&project, stored, Some(&app), false), b);
-        fs::remove_file(b).unwrap();
+        assert_eq!(locate(&nested, stored, Some(&app), false), b);
+        assert_eq!(
+            locate(&project.join("userfile/Project"), stored, Some(&app), false),
+            original
+        );
         assert_eq!(locate(&project, stored, Some(&app), false), original);
+        fs::remove_file(&original).unwrap();
+        assert_eq!(locate(&project, stored, Some(&app), false), b);
         fs::remove_dir_all(dir).unwrap();
     }
 

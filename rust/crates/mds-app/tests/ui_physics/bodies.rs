@@ -1,7 +1,7 @@
 use crate::rig::Rig;
 use egui::{Color32, Shape};
 use mds_app::ui::physics::{self, body_matrix, segments, world_poses};
-use mds_app::ui::{Ctx, viewport};
+use mds_app::ui::{viewport, Ctx};
 
 /// The bone-derived `BuildFollowMatrix` (`mds-physics`) is the pose Bullet has for a body the
 /// bone drives or follows; a body of mode 2 keeps only the bone's rotation (the readback drops its

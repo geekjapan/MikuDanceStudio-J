@@ -69,7 +69,7 @@ def evaluate(mode, out):
     if mode == "gpu":
         result = gpu.verify(out)
         print(f'全 {result["calls"]} 描画・{result["samples"]} サンプルと床の変更 2 条件を照合')
-        print("既知の差は selfshadow_30 と skin_0 / skin_30 の画像、床 A0 の影描画と XZ 座標です。")
+        print("影マップへの実描画は旧版の 2 回と一致。画像の差は skin_0 と skin_30、床の座標差は XZ に残ります。")
         return result
     result = windows(out) if mode == "windows" else measure.verify(out)
     rust = result["rust"] if mode == "windows" else result

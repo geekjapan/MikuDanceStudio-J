@@ -264,6 +264,22 @@ pub fn with_stage_lit<R>(
     with_stage_at(doc, assets, shot, light, time, draw)
 }
 
+pub(crate) fn posed_meshes<'a>(
+    doc: &'a Document,
+    assets: &'a Assets,
+    physics: &'a PhysicsScene,
+) -> impl Iterator<Item = Result<(&'a mds_pose::model::Model, &'a Mesh), &'static str>> {
+    doc.pmm.models.iter().zip(&assets.meshes).map(|(m, mesh)| {
+        let model = physics
+            .scene
+            .models
+            .iter()
+            .find(|s| s.slot == m.slot)
+            .ok_or("model slot lost")?;
+        Ok((model, mesh))
+    })
+}
+
 /// 動画だけは整数フレームのほかに再生カーソルや録画の通し番号を参照する。
 pub(crate) fn with_stage_at<R>(
     doc: &Document,
@@ -275,19 +291,16 @@ pub(crate) fn with_stage_at<R>(
 ) -> Result<R, String> {
     let pmm = &doc.pmm;
     let models = &shot.physics.scene.models;
-    let poses: Vec<_> = pmm
-        .models
+    let mut poses = Vec::with_capacity(pmm.models.len());
+    for pair in posed_meshes(doc, assets, shot.physics) {
+        let (model, mesh) = pair?;
+        if model.visible != 0 {
+            poses.push((mesh, scene::pose_of(model)));
+        }
+    }
+    let drawn: Vec<_> = poses
         .iter()
-        .map(|m| {
-            let model = models.iter().find(|s| s.slot == m.slot);
-            model.map(scene::pose_of).ok_or("model slot lost")
-        })
-        .collect::<Result<_, _>>()?;
-    let drawn: Vec<_> = assets
-        .meshes
-        .iter()
-        .zip(&poses)
-        .map(|(m, p)| (m, Some(p)))
+        .map(|(mesh, pose)| (*mesh, Some(pose)))
         .collect();
     let states: Vec<_> = pmm
         .accessories

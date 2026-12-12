@@ -488,7 +488,7 @@ def archive_extract(archive,dest):
         tar.extractall(dest,filter='data')
 
 
-def image_analysis(control,observed,gold_dir,c,logs,capture_dir,capture_rows,replay_dir):
+def image_analysis(control,observed,gold_dir,c,logs,capture_dir,capture_rows,replay_dir,*,failures=FAILURES):
     results = []
     expected_files = {name+suffix for name in c['gates'].values() for suffix in ('.png','-diff.png')}
     require({p.name for p in control.iterdir()} == {p.name for p in observed.iterdir()} == expected_files,'canonical image coverage')
@@ -510,7 +510,7 @@ def image_analysis(control,observed,gold_dir,c,logs,capture_dir,capture_rows,rep
                  'max':max(unmasked),'sum':sum(unmasked),'tolerance':4,'min_close':0.9999,'max_limit':48}
         close = score['close_count']/score['pixels']
         score['passes'] = close >= .9999 and score['max'] <= 48
-        require(score['passes'] == (test not in FAILURES),'canonical score/failure set')
+        require(score['passes'] == (test not in failures),'canonical score/failure set')
         for log in logs:
             rows = re.findall(re.escape(name)+r': (\d+) px \((\d+) masked\), within 4 ([0-9.]+), max (\d+), mean ([0-9.]+)',log)
             require(rows == [(str(len(unmasked)),str(sum(mask)),f'{close:.5f}',str(score['max']),f"{score['sum']/score['pixels']:.4f}")], 'canonical printed metric mismatch')

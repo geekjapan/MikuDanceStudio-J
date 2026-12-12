@@ -4735,7 +4735,7 @@ unsafe extern "C" fn shader_print_src_operand(
     mut src: *const vsir_src_operand,
     mut suffix: *const ::core::ffi::c_char,
 ) {
-    let mut src_modifier: vkd3d_shader_src_modifier = (*src).modifiers;
+    let mut src_modifier: vkd3d_shader_src_modifier = (*crate::required(src)).modifiers;
     let mut buffer: *mut vkd3d_string_buffer = &raw mut (*compiler).buffer;
     let mut swizzle: uint32_t = (*src).swizzle;
     let mut modifier: *const ::core::ffi::c_char = b"\0".as_ptr()
@@ -7288,7 +7288,7 @@ pub unsafe extern "C" fn d3d_asm_compile(
     it = vsir_program_iterator(&raw mut (*program).instructions);
     ins = vsir_program_iterator_head(&raw mut it);
     while !ins.is_null() {
-        match (*ins).opcode {
+        match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_ELSE
             | vkd3d_shader_opcode::VSIR_OP_ENDIF
             | vkd3d_shader_opcode::VSIR_OP_ENDLOOP

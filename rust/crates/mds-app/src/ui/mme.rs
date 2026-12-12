@@ -5,6 +5,9 @@
 //! The switches live in the editor's [`crate::mme::Mme`]; which windows are open, and the file
 //! answers of the window-less runs, in [`STATE`].
 
+mod settings;
+pub use settings::load_settings;
+
 use super::Ctx;
 use crate::actions::Action;
 use std::cell::RefCell;
@@ -43,6 +46,8 @@ struct State {
     log: bool,
     about: bool,
     dialog: bool,
+    ini: Option<PathBuf>,
+    skip_checked: bool,
     selected: BTreeSet<Row>,
     /// The objects Subset-Extract expanded.
     expanded: BTreeSet<usize>,
@@ -93,14 +98,25 @@ fn english(ctx: &Ctx) -> bool {
     ctx.egui.as_ref().is_some_and(super::help::english)
 }
 
-/// 40005: the modeless dialog; the default effect is snapshotted for Cancel.
+fn mapping_id() -> egui::Id {
+    egui::Id::unique("mme.mapping")
+}
+
+/// 40005 は開いている割当画面を前面に戻す。新規作成時だけ作業状態を初期化する。
 fn open_mapping(ctx: &mut Ctx) -> Result<(), String> {
-    let default = ctx.editor.mme.default.clone();
     STATE.with_borrow_mut(|s| {
-        s.dialog = true;
-        s.dirty = false;
-        s.default_snapshot = default;
+        if !s.dialog {
+            s.dialog = true;
+            s.dirty = false;
+            s.default_snapshot = ctx.editor.mme.default.clone();
+            s.expanded.clear();
+            s.selected.clear();
+            s.tab = None;
+        }
     });
+    if let Some(egui) = &ctx.egui {
+        egui.move_to_top(egui::LayerId::new(egui::Order::Middle, mapping_id()));
+    }
     Ok(())
 }
 
@@ -119,12 +135,20 @@ fn toggle_auto_reload(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// 40022: `g_emmAutoSave` flips (`mme_ui.cpp:383`, default on, `callbacks.cpp:445`). The C++ also
-/// writes it to `MMEffect.ini`; the application keeps no such file.
+/// 40022 は現在の保存動作を変更し、次回の起動設定にも反映する。
 fn toggle_auto_save(ctx: &mut Ctx) -> Result<(), String> {
     let s = &mut ctx.editor.mme.switches;
     s.auto_save = !s.auto_save;
-    Ok(())
+    settings::write(settings::AUTO_SAVE, s.auto_save)
+}
+
+/// 40028 が変更するのはダイアログ側のフラグ。SAS は起動時に読んだ値を使う。
+fn toggle_skip_validation(_: &mut Ctx) -> Result<(), String> {
+    let checked = STATE.with_borrow_mut(|s| {
+        s.skip_checked = !s.skip_checked;
+        s.skip_checked
+    });
+    settings::write(settings::SKIP, checked)
 }
 
 /// 40004: `MmeUiReloadAllEffects` (`mme_ui.cpp:614`): every effect compiles again from the
@@ -293,7 +317,7 @@ pub mod dialog {
     use std::path::{Path, PathBuf};
 
     const ACTIONS: &[Action] = &[
-        Action::inline("dlg:IDD_MME_MAPPING"),
+        Action::run("dlg:IDD_MME_MAPPING", super::open_mapping, false),
         Action::run("menu:mme-dialog-40009", open_emm, false),
         Action::run("menu:mme-dialog-40010", save_emm, false),
         Action::run("menu:mme-dialog-40016", open_emd, false),
@@ -315,11 +339,10 @@ pub mod dialog {
         Action::inline("ctl:mme-dialog-1003"),
         Action::inline("mouse:mme-dialog-dblclick"),
         Action::inline("drop:mme-dialog"),
-        // `DlgToggleSkipValidation` (mme_dlg.cpp:1992) flips the engine's SkipValidation, read
-        // when an effect loads; wgpu validates every pipeline and has no switch to skip it.
-        Action::dropped(
+        Action::run(
             "menu:mme-dialog-40028",
-            "wgpu has no switch to skip device validation (default reported to the operator 2026-10-26)",
+            super::toggle_skip_validation,
+            false,
         ),
     ];
 
@@ -581,10 +604,16 @@ pub mod dialog {
                 Row::Object(o) => {
                     let a = &mut mme.assignments[o];
                     a.effect = effect.to_string();
-                    a.shown = true;
+                    if !effect.is_empty() {
+                        a.shown = true;
+                    }
                 }
                 Row::Subset(o, s) => {
-                    mme.assignments[o].subsets.insert(s, effect.to_string());
+                    let a = &mut mme.assignments[o];
+                    a.subsets.insert(s, effect.to_string());
+                    if !effect.is_empty() {
+                        a.subset_shows.insert(s, true);
+                    }
                 }
             }
         }
@@ -604,7 +633,7 @@ pub mod dialog {
 
     /// 40012 and 1008: the selection unassigned.
     fn remove_effect(ctx: &mut Ctx) -> Result<(), String> {
-        if !selected(true).is_empty() {
+        if !selected(false).is_empty() {
             write_selection(ctx, "");
         }
         Ok(())
@@ -832,9 +861,28 @@ pub mod dialog {
         }
         let en = english(ctx);
         let t = |ja: &'static str, e: &'static str| if en { e } else { ja };
+        // モデルレス画面の表示中でも主画面からモデルを削除できる。
+        let count = ctx.editor.mme.assignments.len();
+        state(|s| {
+            s.selected
+                .retain(|&r| subset_of(r).is_none_or(|(o, _)| o < count));
+            s.expanded.retain(|&o| o < count);
+        });
+        // DlgSyncSelectionState は選択行と、モデル単位の操作が可能な行を区別する。
+        let enabled = !selected(false).is_empty();
+        let whole = whole_objects().len();
+        let expanded = state(|s| {
+            let mut ids = s
+                .selected
+                .iter()
+                .filter_map(|&r| subset_of(r).map(|v| v.0))
+                .peekable();
+            ids.peek().is_some() && ids.all(|o| s.expanded.contains(&o))
+        });
         let mut open = true;
         let b = crate::ui::button;
         egui::Window::new(t("エフェクトファイル割り当て", "Map Effect File"))
+            .id(super::mapping_id())
             .open(&mut open)
             .show(ui.ctx(), |ui| {
                 egui::MenuBar::new().ui(ui, |ui| {
@@ -853,30 +901,47 @@ pub mod dialog {
                         );
                         ui.separator();
                         let m = t("模型为单位导入设定(&M)", "Open by Model(&M)");
-                        b(ui, ctx, "menu:mme-dialog-40016", m);
+                        ui.add_enabled_ui(whole > 0, |ui| b(ui, ctx, "menu:mme-dialog-40016", m));
                         let n = t("模型为单位保存设定(&N)", "Save by Model(&N)");
-                        b(ui, ctx, "menu:mme-dialog-40017", n);
+                        ui.add_enabled_ui(whole == 1, |ui| b(ui, ctx, "menu:mme-dialog-40017", n));
                         ui.separator();
                         b(ui, ctx, "menu:mme-dialog-40011", t("关闭(&C)", "Close(&C)"));
                     });
                     ui.menu_button(t("编辑(&E)", "Edit(&E)"), |ui| {
-                        let f = t("文件选择(&F)", "Set Effect File(&F)");
-                        b(ui, ctx, "menu:mme-dialog-40007", f);
-                        let n = t("解除(&N)", "Remove Effect(&N)");
-                        b(ui, ctx, "menu:mme-dialog-40012", n);
-                        let h = t("不显示/显示(&H)", "Hide/Show(&H)");
-                        b(ui, ctx, "menu:mme-dialog-40013", h);
-                        let r = t("重置为默认设定(&R)", "Reset with default(&R)");
-                        b(ui, ctx, "menu:mme-dialog-40008", r);
-                        ui.separator();
-                        let e = t("子集展开(&E)", "Subset-Extract(&E)");
-                        b(ui, ctx, "menu:mme-dialog-40006", e);
+                        ui.add_enabled_ui(enabled, |ui| {
+                            let f = t("文件选择(&F)", "Set Effect File(&F)");
+                            b(ui, ctx, "menu:mme-dialog-40007", f);
+                            let n = t("解除(&N)", "Remove Effect(&N)");
+                            b(ui, ctx, "menu:mme-dialog-40012", n);
+                            let h = t("不显示/显示(&H)", "Hide/Show(&H)");
+                            b(ui, ctx, "menu:mme-dialog-40013", h);
+                            let r = t("重置为默认设定(&R)", "Reset with default(&R)");
+                            b(ui, ctx, "menu:mme-dialog-40008", r);
+                            ui.separator();
+                            super::item(
+                                ui,
+                                ctx,
+                                "menu:mme-dialog-40006",
+                                "子集展开(&E)",
+                                "Subset-Extract(&E)",
+                                Some(expanded),
+                            );
+                        });
                     });
                     ui.menu_button(t("工具(&T)", "Tool(&T)"), |ui| {
                         // Enabled only when the first selected row has an effect (mme_dlg.cpp:1088).
                         let d = t("反编译特效文件(&D)", "Disassemble Effect(&D)");
                         let has = !selected_effect(ctx).is_empty();
                         ui.add_enabled_ui(has, |ui| b(ui, ctx, "menu:mme-dialog-40014", d));
+                        ui.separator();
+                        super::item(
+                            ui,
+                            ctx,
+                            "menu:mme-dialog-40028",
+                            "跳过设备验证(&S)",
+                            "Skip Device Validation(&S)",
+                            Some(state(|s| s.skip_checked)),
+                        );
                     });
                 });
                 // The tab control (1002) and its caption (1004, `DlgRefreshCaption`,
@@ -931,14 +996,16 @@ pub mod dialog {
                             });
                     });
                 ui.horizontal(|ui| {
-                    b(ui, ctx, "ctl:mme-dialog-1007", t("文件选择", "Set Effect"));
-                    b(ui, ctx, "ctl:mme-dialog-1008", t("解除", "Remove Effect"));
-                    b(
-                        ui,
-                        ctx,
-                        "ctl:mme-dialog-1011",
-                        t("不显示/显示", "Hide/Show"),
-                    );
+                    ui.add_enabled_ui(enabled, |ui| {
+                        b(ui, ctx, "ctl:mme-dialog-1007", t("文件选择", "Set Effect"));
+                        b(ui, ctx, "ctl:mme-dialog-1008", t("解除", "Remove Effect"));
+                        b(
+                            ui,
+                            ctx,
+                            "ctl:mme-dialog-1011",
+                            t("不显示/显示", "Hide/Show"),
+                        );
+                    });
                     ui.separator();
                     b(ui, ctx, "ctl:mme-dialog-1", t("确定", "OK"));
                     b(ui, ctx, "ctl:mme-dialog-2", t("取消", "Cancel"));
@@ -949,7 +1016,7 @@ pub mod dialog {
                 });
             });
         if !open {
-            state(|s| s.dialog = false);
+            ctx.run("ctl:mme-dialog-2");
         }
         if let Some(mut text) = disassembly() {
             let (mut open, mut close) = (true, false);
@@ -973,7 +1040,7 @@ pub mod dialog {
 
     /// `MDS_APP_MME_TAB=<target>` opens the dialog when the window starts and selects the tab
     /// of the offscreen target of that name once its effect loads, for screenshots.
-    fn startup(ctx: &Ctx) {
+    fn startup(ctx: &mut Ctx) {
         thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
         if DONE.get() {
             return;
@@ -982,7 +1049,9 @@ pub mod dialog {
             DONE.set(true);
             return;
         };
-        state(|s| s.dialog = true);
+        if !state(|s| s.dialog) {
+            ctx.run("dlg:IDD_MME_MAPPING");
+        }
         let targets = ctx.editor.mme.offscreen_targets();
         if let Some(t) = targets.iter().find(|t| t.name == want) {
             select_tab(Some(key(t)));
@@ -990,10 +1059,21 @@ pub mod dialog {
         }
     }
 
-    /// Files dropped while the dialog is open go to it.
+    /// モデルレス画面と主画面が同じファイルを二度処理しないようにする。
+    pub(crate) fn handles_drop(egui: &egui::Context) -> bool {
+        if !state(|s| s.dialog) {
+            return false;
+        }
+        let layer = egui::LayerId::new(egui::Order::Middle, super::mapping_id());
+        egui.input(|i| i.pointer.hover_pos()).map_or_else(
+            || egui.top_layer_id() == Some(layer),
+            |pos| egui.layer_id_at(pos) == Some(layer),
+        )
+    }
+
     pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
         startup(ctx);
-        if !state(|s| s.dialog) {
+        if !handles_drop(ui.ctx()) {
             return;
         }
         let paths: Vec<PathBuf> = ui.input(|i| {

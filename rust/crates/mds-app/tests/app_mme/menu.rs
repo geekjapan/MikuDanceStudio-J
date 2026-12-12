@@ -661,3 +661,238 @@ fn a_failed_effect_does_not_reopen_an_acknowledged_shader_warning_each_frame() {
         assert_eq!(attempts, attempt + 1);
     }
 }
+
+#[test]
+fn mme_system_flags_follow_the_ini_reader_and_keep_unrelated_bytes() {
+    use mds_app::ui::mme::load_settings;
+    let dir = scratch("ini-parse");
+    let ini = dir.join("MMEffect.ini");
+    let mut editor = Editor::empty();
+    load_settings(&dir, &mut editor);
+    assert!(editor.mme.switches.auto_save);
+    assert!(!editor.mme.switches.skip_validation);
+    for (bytes, auto, skip) in [
+        (&b""[..], false, false),
+        (b"[System]\nSkipValidation=true", false, true),
+        (
+            b"[System]\nEMMAutoSave=TRUE\nSkipValidation=True",
+            false,
+            false,
+        ),
+        (
+            b"[System]\nEMMAutoSave=true ; text\nEMMAutoSave=false\nSkipValidation = true # text",
+            true,
+            true,
+        ),
+        (
+            b"[Other]\nEMMAutoSave=true\nSkipValidation=true",
+            false,
+            false,
+        ),
+        (b"[system]\nEMMAutoSave=true", false, false),
+        (b"EMMAutoSave=false", true, false),
+        (b"\xef\xbb\xbf[System]\nEMMAutoSave=false", true, false),
+        (b"[System]\nSkipValidation=true\nbad key=true", true, false),
+    ] {
+        std::fs::write(&ini, bytes).unwrap();
+        load_settings(&dir, &mut editor);
+        let s = editor.mme.switches;
+        assert_eq!((s.auto_save, s.skip_validation), (auto, skip), "{bytes:?}");
+        assert_eq!(std::fs::read(&ini).unwrap(), bytes);
+    }
+    std::fs::write(
+        &ini,
+        b"[System]\r\nEMMAutoSave = true ; \x82\xa0\r\n[Other]\r\nEMMAutoSave=true",
+    )
+    .unwrap();
+    load_settings(&dir, &mut editor);
+    run(&mut editor, "menu:mme-40022");
+    run(&mut editor, "menu:mme-dialog-40028");
+    assert_eq!(std::fs::read(&ini).unwrap(),b"[System]\r\nSkipValidation=true\r\nEMMAutoSave = false ; \x82\xa0\r\n[Other]\r\nEMMAutoSave=true");
+    assert!(!editor.mme.switches.auto_save);
+    assert!(!editor.mme.switches.skip_validation);
+    assert!(!editor.modified);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn auto_save_is_live_but_the_material_selector_reads_on_startup() {
+    use mds_app::ui::mme::load_settings;
+    let dir = scratch("ini-reopen");
+    let (mut editor, project) = control("ini-pmm");
+    let pmm = project.join("saved.pmm");
+    let ini = dir.join("MMEffect.ini");
+    load_settings(&dir, &mut editor);
+    run(&mut editor, "menu:mme-40022");
+    assert_eq!(
+        std::fs::read(&ini).unwrap(),
+        b"[System]\r\nEMMAutoSave=false\r\n"
+    );
+    editor.save_as(&pmm).unwrap();
+    assert!(!emm_path(&pmm).exists());
+    run(&mut editor, "dlg:IDD_MME_MAPPING");
+    assert!(open_windows()[2]);
+    run(&mut editor, "menu:mme-dialog-40028");
+    assert!(!dirty());
+    run(&mut editor, "ctl:mme-dialog-2");
+    assert!(!editor.mme.switches.skip_validation);
+    let mut restart = Editor::empty();
+    load_settings(&dir, &mut restart);
+    assert!(restart.mme.switches.skip_validation);
+    assert!(!restart.mme.switches.auto_save);
+    restart.adopt(Editor::open(&pmm).unwrap()).unwrap();
+    assert!(restart.mme.switches.skip_validation);
+    assert!(!restart.mme.switches.auto_save);
+    run(&mut restart, "menu:mme-40022");
+    assert!(restart.save().unwrap());
+    assert!(emm_path(&pmm).is_file());
+    assert!(!project.join("MMEffect.ini").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(project).unwrap();
+}
+
+#[test]
+fn reactivating_mapping_keeps_the_draft_and_reopening_resets_selection() {
+    let (mut editor, dir) = control("mapping-reopen");
+    let fx = dir.join("mmegold/control.fx");
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    select(&[Row::Default]);
+    answer(Some(fx.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
+    assert!(dirty());
+    run(&mut editor, "dlg:IDD_MME_MAPPING");
+    assert!(dirty());
+    assert!(dialog::rows(&ctx(&mut editor, &mut String::new())).contains(&Row::Subset(0, 0)));
+    run(&mut editor, "ctl:mme-dialog-2");
+    assert!(editor.mme.default.is_empty());
+    run(&mut editor, "dlg:IDD_MME_MAPPING");
+    assert!(!dirty());
+    assert!(!dialog::rows(&ctx(&mut editor, &mut String::new())).contains(&Row::Subset(0, 0)));
+    assert!(dialog::selected_effect(&ctx(&mut editor, &mut String::new())).is_empty());
+    select(&[Row::Default]);
+    answer(Some(fx.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
+    run(&mut editor, "ctl:mme-dialog-1005");
+    run(&mut editor, "ctl:mme-dialog-1008");
+    assert!(editor.mme.default.is_empty());
+    assert!(dirty());
+    run(&mut editor, "menu:mme-40005");
+    run(&mut editor, "ctl:mme-dialog-2");
+    assert_eq!(editor.mme.default, fx.to_string_lossy());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mapping_receives_the_drop_once_and_the_tool_menu_updates_the_ini() {
+    use egui::{
+        accesskit::{Action, ActionRequest, NodeId, TreeId},
+        Event, RawInput,
+    };
+    use mds_app::ui::{file, help, mme};
+    #[derive(Debug)]
+    struct DropPath(PathBuf);
+    impl egui::DroppedFile for DropPath {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+    let (mut editor, dir) = control("mapping-draw");
+    mme::load_settings(&dir, &mut editor);
+    run(&mut editor, "menu:mme-40005");
+    let gui = egui::Context::default();
+    gui.enable_accesskit();
+    help::set_english(&gui, true);
+    let draw = |editor: &mut Editor, input: RawInput| {
+        let mut status = String::new();
+        let mut out = gui.run_ui(input, |ui| {
+            let mut c = ctx(editor, &mut status);
+            c.egui = Some(gui.clone());
+            file::pass(ui, &mut c);
+            dialog::pass(ui, &mut c);
+            dialog::show(ui, &mut c);
+        });
+        out.textures_delta.clear();
+        assert!(status.is_empty(), "{status}");
+        out.platform_output.accesskit_update.unwrap().nodes
+    };
+    let click = |target_node: NodeId| RawInput {
+        events: vec![Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data: None,
+        })],
+        ..Default::default()
+    };
+    draw(&mut editor, RawInput::default());
+    let nodes = draw(&mut editor, RawInput::default());
+    for label in ["Set Effect", "Remove Effect", "Hide/Show", "Apply"] {
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(label) && n.is_disabled()),
+            "{label}"
+        );
+    }
+    let (tool, _) = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Tool(&T)"))
+        .unwrap();
+    draw(&mut editor, click(*tool));
+    let nodes = draw(&mut editor, RawInput::default());
+    let (id, _) = nodes
+        .iter()
+        .find(|(_, n)| {
+            n.label()
+                .is_some_and(|v| v.contains("Skip Device Validation"))
+        })
+        .unwrap();
+    draw(&mut editor, click(*id));
+    assert_eq!(
+        std::fs::read(dir.join("MMEffect.ini")).unwrap(),
+        b"[System]\r\nSkipValidation=true\r\n"
+    );
+    draw(&mut editor, RawInput::default());
+    select(&[Row::Object(1)]);
+    let path = dir.join("mmegold/control.fx");
+    let input = RawInput {
+        dropped_files: vec![std::sync::Arc::new(DropPath(path.clone()))],
+        ..Default::default()
+    };
+    let before = editor.mme.assignments[0].effect.clone();
+    draw(&mut editor, input);
+    assert_eq!(editor.mme.assignments[0].effect, before);
+    assert_eq!(editor.mme.assignments[1].effect, path.to_string_lossy());
+    assert!(dirty());
+    run(&mut editor, "menu:mme-dialog-40011");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mapping_only_unhides_a_row_when_setting_a_nonempty_effect() {
+    let (mut editor, dir) = control("mapping-visibility");
+    let fx = dir.join("mmegold/control.fx");
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    run(&mut editor, "ctl:mme-dialog-1011");
+    run(&mut editor, "ctl:mme-dialog-1008");
+    assert!(!editor.mme.assignments[0].shown);
+    answer(Some(fx.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
+    assert!(editor.mme.assignments[0].shown);
+    select(&[Row::Subset(0, 0)]);
+    run(&mut editor, "ctl:mme-dialog-1011");
+    run(&mut editor, "menu:mme-dialog-40012");
+    assert!(!editor.mme.assignments[0].subset_shown(0));
+    answer(Some(fx));
+    run(&mut editor, "menu:mme-dialog-40007");
+    assert!(editor.mme.assignments[0].subset_shown(0));
+    run(&mut editor, "ctl:mme-dialog-1");
+    std::fs::remove_dir_all(dir).unwrap();
+}

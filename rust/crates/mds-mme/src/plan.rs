@@ -522,6 +522,19 @@ pub fn select(
     sphere: bool,
     toon: bool,
 ) -> (Option<usize>, bool) {
+    select_with_validation(sas, mode, subset, tex, sphere, toon, false)
+}
+
+/// SasSelectTechnique は SkipValidation 時もシェーダーの対応バージョンを調べる。
+pub fn select_with_validation(
+    sas: &Sas,
+    mode: i32,
+    subset: i32,
+    tex: bool,
+    sphere: bool,
+    toon: bool,
+    skip_validation: bool,
+) -> (Option<usize>, bool) {
     let mut fallback = None;
     for &h in &sas.technique_order {
         let Some(t) = find_tech(sas, h) else {
@@ -537,7 +550,12 @@ pub fn select(
         if !ok(t.use_texture, tex) || !ok(t.use_spheremap, sphere) || !ok(t.use_toon, toon) {
             continue;
         }
-        if t.hardware_ok {
+        let valid = if skip_validation {
+            t.shader_caps_ok
+        } else {
+            t.hardware_ok
+        };
+        if valid {
             return (Some(h), true);
         }
         fallback = Some(h);

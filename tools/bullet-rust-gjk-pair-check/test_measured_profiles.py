@@ -1063,6 +1063,7 @@ class FiniteMeasurementTests(unittest.TestCase):
                 'rust/crates/mds-bullet/src/core/world_objects.rs'})
             expected.update('rust/crates/mds-bullet/' + name
                             for name in ('Cargo.toml', 'src/lib.rs', 'examples/chain8.rs'))
+            expected.add('rust/crates/mds-crtmath/README.md')
             self.assertEqual({path for path in old if old[path] != current[path]},expected)
         captured = {**measured_profiles.bridge_protected_source_map(self.manifest, 'linux-arm64'),
                     **measurement['captured_verification_sha256']}

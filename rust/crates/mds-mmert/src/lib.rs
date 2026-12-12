@@ -171,6 +171,12 @@ impl Effect {
                 input.offscreen_owner,
             );
         }
+        // 実際のモデル・シーンでは、失敗後も標準パラメーターは更新する。
+        // 単体のプラン照合は旧オラクルと同じく各技法を独立に走らせる。
+        let assigned = only.is_some() || scene.is_some();
+        if assigned {
+            self.bind(input);
+        }
         let mut dev = Device::new(gpu, self, target);
         if clear {
             // The host's BeginScene clear of the back buffer and its depth stencil.
@@ -185,6 +191,9 @@ impl Effect {
         for tech in 0..self.sas.techniques.len() {
             if self.sas.techniques[tech].empty || only.is_some_and(|t| t != tech) {
                 continue;
+            }
+            if assigned && self.sas.run_failed {
+                break;
             }
             self.sas.run_failed = false;
             let name = mds_mme::plan::q(&self.sas.techniques[tech].name);

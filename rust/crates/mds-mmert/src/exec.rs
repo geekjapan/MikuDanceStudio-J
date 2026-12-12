@@ -74,45 +74,9 @@ impl Target {
 impl Target {
     /// The back buffer as RGBA8, top row first.
     pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
-        let (w, h) = (self.color.width(), self.color.height());
-        let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: u64::from(padded * h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            self.color.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: Some(h),
-                },
-            },
-            self.color.size(),
-        );
-        gpu.queue.submit([enc.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        gpu.wait()?;
-        rx.recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        let mapped = buf
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for row in mapped.chunks(padded as usize).take(h as usize) {
-            for px in row[..(w * 4) as usize].chunks(4) {
-                out.extend([px[2], px[1], px[0], px[3]]);
-            }
+        let mut out = resource::read_pixels(gpu, &self.color, usize::MAX)?;
+        for pixel in out.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
         }
         Ok(out)
     }
@@ -224,6 +188,8 @@ pub enum LoadError {
     Parse(String),
     /// The SAS parse rejected it (the plan's `load rejected`).
     Rejected(String),
+    /// 非対話の読み込み検査で、描画可能でもダイアログが発生した。
+    Dialog(String),
     /// A resource has no wgpu equivalent.
     Resource(String),
 }
@@ -233,6 +199,7 @@ impl std::fmt::Display for LoadError {
         match self {
             LoadError::Parse(e) => write!(f, "parse: {e}"),
             LoadError::Rejected(e) => write!(f, "rejected: {}", e.lines().next().unwrap_or("")),
+            LoadError::Dialog(e) => f.write_str(e),
             LoadError::Resource(e) => write!(f, "resource: {e}"),
         }
     }
@@ -280,7 +247,9 @@ impl Effect {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             self.animes.push(AnimeTexture {
@@ -299,6 +268,29 @@ impl Effect {
     /// host frame clock `frame_time` (`GetCurrentFrameTime`, seconds). The host calls it after
     /// the frame's draws, as `OnEndScene` does, so a frame draws what the previous tick chose.
     pub fn tick_animes(&mut self, gpu: &Gpu, frame_time: f32) {
+        // MmeAnimeTick はアニメを次の画面に進める前に TEXTUREVALUE を読み出す。
+        for r in &self.sas.resources {
+            if r.semantic != SEM_TEXTURE_VALUE || r.texture_value_elements <= 0 {
+                continue;
+            }
+            let Some(param) = self.sas.fx.param_by_name(&r.texture_value_name) else {
+                continue;
+            };
+            let source = self.sas.bound[param]
+                .and_then(|i| self.created[i].as_ref())
+                .and_then(|c| Some((c.texture.as_ref()?, c.format)))
+                .or_else(|| {
+                    self.animes
+                        .iter()
+                        .find(|a| a.param == param)
+                        .map(|a| (&a.texture, 32))
+                });
+            let values = &mut self.values[r.param];
+            values.fill(0.0);
+            if let Some((texture, format)) = source {
+                resource::texture_values(gpu, texture, format, values);
+            }
+        }
         for a in &mut self.animes {
             let time = a
                 .seek
@@ -330,6 +322,7 @@ impl Effect {
         path: &std::path::Path,
         root: &std::path::Path,
         backbuffer: (u32, u32),
+        notify: &mut dyn FnMut(String),
     ) -> Result<(mds_fx::Effect, Sas), LoadError> {
         let rel = path
             .strip_prefix(root)
@@ -343,13 +336,17 @@ impl Effect {
             dir,
             backbuffer: (backbuffer.0 as i32, backbuffer.1 as i32),
         };
-        let sas = parse(mds_mme::fx::Fx::new(&fx), &format!("<root>/{rel}"), &loc)
-            .map_err(LoadError::Rejected)?;
+        let sas = parse_reporting(
+            mds_mme::fx::Fx::new(&fx),
+            &format!("<root>/{rel}"),
+            &loc,
+            notify,
+        )
+        .map_err(LoadError::Rejected)?;
         Ok((fx, sas))
     }
 
-    /// 描画しないトレースでも、PMM の復元中にエフェクトが拒否されると記録を開始しない。
-    /// 読み込み検査では GPU やウィンドウを作成しない。
+    /// エフェクトの単体検査。実行時に表示する警告はコンパイルの成否に含めない。
     pub fn validate_file(
         path: &std::path::Path,
         backbuffer: (u32, u32),
@@ -364,8 +361,33 @@ impl Effect {
         backbuffer: (u32, u32),
         vk: &mds_shader::vkd3d::Vkd3d,
     ) -> Result<Sas, LoadError> {
+        Self::inspect(path, backbuffer, vk, false)
+    }
+
+    /// 旧形式の非対話出力では、PMM 復元中にダイアログが出たときも中止する。
+    pub fn inspect_for_output(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+    ) -> Result<Sas, LoadError> {
+        Self::inspect(path, backbuffer, vk, true)
+    }
+
+    fn inspect(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+        stop_on_dialog: bool,
+    ) -> Result<Sas, LoadError> {
         let root = path.ancestors().last().unwrap_or(std::path::Path::new("/"));
-        let (fx, sas) = Self::source(path, root, backbuffer)?;
+        let mut dialog = None;
+        let parsed = Self::source(path, root, backbuffer, &mut |line| {
+            dialog.get_or_insert(line);
+        });
+        if let Some(line) = dialog.filter(|_| stop_on_dialog) {
+            return Err(LoadError::Dialog(format!("{}\n\n{line}", path.display())));
+        }
+        let (fx, sas) = parsed?;
         if sas.has_errors {
             return Err(LoadError::Rejected(sas.log));
         }
@@ -400,7 +422,18 @@ impl Effect {
         root: &std::path::Path,
         backbuffer: (u32, u32),
     ) -> Result<Effect, LoadError> {
-        let (fx, sas) = Self::source(path, root, backbuffer)?;
+        Self::load_reporting(gpu, vk, path, root, backbuffer, &mut |_| {})
+    }
+
+    pub(crate) fn load_reporting(
+        gpu: &Gpu,
+        vk: &mds_shader::vkd3d::Vkd3d,
+        path: &std::path::Path,
+        root: &std::path::Path,
+        backbuffer: (u32, u32),
+        notify: &mut dyn FnMut(String),
+    ) -> Result<Effect, LoadError> {
+        let (fx, sas) = Self::source(path, root, backbuffer, notify)?;
         let created = sas
             .resources
             .iter()
@@ -1488,6 +1521,16 @@ impl Run<'_> {
             0.0,
             1.0,
         );
+        // SasDefaultDrawBufferPass はホストの深度テストを無効にするが、
+        // シザー矩形の外は描かない。小さい中間ターゲットでは描画面の範囲で切る。
+        if let Some([left, top, right, bottom]) = self.input.scene.scissor {
+            let right = right.min(vp.x + vp.width);
+            let bottom = bottom.min(vp.y + vp.height);
+            if left >= right || top >= bottom {
+                return Ok(());
+            }
+            rp.set_scissor_rect(left, top, right - left, bottom - top);
+        }
         rp.set_vertex_buffer(0, vertices.slice(..));
         match indices {
             Some(ib) => {
@@ -1670,6 +1713,31 @@ impl Run<'_> {
         S_OK
     }
 
+    /// SasNoteRunFailureFirstCause は再読み込みまで最初の失敗だけを記録する。
+    fn run_failure(&mut self, command: Option<(usize, u8)>, hr: u32) {
+        let sas = &mut self.effect.sas;
+        if sas.run_failed {
+            return;
+        }
+        let (location, index, name) = match command {
+            Some((index, id)) => (
+                if id == CMD_PASS {
+                    "Pass command loop"
+                } else {
+                    "script command"
+                },
+                index as i32,
+                CMD_NAMES[usize::from(id)],
+            ),
+            None => ("technique pass loop", -1, "PassCommands"),
+        };
+        sas.log.push_str(&format!(
+            "Error: script run failed, effect disabled (runFailed latch): {location}, command {index} ({name}), hr=0x{hr:08X}  {}\n",
+            sas.path
+        ));
+        sas.run_failed = true;
+    }
+
     /// `SasRunTechniqueWalk`: the result, and whether the walk suspended at `ScriptExternal`.
     pub fn walk(&mut self, st: &mut RunState, step: bool) -> (u32, bool) {
         let t = &self.effect.sas.techniques[self.tech];
@@ -1686,7 +1754,7 @@ impl Run<'_> {
             }
             self.restore(st);
             if hr != S_OK {
-                self.effect.sas.run_failed = true;
+                self.run_failure(None, hr);
             }
             return (hr, false);
         }
@@ -1703,7 +1771,7 @@ impl Run<'_> {
                     if let Some(p) = pass {
                         let hr = self.run_pass(p, st);
                         if hr != S_OK {
-                            self.effect.sas.run_failed = true;
+                            self.run_failure(Some((st.command, cmd.id)), hr);
                             self.restore(st);
                             return (hr, false);
                         }
@@ -1741,7 +1809,7 @@ impl Run<'_> {
                 CMD_RT0..=9 => {
                     let hr = self.apply(cmd, st, None);
                     if hr != S_OK {
-                        self.effect.sas.run_failed = true;
+                        self.run_failure(Some((st.command, cmd.id)), hr);
                         self.restore(st);
                         return (hr, false);
                     }

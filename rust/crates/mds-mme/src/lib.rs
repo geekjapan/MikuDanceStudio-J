@@ -2,7 +2,7 @@
 //! mds-fx parser: what `MmeEngineLoadEffectFile` decides for an effect file, the draw
 //! technique table, and an interpreted run of every technique script.
 //!
-//! [`plan`] writes the same text as `tools/oracle/mme_passplan.cpp`, so the two compare line
+//! [`plan`] writes the same text as `tools/oracle/fx/src/bin/mme_passplan/`, so the two compare line
 //! by line (`tests/fixtures/rust/mme/`).
 
 pub mod fx;

@@ -174,3 +174,32 @@ impl Document {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mds_formats::pmm::CameraKey;
+
+    #[test]
+    fn selected_keys_sort_as_signed_frames_across_the_pool_boundaries() {
+        // tests/timeline_selection_test.cpp の負フレームと非 1 の選択フラグ。
+        let mut keys = KeyPool::new(10_000, vec![CameraKey::default()]).unwrap();
+        let selected = |k: &CameraKey| k.selected != 0;
+        assert!(records(&keys, selected, |_| true).is_empty());
+        for (index, frame) in [(4, 0x8000_0000), (5, 123), (9998, 42), (9999, u32::MAX)] {
+            keys.insert(
+                index,
+                CameraKey {
+                    frame,
+                    selected: 0x80,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            records(&keys, selected, |_| true),
+            [(4, 0x8000_0000), (9999, u32::MAX), (9998, 42), (5, 123)]
+        );
+    }
+}

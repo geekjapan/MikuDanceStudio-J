@@ -123,7 +123,17 @@ pub struct Renderer {
     models: HashMap<Key, Prepared>,
     /// The last background picture: the image it was made from, its uniform and bind group.
     picture: Option<(Arc<Image>, wgpu::Buffer, wgpu::BindGroup)>,
+    movie: Option<MovieLayer>,
     targets: Option<Targets>,
+}
+
+struct MovieLayer {
+    frame: Arc<Image>,
+    source: wgpu::TextureView,
+    display: wgpu::TextureView,
+    blitter: wgpu::util::TextureBlitter,
+    rect: wgpu::Buffer,
+    group: wgpu::BindGroup,
 }
 
 impl Renderer {
@@ -237,6 +247,7 @@ impl Renderer {
             pipelines_created: 0,
             models: HashMap::new(),
             picture: None,
+            movie: None,
             targets: None,
         };
         match pollster::block_on(error_scope.pop()) {
@@ -533,9 +544,12 @@ impl Renderer {
                 self.picture = Some((pic.image.clone(), buf, group));
             }
             let (_, buf, _) = self.picture.as_ref().expect("set above");
-            let mut u = pic.rect.to_vec();
-            u.resize((MATERIAL_BYTES / 4) as usize, 0.0);
-            self.queue.write_buffer(buf, 0, &bytes(&u));
+            self.queue.write_buffer(buf, 0, &bytes(&pic.rect));
+        }
+        if let Some(movie) = &stage.movie {
+            self.upload_movie(movie);
+        } else {
+            self.movie = None;
         }
         let accessory_keys = Self::accessory_keys(stage);
         for (a, key) in stage.accessories.iter().zip(&accessory_keys) {
@@ -605,6 +619,80 @@ impl Renderer {
         }
         self.models
             .retain(|k, _| keys.contains(k) || accessory_keys.contains(k));
+    }
+
+    // AviBgOverlayRefresh の StretchRect。デコードしたフレームだけを転送し、
+    // 線形補間で 1024 四方の表示面に写す。同じサンプルでは位置だけを更新する。
+    fn upload_movie(&mut self, movie: &crate::Picture<'_>) {
+        let frame = movie.image;
+        if let Some(layer) = self
+            .movie
+            .as_ref()
+            .filter(|layer| Arc::ptr_eq(&layer.frame, frame))
+        {
+            self.queue.write_buffer(&layer.rect, 0, &bytes(&movie.rect));
+            return;
+        }
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let reduced;
+        let pixels = if frame.width > limit || frame.height > limit {
+            reduced = frame.resized(PICTURE_TEXTURE.0, PICTURE_TEXTURE.1);
+            &reduced
+        } else {
+            frame.as_ref()
+        };
+        if let Some(layer) = self.movie.as_mut().filter(|layer| {
+            layer.source.texture().width() == pixels.width
+                && layer.source.texture().height() == pixels.height
+        }) {
+            upload_image(&self.queue, layer.source.texture(), 0, pixels);
+            layer.frame = frame.clone();
+        } else {
+            let source = texture(&self.device, &self.queue, std::slice::from_ref(pixels));
+            let display = self
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("AVI background"),
+                    size: wgpu::Extent3d {
+                        width: PICTURE_TEXTURE.0,
+                        height: PICTURE_TEXTURE.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: COLOR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let (rect, group) = self
+                .material_groups(
+                    vec![[display.clone(), self.white.clone(), self.toon.clone()]],
+                    &self.picture_sampler,
+                )
+                .pop()
+                .expect("one group");
+            let blitter = wgpu::util::TextureBlitterBuilder::new(&self.device, COLOR_FORMAT)
+                .sample_type(wgpu::FilterMode::Linear)
+                .build();
+            self.movie = Some(MovieLayer {
+                frame: frame.clone(),
+                source,
+                display,
+                blitter,
+                rect,
+                group,
+            });
+        }
+        let layer = self.movie.as_ref().expect("movie surface created");
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        layer
+            .blitter
+            .copy(&self.device, &mut encoder, &layer.source, &layer.display);
+        self.queue.submit([encoder.finish()]);
+        self.queue.write_buffer(&layer.rect, 0, &bytes(&movie.rect));
     }
 
     /// The keys of the accessories of `stage`, in order.
@@ -1079,6 +1167,11 @@ impl Renderer {
                 pass.set_bind_group(1, group, &[]);
                 pass.draw(0..6, 0..1);
             }
+            if let (Some(_), Some(movie)) = (&stage.movie, &self.movie) {
+                pass.set_pipeline(&pipelines.picture);
+                pass.set_bind_group(1, &movie.group, &[]);
+                pass.draw(0..6, 0..1);
+            }
             // The grid first, as the app draws it (winprobe2's draw list of `groundshadow.pmm`).
             if stage.grid {
                 pass.set_pipeline(&pipelines.line);
@@ -1380,21 +1473,29 @@ fn texture(device: &wgpu::Device, queue: &wgpu::Queue, levels: &[Image]) -> wgpu
         view_formats: &[],
     });
     for (k, l) in levels.iter().enumerate() {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                mip_level: k as u32,
-                ..tex.as_image_copy()
-            },
-            &l.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(l.width * 4),
-                rows_per_image: Some(l.height),
-            },
-            size(l),
-        );
+        upload_image(queue, &tex, k as u32, l);
     }
     tex.create_view(&Default::default())
+}
+
+fn upload_image(queue: &wgpu::Queue, tex: &wgpu::Texture, mip_level: u32, image: &Image) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            mip_level,
+            ..tex.as_image_copy()
+        },
+        &image.rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(image.width * 4),
+            rows_per_image: Some(image.height),
+        },
+        wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 /// The self-shadow map at `size`, and the scene bind group over `scene_buf` and the map.

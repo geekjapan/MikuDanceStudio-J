@@ -45,3 +45,31 @@ fn frame_change_updates_and_saves_every_models_display_flag() {
         }
     }
 }
+
+#[test]
+fn outside_parent_slots_keep_full_width_through_pmd_and_pmm() {
+    let mut model =
+        mds_formats::pmd::Pmd::read(include_bytes!("../../../../tests/fixtures/rust/chain8.pmd"))
+            .unwrap();
+    model.bones.resize(257, model.bones[0].clone());
+    model.ik_chains.clear();
+    model.extension = None;
+    for (i, b) in model.bones.iter_mut().enumerate() {
+        b.kind = 1 + (i % 2) as u8;
+        b.parent = -1;
+        b.tail = 0;
+        b.ik_parent = 0;
+    }
+
+    let mut doc = Document::startup();
+    doc.apply(Command::LoadModel {
+        path: "wide.pmd".into(),
+        data: model.write().unwrap(),
+    })
+    .unwrap();
+    let saved = Pmm::read(&doc.save().unwrap()).unwrap();
+    let m = &saved.models[0];
+    assert_eq!(m.selector_bones, (-1..=256).collect::<Vec<_>>());
+    assert_eq!(m.selector_pose, vec![[0, 0, -1, 0]; 258]);
+    assert_eq!(m.display_keys.heads()[0].selectors, vec![[-1, 0]; 258]);
+}

@@ -13,6 +13,7 @@ subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 
+#include "LinearMath/btMmdMath.h"
 #include "btGjkPairDetector.h"
 #include "BulletCollision/CollisionShapes/btConvexShape.h"
 #include "BulletCollision/NarrowPhaseCollision/btSimplexSolverInterface.h"
@@ -40,30 +41,11 @@ int gNumGjkChecks = 0;
 // VC9 keeps 1/sqrt(length2) in an x87 register while it scales all three
 // components in the penetration-result path.  Modern MSVC rounds the square
 // root to float first and emits divss/mulss, which changes MMD contact normals.
-static BT_NOINLINE void mmdGjkNormalizeX87(btVector3& value,
+static __declspec(noinline) void mmdGjkNormalizeX87(btVector3& value,
 													btScalar lengthSquared)
 {
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
-	btScalar* components = &value[0];
-	__asm
-	{
-		mov eax, components
-		fld dword ptr [lengthSquared]
-		fsqrt
-		fld1
-		fdivrp st(1), st
-
-		fld dword ptr [eax]
-		fmul st, st(1)
-		fstp dword ptr [eax]
-		fld dword ptr [eax+4]
-		fmul st, st(1)
-		fstp dword ptr [eax+4]
-		fld dword ptr [eax+8]
-		fmul st, st(1)
-		fstp dword ptr [eax+8]
-		fstp st(0)
-	}
+	btMmdMath::normalize(value, lengthSquared);
 #else
 	value /= btSqrt(lengthSquared);
 #endif
@@ -73,38 +55,14 @@ static BT_NOINLINE void mmdGjkNormalizeX87(btVector3& value,
 // x87 stack while every normalInB component is scaled once; the float copy
 // of rlen feeds the (1/rlen - margin) distance, and s is the extended sqrt
 // of squaredDistance rounded once to float.
-static BT_NOINLINE void mmdGjkTailNormalize(btVector3& normal,
+static __declspec(noinline) void mmdGjkTailNormalize(btVector3& normal,
                                                     btScalar lenSqr,
                                                     btScalar squaredDistance,
                                                     btScalar* rlenOut,
                                                     btScalar* sOut)
 {
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
-	btScalar* components = &normal.m_floats[0];
-	__asm
-	{
-		mov eax, components
-		mov edx, rlenOut
-		fld dword ptr [lenSqr]
-		fsqrt
-		fld1
-		fdivrp st(1), st		; st0 = 1/sqrt(lenSqr), extended
-		fst dword ptr [edx]		; float copy for the distance term
-		fld dword ptr [eax]
-		fmul st, st(1)
-		fstp dword ptr [eax]
-		fld dword ptr [eax+4]
-		fmul st, st(1)
-		fstp dword ptr [eax+4]
-		fld dword ptr [eax+8]
-		fmul st, st(1)
-		fstp dword ptr [eax+8]
-		fstp st(0)
-		mov edx, sOut
-		fld dword ptr [squaredDistance]
-		fsqrt
-		fstp dword ptr [edx]
-	}
+	btMmdMath::tailNormalize(normal, lenSqr, squaredDistance, rlenOut, sOut);
 #else
 	const btScalar rlen = btScalar(1.)/btSqrt(lenSqr);
 	normal *= rlen;
@@ -116,35 +74,11 @@ static BT_NOINLINE void mmdGjkTailNormalize(btVector3& normal,
 // MMD 0x4E4970: distance2 = -(float)sqrt(((dz*dz + dy*dy) + dx*dx)) with the
 // differences, squares, sum and square root all kept extended on the x87
 // stack; a single rounding happens at the final store.
-static BT_NOINLINE btScalar mmdGjkNegLengthZXY(const btVector3& a,
+static __declspec(noinline) btScalar mmdGjkNegLengthZXY(const btVector3& a,
 												   const btVector3& b)
 {
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
-	const float* pa = a.m_floats;
-	const float* pb = b.m_floats;
-	btScalar result;
-	__asm
-	{
-		mov eax, pa
-		mov edx, pb
-		fld dword ptr [eax]
-		fsub dword ptr [edx]		; dx
-		fld dword ptr [eax+4]
-		fsub dword ptr [edx+4]	; dy
-		fld dword ptr [eax+8]
-		fsub dword ptr [edx+8]	; dz
-		fmul st, st				; dz*dz
-		fld st(1)
-		fmulp st(2), st			; dy*dy
-		faddp st(1), st			; dz*dz + dy*dy
-		fld st(1)
-		fmulp st(2), st			; dx*dx
-		faddp st(1), st			; (dz*dz + dy*dy) + dx*dx
-		fsqrt
-		fchs
-		fstp dword ptr [result]
-	}
-	return result;
+	return btMmdMath::negativeDistance(a, b);
 #else
 	const btVector3 d = a - b;
 	return -btSqrt((d.z()*d.z() + d.y()*d.y()) + d.x()*d.x());
@@ -153,35 +87,11 @@ static BT_NOINLINE btScalar mmdGjkNegLengthZXY(const btVector3& a,
 
 // MMD 0x4E4B30: distance2 = (float)(sqrt(((dz*dz + dy*dy) + dx*dx)) - margin),
 // everything extended until the single float store.
-static BT_NOINLINE btScalar mmdGjkLengthMinusMarginZXY(
+static __declspec(noinline) btScalar mmdGjkLengthMinusMarginZXY(
 	const btVector3& a, const btVector3& b, btScalar margin)
 {
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
-	const float* pa = a.m_floats;
-	const float* pb = b.m_floats;
-	btScalar result;
-	__asm
-	{
-		mov eax, pa
-		mov edx, pb
-		fld dword ptr [eax]
-		fsub dword ptr [edx]		; dx
-		fld dword ptr [eax+4]
-		fsub dword ptr [edx+4]	; dy
-		fld dword ptr [eax+8]
-		fsub dword ptr [edx+8]	; dz
-		fmul st, st				; dz*dz
-		fld st(1)
-		fmulp st(2), st			; dy*dy
-		faddp st(1), st			; dz*dz + dy*dy
-		fld st(1)
-		fmulp st(2), st			; dx*dx
-		faddp st(1), st			; (dz*dz + dy*dy) + dx*dx
-		fsqrt
-		fsub dword ptr [margin]
-		fstp dword ptr [result]
-	}
-	return result;
+	return btMmdMath::distanceMinusMargin(a, b, margin);
 #else
 	const btVector3 d = a - b;
 	return btSqrt((d.z()*d.z() + d.y()*d.y()) + d.x()*d.x()) - margin;

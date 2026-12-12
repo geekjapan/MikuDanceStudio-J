@@ -58,11 +58,8 @@
 #include <new>
 
 #include "btBulletDynamicsCommon.h"
-#include "BulletDynamics/ConstraintSolver/btGeneric6DofSpringConstraint.h"
 
 #include "mikudancestudio/model.hpp"
-#include "mikudancestudio/model_cpu_preview.hpp"
-#include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -70,8 +67,7 @@ namespace mikudancestudio {
 namespace {
 
 // Model-owned tables are raw storage from scalar ::operator new.
-template <typename T>
-inline void DeleteOwnedStorage(T*& pointer) {
+template <typename T> inline void DeleteOwnedStorage(T*& pointer) {
     ::operator delete(pointer);
     pointer = nullptr;
 }
@@ -95,13 +91,7 @@ void ReleasePhysConstraint(PhysicsScene* physics, int constraintId) {
         btTypedConstraint* const item = world->getConstraint(i);
         if (item != nullptr && item->getUid() == constraintId) {
             world->removeConstraint(item);
-            // CreatePhysJoint allocates this exact type with scalar new. The
-            // Bullet 2.75 x86 virtual deleting destructor corrupts the CRT
-            // heap here; dispatch the destructor explicitly and pair it with
-            // the scalar allocator used at construction.
-            auto* spring = static_cast<btGeneric6DofSpringConstraint*>(item);
-            spring->~btGeneric6DofSpringConstraint();
-            ::operator delete(static_cast<void*>(spring));
+            delete item;
             return;
         }
     }
@@ -117,14 +107,10 @@ void ReleasePhysRigid(PhysicsScene* physics, void* bodyPointer) {
     delete body;
 }
 
-}  // namespace
+} // namespace
 
 // VA 0x0048F830
 void ModelDispose(unsigned char* m) {
-#ifdef MIKUDANCESTUDIO_DIAG
-    ReleaseCpuModelPreview(m);
-#endif
-    if(g_Block)g_Block->CpuModelFrames().erase(m);
     mdl::ModelRecord& model = *mdl::Mdl(m);
     PhysicsScene* scene = model.scenePtr;
 
@@ -216,8 +202,7 @@ void ModelDispose(unsigned char* m) {
     DeleteOwnedStorage(model.morphs);
 
     // ---- IK chains ---------------------------------------------------------
-    if (mdl::Mdl(m)->ikChains != nullptr &&
-        mikudancestudio::mdl::Mdl(m)->ikChainCount > 0) {
+    if (mdl::Mdl(m)->ikChains != nullptr && mikudancestudio::mdl::Mdl(m)->ikChainCount > 0) {
         const int n = mikudancestudio::mdl::Mdl(m)->ikChainCount;
         for (int i = 0; i < n; ++i)
             DeleteOwnedStorage(mdl::IkChains(m)[i].links);
@@ -266,15 +251,9 @@ void ModelDispose(unsigned char* m) {
 // it, kept void.
 // ---------------------------------------------------------------------------
 void DeleteModel(unsigned char* model, int freeFlag) {
-    if (g_Block && g_Block->PortableSceneSession()) {
-        const auto& scene = g_Block->PortableSceneSession()->Document();
-        if (scene.models.size() == 1 &&
-            g_Block->ModelSlot(scene.models[0].slot) == model)
-            g_Block->ClearPortableSceneSession();
-    }
-    ModelDispose(model);                                    // 0x40A713
+    ModelDispose(model); // 0x40A713
     if ((freeFlag & 1) != 0)
-        ::operator delete(model);                                   // 0x40A720
+        ::operator delete(model); // 0x40A720
 }
 
-}  // namespace mikudancestudio
+} // namespace mikudancestudio

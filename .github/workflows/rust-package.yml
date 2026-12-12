@@ -1,0 +1,181 @@
+name: Rust packages
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      release-tag:
+        description: VERSION と照合する既存の Windows 配布タグ
+        type: string
+        default: ''
+    outputs:
+      commit:
+        description: 検証した配布物のコミット
+        value: ${{ jobs.source.outputs.commit }}
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.release-tag || '' }}
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: タグの書式を確認
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        run: '[[ "$RELEASE_TAG" =~ ^v[1-9][0-9]*\.[0-9]{2}$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: 版番号とタグの参照先を照合してコミットを固定
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$RELEASE_TAG" ]]; then
+            python3 -I scripts/release.py --tag "$RELEASE_TAG" --verify-ref
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "$GITHUB_SHA^{commit}")"
+            fi
+          else
+            python3 -I scripts/release.py
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: 梱包と検証の異常系をテスト
+        run: |
+          python3 -I scripts/test_release.py
+          python3 -I tools/package/test_licenses.py
+          python3 -I tools/package/test_distribution.py
+      - name: Rust 標準ライブラリのライセンス文書を準備
+        working-directory: rust
+        run: |
+          rustup show active-toolchain
+          rustup component add rust-docs
+      - name: Windows 用シェーダー DLL を作成し、同梱ライセンスを照合
+        env:
+          MDS_VKD3D_OUT: ${{ runner.temp }}/vkd3d
+        run: |
+          bash tools/vkd3d/build.sh windows
+          bash tools/package/mingw-copyright.sh
+          test -z "$(git status --porcelain -- licenses/mingw-runtime)"
+          python3 -I tools/package/licenses.py --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-vkd3d-windows
+          path: ${{ runner.temp }}/vkd3d/windows/bin/*.dll
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: source
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-vkd3d-windows
+          path: out/vkd3d
+      - name: Windows x64 の Rust 版を梱包
+        shell: pwsh
+        run: |
+          ./tools/package/package.ps1 -Root "$PWD" -Vkd3d out/vkd3d -Out out/package -ReleaseTag "$env:RELEASE_TAG"
+      - name: ZIP を展開し、アプリの読み込みと出力を確認
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem out/package -Filter '*.zip' -File)
+          if ($archives.Count -ne 1) { throw 'Expected one Windows ZIP' }
+          $options = @('--target', 'windows-x64', '--allow-no-adapter')
+          if ($env:RELEASE_TAG) { $options += @('--tag', $env:RELEASE_TAG) }
+          python -I tools/package/smoke.py $archives[0].FullName @options
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-package-windows-x64
+          path: |
+            out/package/*.zip
+            out/package/*.zip.sha256
+          if-no-files-found: error
+
+  unix:
+    if: github.event_name == 'pull_request' && !inputs.release-tag
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-amd64
+          - os: macos-15
+            target: macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: PR のコミットを準備ジョブと照合
+        env:
+          EXPECTED_COMMIT: ${{ needs.source.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Linux の実行環境を準備
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2t64 libwayland-client0 libvulkan1 \
+            mesa-vulkan-drivers xvfb xauth libxkbcommon-x11-0 libxrandr2 libxi6 libxcursor1 fonts-noto-cjk
+          mkdir -m 700 "$RUNNER_TEMP/xdg"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
+      - name: macOS のシェーダーコンパイラ用に Bison を準備
+        if: runner.os == 'macOS'
+        run: |
+          brew list bison >/dev/null 2>&1 || brew install bison
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - name: Rust 標準ライブラリのライセンス文書を準備
+        working-directory: rust
+        run: |
+          rustup show active-toolchain
+          rustup component add rust-docs
+      - name: アーカイブを作成して展開後のアプリを検証
+        env:
+          TARGET: ${{ matrix.target }}
+          MDS_VKD3D_OUT: ${{ runner.temp }}/vkd3d
+          MDS_PACKAGE_OUT: ${{ runner.temp }}/mds-package
+        run: |
+          set -euo pipefail
+          bash tools/package/package.sh "$TARGET"
+          smoke=(python3 -I tools/package/smoke.py "$MDS_PACKAGE_OUT"/*.tar.gz --target "$TARGET")
+          if [[ "$TARGET" == macos ]]; then
+            "${smoke[@]}" --allow-no-adapter
+          else
+            xvfb-run -a -s '-screen 0 1280x960x24' "${smoke[@]}" --gui
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-package-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/mds-package/*.tar.gz
+            ${{ runner.temp }}/mds-package/*.tar.gz.sha256
+          if-no-files-found: error

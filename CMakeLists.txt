@@ -15,10 +15,14 @@ configure_file(res/version.rc.in generated/version.rc @ONLY)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-option(MIKUDANCESTUDIO_FORMATS_ONLY "Build only the portable format library and tests" OFF)
 
 if (MSVC)
     add_compile_options(/W3 /permissive-)
+    # The sources are UTF-8 without a BOM. Without this switch MSVC reads them
+    # in the host code page, and on a Japanese (CP932) host the comments break
+    # the parse. Japanese strings are hex-escaped bytes, so the output does
+    # not change.
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
     # The original binary tolerates implicit narrowing everywhere; keep the
     # port close to VC9 behaviour rather than modern strictness.
@@ -36,430 +40,21 @@ else()
     add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 endif()
 
-if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT MIKUDANCESTUDIO_FORMATS_ONLY)
+if (CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(STATUS
         "Configuring the x64 build (reference: MikuMikuDanceE_v932x64, "
         "VC9 SSE2, d3dx9_43).  Fields are admitted only through the x64 "
         "evidence and parity contract in docs/X64_RECONSTRUCTION.md.")
 endif()
 
-# Portable file formats can be built without Conan, Bullet, Win32, or D3D9.
-add_library(mikudancestudio_formats STATIC
-    src/io/vpd_format.cpp
-    src/io/vmd_format.cpp)
-target_sources(mikudancestudio_formats PRIVATE src/io/model_format_header.cpp)
-target_sources(mikudancestudio_formats PRIVATE src/io/model_geometry.cpp)
-target_sources(mikudancestudio_formats PRIVATE src/io/model_sections.cpp)
-target_sources(mikudancestudio_formats PRIVATE src/io/model_reader.cpp)
-target_sources(mikudancestudio_formats PRIVATE src/io/pmm_format.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/io/pmm_document.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/io/pmm_scene_document.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/io/pmm_scene_writer.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/io/pmm_scene_evaluation.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/io/pmm_scene_playback.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/io/pmm_scene_world.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/io/scene_session.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/io/scene_resources.cpp)
-  target_sources(mikudancestudio_formats PRIVATE src/render/render_snapshot.cpp)
-target_include_directories(mikudancestudio_formats PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-if(NOT MSVC)
-    # No FMA contraction: the L1 trace must not depend on the optimisation
-    # level or the target CPU.
-    target_compile_options(mikudancestudio_formats PRIVATE -ffp-contract=off)
+if (NOT WIN32)
+    message(FATAL_ERROR "MikuDanceStudio targets Windows only (Win32/DirectX9).")
 endif()
-add_library(mikudancestudio_rhi STATIC
-    src/render/rhi_null.cpp
-    src/render/rhi_image.cpp
-    src/render/rhi_assets.cpp
-    src/render/rhi_material_textures.cpp)
-target_sources(mikudancestudio_rhi PRIVATE src/render/rhi_shader_inputs.cpp)
-target_sources(mikudancestudio_rhi PRIVATE src/render/rhi_model_replay.cpp)
-target_sources(mikudancestudio_rhi PRIVATE src/render/rhi_scene_renderer.cpp src/render/rhi_backend.cpp src/render/rhi_scene_preview.cpp)
-target_sources(mikudancestudio_rhi PRIVATE src/render/model_geometry.cpp)
-target_sources(mikudancestudio_rhi PRIVATE src/render/model_inputs.cpp)
-target_sources(mikudancestudio_rhi PRIVATE src/render/scene_passes.cpp src/render/scene_frame.cpp src/render/rhi_texture_mips.cpp)
-target_include_directories(mikudancestudio_rhi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-option(MIKUDANCESTUDIO_RHI_D3D9 "Build the opt-in D3D9 RHI adapter" ON)
-if(WIN32)
-    # CPU transport conversion is also used by the native application's recorder
-    # when the optional DX9 RHI adapter itself is disabled.
-    target_sources(mikudancestudio_rhi PRIVATE src/render/rhi_d3d9_replay_conversion.cpp)
-    target_sources(mikudancestudio_rhi PRIVATE src/render/rhi_d3d9_mip_capture.cpp)
-    target_link_libraries(mikudancestudio_rhi PUBLIC d3dcompiler)
-endif()
-if(WIN32 AND MIKUDANCESTUDIO_RHI_D3D9)
-    target_sources(mikudancestudio_rhi PRIVATE src/render/rhi_d3d9.cpp
-        src/render/rhi_d3d9_texture_preparation.cpp
-        src/render/rhi_d3d9_swapchain.cpp)
-    target_link_libraries(mikudancestudio_rhi PUBLIC d3d9)
-    target_compile_definitions(mikudancestudio_rhi PUBLIC
-        MIKUDANCESTUDIO_RHI_D3D9=1)
-endif()
-option(MIKUDANCESTUDIO_RHI_D3D11 "Build the isolated minimal DX11 lifecycle adapter" ON)
-option(MIKUDANCESTUDIO_RHI_D3D12 "Build the optional DX12 lifecycle and model adapter" ON)
-if(WIN32 AND (MIKUDANCESTUDIO_RHI_D3D11 OR MIKUDANCESTUDIO_RHI_D3D12))
-    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/model_material_vertex.hlsl" MDS_MODEL_VS)
-    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/model_material_pixel.hlsl" MDS_MODEL_PS)
-    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/model_dx9_compatibility.hlsl" MDS_MODEL_DX9_COMPATIBILITY)
-    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/fixed_screen.hlsl" MDS_FIXED_SCREEN)
-    configure_file(cmake/rhi_model_shaders.hpp.in generated/rhi_model_shaders.hpp @ONLY)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        src/render/shaders/model_material_vertex.hlsl src/render/shaders/model_material_pixel.hlsl
-        src/render/shaders/model_dx9_compatibility.hlsl src/render/shaders/fixed_screen.hlsl)
-    target_include_directories(mikudancestudio_rhi PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-endif()
-if(WIN32 AND MIKUDANCESTUDIO_RHI_D3D11)
-    target_sources(mikudancestudio_rhi PRIVATE src/render/rhi_d3d11.cpp)
-    target_link_libraries(mikudancestudio_rhi PUBLIC d3d11 dxgi d3dcompiler)
-    target_compile_definitions(mikudancestudio_rhi PUBLIC MIKUDANCESTUDIO_RHI_D3D11=1)
-endif()
-if(WIN32 AND MIKUDANCESTUDIO_RHI_D3D12)
-    target_sources(mikudancestudio_rhi PRIVATE src/render/rhi_d3d12.cpp)
-    target_link_libraries(mikudancestudio_rhi PUBLIC d3d12 dxgi d3dcompiler)
-    target_compile_definitions(mikudancestudio_rhi PUBLIC MIKUDANCESTUDIO_RHI_D3D12=1)
-endif()
-add_executable(mds_scene_cli src/tools/scene_cli.cpp)
-target_link_libraries(mds_scene_cli PRIVATE mikudancestudio_formats)
 
-include(CTest)
-if(BUILD_TESTING)
-    add_executable(rhi_scene_frame_test tests/rhi_scene_frame_test.cpp)
-    target_link_libraries(rhi_scene_frame_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_scene_frame COMMAND rhi_scene_frame_test)
-    add_executable(rhi_scene_passes_test tests/rhi_scene_passes_test.cpp)
-    target_link_libraries(rhi_scene_passes_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_scene_passes COMMAND rhi_scene_passes_test)
-    add_executable(rhi_scene_renderer_test tests/rhi_scene_renderer_test.cpp)
-    target_link_libraries(rhi_scene_renderer_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_scene_renderer COMMAND rhi_scene_renderer_test)
-    add_executable(rhi_model_geometry_test tests/rhi_model_geometry_test.cpp)
-    target_link_libraries(rhi_model_geometry_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_model_geometry COMMAND rhi_model_geometry_test)
-    add_executable(rhi_model_inputs_test tests/rhi_model_inputs_test.cpp)
-    target_link_libraries(rhi_model_inputs_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_model_inputs COMMAND rhi_model_inputs_test)
-    if(WIN32 AND MIKUDANCESTUDIO_RHI_D3D11 AND MIKUDANCESTUDIO_RHI_D3D12)
-        add_executable(scene_preview_gui_test tests/scene_preview_gui_test.cpp)
-        target_link_libraries(scene_preview_gui_test PRIVATE user32)
-        add_executable(rhi_scene_preview_test tests/rhi_scene_preview_test.cpp)
-        target_link_libraries(rhi_scene_preview_test PRIVATE mikudancestudio_rhi user32)
-        foreach(api IN ITEMS dx11 dx12)
-            foreach(driver IN ITEMS warp hardware)
-                add_test(NAME rhi_preview_${api}_${driver} COMMAND rhi_scene_preview_test ${api}-${driver})
-                set_tests_properties(rhi_preview_${api}_${driver} PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            endforeach()
-        endforeach()
-        add_executable(rhi_backend_scene_test tests/rhi_backend_scene_test.cpp)
-        target_link_libraries(rhi_backend_scene_test PRIVATE mikudancestudio_rhi user32)
-        foreach(api IN ITEMS dx11 dx12)
-            foreach(driver IN ITEMS warp hardware)
-                add_test(NAME rhi_resident_${api}_${driver} COMMAND rhi_backend_scene_test --${api}-${driver})
-                set_tests_properties(rhi_resident_${api}_${driver} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            endforeach()
-        endforeach()
-        foreach(driver IN ITEMS warp hardware)
-            add_test(NAME rhi_resident_dx12_debug_${driver} COMMAND rhi_backend_scene_test --dx12-${driver}-debug)
-            set_tests_properties(rhi_resident_dx12_debug_${driver} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        endforeach()
-        foreach(api IN ITEMS dx11 dx12)
-            add_test(NAME rhi_specular_policy_${api}_warp COMMAND rhi_backend_scene_test --${api}-warp-debug-specular)
-            set_tests_properties(rhi_specular_policy_${api}_warp PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        endforeach()
-    endif()
-    add_executable(explicit_clip_geometry_test tests/explicit_clip_geometry_test.cpp)
-    add_test(NAME explicit_clip_geometry COMMAND explicit_clip_geometry_test)
-    if(WIN32 AND MIKUDANCESTUDIO_RHI_D3D11)
-        add_executable(rhi_d3d11_lifecycle_test tests/rhi_d3d11_lifecycle_test.cpp)
-        target_link_libraries(rhi_d3d11_lifecycle_test PRIVATE mikudancestudio_rhi user32)
-        add_executable(rhi_d3d11_multimaterial_test tests/rhi_d3d11_multimaterial_test.cpp)
-        target_link_libraries(rhi_d3d11_multimaterial_test PRIVATE mikudancestudio_rhi user32)
-        add_executable(rhi_d3d11_viewport_test tests/rhi_d3d11_viewport_test.cpp)
-        target_link_libraries(rhi_d3d11_viewport_test PRIVATE mikudancestudio_rhi user32)
-        foreach(driver IN ITEMS warp hardware)
-            add_test(NAME rhi_d3d11_compatibility_lifecycle_${driver} COMMAND rhi_d3d11_lifecycle_test
-                --compatibility-${driver} ${CMAKE_CURRENT_BINARY_DIR}/dx11-compatibility-lifecycle-evidence)
-            set_tests_properties(rhi_d3d11_compatibility_lifecycle_${driver} PROPERTIES
-                SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_d3d11_viewport_${driver} COMMAND rhi_d3d11_viewport_test --${driver})
-            set_tests_properties(rhi_d3d11_viewport_${driver} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_d3d11_multimaterial_${driver} COMMAND rhi_d3d11_multimaterial_test
-                --${driver} ${CMAKE_CURRENT_BINARY_DIR}/dx11-multimaterial-evidence)
-            set_tests_properties(rhi_d3d11_multimaterial_${driver} PROPERTIES
-                SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_d3d11_lifecycle_${driver} COMMAND rhi_d3d11_lifecycle_test
-                --${driver} ${CMAKE_CURRENT_BINARY_DIR}/dx11-lifecycle-evidence)
-            set_tests_properties(rhi_d3d11_lifecycle_${driver} PROPERTIES
-                SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        endforeach()
-    endif()
-    if(WIN32)
-        add_executable(rhi_d3d11_shader_inputs_test tests/rhi_d3d11_shader_inputs_test.cpp)
-        target_link_libraries(rhi_d3d11_shader_inputs_test PRIVATE mikudancestudio_rhi d3d11 d3dcompiler)
-        add_test(NAME rhi_d3d11_shader_inputs COMMAND rhi_d3d11_shader_inputs_test)
-        set_tests_properties(rhi_d3d11_shader_inputs PROPERTIES SKIP_RETURN_CODE 77)
-    endif()
-    if(WIN32 AND MIKUDANCESTUDIO_RHI_D3D9)
-        add_executable(rhi_d3d9_replay_conversion_test tests/rhi_d3d9_replay_conversion_test.cpp)
-        target_link_libraries(rhi_d3d9_replay_conversion_test PRIVATE mikudancestudio_rhi)
-        add_test(NAME rhi_d3d9_replay_conversion COMMAND rhi_d3d9_replay_conversion_test)
-        add_test(NAME rhi_d3d9_null_texture_native COMMAND rhi_d3d9_replay_conversion_test --native-null)
-        set_tests_properties(rhi_d3d9_null_texture_native PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_d3d9_mip_capture_native COMMAND rhi_d3d9_replay_conversion_test --native-mips)
-        set_tests_properties(rhi_d3d9_mip_capture_native PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        if(MIKUDANCESTUDIO_RHI_D3D11)
-            target_include_directories(rhi_d3d9_replay_conversion_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-            target_sources(rhi_d3d9_replay_conversion_test PRIVATE tests/rhi_d3d11_w_candidate_backend.cpp)
-            add_test(NAME rhi_shared_clip_depth_hardware COMMAND rhi_d3d9_replay_conversion_test --shared-clip-smoke)
-            set_tests_properties(rhi_shared_clip_depth_hardware PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_explicit_z_shader_hardware COMMAND rhi_d3d9_replay_conversion_test --z-explicit-smoke)
-            set_tests_properties(rhi_explicit_z_shader_hardware PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_shared_color_hardware COMMAND rhi_d3d9_replay_conversion_test --shared-color-smoke)
-            set_tests_properties(rhi_shared_color_hardware PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_lighting_order_hardware COMMAND rhi_d3d9_replay_conversion_test --lighting-order-smoke)
-            add_test(NAME rhi_final_modulate_hardware COMMAND rhi_d3d9_replay_conversion_test --final-modulate-smoke ${CMAKE_CURRENT_BINARY_DIR}/final-modulate-evidence)
-            set_tests_properties(rhi_final_modulate_hardware PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            set_tests_properties(rhi_lighting_order_hardware PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_normal_precision_hardware COMMAND rhi_d3d9_replay_conversion_test --normal-precision-smoke ${CMAKE_CURRENT_BINARY_DIR}/normal-precision-smoke)
-            set_tests_properties(rhi_normal_precision_hardware PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_normal_transforms_hardware COMMAND rhi_d3d9_replay_conversion_test --normal-transforms ${CMAKE_CURRENT_BINARY_DIR}/normal-transform-evidence)
-            add_test(NAME rhi_texture_fma_scope_hardware COMMAND rhi_d3d9_replay_conversion_test --texture-fma-scope ${CMAKE_CURRENT_BINARY_DIR}/texture-fma-evidence)
-            set_tests_properties(rhi_texture_fma_scope_hardware PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_specular_scope_hardware COMMAND rhi_d3d9_replay_conversion_test --model-specular-scope ${CMAKE_CURRENT_BINARY_DIR}/specular-scope-evidence)
-            set_tests_properties(rhi_specular_scope_hardware PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            set_tests_properties(rhi_normal_transforms_hardware PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            # Validates repeatability, CPU/GPU arithmetic and shared-clip
-            # controls. Native-equivalence qualification is reported separately.
-            add_test(NAME rhi_independent_xy_controls COMMAND rhi_d3d9_replay_conversion_test
-                --xy-independent-controls ${CMAKE_CURRENT_BINARY_DIR}/independent-xy-evidence)
-            set_tests_properties(rhi_independent_xy_controls PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_d3d11_compatibility_generated COMMAND rhi_d3d9_replay_conversion_test
-                --dx11-compatibility-generated ${CMAKE_CURRENT_BINARY_DIR}/dx11-compatibility-generated)
-            set_tests_properties(rhi_d3d11_compatibility_generated PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            foreach(driver IN ITEMS warp hardware)
-                add_test(NAME rhi_d3d9_ground_${driver} COMMAND rhi_d3d9_replay_conversion_test --ground-${driver})
-                set_tests_properties(rhi_d3d9_ground_${driver} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-                add_test(NAME rhi_d3d9_replay_conversion_${driver} COMMAND rhi_d3d9_replay_conversion_test --${driver})
-                set_tests_properties(rhi_d3d9_replay_conversion_${driver} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-                add_test(NAME rhi_d3d9_null_texture_${driver} COMMAND rhi_d3d9_replay_conversion_test --null-${driver})
-                set_tests_properties(rhi_d3d9_null_texture_${driver} PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-                add_test(NAME rhi_d3d9_mip_capture_${driver} COMMAND rhi_d3d9_replay_conversion_test --mips-${driver})
-                set_tests_properties(rhi_d3d9_mip_capture_${driver} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-                add_test(NAME rhi_d3d9_shadow_${driver} COMMAND rhi_d3d9_replay_conversion_test --shadow-${driver})
-                set_tests_properties(rhi_d3d9_shadow_${driver} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-                add_test(NAME rhi_d3d11_shadow_oracle_${driver} COMMAND rhi_d3d9_replay_conversion_test --shadow-adapter-${driver})
-                set_tests_properties(rhi_d3d11_shadow_oracle_${driver} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            endforeach()
-        endif()
-        add_executable(rhi_d3d11_material_pixel_test tests/rhi_d3d11_material_pixel_test.cpp)
-        target_link_libraries(rhi_d3d11_material_pixel_test PRIVATE mikudancestudio_rhi d3d11 d3dcompiler user32)
-        target_compile_definitions(rhi_d3d11_material_pixel_test PRIVATE MDS_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders")
-        add_test(NAME rhi_d3d11_material_pixel COMMAND rhi_d3d11_material_pixel_test)
-        set_tests_properties(rhi_d3d11_material_pixel PROPERTIES SKIP_RETURN_CODE 77)
-        add_test(NAME rhi_d3d11_material_pixel_hardware COMMAND rhi_d3d11_material_pixel_test --hardware --linear)
-        add_test(NAME rhi_d3d11_material_pixel_constant COMMAND rhi_d3d11_material_pixel_test --precision constant)
-        add_test(NAME rhi_d3d11_material_pixel_translucent COMMAND rhi_d3d11_material_pixel_test --precision translucent)
-        set_tests_properties(rhi_d3d11_material_pixel_hardware rhi_d3d11_material_pixel_constant
-            rhi_d3d11_material_pixel_translucent PROPERTIES SKIP_RETURN_CODE 77)
-        add_executable(rhi_d3d11_real_batch_test tests/rhi_d3d11_real_batch_test.cpp)
-        if(MIKUDANCESTUDIO_RHI_D3D11)
-            find_package(Python3 COMPONENTS Interpreter REQUIRED)
-            add_test(NAME rhi_d3d11_model_adapter COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_rhi_model_adapter.py
-                --executable $<TARGET_FILE:rhi_d3d11_real_batch_test>
-                --output ${CMAKE_CURRENT_BINARY_DIR}/rhi-model-adapter-evidence)
-            set_tests_properties(rhi_d3d11_model_adapter PROPERTIES SKIP_RETURN_CODE 77
-                TIMEOUT 210 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        endif()
-        target_link_libraries(rhi_d3d11_real_batch_test PRIVATE mikudancestudio_rhi d3d11 d3dcompiler user32)
-        target_compile_definitions(rhi_d3d11_real_batch_test PRIVATE MDS_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders")
-        add_executable(rhi_d3d11_model_vertex_test tests/rhi_d3d11_model_vertex_test.cpp)
-        target_link_libraries(rhi_d3d11_model_vertex_test PRIVATE mikudancestudio_rhi d3d11 d3dcompiler)
-        target_compile_definitions(rhi_d3d11_model_vertex_test PRIVATE MDS_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders")
-        add_test(NAME rhi_d3d11_model_vertex COMMAND rhi_d3d11_model_vertex_test)
-        set_tests_properties(rhi_d3d11_model_vertex PROPERTIES SKIP_RETURN_CODE 77)
-        add_test(NAME rhi_d3d11_model_vertex_byte COMMAND rhi_d3d11_model_vertex_test --vertex-byte)
-        set_tests_properties(rhi_d3d11_model_vertex_byte PROPERTIES SKIP_RETURN_CODE 77)
-        add_executable(rhi_d3d9_msaa_history_test tests/rhi_d3d9_msaa_history_test.cpp)
-        target_link_libraries(rhi_d3d9_msaa_history_test PRIVATE mikudancestudio_rhi d3d9 d3dcompiler user32)
-        add_test(NAME rhi_d3d9_msaa_history_capability COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/msaa-history-capabilities)
-        add_test(NAME rhi_d3d9_geometry_planes COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/geometry-planes --geometry-planes)
-        set_tests_properties(rhi_d3d9_geometry_planes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_d3d9_triangle_orders COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/triangle-orders --triangle-orders)
-        set_tests_properties(rhi_d3d9_triangle_orders PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_d3d9_float_sweep COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/float-sweep --float-sweep)
-        set_tests_properties(rhi_d3d9_float_sweep PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_d3d9_float_interpolation COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/float-interpolation --float-interpolation)
-        set_tests_properties(rhi_d3d9_float_interpolation PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_d3d9_edge_quantization COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/edge-quantization --edge-quantization)
-        set_tests_properties(rhi_d3d9_edge_quantization PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_d3d9_prelit_interpolation COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/prelit-interpolation --prelit-interpolation)
-        set_tests_properties(rhi_d3d9_prelit_interpolation PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        foreach(shape IN ITEMS triangle pair)
-            add_test(NAME rhi_d3d9_lighting_${shape} COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/lighting-${shape} --lighting-${shape})
-            set_tests_properties(rhi_d3d9_lighting_${shape} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        endforeach()
-        add_test(NAME rhi_d3d9_fixed_lighting COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/fixed-lighting-reproduction --fixed-lighting)
-        set_tests_properties(rhi_d3d9_fixed_lighting PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_d3d9_attachment_history COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/msaa-attachment-history --attachment-history)
-        set_tests_properties(rhi_d3d9_attachment_history PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_d3d9_sample_coverage COMMAND rhi_d3d9_msaa_history_test ${CMAKE_CURRENT_BINARY_DIR}/msaa-sample-coverage --sample-coverage)
-        set_tests_properties(rhi_d3d9_sample_coverage PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        set_tests_properties(rhi_d3d9_msaa_history_capability PROPERTIES SKIP_RETURN_CODE 77)
-        add_executable(rhi_d3d9_swapchain_test tests/rhi_d3d9_swapchain_test.cpp)
-        target_link_libraries(rhi_d3d9_swapchain_test PRIVATE mikudancestudio_rhi user32)
-        add_test(NAME rhi_d3d9_swapchain COMMAND rhi_d3d9_swapchain_test)
-        set_tests_properties(rhi_d3d9_swapchain PROPERTIES SKIP_RETURN_CODE 77)
-        add_executable(rhi_d3d9_test tests/rhi_d3d9_test.cpp)
-        target_link_libraries(rhi_d3d9_test PRIVATE mikudancestudio_rhi user32)
-        add_test(NAME rhi_d3d9 COMMAND rhi_d3d9_test)
-        set_tests_properties(rhi_d3d9 PROPERTIES SKIP_RETURN_CODE 77)
-        add_executable(rhi_d3d9_parity_test tests/rhi_d3d9_parity_test.cpp)
-        target_link_libraries(rhi_d3d9_parity_test PRIVATE mikudancestudio_rhi user32)
-        add_test(NAME rhi_d3d9_parity COMMAND rhi_d3d9_parity_test)
-        set_tests_properties(rhi_d3d9_parity PROPERTIES SKIP_RETURN_CODE 77)
-    endif()
-    add_executable(rhi_null_test tests/rhi_null_test.cpp)
-    target_link_libraries(rhi_null_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_null COMMAND rhi_null_test)
-    add_executable(rhi_image_test tests/rhi_image_test.cpp)
-    target_link_libraries(rhi_image_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_image COMMAND rhi_image_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/res/assets/hud_sprites.png")
-    add_executable(rhi_assets_test tests/rhi_assets_test.cpp)
-    target_link_libraries(rhi_assets_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_assets COMMAND rhi_assets_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/res/assets")
-    add_executable(rhi_material_textures_test tests/rhi_material_textures_test.cpp)
-    target_link_libraries(rhi_material_textures_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_material_textures COMMAND rhi_material_textures_test)
-    add_executable(rhi_texture_preparation_test tests/rhi_texture_preparation_test.cpp)
-    target_link_libraries(rhi_texture_preparation_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_texture_preparation COMMAND rhi_texture_preparation_test)
-    add_executable(rhi_history_test tests/rhi_history_test.cpp)
-    add_executable(rhi_model_replay_test tests/rhi_model_replay_test.cpp)
-    target_link_libraries(rhi_model_replay_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_model_replay COMMAND rhi_model_replay_test)
-    target_link_libraries(rhi_history_test PRIVATE mikudancestudio_rhi)
-    add_test(NAME rhi_history COMMAND rhi_history_test)
-    if(WIN32 AND MIKUDANCESTUDIO_RHI_D3D9)
-        add_executable(rhi_texture_preparation_d3d9_test tests/rhi_texture_preparation_d3d9_test.cpp)
-        target_link_libraries(rhi_texture_preparation_d3d9_test PRIVATE mikudancestudio_rhi user32)
-        add_test(NAME rhi_texture_preparation_d3d9 COMMAND rhi_texture_preparation_d3d9_test)
-        set_tests_properties(rhi_texture_preparation_d3d9 PROPERTIES SKIP_RETURN_CODE 77)
-        add_test(NAME rhi_mip_preparation_d3d9 COMMAND rhi_texture_preparation_d3d9_test --mips)
-        set_tests_properties(rhi_mip_preparation_d3d9 PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop TIMEOUT 180)
-    endif()
-    add_executable(mds_scene_fixture tests/scene_cli_fixture.cpp)
-    target_include_directories(mds_scene_fixture PRIVATE tests)
-    target_link_libraries(mds_scene_fixture PRIVATE mikudancestudio_formats)
-    add_test(NAME scene_fixture COMMAND mds_scene_fixture
-        "${CMAKE_CURRENT_BINARY_DIR}/portable_fixture")
-    set_tests_properties(scene_fixture PROPERTIES
-        FIXTURES_SETUP portable_scene_sample)
-    add_executable(render_snapshot_test tests/render_snapshot_test.cpp)
-    add_executable(render_batch_dependency_test tests/render_batch_dependency_test.cpp)
-    target_link_libraries(render_batch_dependency_test PRIVATE mikudancestudio_formats)
-    add_test(NAME render_batch_dependency COMMAND render_batch_dependency_test)
-    target_link_libraries(render_snapshot_test PRIVATE mikudancestudio_formats)
-    add_test(NAME render_snapshot COMMAND render_snapshot_test
-        "${CMAKE_CURRENT_BINARY_DIR}/portable_fixture")
-    set_tests_properties(render_snapshot PROPERTIES
-        FIXTURES_REQUIRED portable_scene_sample)
-    add_test(NAME scene_cli_missing COMMAND mds_scene_cli
-        "${CMAKE_CURRENT_BINARY_DIR}/portable_fixture/scene.pmm"
-        "${CMAKE_CURRENT_BINARY_DIR}/portable_fixture/roundtrip.pmm")
-    set_tests_properties(scene_cli_missing PROPERTIES
-        FIXTURES_REQUIRED portable_scene_sample WILL_FAIL TRUE)
-    add_test(NAME scene_cli_roundtrip COMMAND mds_scene_cli
-        "${CMAKE_CURRENT_BINARY_DIR}/portable_fixture/scene.pmm"
-        "${CMAKE_CURRENT_BINARY_DIR}/portable_fixture/roundtrip.pmm"
-        --reselect 1 "${CMAKE_CURRENT_BINARY_DIR}/portable_fixture/assets/recovered.pmd")
-    set_tests_properties(scene_cli_roundtrip PROPERTIES
-        FIXTURES_REQUIRED portable_scene_sample
-        DEPENDS scene_cli_missing
-        PASS_REGULAR_EXPRESSION "\\\"models\\\":1.*\\\"resolved\\\":1.*\\\"readback\\\":true")
-    add_executable(vpd_format_test tests/vpd_format_test.cpp)
-    target_link_libraries(vpd_format_test PRIVATE mikudancestudio_formats)
-    add_test(NAME vpd_format COMMAND vpd_format_test)
-    add_executable(vmd_format_test tests/vmd_format_test.cpp)
-    target_link_libraries(vmd_format_test PRIVATE mikudancestudio_formats)
-    add_test(NAME vmd_format COMMAND vmd_format_test)
-    add_executable(model_format_header_test tests/model_format_header_test.cpp)
-    target_link_libraries(model_format_header_test PRIVATE mikudancestudio_formats)
-    add_test(NAME model_format_header COMMAND model_format_header_test)
-    add_executable(model_geometry_test tests/model_geometry_test.cpp)
-    target_link_libraries(model_geometry_test PRIVATE mikudancestudio_formats)
-    add_test(NAME model_geometry COMMAND model_geometry_test)
-    add_executable(model_sections_test tests/model_sections_test.cpp)
-    target_link_libraries(model_sections_test PRIVATE mikudancestudio_formats)
-    add_test(NAME model_sections COMMAND model_sections_test)
-    add_executable(model_reader_test tests/model_reader_test.cpp)
-    target_link_libraries(model_reader_test PRIVATE mikudancestudio_formats)
-    add_test(NAME model_reader COMMAND model_reader_test)
-    add_executable(pmm_format_test tests/pmm_format_test.cpp)
-    target_link_libraries(pmm_format_test PRIVATE mikudancestudio_formats)
-    add_test(NAME pmm_format COMMAND pmm_format_test)
-    add_executable(pmm_sections_test tests/pmm_sections_test.cpp)
-    target_link_libraries(pmm_sections_test PRIVATE mikudancestudio_formats)
-    add_test(NAME pmm_sections COMMAND pmm_sections_test)
-    add_executable(pmm_document_test tests/pmm_document_test.cpp)
-    target_link_libraries(pmm_document_test PRIVATE mikudancestudio_formats)
-    add_test(NAME pmm_document COMMAND pmm_document_test)
-    add_executable(pmm_scene_document_test tests/pmm_scene_document_test.cpp)
-    target_link_libraries(pmm_scene_document_test PRIVATE mikudancestudio_formats)
-    add_test(NAME pmm_scene_document COMMAND pmm_scene_document_test)
-    add_executable(pmm_scene_evaluation_test tests/pmm_scene_evaluation_test.cpp)
-    target_link_libraries(pmm_scene_evaluation_test PRIVATE mikudancestudio_formats)
-    add_test(NAME pmm_scene_evaluation COMMAND pmm_scene_evaluation_test)
-    add_executable(scene_trace_test tests/scene_trace_test.cpp)
-    target_include_directories(scene_trace_test PRIVATE src/tools)
-    target_link_libraries(scene_trace_test PRIVATE mikudancestudio_formats)
-    add_test(NAME scene_trace COMMAND scene_trace_test
-        $<TARGET_FILE:mds_scene_cli>
-        "${CMAKE_CURRENT_BINARY_DIR}/portable_fixture")
-    set_tests_properties(scene_trace PROPERTIES
-        FIXTURES_REQUIRED portable_scene_sample)
-    add_executable(pmm_scene_world_test tests/pmm_scene_world_test.cpp)
-    target_link_libraries(pmm_scene_world_test PRIVATE mikudancestudio_formats)
-    add_test(NAME pmm_scene_world COMMAND pmm_scene_world_test)
-    add_executable(pmm_scene_session_external_test
-        tests/pmm_scene_session_external_test.cpp)
-    target_link_libraries(pmm_scene_session_external_test PRIVATE
-        mikudancestudio_formats)
-    add_test(NAME pmm_scene_session_external
-             COMMAND pmm_scene_session_external_test)
-    set_tests_properties(pmm_scene_session_external PROPERTIES
-        SKIP_RETURN_CODE 77)
-endif()
-if(MIKUDANCESTUDIO_FORMATS_ONLY)
-    return()
-endif()
 # ---------------------------------------------------------------------------
 # Dependencies (provisioned by Conan; see conanfile.py / recipes/)
 # ---------------------------------------------------------------------------
 find_package(BULLET275 REQUIRED)
-
-# The first portable M1 boundary: Bullet world ownership has no Win32 or D3D9
-# dependency. On non-Windows hosts this target and its headless test can build
-# while the existing GUI and DirectX backends remain Windows-only.
-add_library(mikudancestudio_physics STATIC
-    src/physics/physics_world_state.cpp
-    src/physics/cpu_scene_simulation.cpp)
-target_include_directories(mikudancestudio_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(mikudancestudio_physics PUBLIC BULLET275::BULLET275)
-
-if(BUILD_TESTING)
-    add_executable(physics_world_state_test tests/physics_world_state_test.cpp)
-    target_link_libraries(physics_world_state_test PRIVATE mikudancestudio_physics)
-    add_test(NAME physics_world_state COMMAND physics_world_state_test)
-    add_executable(cpu_scene_simulation_test tests/cpu_scene_simulation_test.cpp)
-    target_link_libraries(cpu_scene_simulation_test PRIVATE mikudancestudio_physics)
-    add_test(NAME cpu_scene_simulation COMMAND cpu_scene_simulation_test)
-endif()
-
-if(NOT WIN32)
-    return()
-endif()
 
 # ---------------------------------------------------------------------------
 # Core static library: application state, math, startup chain, effect API.
@@ -489,7 +84,6 @@ add_library(mikudancestudio_core STATIC
     src/app/playback_catchup.cpp
     src/app/playback_state.cpp
     src/app/timeline_advance.cpp
-    src/app/scene_timeline_bridge.cpp
     src/app/frame_modes.cpp
     src/app/frame_modes_bone.cpp
     src/app/key_ladder.cpp
@@ -509,13 +103,6 @@ add_library(mikudancestudio_core STATIC
     src/render/debug_geometry.cpp
     src/render/accessory.cpp
     src/render/model_renderers.cpp
-    src/render/model_batch_bridge.cpp
-    src/render/model_cpu_preview.cpp
-    src/render/scene_cpu_preview.cpp
-    src/render/scene_cpu_submission.cpp
-    src/render/model_input_bridge.cpp
-    src/render/rhi_scene_history.cpp
-    src/render/rhi_history_replay.cpp
     src/render/bg_overlay.cpp
     src/render/device_reset.cpp
     src/app/avi_record_start.cpp
@@ -524,19 +111,13 @@ add_library(mikudancestudio_core STATIC
     src/model/model_init.cpp
     src/model/path_resolve.cpp
     src/model/pmd_load.cpp
-    src/model/runtime_cpu_model.cpp
-    src/model/runtime_cpu_scene.cpp
-    src/model/runtime_cpu_accessory.cpp
-    src/render/runtime_cpu_scene_producer.cpp
-    src/model/runtime_cpu_tracks.cpp
-    src/model/cpu_pose_schedule.cpp
     src/model/bone_transform.cpp
     src/model/model_keyframe_advance.cpp
     src/model/model_keyframe_edit.cpp
+    src/model/model_key_reduction.cpp
     src/model/bone_edit_undo.cpp
     src/model/model_frame_seek.cpp
     src/model/vmd_load.cpp
-    src/model/vmd_track_apply.cpp
     src/model/track_apply.cpp
     src/model/key_registrars.cpp
     src/model/morph_apply.cpp
@@ -560,8 +141,8 @@ add_library(mikudancestudio_core STATIC
     src/io/vpd_file.cpp
     src/io/vmd_save.cpp
     src/io/pmm_load_dispatch.cpp
-    src/io/pmm_v1_layout_win.cpp
     src/io/pmm_load_v2.cpp
+    src/io/pmm_playback_options.cpp
     src/io/pmm_load_v1.cpp
     src/window/ui_scroll_mouse.cpp
     src/window/ui_panel_paint.cpp
@@ -574,6 +155,7 @@ add_library(mikudancestudio_core STATIC
       src/window/ui_model_reload.cpp
       src/window/ui_selection_reeval.cpp
     src/window/ui_editor_click.cpp
+    src/window/timeline_selection.cpp
     src/window/ui_frame_step.cpp
     src/window/ui_frame_refresh.cpp
     src/window/ui_mousemove.cpp
@@ -595,11 +177,17 @@ add_library(mikudancestudio_core STATIC
     src/window/command_file_menu.cpp
     src/window/command_view_menu.cpp
     src/window/physics_model_dialog.cpp
-    src/window/model_edge_dialog.cpp
+    src/window/model_order_dialog.cpp
+    src/window/gravity_setting_dialog.cpp
+    src/window/english_name_dialog.cpp
     src/window/enhance_model_io.cpp
     src/window/misc_dialogs.cpp
     src/window/command_frame_edit.cpp
+    src/window/frame_clipboard.cpp
+    src/model/global_key_registration.cpp
     src/window/command_panel_toggles.cpp
+    src/window/bone_pose_clipboard.cpp
+    src/window/bone_pose_edit.cpp
     src/window/command_frame_register.cpp
     src/features/dialog_helpers.cpp
     src/features/audio_pose_helpers.cpp
@@ -616,9 +204,6 @@ target_include_directories(mikudancestudio_core PUBLIC ${CMAKE_CURRENT_SOURCE_DI
 target_include_directories(mikudancestudio_core PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include)
 target_link_libraries(mikudancestudio_core PUBLIC
-    mikudancestudio_physics
-    mikudancestudio_formats
-    mikudancestudio_rhi
     BULLET275::BULLET275
     user32      # RegisterClass / CreateWindow / MessageBox
     gdi32       # CreateSolidBrush / GetStockObject
@@ -647,16 +232,8 @@ endif()
 # ---------------------------------------------------------------------------
 option(MIKUDANCESTUDIO_DIAG
        "Compile the porting-era diagnostics probes (MIKUDANCESTUDIO_* env dumps/traces)" OFF)
-option(MIKUDANCESTUDIO_RHI_PREVIEW "Include optional CPU scene preview menu (runtime default off)" ON)
-if(MIKUDANCESTUDIO_DIAG OR (MIKUDANCESTUDIO_RHI_PREVIEW AND (MIKUDANCESTUDIO_RHI_D3D11 OR MIKUDANCESTUDIO_RHI_D3D12)))
-    target_compile_definitions(mikudancestudio_core PUBLIC MIKUDANCESTUDIO_CPU_RENDERING=1)
-    target_sources(mikudancestudio_core PRIVATE src/main/rhi_preview_host.cpp)
-endif()
 if (MIKUDANCESTUDIO_DIAG)
     target_compile_definitions(mikudancestudio_core PUBLIC MIKUDANCESTUDIO_DIAG=1)
-    target_link_libraries(mikudancestudio_core PUBLIC d3dcompiler) # diagnostic depth-history shader
-    target_sources(mikudancestudio_core PRIVATE src/io/pmm_runtime_parity_diag.cpp)
-    target_sources(mikudancestudio_core PRIVATE src/io/pmm_world_parity_diag.cpp)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -676,6 +253,11 @@ target_include_directories(mikudancestudio_core PUBLIC "${CMAKE_CURRENT_BINARY_D
 add_executable(MikuDanceStudio WIN32
     "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc"
     src/main/winmain.cpp
+    src/tools/trace_mode.cpp
+    src/tools/mesh_dump.cpp
+    src/tools/msaa_probe.cpp
+    src/tools/script_mode.cpp
+    src/tools/mme_probe.cpp
     res/MMD.rc
     ${MIKUDANCESTUDIO_GEN_RES}
     ${CMAKE_CURRENT_SOURCE_DIR}/exports/MikuMikuDance.def
@@ -686,6 +268,7 @@ target_link_libraries(MikuDanceStudio PRIVATE
     winmm      # timeGetTime - main loop timing
     dsound     # original timeline/audio subsystem initialization (0x4C2470)
     user32
+    bcrypt     # SHA-256 of the --mds-script manifest (src/tools/script_mode.cpp)
 )
 
 # gen_resources.res re-embeds the original .rsrc byte-exact; link.exe accepts
@@ -756,9 +339,6 @@ add_library(MMEffect STATIC
     third_party/mmeffect/src/mmeffect/sas_exec.cpp
     third_party/mmeffect/src/mmeffect/sas_interpreter.cpp
 )
-if(MIKUDANCESTUDIO_DIAG)
-    target_compile_definitions(MMEffect PRIVATE MIKUDANCESTUDIO_DIAG=1)
-endif()
 target_include_directories(MMEffect PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include
     PRIVATE
@@ -780,32 +360,12 @@ target_link_libraries(MMEffect PRIVATE
     advapi32
 )
 target_link_libraries(MikuDanceStudio PRIVATE MMEffect)
-if(MIKUDANCESTUDIO_DIAG OR (MIKUDANCESTUDIO_RHI_PREVIEW AND (MIKUDANCESTUDIO_RHI_D3D11 OR MIKUDANCESTUDIO_RHI_D3D12)))
-    add_executable(mds_rhi_preview src/tools/rhi_preview_main.cpp)
-    target_link_libraries(mds_rhi_preview PRIVATE mikudancestudio_core MMEffect dsound)
-    target_link_options(mds_rhi_preview PRIVATE "/MANIFEST:NO" "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}")
-endif()
+# The --mds-mme-dump probe reads the effect engine's headers (read only).
+set_source_files_properties(src/tools/mme_probe.cpp PROPERTIES INCLUDE_DIRECTORIES
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/src/mmeffect)
 
 # Resource IDs are distinct from the host. Icon child IDs are explicit too.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-if(BUILD_TESTING)
-    add_test(NAME cpu_live_evidence COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cpu_live_evidence.py)
-    if(TARGET mds_rhi_preview)
-        foreach(api dx11 dx12)
-            if((api STREQUAL "dx11" AND MIKUDANCESTUDIO_RHI_D3D11) OR
-               (api STREQUAL "dx12" AND MIKUDANCESTUDIO_RHI_D3D12))
-                foreach(driver hardware warp)
-                    add_test(NAME rhi_independent_${api}_${driver}
-                        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_independent_rhi.py
-                        --preview $<TARGET_FILE:mds_rhi_preview>
-                        --application $<TARGET_FILE:MikuDanceStudio> --api ${api} --driver ${driver})
-                    set_tests_properties(rhi_independent_${api}_${driver} PROPERTIES
-                        TIMEOUT 180 RUN_SERIAL TRUE LABELS "graphics;cpu-import")
-                endforeach()
-            endif()
-        endforeach()
-    endif()
-endif()
 set(MME_ICON_RES ${CMAKE_CURRENT_BINARY_DIR}/mme_icon.res)
 add_custom_command(
     OUTPUT ${MME_ICON_RES}
@@ -821,15 +381,33 @@ target_sources(MikuDanceStudio PRIVATE
     third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES})
 target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
 
+include(CTest)
 if(BUILD_TESTING)
-    add_executable(vmd_save_adapter_test tests/vmd_save_adapter_test.cpp)
-    target_link_libraries(vmd_save_adapter_test PRIVATE
+    add_executable(model_frame_seek_test tests/model_frame_seek_test.cpp
+        src/model/model_frame_seek.cpp)
+    target_include_directories(model_frame_seek_test PRIVATE include)
+    add_test(NAME model_frame_seek COMMAND model_frame_seek_test)
+    add_executable(global_key_registration_test tests/global_key_registration_test.cpp
+        src/model/global_key_registration.cpp)
+    target_include_directories(global_key_registration_test PRIVATE include)
+    target_link_libraries(global_key_registration_test PRIVATE user32)
+    add_test(NAME global_key_registration COMMAND global_key_registration_test)
+    add_executable(pmm_display_group_save_test tests/pmm_display_group_save_test.cpp)
+    target_include_directories(pmm_display_group_save_test PRIVATE src/io)
+    target_link_libraries(pmm_display_group_save_test PRIVATE
         mikudancestudio_core MMEffect dsound)
-    add_test(NAME vmd_save_adapter COMMAND vmd_save_adapter_test)
-    add_executable(vmd_load_adapter_test tests/vmd_load_adapter_test.cpp)
-    target_link_libraries(vmd_load_adapter_test PRIVATE
-        mikudancestudio_core MMEffect dsound)
-    add_test(NAME vmd_load_adapter COMMAND vmd_load_adapter_test)
+    add_test(NAME pmm_display_group_save COMMAND pmm_display_group_save_test)
+    add_executable(pmm_playback_options_test tests/pmm_playback_options_test.cpp
+        src/io/pmm_playback_options.cpp)
+    target_include_directories(pmm_playback_options_test PRIVATE include src/io)
+    target_link_libraries(pmm_playback_options_test PRIVATE user32)
+    add_test(NAME pmm_playback_options COMMAND pmm_playback_options_test)
+    if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+        add_executable(mmd_math_test tests/mmd_math_test.cpp
+            tests/mmd_math_x87_reference.cpp)
+        target_link_libraries(mmd_math_test PRIVATE BULLET275::BULLET275)
+        add_test(NAME mmd_math COMMAND mmd_math_test)
+    endif()
     add_executable(wave_data_chunk_test tests/wave_data_chunk_test.cpp
         src/media/wave_data_chunk.cpp)
     target_include_directories(wave_data_chunk_test PRIVATE include)
@@ -838,214 +416,6 @@ if(BUILD_TESTING)
     target_link_libraries(pmx_buffer_failure_test PRIVATE
         mikudancestudio_core MMEffect dsound)
     add_test(NAME pmx_buffer_failure COMMAND pmx_buffer_failure_test)
-    add_executable(model_reader_adapter_test tests/model_reader_adapter_test.cpp)
-    target_include_directories(model_reader_adapter_test PRIVATE src/model)
-    target_link_libraries(model_reader_adapter_test PRIVATE
-        mikudancestudio_core MMEffect dsound)
-    add_test(NAME model_reader_pmd_adapter COMMAND model_reader_adapter_test pmd)
-    add_test(NAME model_reader_pmx_adapter COMMAND model_reader_adapter_test pmx)
-    add_test(NAME model_reader_pmx_physics_adapter
-        COMMAND model_reader_adapter_test pmx_physics)
-    add_executable(model_reader_external_test tests/model_reader_external_test.cpp)
-    target_include_directories(model_reader_external_test PRIVATE src/model)
-    target_link_libraries(model_reader_external_test PRIVATE mikudancestudio_formats)
-    add_test(NAME model_reader_external COMMAND model_reader_external_test)
-    set_tests_properties(model_reader_external PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(model_reader_runtime_external_test
-        tests/model_reader_runtime_external_test.cpp)
-    target_include_directories(model_reader_runtime_external_test PRIVATE src/model)
-    target_link_libraries(model_reader_runtime_external_test PRIVATE
-        mikudancestudio_core MMEffect dsound)
-    add_test(NAME model_reader_runtime_external COMMAND model_reader_runtime_external_test)
-    set_tests_properties(model_reader_runtime_external PROPERTIES SKIP_RETURN_CODE 77)
-    add_executable(runtime_cpu_model_test tests/runtime_cpu_model_test.cpp)
-    target_link_libraries(runtime_cpu_model_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME runtime_cpu_model COMMAND runtime_cpu_model_test)
-    add_executable(runtime_cpu_scene_test tests/runtime_cpu_scene_test.cpp)
-    target_link_libraries(runtime_cpu_scene_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_executable(runtime_cpu_bindings_test tests/runtime_cpu_bindings_test.cpp)
-    target_link_libraries(runtime_cpu_bindings_test PRIVATE mikudancestudio_core MMEffect dsound)
-    if(Python3_Interpreter_FOUND)
-        add_test(NAME runtime_cpu_scene COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cpu_scene.py --test $<TARGET_FILE:runtime_cpu_scene_test>)
-        add_test(NAME runtime_cpu_bindings COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cpu_scene.py --passes $<TARGET_FILE:runtime_cpu_bindings_test>
-            --assets ${CMAKE_CURRENT_SOURCE_DIR}/res/assets)
-        add_test(NAME runtime_cpu_x_native COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cpu_scene.py --passes $<TARGET_FILE:runtime_cpu_bindings_test> --native-x)
-        set_tests_properties(runtime_cpu_x_native PROPERTIES LABELS "gpu;dx9")
-    endif()
-    add_executable(cpu_pose_schedule_test tests/cpu_pose_schedule_test.cpp)
-    target_link_libraries(cpu_pose_schedule_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME cpu_pose_schedule COMMAND cpu_pose_schedule_test)
-    add_executable(cpu_scene_simulation_native_test tests/cpu_scene_simulation_native_test.cpp)
-    target_link_libraries(cpu_scene_simulation_native_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME cpu_scene_simulation_native COMMAND cpu_scene_simulation_native_test)
-    add_executable(pmm_format_adapter_test tests/pmm_format_adapter_test.cpp)
-    target_include_directories(pmm_format_adapter_test PRIVATE src/io)
-    target_link_libraries(pmm_format_adapter_test PRIVATE mikudancestudio_formats)
-    add_test(NAME pmm_format_adapter COMMAND pmm_format_adapter_test)
-    add_executable(pmm_document_adapter_test tests/pmm_document_adapter_test.cpp)
-    target_include_directories(pmm_document_adapter_test PRIVATE src/io)
-    target_link_libraries(pmm_document_adapter_test PRIVATE mikudancestudio_formats)
-    add_test(NAME pmm_document_adapter COMMAND pmm_document_adapter_test)
-    add_executable(pmm_save_adapter_test tests/pmm_save_adapter_test.cpp)
-    target_include_directories(pmm_save_adapter_test PRIVATE src/io)
-    target_link_libraries(pmm_save_adapter_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME pmm_save_adapter COMMAND pmm_save_adapter_test)
-    set_tests_properties(pmm_save_adapter PROPERTIES TIMEOUT 30)
-    add_executable(pmm_scene_seek_adapter_test
-        tests/pmm_scene_seek_adapter_test.cpp)
-    target_link_libraries(pmm_scene_seek_adapter_test PRIVATE
-        mikudancestudio_core MMEffect dsound)
-    add_test(NAME pmm_scene_seek_adapter COMMAND pmm_scene_seek_adapter_test)
-    add_executable(pmm_scene_timeline_bridge_test
-        tests/pmm_scene_timeline_bridge_test.cpp)
-    target_link_libraries(pmm_scene_timeline_bridge_test PRIVATE
-        mikudancestudio_core MMEffect dsound)
-    add_test(NAME pmm_scene_timeline_bridge
-             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cpu_scene.py
-             --bridge $<TARGET_FILE:pmm_scene_timeline_bridge_test>)
-    set_tests_properties(pmm_scene_timeline_bridge PROPERTIES
-        SKIP_RETURN_CODE 77)
-    add_executable(pmm_v1_layout_adapter_test tests/pmm_v1_layout_adapter_test.cpp)
-    target_include_directories(pmm_v1_layout_adapter_test PRIVATE src/io)
-    target_link_libraries(pmm_v1_layout_adapter_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME pmm_v1_layout_adapter COMMAND pmm_v1_layout_adapter_test)
-    set_tests_properties(pmm_v1_layout_adapter PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
-    add_executable(pmm_v1_relocation_gui_test tests/pmm_v1_relocation_gui_test.cpp)
-    target_link_libraries(pmm_v1_relocation_gui_test PRIVATE
-        mikudancestudio_formats uiautomationcore ole32 user32)
-    if(MIKUDANCESTUDIO_DIAG)
-        target_compile_definitions(pmm_v1_relocation_gui_test PRIVATE
-            MDS_EXPECT_RUNTIME_PARITY=1)
-    endif()
-    add_test(NAME pmm_v1_relocation_gui COMMAND pmm_v1_relocation_gui_test
-        $<TARGET_FILE:MikuDanceStudio>)
-    set_tests_properties(pmm_v1_relocation_gui PROPERTIES
-        SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK mds_gui_desktop)
-    if(MIKUDANCESTUDIO_DIAG AND TARGET rhi_d3d9_parity_test)
-        add_test(NAME rhi_application_swapchain_gui COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_application_swapchain.py
-            --gui $<TARGET_FILE:pmm_v1_relocation_gui_test>
-            --application $<TARGET_FILE:MikuDanceStudio>
-            --evidence ${CMAKE_CURRENT_BINARY_DIR}/application-swapchain-evidence)
-        set_tests_properties(rhi_application_swapchain_gui PROPERTIES SKIP_RETURN_CODE 77
-            TIMEOUT 300 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_application_swapchain_single_gui COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_application_swapchain.py
-            --gui $<TARGET_FILE:pmm_v1_relocation_gui_test>
-            --application $<TARGET_FILE:MikuDanceStudio>
-            --evidence ${CMAKE_CURRENT_BINARY_DIR}/application-swapchain-single-evidence --single-sample)
-        set_tests_properties(rhi_application_swapchain_single_gui PROPERTIES SKIP_RETURN_CODE 77
-            TIMEOUT 300 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-
-        if(TARGET rhi_d3d11_real_batch_test)
-            add_test(NAME rhi_real_d3d11_batch_gui COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_real_d3d11_batch.py
-                --gui $<TARGET_FILE:pmm_v1_relocation_gui_test>
-                --application $<TARGET_FILE:MikuDanceStudio>
-                --dx9-test $<TARGET_FILE:rhi_d3d9_parity_test>
-                --replay $<TARGET_FILE:rhi_d3d11_real_batch_test>
-                --evidence ${CMAKE_CURRENT_BINARY_DIR}/real-dx11-evidence)
-            set_tests_properties(rhi_real_d3d11_batch_gui PROPERTIES SKIP_RETURN_CODE 77
-                TIMEOUT 600 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_real_d3d9_history_replay_gui COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_real_d3d9_history_replay.py
-                --gui $<TARGET_FILE:pmm_v1_relocation_gui_test>
-                --application $<TARGET_FILE:MikuDanceStudio>
-                --dx9-test $<TARGET_FILE:rhi_d3d9_parity_test>
-                --probe $<TARGET_FILE:rhi_d3d9_msaa_history_test>
-                --evidence ${CMAKE_CURRENT_BINARY_DIR}/real-dx9-replay-evidence)
-            set_tests_properties(rhi_real_d3d9_history_replay_gui PROPERTIES SKIP_RETURN_CODE 77
-                TIMEOUT 600 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-            add_test(NAME rhi_real_d3d11_history_gui COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_real_d3d11_history.py
-                --gui $<TARGET_FILE:pmm_v1_relocation_gui_test>
-                --application $<TARGET_FILE:MikuDanceStudio>
-                --dx9-test $<TARGET_FILE:rhi_d3d9_parity_test>
-                --replay $<TARGET_FILE:rhi_d3d11_real_batch_test>
-                --evidence ${CMAKE_CURRENT_BINARY_DIR}/real-dx11-history-evidence)
-            set_tests_properties(rhi_real_d3d11_history_gui PROPERTIES SKIP_RETURN_CODE 77
-                TIMEOUT 600 RUN_SERIAL TRUE RESOURCE_LOCK mds_gui_desktop)
-        endif()
-        add_test(NAME rhi_real_shader_inputs_gui COMMAND pmm_v1_relocation_gui_test
-            $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-        set_tests_properties(rhi_real_shader_inputs_gui PROPERTIES SKIP_RETURN_CODE 77
-            TIMEOUT 180 RUN_SERIAL TRUE ENVIRONMENT "MDS_RHI_GUI_MODE=model_textures_native;MDS_RHI_SHADER_INPUTS=1")
-        foreach(mode IN ITEMS model model_optin model_toon model_toon_optin
-            model_textures model_textures_preparation model_textures_native model_textures_combined model_textures_combined_add
-            model_textures_sphere model_textures_sphere_add)
-            add_test(NAME rhi_real_${mode}_gui COMMAND pmm_v1_relocation_gui_test
-                $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-            set_tests_properties(rhi_real_${mode}_gui PROPERTIES SKIP_RETURN_CODE 77
-                TIMEOUT 180 RUN_SERIAL TRUE ENVIRONMENT "MDS_RHI_GUI_MODE=${mode}")
-        endforeach()
-        add_test(NAME rhi_real_selection_gui COMMAND pmm_v1_relocation_gui_test
-            $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-        set_tests_properties(rhi_real_selection_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK mds_gui_desktop)
-        add_test(NAME rhi_real_selection_optin_gui
-            COMMAND pmm_v1_relocation_gui_test
-            $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-        set_tests_properties(rhi_real_selection_optin_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK mds_gui_desktop
-            ENVIRONMENT "MDS_RHI_GUI_MODE=optin")
-        add_test(NAME rhi_real_sprite_gui
-            COMMAND pmm_v1_relocation_gui_test
-            $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-        set_tests_properties(rhi_real_sprite_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK mds_gui_desktop
-            ENVIRONMENT "MDS_RHI_GUI_MODE=sprite")
-        add_test(NAME rhi_real_sprite_optin_gui
-            COMMAND pmm_v1_relocation_gui_test
-            $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-        set_tests_properties(rhi_real_sprite_optin_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK mds_gui_desktop
-            ENVIRONMENT "MDS_RHI_GUI_MODE=sprite_optin")
-        add_test(NAME rhi_real_text_gui COMMAND pmm_v1_relocation_gui_test
-            $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-        set_tests_properties(rhi_real_text_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK mds_gui_desktop
-            ENVIRONMENT "MDS_RHI_GUI_MODE=text")
-        add_test(NAME rhi_real_text_optin_gui
-            COMMAND pmm_v1_relocation_gui_test
-            $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-        set_tests_properties(rhi_real_text_optin_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK mds_gui_desktop
-            ENVIRONMENT "MDS_RHI_GUI_MODE=text_optin")
-        add_test(NAME rhi_real_text_portable_candidate_gui
-            COMMAND pmm_v1_relocation_gui_test
-            $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:rhi_d3d9_parity_test>)
-        set_tests_properties(rhi_real_text_portable_candidate_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK mds_gui_desktop
-            ENVIRONMENT "MDS_RHI_GUI_MODE=text_optin;MDS_RHI_PORTABLE_FONT=1;MDS_RHI_PORTABLE_FONT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/res/assets")
-    endif()
-    if(MIKUDANCESTUDIO_DIAG)
-        add_executable(d3d9_init_probe_test tests/d3d9_init_probe_test.cpp)
-        target_link_libraries(d3d9_init_probe_test PRIVATE d3d9 user32)
-        add_executable(pmm_v2_selector_gui_test tests/pmm_v2_selector_gui_test.cpp)
-        target_link_libraries(pmm_v2_selector_gui_test PRIVATE
-            mikudancestudio_formats uiautomationcore ole32 user32)
-        add_test(NAME pmm_v2_selector_gui COMMAND pmm_v2_selector_gui_test
-            $<TARGET_FILE:MikuDanceStudio>)
-        set_tests_properties(pmm_v2_selector_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180)
-        if(TARGET rhi_d3d9_parity_test)
-            add_test(NAME rhi_real_materials_v2_gui COMMAND pmm_v2_selector_gui_test
-                $<TARGET_FILE:MikuDanceStudio>)
-            set_tests_properties(rhi_real_materials_v2_gui PROPERTIES SKIP_RETURN_CODE 77
-                TIMEOUT 180 RUN_SERIAL TRUE ENVIRONMENT "MDS_RHI_MATERIAL_SNAPSHOT=1")
-        endif()
-        add_test(NAME pmm_v2_multi_gui COMMAND pmm_v2_selector_gui_test
-            $<TARGET_FILE:MikuDanceStudio>)
-        set_tests_properties(pmm_v2_multi_gui PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 180
-            ENVIRONMENT "MDS_PMM_V2_MULTI_GUI=1")
-    endif()
-    set_tests_properties(model_reader_pmd_adapter model_reader_pmx_adapter
-        model_reader_pmx_physics_adapter
-        PROPERTIES SKIP_RETURN_CODE 77)
     set_tests_properties(pmx_buffer_failure PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(charset_conv_test tests/charset_conv_test.cpp src/main/charset_conv.cpp)
     target_include_directories(charset_conv_test PRIVATE include)
@@ -1056,6 +426,14 @@ if(BUILD_TESTING)
     add_executable(bone_pick_test tests/bone_pick_test.cpp)
     target_link_libraries(bone_pick_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME bone_pick COMMAND bone_pick_test)
+    add_executable(timeline_selection_test tests/timeline_selection_test.cpp
+        src/window/timeline_selection.cpp)
+    target_include_directories(timeline_selection_test PRIVATE include)
+    add_test(NAME timeline_selection COMMAND timeline_selection_test)
+    add_executable(model_key_reduction_test tests/model_key_reduction_test.cpp
+        src/model/model_key_reduction.cpp)
+    target_include_directories(model_key_reduction_test PRIVATE include)
+    add_test(NAME model_key_reduction COMMAND model_key_reduction_test)
     add_executable(model_key_selection_test tests/model_key_selection_test.cpp)
     target_link_libraries(model_key_selection_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME model_key_selection COMMAND model_key_selection_test)
@@ -1072,6 +450,9 @@ if(BUILD_TESTING)
     add_executable(camera_position_test tests/camera_position_test.cpp)
     target_link_libraries(camera_position_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME camera_position COMMAND camera_position_test)
+    add_executable(camera_world_transform_test tests/camera_world_transform_test.cpp)
+    target_link_libraries(camera_world_transform_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME camera_world_transform COMMAND camera_world_transform_test)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         add_executable(drag_precision_test tests/drag_precision_test.cpp)
         target_link_libraries(drag_precision_test PRIVATE mikudancestudio_core MMEffect dsound)
@@ -1081,22 +462,10 @@ if(BUILD_TESTING)
             target_include_directories(pmd_skinning_test PRIVATE include third_party/mmeffect/include)
             target_compile_options(pmd_skinning_test PRIVATE /openmp /Gy)
             target_link_options(pmd_skinning_test PRIVATE /OPT:REF)
-            target_link_libraries(pmd_skinning_test PRIVATE D3DXRuntime mikudancestudio_rhi)
+            target_link_libraries(pmd_skinning_test PRIVATE D3DXRuntime)
             add_test(NAME pmd_skinning COMMAND pmd_skinning_test)
         endif()
     endif()
-    add_executable(model_cpu_geometry_test tests/model_cpu_geometry_test.cpp src/app/app_ctor.cpp)
-    target_include_directories(model_cpu_geometry_test PRIVATE include third_party/mmeffect/include)
-    target_compile_options(model_cpu_geometry_test PRIVATE /Gy)
-    if(MIKUDANCESTUDIO_DIAG)
-        target_compile_definitions(model_cpu_geometry_test PRIVATE MIKUDANCESTUDIO_DIAG=1)
-    endif()
-    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-        target_compile_options(model_cpu_geometry_test PRIVATE /openmp)
-    endif()
-    target_link_options(model_cpu_geometry_test PRIVATE /OPT:REF)
-    target_link_libraries(model_cpu_geometry_test PRIVATE mikudancestudio_rhi mikudancestudio_formats D3DXRuntime)
-    add_test(NAME model_cpu_geometry COMMAND model_cpu_geometry_test)
     add_executable(accessory_selection_test tests/accessory_selection_test.cpp
         src/app/app_utilities.cpp src/window/ui_refresh.cpp)
     target_include_directories(accessory_selection_test PRIVATE include)
@@ -1104,6 +473,23 @@ if(BUILD_TESTING)
     target_link_options(accessory_selection_test PRIVATE /OPT:REF)
     target_link_libraries(accessory_selection_test PRIVATE user32)
     add_test(NAME accessory_selection COMMAND accessory_selection_test)
+    add_executable(bone_mirror_paste_test tests/bone_mirror_paste_test.cpp
+        src/window/bone_pose_clipboard.cpp src/window/accessory_paste.cpp
+        src/window/bone_pose_edit.cpp src/model/bone_edit_undo.cpp
+        src/model/model_keyframe_edit.cpp)
+    target_include_directories(bone_mirror_paste_test PRIVATE include)
+    target_compile_options(bone_mirror_paste_test PRIVATE /Gy)
+    target_link_options(bone_mirror_paste_test PRIVATE /OPT:REF)
+    target_link_libraries(bone_mirror_paste_test PRIVATE user32 D3DXRuntime)
+    add_test(NAME bone_mirror_paste COMMAND bone_mirror_paste_test)
+    add_executable(option_dialog_test tests/option_dialog_test.cpp
+        src/window/model_order_dialog.cpp src/window/gravity_setting_dialog.cpp
+        src/model/global_key_registration.cpp)
+    target_include_directories(option_dialog_test PRIVATE include)
+    target_compile_options(option_dialog_test PRIVATE /Gy)
+    target_link_options(option_dialog_test PRIVATE /OPT:REF)
+    target_link_libraries(option_dialog_test PRIVATE user32 comctl32 BULLET275::BULLET275 D3DXRuntime)
+    add_test(NAME option_dialog COMMAND option_dialog_test)
     add_executable(mme_anime_timeline_test tests/mme_anime_timeline_test.cpp)
     target_include_directories(mme_anime_timeline_test PRIVATE
         third_party/mmeffect/include third_party/mmeffect/src/mmhack)
@@ -1152,7 +538,13 @@ if(BUILD_TESTING)
     add_executable(physics_scene_dispose_test tests/physics_scene_dispose_test.cpp
         src/physics/scene_dispose.cpp)
     target_compile_definitions(physics_scene_dispose_test PRIVATE MIKUDANCESTUDIO_DIAG=1)
-    target_link_libraries(physics_scene_dispose_test PRIVATE mikudancestudio_physics)
+    target_link_libraries(physics_scene_dispose_test PRIVATE BULLET275::BULLET275)
+    add_executable(bullet_diagnostics_fixture tests/bullet_diagnostics_fixture.cpp)
+    target_link_libraries(bullet_diagnostics_fixture PRIVATE BULLET275::BULLET275)
+    add_test(NAME bullet_diagnostics COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_bullet_diagnostics.py
+        $<TARGET_FILE:bullet_diagnostics_fixture>)
+    set_tests_properties(bullet_diagnostics PROPERTIES TIMEOUT 60)
     add_executable(physics_gizmo_reset_test tests/physics_gizmo_reset_test.cpp)
     target_include_directories(physics_gizmo_reset_test PRIVATE include)
     target_link_libraries(physics_gizmo_reset_test PRIVATE mikudancestudio_core MMEffect dsound)
@@ -1222,6 +614,16 @@ if(BUILD_TESTING)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/d3dx"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/d3dx")
     add_test(NAME d3dx_direct_imports COMMAND d3dx_import_probe)
+    # RM-3: portable L2 trace formatter test; also built standalone on macOS
+    # (command line in the test file header).
+    add_executable(trace_format_test tests/trace_format_test.cpp)
+    target_include_directories(trace_format_test PRIVATE src/tools)
+    add_test(NAME trace_format COMMAND trace_format_test)
+    add_executable(frame_dump_args_test src/tools/frame_dump_args_test.cpp)
+    add_test(NAME frame_dump_args COMMAND frame_dump_args_test)
+    add_executable(script_parse_test src/tools/script_parse_test.cpp)
+    add_test(NAME script_parse COMMAND script_parse_test)
+    include(tools/oracle/fx/targets.cmake)
     add_test(NAME d3dx_pe_imports COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_d3dx_imports.py
         $<TARGET_FILE:MikuDanceStudio>)

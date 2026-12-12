@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'branch' }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows-build.yml
+
+  rust-build:
+    name: Rust build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            extension: .exe
+          - os: macos-15
+            target: aarch64-apple-darwin
+            extension: ''
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            extension: ''
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            extension: ''
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y --no-install-recommends clang pkg-config libasound2-dev libudev-dev libwayland-dev
+          echo 'CXX=clang++' >> "$GITHUB_ENV"
+      - name: Install the repository Rust toolchain and target
+        working-directory: rust
+        run: |
+          rustup show active-toolchain
+          rustup target add ${{ matrix.target }}
+      - name: Check the application physics dependency graph
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          graph="$(mktemp)"
+          cargo +1.95.0 tree --locked --target "$TARGET" -p mds-app -e normal,build --prefix none --format '{p}' > "$graph"
+          if grep -E '^mds-bullet-sys v' "$graph"; then
+            echo '::error::mds-app depends on the C compatibility layer instead of the Rust physics core.'
+            exit 1
+          fi
+      - name: Test asset paths, text conversion and physics traces on the native host
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          test "$(rustc +1.95.0 -vV | sed -n 's/^host: //p')" = "$TARGET"
+          run_cpu_tests() {
+            local suites="$1"
+            shift
+            local log
+            log="$(mktemp)"
+            "$@" 2>&1 | tee "$log"
+            awk -v expected="$suites" '
+              /^test [^ ]+ \.\.\. ok/ { named++ }
+              /^test result:/ {
+                suites++
+                if ($3 != "ok." || $4 + 0 < 1) invalid = 1
+              }
+              END { exit !(suites >= expected && named > 0 && !invalid) }
+            ' "$log"
+          }
+          run_cpu_tests 2 cargo +1.95.0 test --locked --target "$TARGET" -p mds-formats -p mds-fx --lib -- --test-threads=1
+          run_cpu_tests 3 cargo +1.95.0 test --locked --target "$TARGET" -p mds-doc --lib --test charset --test save -- --test-threads=1
+          run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-media --test background_pictures -- --test-threads=1
+          run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-accessory --test placement -- --test-threads=1
+          if [[ "$TARGET" == *windows* ]]; then
+            RUSTFLAGS="-C target-feature=+crt-static" run_cpu_tests 3 cargo +1.95.0 test --locked --target "$TARGET" -p mds-doc --lib --test charset --test save -- --test-threads=1
+            run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-media --test avi_clock -- --test-threads=1
+          fi
+          run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --test asset_paths -- --test-threads=1
+          run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --lib mme::tests:: -- --test-threads=1
+          run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-mmert --lib model::tests::toon_resolution_keeps_shared_names_out_of_the_model_directory -- --exact --test-threads=1
+          run_cpu_tests 2 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-physics --test l2_parity --test mmd_dynamics -- --test-threads=1
+          CXX=false run_cpu_tests 3 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-bullet -p mds-bullet-sys --test world --test mmd_abi --test handles -- --test-threads=1
+      - name: Build the Rust workspace
+        working-directory: rust
+        run: cargo build --locked --release --workspace --target ${{ matrix.target }}
+      - name: Archive application binary
+        run: >-
+          tar -czf mds-app-${{ matrix.target }}.tar.gz
+          -C rust/target/${{ matrix.target }}/release mds-app${{ matrix.extension }}
+      - name: Preserve application binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mds-app-${{ matrix.target }}
+          path: mds-app-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  rust:
+    name: Rust (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CXX: clang++
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      RUST_TEST_NOCAPTURE: '1'
+      TMPDIR: /tmp
+      XDG_RUNTIME_DIR: /tmp/mds-xdg-runtime
+      MDS_CORPUS: /tmp/mds-corpus
+      MDS_VKD3D_LIB: /tmp/mds-vkd3d/linux-amd64/lib/libvkd3d-shader.so.1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install native dependencies
+        run: |
+          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y --no-install-recommends clang pkg-config libasound2-dev libudev-dev libwayland-dev libvulkan1 mesa-vulkan-drivers ffmpeg
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+      - name: Test package gates (local stand-ins)
+        run: |
+          python3 -I tools/package/test_licenses.py
+          python3 -I tools/package/test_smoke.py
+      - name: Install the repository Rust toolchain
+        working-directory: rust
+        run: rustup show active-toolchain
+      - name: Fetch pinned effect corpus
+        run: bash tools/fixtures/fetch_corpus.sh
+      - name: Build pinned shader compiler
+        run: bash tools/vkd3d/build.sh linux-amd64
+      - name: Check formatting, lint, and test
+        run: |
+          set -o pipefail
+          bash tools/rust/check.sh 2>&1 | tee "$RUNNER_TEMP/rust-check.log"
+          if grep -q 'SKIP: no wgpu adapter' "$RUNNER_TEMP/rust-check.log"; then
+            echo '::error::GPU tests did not run; check the software Vulkan driver.'
+            exit 1
+          fi
+      - name: Preserve Rust log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-linux-log
+          path: ${{ runner.temp }}/rust-check.log
+          if-no-files-found: warn

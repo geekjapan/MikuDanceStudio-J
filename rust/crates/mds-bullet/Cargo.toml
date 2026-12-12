@@ -1,0 +1,21 @@
+[package]
+name = "mds-bullet"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Safe wrapper over the Rust port of Bullet 2.75 with deterministic float math"
+license = "MIT AND Zlib"
+publish = false
+
+[dependencies]
+mds-bullet-sys = { path = "../mds-bullet-sys" }
+mds-crtmath = { path = "../mds-crtmath" }
+
+[features]
+# Builds the 600-frame benchmark with its original command name.
+bench = ["mds-bullet-sys/bench"]
+
+[[bin]]
+name = "chain8_bench"
+path = "src/bin/chain8_bench.rs"
+required-features = ["bench"]

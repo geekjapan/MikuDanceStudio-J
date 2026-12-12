@@ -1,0 +1,82 @@
+name: Bullet primitives and dynamics
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bullet-primitives-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'branch' }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  pure:
+    name: Native-free Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-24.04' && 90 || 15 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CXX: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Record host and toolchain provenance
+        run: |
+          mkdir -p "$RUNNER_TEMP/bullet-pure"
+          { git rev-parse HEAD; uname -a; rustup run 1.95.0 rustc -Vv; python3 --version; } 2>&1 | tee "$RUNNER_TEMP/bullet-pure/provenance.log"
+          git ls-files --stage rust/crates/mds-bullet rust/crates/mds-crtmath tools/bullet-replay/primitives docs/prototypes/p1-bullet > "$RUNNER_TEMP/bullet-pure/source-manifest.txt"
+      - name: Check all frozen fixtures without native code
+        run: |
+          set -o pipefail
+          python3 -I -B tools/bullet-replay/primitives/test_check.py -v 2>&1 | tee "$RUNNER_TEMP/bullet-pure/helper-tests.log"
+          args=(--out-dir "$RUNNER_TEMP/bullet-pure")
+          if [[ "${{ github.event_name }}" == workflow_dispatch && "${{ matrix.os }}" == ubuntu-24.04 ]]; then
+            args+=(--mutations)
+          fi
+          python3 -I -B tools/bullet-replay/primitives/check.py "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/bullet-pure/check.log"
+      - name: Replay the scalar P1 chain in both math modes
+        run: |
+          set -euo pipefail
+          args=(--release --locked --offline --manifest-path docs/prototypes/p1-bullet/rs/Cargo.toml)
+          cargo +1.95.0 test "${args[@]}" -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bullet-pure/p1-det.log"
+          cargo +1.95.0 test "${args[@]}" --no-default-features -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bullet-pure/p1-plain.log"
+      - name: Check P1 output under another project with CDPATH set
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/p1-cdpath"
+          proto="$PWD/docs/prototypes/p1-bullet"
+          for mode in plain det; do
+            mkdir -p "$base/alternate/out/p1/run-$(uname -m)-$mode"
+          done
+          cd "$base"
+          mkdir -p out/.cargo
+          printf '[build]\ntarget = "no-such-target-p1"\n' > out/.cargo/config.toml
+          CDPATH="$base/alternate" sh "$proto/linux_run.sh" out/p1
+          for mode in plain det; do
+            trace="out/p1/run-$(uname -m)-$mode/trace.txt"
+            test ! -e "alternate/$trace"
+            fixture="$mode"
+            if [[ $mode == plain ]]; then fixture=linux-plain; fi
+            head -n 600 "$proto/rs/tests/fixtures/$fixture.txt" | cmp - "$trace"
+          done
+      - name: Save native-free evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bullet-pure-${{ matrix.os }}
+          path: ${{ runner.temp }}/bullet-pure
+          if-no-files-found: warn

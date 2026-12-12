@@ -63,7 +63,7 @@ mod view;
 pub use accessory::{AccessoryDraw, AccessoryMesh};
 use mds_formats::pmx::Pmx;
 pub use mesh::{Mesh, Pose};
-pub use renderer::{MaterialPasses, Renderer, StandardDraw};
+pub use renderer::{MaterialPasses, ModelResource, ModelUploadError, Renderer, StandardDraw};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use texture::Image;
 pub use view::{Camera, CameraFrame, Light, View};

@@ -238,9 +238,14 @@ impl BorrowMut<Document> for Session {
     }
 }
 impl Host for Session {
+    fn playing(&self) -> bool {
+        self.editor.playing()
+    }
+
     fn apply_command(&mut self, command: Command) -> Result<(), String> {
         match command {
             Command::SetFrame(frame) => self.editor.seek(frame),
+            Command::StepFrame { forward } => self.editor.step_frame(forward),
             Command::LoadMotion(data) => self.load_motion(data, false),
             Command::LoadPose(_) if self.editor.doc.pmm.settings.options[0] != 0 => {
                 Err("menu item 202 is disabled".into())
@@ -551,7 +556,6 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
                     editor.options.looped = a[0] == "on";
                     editor.doc.pmm.timeline.playback_loop = u8::from(editor.options.looped);
                 }
-                "step forward" | "step back" => editor.step_frame(step.name == "step forward")?,
                 "physics reset" => editor.reset_physics(),
                 "physics mode" => editor.apply(Command::SetPhysicsMode(n(0)? as u8))?,
                 "physics playback toggle" => {

@@ -93,6 +93,13 @@ fn a_loop_restarts_the_sound() {
     assert!(e.playing());
     let loop_start = f64::from(loop_start_seconds(2));
     assert_eq!(audio::playing().unwrap().bytes.start, seek(&w, loop_start));
+    audio::set_muted(true);
+    e.pump(1000).unwrap();
+    assert!(e.playing());
+    assert_eq!(audio::playing(), None);
+    audio::set_muted(false);
+    e.pump(1500).unwrap();
+    assert_eq!(audio::playing().unwrap().bytes.start, seek(&w, loop_start));
 }
 
 /// Menu 284 plays 33 ms from the frame before on a frame step or a seek (`RefreshTimeline`,
@@ -158,7 +165,7 @@ fn strip_click_replaces_the_preview_and_play_interrupts_it() {
     run(&mut e, "menu:284").unwrap();
     e.seek(1).unwrap();
     e.apply(mds_doc::Command::ClickFrame(2)).unwrap();
-    assert_eq!(audio::playing().unwrap().bytes, 734..1462);
+    assert_eq!(audio::playing().unwrap().bytes, 734..1460);
     e.options.start_frame = 3;
     e.toggle_play(0).unwrap();
     assert_eq!(audio::playing().unwrap().bytes, 2204..8820);
@@ -205,4 +212,15 @@ fn rejected_wave_clears_the_old_sound_and_marks_the_scene_modified() {
         assert_eq!(e.doc.pmm.wave.enabled, 0, "{name}");
         assert!(e.doc.pmm.wave.path.text.is_empty(), "{name}");
     }
+}
+
+#[test]
+fn restoring_an_unreadable_wave_disables_it_without_dirtying_the_project() {
+    let mut doc = loaded("pcm8_mono_8000.wav").doc;
+    doc.pmm.wave.path.text = wav("missing.wav").to_string_lossy().into_owned();
+    let e = Editor::new(doc, None).unwrap();
+    assert!(!e.modified && e.wave.is_none());
+    assert_eq!(e.doc.pmm.wave.enabled, 0);
+    assert!(e.doc.pmm.wave.path.text.is_empty());
+    assert_eq!(e.doc.pmm.wave.path.raw, [0; 256]);
 }

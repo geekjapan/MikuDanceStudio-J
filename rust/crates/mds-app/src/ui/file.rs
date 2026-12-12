@@ -658,9 +658,17 @@ fn load_wave(ctx: &mut Ctx) -> Result<(), String> {
 
 /// `LoadWaveFile`, then `SceneModified`; the editor plays it from then on ([`crate::audio`]).
 pub fn load_wave_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|_| {
+        ctx.editor.wave_read_failed();
+        if english(ctx) {
+            "open wave: Cannot find Wave file!!"
+        } else {
+            "WAVE読込: WAVEファイルが見つかりません"
+        }
+    })?;
     ctx.editor.apply(Command::LoadWave {
         path: path.to_string_lossy().into_owned(),
-        data: read(path)?,
+        data,
     })
 }
 

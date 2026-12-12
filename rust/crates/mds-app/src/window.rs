@@ -68,20 +68,13 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// The features `mds-mmert` uses when the device has them (`mds_mmert::Gpu`), so the effects
-/// draw on the window's device as on their own.
-const MME_FEATURES: wgpu::Features = wgpu::Features::FLOAT32_FILTERABLE
-    .union(wgpu::Features::TEXTURE_COMPRESSION_BC)
-    .union(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
-    .union(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
-
-/// eframe's device, with the [`MME_FEATURES`] the adapter has.
+/// eframe と MME は同じデバイスで描画する。
 fn mme_device() -> egui_wgpu::WgpuSetupCreateNew {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     let base = setup.device_descriptor.clone();
     setup.device_descriptor = std::sync::Arc::new(move |adapter| {
         let mut d = base(adapter);
-        d.required_features |= adapter.features() & MME_FEATURES;
+        d.required_features |= adapter.features() & mds_mmert::Gpu::OPTIONAL_FEATURES;
         d
     });
     setup

@@ -280,17 +280,11 @@ pub unsafe extern "C" fn mds_mmd_body_matrix(
         if out_matrix.is_null() {
             return Err(MDS_BT_ERR_NULL);
         }
-        let Transform {
-            basis: Basis([a, b, c]),
-            origin: Vec3([x, y, z]),
-        } = body
+        let matrix = body
             .simulation
             .borrow()
-            .body_transform(body.handle)
+            .body_matrix(body.handle)
             .map_err(invalid)?;
-        let matrix = [
-            a[0], b[0], c[0], 0.0, a[1], b[1], c[1], 0.0, a[2], b[2], c[2], 0.0, x, y, z, 1.0,
-        ];
         unsafe { out_matrix.cast::<[f32; 16]>().write(matrix) };
         Ok(())
     })
@@ -306,11 +300,11 @@ pub unsafe extern "C" fn mds_mmd_body_pose(
 ) -> c_int {
     guarded(|| {
         let body = unsafe { body.as_ref() }.ok_or(MDS_BT_ERR_NULL)?;
-        let t = body
+        let pose = body
             .simulation
             .borrow()
-            .body_transform(body.handle)
+            .body_pose(body.handle)
             .map_err(invalid)?;
-        unsafe { write_pose(t, out_origin, out_rotation) }
+        unsafe { write_pose(pose, out_origin, out_rotation) }
     })
 }

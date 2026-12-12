@@ -13,6 +13,8 @@ use mds_render::Camera;
 use mds_scene::track::{evaluate_camera, evaluate_light, CameraMode, LightMode};
 
 mod common;
+#[path = "host/post.rs"]
+mod post;
 #[path = "host/visibility.rs"]
 mod visibility;
 

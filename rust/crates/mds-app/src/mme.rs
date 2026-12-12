@@ -14,6 +14,7 @@
 mod probe;
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use mds_doc::{Document, ModelFile};
@@ -78,6 +79,8 @@ pub struct Mme {
     pub offscreen: Offscreen,
     /// The MME log (the log window, 40002).
     pub log: RefCell<Vec<String>>,
+    /// ウィンドウで確認待ちの MikuMikuEffect の診断。
+    pub(crate) warnings: RefCell<VecDeque<String>>,
     /// The device, the compiler and the loaded effects, built at the first MME frame.
     runtime: RefCell<Option<Runtime>>,
     /// 診断時にモデルと一緒に読み込み、EMM によって描画対象から外れた効果。
@@ -155,6 +158,7 @@ impl Mme {
             dir: dir.to_path_buf(),
             offscreen: Offscreen::new(),
             log: RefCell::new(Vec::new()),
+            warnings: RefCell::default(),
             runtime: RefCell::new(None),
             initial_effects: Vec::new(),
             diagnostic_dir: None,
@@ -268,6 +272,7 @@ impl Mme {
                 let file = self.assigned_file(&previous.file);
                 match mds_mmert::Effect::inspect_file(&file, size, &vk) {
                     Ok(sas) => self.initial_effects.push((previous.file, sas)),
+                    Err(mds_mmert::LoadError::Dialog(message)) => return Err(message),
                     Err(_) if previous.subset => (),
                     Err(e) => {
                         return Err(format!(
@@ -356,15 +361,29 @@ impl Mme {
         }
         let vk = self.compiler()?;
         let mut visited = std::collections::HashSet::new();
-        // サブセットのコンパイル失敗はダイアログにならない。欠損は EMM 読込時に検査済み。
-        for assignment in &self.assignments {
-            if assignment.effect.is_empty() {
+        // 同じ FX が両方にある場合はファイル単位のエラーも扱う全体割り当てを先に見る。
+        // 材質だけのコンパイル失敗は無視するが、シェーダー診断は旧版でも表示される。
+        let whole = self.assignments.iter().map(|a| (&a.effect, false));
+        let subsets = self
+            .assignments
+            .iter()
+            .flat_map(|a| a.subsets.values().map(|p| (p, true)));
+        for (path, subset) in whole.chain(subsets) {
+            if path.is_empty() {
                 continue;
             }
-            let file = self.assigned_file(&assignment.effect);
+            let file = self.assigned_file(path);
             if visited.insert(file.clone()) {
-                mds_mmert::Effect::validate_file(&file, backbuffer, &vk)
-                    .map_err(|e| format!("Failed to load effect file: {}: {e}", file.display()))?;
+                match mds_mmert::Effect::validate_file(&file, backbuffer, &vk) {
+                    Err(mds_mmert::LoadError::Dialog(message)) => return Err(message),
+                    Err(e) if !subset => {
+                        return Err(format!(
+                            "Failed to load effect file: {}: {e}",
+                            file.display()
+                        ))
+                    }
+                    _ => (),
+                }
             }
         }
         Ok(())
@@ -538,6 +557,9 @@ impl Mme {
         let (report, errors) = gpu.scoped(|| host.render_with_stage(gpu, vk, &f, stage));
         let mut l = self.log.borrow_mut();
         l.extend(report.log);
+        if rt.shared {
+            self.warnings.borrow_mut().extend(report.warnings);
+        }
         if !report.skipped.is_empty() {
             l.push(format!("skipped draws: {:?}", report.skipped));
         }

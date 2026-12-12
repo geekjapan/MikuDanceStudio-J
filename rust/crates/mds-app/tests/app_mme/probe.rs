@@ -432,3 +432,95 @@ fn prior_instances_and_occupied_temporary_paths_obey_probe_write_order() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 旧版の非対話出力は、シェーダーの不一致だけで SAS を拒否しなくても、
+/// MikuMikuEffect のダイアログを検出すると終了 1 で既存の出力を保つ。
+#[test]
+fn shader_dialog_stops_native_output_even_on_a_subset() {
+    let Some(dir) = control_scene("shader-dialog") else {
+        return;
+    };
+    let emm = dir.join("control.emm");
+    let whole = fs::read_to_string(&emm).unwrap();
+    let (objects, effects) = whole.split_once("[Effect]").unwrap();
+    let subset = format!(
+        "{objects}[Effect]{}",
+        effects.replace("Pmd0 = ", "Pmd0[0] = ")
+    );
+    let file = dir.join("mmegold/control.fx");
+    let original = fs::read(&file).unwrap();
+    let shader = b"PixelShader = compile ps_3_0 PS();";
+    let pos = original
+        .windows(shader.len())
+        .position(|w| w == shader)
+        .unwrap();
+    let dialog = "Error: vs_3_0 or ps_3_0 may not be used with any other shader versions. (pass: P0, technique: Main)";
+    let out = dir.join("out");
+    fs::create_dir_all(&out).unwrap();
+    let report = out.join("report.txt");
+    let log = dir.join("MMEffect.txt");
+    let previous = b"Existing documentation must survive.\r\n";
+    for (map, replacement) in [
+        (&whole, "PixelShader = compile ps_2_0 PS();"),
+        (&subset, ""),
+    ] {
+        fs::write(&emm, map).unwrap();
+        let mut fx = original.clone();
+        fx.splice(pos..pos + shader.len(), replacement.bytes());
+        fs::write(&file, fx).unwrap();
+        let sentinel = replacement.is_empty();
+        if sentinel {
+            fs::write(&log, previous).unwrap();
+            fs::write(&report, previous).unwrap();
+        }
+        for command in [
+            "mme-dump",
+            "frame-dump",
+            "frame-dump-4096",
+            "trace",
+            "msaa-probe",
+            "edge-probe",
+            "ground-probe",
+            "mesh-dump",
+        ] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_mds-app"));
+            cmd.current_dir(&dir)
+                .env("MDS_VKD3D_LIB", vkd3d_lib())
+                .arg(format!("--mds-{command}"))
+                .arg(dir.join("control.pmm"));
+            match command {
+                "trace" => {
+                    cmd.arg(&report).arg("1");
+                }
+                "msaa-probe" => {
+                    cmd.arg(&report);
+                }
+                "edge-probe" | "ground-probe" => {
+                    cmd.arg(&report).arg("0");
+                }
+                "mesh-dump" => {
+                    cmd.arg(&out).arg(fixtures().join("golden2/floor.x"));
+                }
+                _ => {
+                    cmd.arg(&out).arg("0");
+                }
+            }
+            let result = cmd.output().unwrap();
+            let err = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(1), "{command}: {err}");
+            assert!(err.contains(dialog), "{command}: {err}");
+            assert_eq!(
+                fs::read_dir(&out).unwrap().count(),
+                usize::from(sentinel),
+                "{command}"
+            );
+            if sentinel {
+                assert_eq!(fs::read(&report).unwrap(), previous);
+                assert_eq!(fs::read(&log).unwrap(), previous);
+            } else {
+                assert!(!log.exists());
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

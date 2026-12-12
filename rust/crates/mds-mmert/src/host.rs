@@ -197,11 +197,23 @@ struct Standard {
 #[derive(Default)]
 pub struct FrameReport {
     pub log: Vec<String>,
+    /// 非対話コマンドを止める最初のダイアログ。
     pub dialog: Option<String>,
+    /// このフレームで表示するシェーダー診断。ログには重複もすべて残す。
+    pub warnings: Vec<String>,
     pub skipped: Vec<String>,
 }
 
 impl FrameReport {
+    fn shader_warning(&mut self, file: &Path, line: String) {
+        let message = format!("{}\n\n{line}", file.display());
+        self.log.push(line);
+        self.dialog.get_or_insert_with(|| message.clone());
+        if !self.warnings.contains(&message) {
+            self.warnings.push(message);
+        }
+    }
+
     fn load_failure(&mut self, file: &Path, reason: &str, optional: bool) {
         let message = format!("{}: {reason}", file.display());
         if !optional {
@@ -467,7 +479,9 @@ impl Host {
         // ApplySubsetEffectToModel は読込失敗時にダイアログを出さず、
         // その材質をモデル全体の割り当てで描く。欠損ファイルは EMM 読込時に検出する。
         let optional = binding.turn.is_none() && binding.subset >= 0;
-        match Effect::load(gpu, vk, file, root, self.backbuffer) {
+        match Effect::load_reporting(gpu, vk, file, root, self.backbuffer, &mut |line| {
+            report.shader_warning(file, line);
+        }) {
             Ok(effect) => {
                 if effect.sas.has_errors {
                     report.load_failure(file, &effect.sas.log, optional);
@@ -1594,6 +1608,28 @@ impl Blit {
 mod tests {
     use super::*;
     use mds_render::Camera;
+
+    #[test]
+    fn repeated_shader_dialogs_are_suppressed_only_within_the_same_frame() {
+        let message = "Error: vs_3_0 or ps_3_0 may not be used with any other shader versions. (pass: P, technique: Mixed)\n";
+        let mut report = FrameReport::default();
+        for file in ["a.fx", "a.fx", "b.fx", "a.fx"] {
+            report.shader_warning(Path::new(file), message.into());
+        }
+        assert_eq!(report.log, [message; 4]);
+        let first = format!("a.fx\n\n{message}");
+        assert_eq!(report.dialog.as_ref(), Some(&first));
+        assert_eq!(
+            report.warnings,
+            [first.clone(), format!("b.fx\n\n{message}")]
+        );
+        let mut next = FrameReport::default();
+        next.shader_warning(Path::new("a.fx"), message.into());
+        next.load_failure(Path::new("a.fx"), "invalid Script", false);
+        assert_eq!(next.warnings, [first.clone()]);
+        assert_eq!(next.dialog, Some(first));
+        assert_eq!(next.log, [message, "a.fx: invalid Script"]);
+    }
 
     /// The orthographic `PROJECTION` is `SetupFrameWorldTransform`'s matrix
     /// (`debug_geometry.cpp`, 0x46BC20): `-2 / distance`, the aspect times it, `0.0013`, `1`.

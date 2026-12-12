@@ -7,12 +7,16 @@
 //! file that names them.
 
 use mds_doc::{Document, ModelFile};
+use mds_media::movie::{Movie, MovieError, PlaybackState};
 use mds_physics::PhysicsScene;
 use mds_render::picture::PictureQuad;
 use mds_render::{
     scene, AccessoryDraw, AccessoryMesh, Camera, CameraFrame, Frame, Image, Light, Mesh, Picture,
     Stage, PIXEL_OFFSET_D3D9,
 };
+use std::cell::RefCell;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -84,6 +88,48 @@ pub struct Assets {
     pub accessories: Vec<Option<AccessoryMesh>>,
     /// The picture of `pmm.picture` when it is enabled and decodes.
     pub picture: Option<Arc<Image>>,
+    pub(crate) movie: Option<BackgroundMovie>,
+}
+
+pub(crate) struct BackgroundMovie(RefCell<MovieFrames>);
+
+struct MovieFrames {
+    stream: Movie<BufReader<File>>,
+    last: Option<(i32, Arc<Image>)>,
+}
+
+impl BackgroundMovie {
+    fn open(path: &Path) -> Result<Self, MovieError> {
+        let stream = Movie::open_path(path)?;
+        Ok(Self(RefCell::new(MovieFrames { stream, last: None })))
+    }
+
+    fn frame(&self, mut time: PlaybackState) -> Result<Arc<Image>, MovieError> {
+        let mut frames = self.0.borrow_mut();
+        let sample = frames.stream.info().select_sample(&mut time);
+        if let Some((index, image)) = &frames.last {
+            if sample == *index {
+                return Ok(image.clone());
+            }
+        }
+        let frame = frames.stream.frame(sample)?;
+        let image = Arc::new(Image::new(frame.width, frame.height, frame.rgba));
+        frames.last = Some((sample, image.clone()));
+        Ok(image)
+    }
+}
+
+pub(crate) fn movie(doc: &Document, dir: &Path) -> Option<BackgroundMovie> {
+    let avi = &doc.pmm.avi;
+    if avi.enabled != 1 || avi.path.text.is_empty() {
+        return None;
+    }
+    BackgroundMovie::open(&resolve(dir, &avi.path.text)).ok()
+}
+
+pub(crate) struct CheckedMedia {
+    pub movie: Option<BackgroundMovie>,
+    pub picture: Option<Arc<Image>>,
 }
 
 impl Assets {
@@ -92,6 +138,7 @@ impl Assets {
             meshes: meshes(doc, dir)?,
             accessories: Assets::load_accessories(doc, dir),
             picture: picture(doc, dir),
+            movie: movie(doc, dir),
         })
     }
 
@@ -144,8 +191,7 @@ pub(crate) enum MediaIssue {
 pub(crate) fn checked_media(
     doc: &Document,
     dir: &Path,
-) -> Result<Option<Arc<Image>>, (PathBuf, MediaIssue)> {
-    use mds_media::movie::{Movie, MovieError};
+) -> Result<CheckedMedia, (PathBuf, MediaIssue)> {
     use mds_media::wav::{Error, Reject, Wave};
 
     let pmm = &doc.pmm;
@@ -156,21 +202,27 @@ pub(crate) fn checked_media(
             return Err((path, MediaIssue::Wave(Error::Reject(e))));
         }
     }
+    let mut media = CheckedMedia {
+        movie: None,
+        picture: None,
+    };
     if !pmm.avi.path.text.is_empty() {
         let path = resolve(dir, &pmm.avi.path.text);
-        let file = std::fs::File::open(&path)
-            .map_err(|_| (path.clone(), MediaIssue::Movie(MovieError::Open)))?;
-        Movie::open(file).map_err(|e| (path, MediaIssue::Movie(e)))?;
+        let movie = BackgroundMovie::open(&path).map_err(|e| (path, MediaIssue::Movie(e)))?;
+        if pmm.avi.enabled == 1 {
+            media.movie = Some(movie);
+        }
     }
     let picture = &pmm.picture;
     if picture.path.text.is_empty() {
-        return Ok(None);
+        return Ok(media);
     }
     let path = resolve(dir, &picture.path.text);
     let bytes =
         std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Picture(e.to_string())))?;
     let image = Image::decode(&bytes).map_err(|e| (path, MediaIssue::Picture(e.to_string())))?;
-    Ok((picture.enabled != 0).then(|| Arc::new(image)))
+    media.picture = (picture.enabled != 0).then(|| Arc::new(image));
+    Ok(media)
 }
 
 /// The background picture of `pmm.picture` when it is enabled and decodes.
@@ -219,6 +271,22 @@ pub fn with_stage_lit<R>(
     light: Light,
     draw: impl FnOnce(&Frame, &Stage) -> R,
 ) -> Result<R, String> {
+    let time = PlaybackState {
+        current_frame: shot.frame as i32,
+        ..Default::default()
+    };
+    with_stage_at(doc, assets, shot, light, time, draw)
+}
+
+/// 動画だけは整数フレームのほかに再生カーソルや録画の通し番号を参照する。
+pub(crate) fn with_stage_at<R>(
+    doc: &Document,
+    assets: &Assets,
+    shot: &Shot,
+    light: Light,
+    time: PlaybackState,
+    draw: impl FnOnce(&Frame, &Stage) -> R,
+) -> Result<R, String> {
     let pmm = &doc.pmm;
     let models = &shot.physics.scene.models;
     let poses: Vec<_> = pmm
@@ -250,27 +318,8 @@ pub fn with_stage_lit<R>(
         })
         .collect();
     let [width, height] = shot.size;
-    let picture = assets.picture.as_ref().map(|image| {
-        let viewport = shot
-            .picture_viewport
-            .unwrap_or([0.0, 0.0, width as f32, height as f32]);
-        let p = &pmm.picture;
-        let quad = PictureQuad::in_viewport(
-            image.width,
-            image.height,
-            p.scale,
-            p.offset,
-            viewport,
-            pmm.settings.render_width as u32,
-        );
-        Picture {
-            image,
-            rect: quad.rect,
-        }
-    });
     let stage = Stage {
         accessories: &accessories,
-        picture,
         ..scene::stage_at(pmm, shot.frame)
     };
     let frame = Frame {
@@ -287,7 +336,58 @@ pub fn with_stage_lit<R>(
         samples: shot.samples,
         pixel_offset: PIXEL_OFFSET_D3D9,
     };
-    Ok(draw(&frame, &stage))
+    assets.with_background(
+        doc,
+        shot.size,
+        shot.picture_viewport,
+        time,
+        stage,
+        |stage| draw(&frame, &stage),
+    )
+}
+
+impl Assets {
+    pub(crate) fn with_background<R>(
+        &self,
+        doc: &Document,
+        size: [u32; 2],
+        viewport: Option<[f32; 4]>,
+        time: PlaybackState,
+        stage: Stage<'_>,
+        draw: impl FnOnce(Stage<'_>) -> R,
+    ) -> Result<R, String> {
+        let pmm = &doc.pmm;
+        let movie = self
+            .movie
+            .as_ref()
+            .filter(|_| pmm.avi.enabled == 1)
+            .map(|m| m.frame(time))
+            .transpose()
+            .map_err(|e| format!("{}: {e}", pmm.avi.path.text))?;
+        let viewport = viewport.unwrap_or([0.0, 0.0, size[0] as f32, size[1] as f32]);
+        let rect = |image: &Image, media: &mds_formats::pmm::Background| {
+            PictureQuad::in_viewport(
+                image.width,
+                image.height,
+                media.scale,
+                media.offset,
+                viewport,
+                pmm.settings.render_width as u32,
+            )
+            .rect
+        };
+        Ok(draw(Stage {
+            picture: self.picture.as_ref().map(|image| Picture {
+                image,
+                rect: rect(image, &pmm.picture),
+            }),
+            movie: movie.as_ref().map(|image| Picture {
+                image,
+                rect: rect(image, &pmm.avi),
+            }),
+            ..stage
+        }))
+    }
 }
 
 /// The camera of the PMM camera track at `frame`.

@@ -27,6 +27,7 @@ pub use trace::run_trace;
 use crate::file;
 use crate::mme::{Mme, View};
 use crate::scene::{self, Assets, Shot};
+use mds_media::movie::PlaybackState;
 use mds_physics::PhysicsScene;
 use mds_render::{encode_png, Gpu, Light, SelfShadow, ShadowMapSize, Stage, SAMPLES_8X};
 use mds_scene::track::{evaluate_camera, evaluate_light, CameraMode, LightMode};
@@ -201,8 +202,9 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
     }
     if mme.active() {
         mme.backbuffer = Some(MME_BACKBUFFER);
-        return run_mme(&mut doc, &mme, &mut physics, &request.frames, mode, write);
+        return run_mme(&mut doc, &mme, &mut physics, request, &assets, mode, write);
     }
+    let saved = doc.pmm.timeline.current_frame;
     let mut at = 0;
     for &frame in &request.frames {
         while at < frame {
@@ -227,30 +229,34 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
             samples: &SAMPLES_8X,
             picture_viewport: request.picture_viewport,
         };
-        let px = scene::with_stage_lit(&doc, &assets, &shot, light, |f, s| {
-            let self_shadow = match mode {
-                Mode::Continuous => s.self_shadow,
-                Mode::Requested(_) => requested_shadow(&doc, frame),
-            };
-            mds_render::render_frame_with(
-                gpu,
-                f,
-                &Stage {
-                    shadow_map,
-                    self_shadow,
-                    ..*s
-                },
-            )
-        })??;
+        let px = scene::with_stage_at(
+            &doc,
+            &assets,
+            &shot,
+            light,
+            movie_time(mode, saved, frame),
+            |f, s| {
+                let self_shadow = match mode {
+                    Mode::Continuous => s.self_shadow,
+                    Mode::Requested(_) => requested_shadow(&doc, frame),
+                };
+                mds_render::render_frame_with(
+                    gpu,
+                    f,
+                    &Stage {
+                        shadow_map,
+                        self_shadow,
+                        ..*s
+                    },
+                )
+            },
+        )??;
         write(frame, &px)?;
     }
     Ok(())
 }
 
-fn checked_media(
-    doc: &mds_doc::Document,
-    dir: &Path,
-) -> Result<Option<std::sync::Arc<mds_render::Image>>, String> {
+fn checked_media(doc: &mds_doc::Document, dir: &Path) -> Result<scene::CheckedMedia, String> {
     scene::checked_media(doc, dir).map_err(|(path, e)| {
         let reason = match e {
             scene::MediaIssue::Wave(e) => e.to_string(),
@@ -262,10 +268,14 @@ fn checked_media(
 }
 
 fn checked_assets(doc: &mds_doc::Document, dir: &Path) -> Result<Assets, String> {
+    let meshes = scene::meshes(doc, dir)?;
+    let accessories = Assets::load_accessories(doc, dir);
+    let media = checked_media(doc, dir)?;
     let assets = Assets {
-        meshes: scene::meshes(doc, dir)?,
-        accessories: Assets::load_accessories(doc, dir),
-        picture: checked_media(doc, dir)?,
+        meshes,
+        accessories,
+        picture: media.picture,
+        movie: media.movie,
     };
     if let Some(i) = assets.accessories.iter().position(Option::is_none) {
         return Err(format!(
@@ -292,15 +302,30 @@ fn requested_shadow(doc: &mds_doc::Document, frame: u32) -> Option<SelfShadow> {
     mds_render::scene::stage_at(pmm, frame).self_shadow
 }
 
+// 旧診断コマンドは PMM の読込時に AVI の表示面を用意する。
+// ArmFrameStep 後の RenderFrameScene は AviBgOverlayRefresh を呼ばない。
+fn movie_time(mode: Mode, saved: i32, frame: u32) -> PlaybackState {
+    let current_frame = match mode {
+        Mode::Requested(_) => saved,
+        Mode::Continuous => frame as i32,
+    };
+    PlaybackState {
+        current_frame,
+        ..Default::default()
+    }
+}
+
 /// The MME dump (see the module doc).
 fn run_mme(
     doc: &mut mds_doc::Document,
     mme: &Mme,
     physics: &mut PhysicsScene,
-    frames: &[u32],
+    request: &Request,
+    assets: &Assets,
     mode: Mode,
     write: impl Fn(u32, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
+    let frames = &request.frames;
     let last = *frames.last().ok_or("no frames")?;
     let initial_frame = match mode {
         Mode::Continuous => 0,
@@ -333,13 +358,22 @@ fn run_mme(
         if matches!(mode, Mode::Requested(_)) {
             stage.self_shadow = requested_shadow(doc, playback.unwrap_or(0));
         }
-        mme.render_with_stage(
+        assets.with_background(
             doc,
-            physics,
-            &view,
+            view.size,
+            request.picture_viewport,
+            movie_time(mode, initial_frame as i32, frame),
             stage,
-            matches!(mode, Mode::Requested(_)),
-        )
+            |stage| {
+                mme.render_with_stage(
+                    doc,
+                    physics,
+                    &view,
+                    stage,
+                    matches!(mode, Mode::Requested(_)),
+                )
+            },
+        )?
     };
     draw(physics, None, 0.0)?;
     // MmeUpdateFrameTime takes the first playback draw's elapsed time from

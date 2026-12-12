@@ -31,7 +31,13 @@ fn stage(dir: &Path, suite: &str) -> PathBuf {
         ]),
         _ => {}
     }
-    fs::create_dir_all(dir).unwrap();
+    fs::create_dir_all(dir.join("Data")).unwrap();
+    // 保存済みの messages.tsv は日本語版で採取した。
+    fs::write(
+        dir.join("Data/mmconfig.ini"),
+        b"0\n0\n2560\n1410\n0\n640\n360\n250\n0\n",
+    )
+    .unwrap();
     for source in sources {
         for p in entries(&source) {
             if p.extension().and_then(|n| n.to_str()).is_some_and(|e| {
@@ -409,6 +415,42 @@ fn script_reports_missing_project_media_and_unreadable_wave_files() {
         bytes[pos] = b'Z';
         fs::write(input.join("missing.pmm"), bytes).unwrap();
         check("load pmm missing.pmm", label);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn script_messages_follow_the_language_in_mmconfig() {
+    let dir = std::env::temp_dir().join(format!("mds-script-language-{}", std::process::id()));
+    let input = dir.join("input");
+    let exe = stage(&input, "script");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    let script = dir.join("language.txt");
+    fs::write(
+        &script,
+        "load model chain8.pmx\nsave pmd refused test.pmd\nsave pmm got.pmm",
+    )
+    .unwrap();
+    for (language, text) in [
+        (0, "拡張モデル保存\tPMXモデルは拡張モデル保存できません"),
+        (
+            1,
+            "save enhanced model\tA PMX model cannot be saved as a PMD.",
+        ),
+    ] {
+        // 先頭の数値に続くモデル名や作業フォルダは CP932 の場合がある。
+        let mut config =
+            format!("0\r\n0\r\n2560\r\n1410\r\n0\r\n640\r\n360\r\n250\r\n{language}\r\n")
+                .into_bytes();
+        config.extend_from_slice(&[0x83, 0x65]);
+        fs::write(input.join("Data/mmconfig.ini"), config).unwrap();
+        let result = invoke(&exe, &script, &out);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            fs::read_to_string(out.join("messages.tsv")).unwrap(),
+            format!("step\tcaption\ttext\n2\t{text}\n")
+        );
     }
     fs::remove_dir_all(dir).unwrap();
 }

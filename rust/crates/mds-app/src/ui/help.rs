@@ -6,7 +6,7 @@
 //! physics model (262) and save enhanced model (263). Menus 259, 261 and 262 open the window
 //! of the dialog area (`IDD_ENGLISH_NAMES`, `IDD_TOON_TEXTURE`, `IDD_PHYSICS_MODEL`) by running
 //! its `dlg:*` action, in model mode only (`command_view_menu.cpp:911`, `:938`, `:968`). The
-//! language is the UI's: [`english`] and [`pick`] choose between `label_ja`, the default, and
+//! language is the UI's: [`english`] and [`pick`] choose between `label_ja` and
 //! `label_en` for every area.
 //!
 //! Restore texture (278, `InitToonTextures` and `ReloadTextureCache`) reads the texture files of
@@ -51,8 +51,51 @@ pub fn actions() -> &'static [Action] {
     ACTIONS
 }
 
-/// `EnglishUI()`: the interface is in English. The C++ starts in Japanese on a Japanese system
-/// and in English otherwise; here it starts in Japanese.
+/// WindowInit の言語欄。末尾のフォルダ名は UTF-8 とは限らない。
+pub fn startup_english(dir: &Path) -> bool {
+    if let Ok(bytes) = std::fs::read(dir.join("Data/mmconfig.ini")) {
+        let value = bytes
+            .split(u8::is_ascii_whitespace)
+            .filter(|word| !word.is_empty())
+            .nth(8)
+            .and_then(|word| std::str::from_utf8(word).ok())
+            .and_then(|word| word.parse::<i32>().ok());
+        if let Some(value) = value {
+            return value != 0;
+        }
+    }
+    system_english()
+}
+
+#[cfg(windows)]
+fn system_english() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultLCID() -> u32;
+    }
+    // SAFETY: 引数なしで呼び出し、ユーザー既定の LCID 値を取得する。
+    unsafe { GetUserDefaultLCID() != 1041 }
+}
+
+#[cfg(not(windows))]
+fn system_english() -> bool {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty());
+    // ロケール指定がない場合と C/POSIX では従来の日本語表示を保つ。
+    locale.is_some_and(|name| {
+        !matches!(
+            name.split(['_', '.', '-']).next(),
+            Some("ja" | "C" | "POSIX")
+        )
+    })
+}
+
+pub fn set_english(egui: &egui::Context, value: bool) {
+    egui.data_mut(|d| d.insert_temp(Id::unique("help-english"), value));
+}
+
 pub fn english(egui: &egui::Context) -> bool {
     egui.data(|d| d.get_temp(Id::unique("help-english")).unwrap_or(false))
 }
@@ -85,7 +128,7 @@ fn reload_textures(ctx: &mut Ctx) -> Result<(), String> {
 fn toggle_language(ctx: &mut Ctx) -> Result<(), String> {
     let egui = window(ctx)?;
     let now = english(&egui);
-    egui.data_mut(|d| d.insert_temp(Id::unique("help-english"), !now));
+    set_english(&egui, !now);
     Ok(())
 }
 

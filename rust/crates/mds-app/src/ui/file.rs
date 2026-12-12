@@ -638,6 +638,10 @@ fn toggle_previous_folder(_: &mut Ctx) -> Result<(), String> {
 /// scene is modified (cancel drops the rest); a `.vpd` and a `.vsq` in camera mode show a box
 /// (`ui_dropfiles.cpp:177`, `:253`).
 pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
+    drop_in_language(ctx, paths, english(ctx));
+}
+
+pub(crate) fn drop_in_language(ctx: &mut Ctx, paths: &[PathBuf], en: bool) {
     for path in paths {
         let ext = path
             .extension()
@@ -652,7 +656,7 @@ pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
             }
             "pmd" | "pmx" => ctx.editor.load_model(path),
             "vpd" if ctx.editor.doc.pmm.settings.options[0] != 0 => {
-                let (caption, text) = match english(ctx) {
+                let (caption, text) = match en {
                     true => ("open pose data", "Not selected model!"),
                     false => ("ポーズ読込", "カメラ・照明モードでは読めません"),
                 };
@@ -667,7 +671,7 @@ pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
             "avi" => super::background::load_movie_path(ctx, path),
             "bmp" | "jpg" => super::background::load_picture_path(ctx, path),
             "vsq" if ctx.editor.doc.pmm.settings.options[0] != 0 => {
-                let (caption, text) = match english(ctx) {
+                let (caption, text) = match en {
                     true => ("open vsq data", "Not selected model!"),
                     false => ("vsq", "カメラ・照明モードではvsqデータは読めません"),
                 };

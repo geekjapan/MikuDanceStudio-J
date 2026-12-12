@@ -9307,7 +9307,7 @@ unsafe extern "C" fn opcode_info_get_dst_count(
     mut info: *const vkd3d_sm4_opcode_info,
 ) -> ::core::ffi::c_uint {
     return strnlen(
-        &raw const (*info).dst_info as *const ::core::ffi::c_char,
+        &raw const (*crate::required(info)).dst_info as *const ::core::ffi::c_char,
         SM4_MAX_DST_COUNT as size_t,
     ) as ::core::ffi::c_uint;
 }
@@ -9315,7 +9315,7 @@ unsafe extern "C" fn opcode_info_get_src_count(
     mut info: *const vkd3d_sm4_opcode_info,
 ) -> ::core::ffi::c_uint {
     return strnlen(
-        &raw const (*info).src_info as *const ::core::ffi::c_char,
+        &raw const (*crate::required(info)).src_info as *const ::core::ffi::c_char,
         SM4_MAX_SRC_COUNT as size_t,
     ) as ::core::ffi::c_uint;
 }
@@ -9496,7 +9496,7 @@ unsafe extern "C" fn shader_sm4_read_param(
         );
         vsir_register_type_0 = vsir_register_type::VSIR_REGISTER_TEMP;
     } else {
-        vsir_register_type_0 = (*register_type_info).vsir_type;
+        vsir_register_type_0 = (*crate::required(register_type_info)).vsir_type;
     }
     order = (token & VKD3D_SM4_REGISTER_ORDER_MASK as uint32_t)
         >> VKD3D_SM4_REGISTER_ORDER_SHIFT;
@@ -10741,7 +10741,7 @@ unsafe extern "C" fn shader_sm4_read_instruction(
                 vsir_instruction_init(
                     ins,
                     &raw mut (*sm4).p.location,
-                    (*opcode_info).handler_idx,
+                    (*crate::required(opcode_info)).handler_idx,
                 );
                 if (*ins).opcode.0
                     == vkd3d_shader_opcode::VSIR_OP_HS_CONTROL_POINT_PHASE.0
@@ -12591,7 +12591,7 @@ unsafe extern "C" fn sm4_encode_register(
             sm4_swizzle_type = vkd3d_sm4_swizzle_type::VKD3D_SM4_SWIZZLE_VEC4;
         }
     } else {
-        sm4_reg_type = (*register_type_info).sm4_type.0 as uint32_t;
+        sm4_reg_type = (*crate::required(register_type_info)).sm4_type.0 as uint32_t;
         if sm4_swizzle_type.0 == vkd3d_sm4_swizzle_type::VKD3D_SM4_SWIZZLE_DEFAULT.0 {
             sm4_swizzle_type = (*register_type_info).default_src_swizzle_type;
         }
@@ -13971,7 +13971,7 @@ unsafe extern "C" fn tpf_dcl_texture(
     uav = (*ins).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_UAV_TYPED.0
         || (*ins).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_UAV_RAW.0
         || (*ins).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_UAV_STRUCTURED.0;
-    instr.opcode = (*info).opcode;
+    instr.opcode = (*crate::required(info)).opcode;
     if (*ins).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL.0
         || (*ins).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_UAV_TYPED.0
     {
@@ -15444,7 +15444,7 @@ unsafe extern "C" fn tpf_simple_instruction(
         );
         return;
     }
-    instr.opcode = (*info).opcode;
+    instr.opcode = (*crate::required(info)).opcode;
     instr.extra_bits = (*ins).flags << VKD3D_SM4_INSTRUCTION_FLAGS_SHIFT;
     instr.dst_count = (*ins).dst_count as ::core::ffi::c_uint;
     instr.src_count = (*ins).src_count as ::core::ffi::c_uint;
@@ -15547,7 +15547,7 @@ unsafe extern "C" fn tpf_handle_instruction(
     mut tpf: *mut tpf_compiler,
     mut ins: *const vkd3d_shader_instruction,
 ) {
-    (*tpf).location = (*ins).location;
+    (*tpf).location = (*crate::required(ins)).location;
     match (*ins).opcode {
         vkd3d_shader_opcode::VSIR_OP_NOP => {}
         vkd3d_shader_opcode::VSIR_OP_DCL_CONSTANT_BUFFER => {

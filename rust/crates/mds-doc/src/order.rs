@@ -76,7 +76,7 @@ impl Document {
         if name.is_empty() {
             return Ok(());
         }
-        let s = crate::add_model::sjis(name, usize::MAX).raw;
+        let s = crate::charset::control_bytes(name, usize::MAX);
         if s.len() >= 100 {
             return Err(not("a name longer than its buffer (strcpy_s fails)"));
         }

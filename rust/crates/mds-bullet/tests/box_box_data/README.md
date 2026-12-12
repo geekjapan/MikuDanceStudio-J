@@ -5,8 +5,8 @@ owned collision algorithm, captured on Apple Silicon macOS with Clang and Rust
 1.95.0. The observed detector produced byte-identical stdout. Rust output was
 never used as fixture data.
 
-`tools/bullet-rust-box-box-check/check.py` recaptures the full deterministic corpus
-and checks these selected inputs, native rows, and coverage without a record mode.
+旧版 `95dda43601f68d8b5040f1af07a3170ff35a2aa8` の `tools/bullet-rust-box-box-check/check.py`
+で採取した入力と結果を、現在は [基礎演算の再生](../../../../../tools/bullet-replay/primitives/README.md) で検査する。
 Selection retains complete `N`-delimited owned scenarios. The first six retain
 scale sweeps, touching, repeated contacts, impulses, sliding, separation, re-entry,
 and explicit refresh. A deterministic greedy selection adds the earliest groups

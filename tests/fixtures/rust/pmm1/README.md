@@ -14,14 +14,13 @@ names a PMD in this directory (`chain8.pmd` is the model of
 | `v1_noparent.pmm` | a tail whose camera parent is -1 | no: the C++ skips the parent key list there, the portable reader does not |
 | `v1_edge.pmm` | a sparse record with frame 0, six group flags for a PMD with four groups | no: Rust tests only |
 
-`expected/*.dump` is the output of `tools/pmm1_check` on the first three. The
+`expected/*.dump` is the output of the original `tools/pmm1_check` at `56cc6c79` on the first three. The
 tool reads each scene with the portable C++ reader of `origin/next`
 (`ReadPmmSceneDocument`, built from commit `9ef4817`), applies the rules of
 `pmm_load_v1.cpp` on main that the portable reader does not (see the header of
 `tools/pmm1_check/dump.cpp`), and prints one line per record. The test
 `rust/crates/mds-formats/tests/pmm1.rs` prints the same text from the `Pmm`
-that `Pmm::read_with` returns and requires the lines to be equal. A scene
-whose dump is missing prints `SKIP`.
+that `Pmm::read_with` returns and requires the lines to be equal. A missing reference dump fails the comparison.
 
 | File | sha256 |
 |---|---|
@@ -36,19 +35,21 @@ whose dump is missing prints `SKIP`.
 | `expected/v1_scene.dump` | `871c64737242d896aaeb99eb4818e73639be1d231b092773db8bf03282d0eb21` |
 | `expected/v1_multi.dump` | `dd4b4342528463f4a5f10c72f42d11b330f4ef561c32d09c5fd407a4c5505289` |
 
-## Regenerate
+## 検証手順
 
-From the repository root, on macOS with Apple clang and cmake:
+`tools/pmm1_check/run.sh` は Rust の `Pmm::read_with` を使う。
+出力先を省略すると従来どおり `expected` 内を更新するので、比較時は一時ディレクトリを指定する。
 
 ```sh
-python3 -I tests/fixtures/rust/pmm1/gen_pmm1.py --write   # the PMDs and scenes
-tools/pmm1_check/run.sh                                   # expected/*.dump
-cd tests/fixtures/rust/pmm1 && shasum -a 256 *.pmd *.pmm expected/*.dump
+python3 -I tests/fixtures/rust/pmm1/gen_pmm1.py --check
+work=$(mktemp -d)
+tools/pmm1_check/run.sh "$work"
+diff -ru tests/fixtures/rust/pmm1/expected "$work"
+(cd rust && cargo test --locked -p mds-formats --test pmm1)
 ```
 
-`gen_pmm1.py --check` compares the generated files with the committed ones.
-`run.sh` builds the portable reader through `tools/oracle/build_l1.sh`, so
-the commit it reads is the one in `PMM1_NEXT` (default `9ef4817`).
+旧版は `PMM1_NEXT` の指定を受け付ける。既定値は `9ef4817`。
+[旧 C++ 版の再実行手順](../../../../tools/oracle/fixture-reports.md)を参照。
 
 ## What the oracle does not cover
 

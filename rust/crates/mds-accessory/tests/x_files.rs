@@ -402,3 +402,32 @@ fn xmesh_reports_what_the_loaded_format_had() {
     let x = mds_accessory::mesh::load(&fixture("cube.x")).unwrap();
     assert!((x.has_normals, x.has_texcoords, x.has_colors) == (true, true, false));
 }
+
+/// tests/axis_mesh_test.cpp の XFILE 115 を D3DXLoadMeshFromXInMemory で読み、
+/// MatD3D の 6 材質を diffuse / ambient / specular / emissive / power の順で採取した。
+#[test]
+fn axis_resource_keeps_all_six_d3dx_materials_in_order() {
+    let mesh = mds_accessory::mesh::load(include_bytes!("../../../../res/assets/axis.x")).unwrap();
+    const ONE: u32 = 0x3f80_0000;
+    const BLACK: [u32; 4] = [0, 0, 0, ONE];
+    let red = [ONE, 0, 0x3d10_9071, ONE];
+    let blue = [0, 0x3d30_b06c, ONE, ONE];
+    let green = [0x3d20_a0f5, ONE, 0, ONE];
+    let yellow = [0x3f7e_fef8, ONE, 0, ONE];
+    let expected = [
+        (red, red, 0x40a7_5c29),
+        (blue, blue, 0x40a7_5c29),
+        (green, green, 0x40a7_5c29),
+        (yellow, yellow, 0x40a0_0000),
+        (BLACK, BLACK, 0),
+        (BLACK, [ONE; 4], 0),
+    ];
+    assert_eq!(mesh.materials.len(), 6);
+    for (m, (diffuse, emissive, power)) in mesh.materials.iter().zip(expected) {
+        assert_eq!(m.diffuse.map(f32::to_bits), diffuse);
+        assert_eq!(m.ambient.map(f32::to_bits), BLACK);
+        assert_eq!(m.specular.map(f32::to_bits), BLACK);
+        assert_eq!(m.emissive.map(f32::to_bits), emissive);
+        assert_eq!(m.power.to_bits(), power);
+    }
+}

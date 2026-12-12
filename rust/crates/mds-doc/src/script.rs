@@ -7,10 +7,25 @@ mod dialogs;
 mod physics_dialog;
 
 use crate::frame::FrameLoop;
+use crate::navigation::{DragButton, Modifiers};
 use crate::{Command, Document, Error, GlobalTrack, PhysicsField, SelectAll, ViewOption};
 use dialogs::{AccessoryOrderDialog, EnglishDialog, ModelOrderDialog, OutsideParentDialog};
 use physics_dialog::PhysicsDialog;
 use std::collections::BTreeMap;
+
+/// ViewDrag sends both endpoints through MAKELPARAM. HandleMouseMove
+/// sign-corrects only coordinates above 60000, not the whole high half.
+fn drag_delta(origin: i32, delta: i32) -> i32 {
+    let decode = |v: i32| {
+        let v = v & 0xffff;
+        if v > 60_000 {
+            v - 65_536
+        } else {
+            v
+        }
+    };
+    decode(origin.wrapping_add(delta)) - decode(origin)
+}
 
 /// A file a save step wrote.
 #[derive(Clone, Debug)]
@@ -159,10 +174,14 @@ impl Runner {
     /// caller that edited [`Runner::doc`] itself.
     pub fn pump(&mut self, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(), String> {
         for _ in 0..2 {
-            let read = |p: &str| read(p).ok_or_else(|| format!("model file not found: {p}"));
-            self.frames.pump(&mut self.doc, 1.0 / 30.0, read)?;
+            self.frame(read)?;
         }
         Ok(())
+    }
+
+    fn frame(&mut self, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<(), String> {
+        let read = |p: &str| read(p).ok_or_else(|| format!("model file not found: {p}"));
+        self.frames.pump(&mut self.doc, 1.0 / 30.0, read)
     }
 
     fn step(
@@ -593,8 +612,33 @@ impl Runner {
                 return Ok(Vec::new());
             }
             ["view", "drag", button, modifier, dx, dy] => {
-                let d = [dx, dy].map(|v| atol(v, 20) as f32);
-                self.view_drag(button, modifier, d)?;
+                let button = match *button {
+                    "right" => DragButton::Right,
+                    "middle" => DragButton::Middle,
+                    _ => return Err(format!("bad view drag button {button}")),
+                };
+                let modifiers = match *modifier {
+                    "shift" | "ctrl" | "none" => Modifiers {
+                        shift: *modifier == "shift",
+                        ctrl: *modifier == "ctrl",
+                    },
+                    _ => return Err(format!("bad view drag modifier {modifier}")),
+                };
+                let pixels = |v: &str| v.parse::<i32>().map_err(|_| format!("bad pixel delta {v}"));
+                // Use the measured Win32 script window centre when no host supplies a viewport.
+                let (x, y) = self.doc.edit.viewport.map_or((1265, 515), |v| {
+                    (
+                        v.hide_right.midpoint(v.hide_left),
+                        v.hide_top.midpoint(v.hide_bottom),
+                    )
+                });
+                let (dx, dy) = (drag_delta(x, pixels(dx)?), drag_delta(y, pixels(dy)?));
+                // ViewDrag advances one frame each on press, hold and release.
+                self.frame(read)?;
+                if let Some(cmd) = self.doc.viewport_drag(button, dx, dy, modifiers, false) {
+                    self.doc.apply(cmd).map_err(e)?;
+                }
+                self.pump(read)?;
                 return Ok(Vec::new());
             }
             ["physics", "drag", what, axis, modifier, dy] => {
@@ -689,43 +733,6 @@ impl Runner {
         }
         self.dialog = Some(open(&mut self.doc)?);
         Ok(Vec::new())
-    }
-
-    /// The model-mode branches of `ConsumeRightButtonDrag` and
-    /// `ConsumeMiddleButtonPan` (`src/app/pump_navigation.cpp` 316-390) for
-    /// one held frame that moved by `d`: shift + right and the middle button
-    /// pan the view offset, ctrl + right changes the distance, the plain
-    /// right drag orbits.
-    fn view_drag(&mut self, button: &str, modifier: &str, d: [f32; 2]) -> Result<(), String> {
-        if self.doc.camera_mode() {
-            return Err("not ported: the camera-mode view drags".into());
-        }
-        let p = &self.doc.pmm;
-        let selected = self.doc.selected_model().map(|m| i32::from(m.slot));
-        // `BoneEditPathActive`: the hold only refreshes the bone edit.
-        let cam = p.appearance.camera_parent_model;
-        if button == "right" && cam >= 0 && selected == Some(cam) && p.appearance.follow_camera != 0
-        {
-            return Ok(());
-        }
-        let [dx, dy] = d;
-        let [x, y] = [p.camera_state[3], p.camera_state[4]];
-        let pan = |scale: f32| Command::SetViewOffset([x - dx * scale, y + dy * scale]);
-        let cmd = match (button, modifier) {
-            ("right", "shift") => pan(0.1),
-            ("right", "ctrl") => return self.camera(|s| s[5] -= dy * 0.1),
-            ("right", "none") => {
-                return self.camera(|s| {
-                    s[7] -= dx * 0.01;
-                    s[6] -= dy * 0.01;
-                })
-            }
-            ("middle", "shift") => pan(0.5),
-            ("middle", "ctrl") => pan(0.005),
-            ("middle", "none") => pan(0.05),
-            _ => return Err(format!("bad view drag {button} {modifier}")),
-        };
-        self.doc.apply(cmd).map_err(e)
     }
 
     /// The morph that `CB_FINDSTRINGEXACT` picks in a lane's combo (the

@@ -108,6 +108,9 @@ jobs:
           cargo +1.95.0 test --locked -p mds-doc --test camera_reload 2>&1 |
             Tee-Object -FilePath ../out/ci/build/camera-reload-comparison.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: カメラドラッグ後の PMM を C++ 製品版の保存結果と照合
+        working-directory: rust
+        run: cargo +1.95.0 test --locked -p mds-doc --test camera_drag
       - name: Run Release regressions
         run: >-
           ctest --test-dir out/ci/build -C Release --output-on-failure

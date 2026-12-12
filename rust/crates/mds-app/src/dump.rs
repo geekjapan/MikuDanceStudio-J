@@ -129,7 +129,10 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
         [l, t, r, b].map(|v| v as i32),
     ));
     let dir = request.pmm.parent().unwrap_or(Path::new("."));
-    let assets = Assets::load(&doc, dir)?;
+    let assets = match mode {
+        Mode::Requested(_) => checked_assets(&doc, dir)?,
+        Mode::Continuous => Assets::load(&doc, dir)?,
+    };
     let mut physics = PhysicsScene::new(&doc.pmm, |p| scene::read_model(dir, p))?;
     let stem = request
         .pmm
@@ -200,6 +203,19 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
         write(frame, &px)?;
     }
     Ok(())
+}
+
+/// A native diagnostic cannot answer the PMM loader's request for a
+/// replacement accessory. Check the loaded meshes before starting playback.
+fn checked_assets(doc: &mds_doc::Document, dir: &Path) -> Result<Assets, String> {
+    let assets = Assets::load(doc, dir)?;
+    if let Some(i) = assets.accessories.iter().position(Option::is_none) {
+        return Err(format!(
+            "could not load accessory: {}",
+            doc.pmm.accessories[i].path.text
+        ));
+    }
+    Ok(assets)
 }
 
 /// Before the first playback step, and with camera follow off in model mode,

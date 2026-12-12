@@ -267,3 +267,56 @@ fn switching_window_samples_changes_the_edges_and_keeps_the_texture() {
     let (again, new) = draw(1);
     assert!(!new && again == one);
 }
+
+#[test]
+fn model_visibility_respects_the_effect_gate_and_restores_the_original_pixels() {
+    use mds_app::viewport::ModelDisplay;
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut viewport = Viewport::new(gpu.device(), gpu.queue()).unwrap();
+    let temp = std::env::temp_dir().join(format!("mds-model-view-{}", std::process::id()));
+    std::fs::create_dir(&temp).unwrap();
+    for path in ["golden2/selfshadow.pmm", "chain8.pmx", "chain8.pmd"] {
+        let src = dir().join(path);
+        std::fs::copy(&src, temp.join(src.file_name().unwrap())).unwrap();
+    }
+    let mut editor = Editor::open(&temp.join("selfshadow.pmm")).unwrap();
+    std::fs::remove_dir_all(temp).unwrap();
+    editor.pump(100).unwrap();
+    editor.doc.pmm.self_shadow_mode = 1;
+    editor.doc.pmm.view.ground_grid = 0;
+    editor.doc.pmm.view.ground_shadow = 0;
+    editor.doc.pmm.timeline.edit_mode = 2;
+    editor
+        .with_stage(SIZE, &[[0.0, 0.0]], |_, s| {
+            assert!(s.self_shadow.is_some_and(|s| s.mode > 0))
+        })
+        .unwrap();
+    let mut draw = |editor: &Editor, transparent, hidden| {
+        let (texture, _, _) = viewport
+            .draw_with_models(
+                editor,
+                SIZE,
+                1,
+                ModelDisplay {
+                    transparent,
+                    hidden,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        read(&gpu, texture)
+    };
+    let solid = draw(&editor, false, false);
+    let half = draw(&editor, true, false);
+    let hidden = draw(&editor, false, true);
+    assert!(covered(&solid) > 0);
+    assert!(covered(&half) > 0 && half != solid);
+    assert_eq!(covered(&hidden), 0);
+    assert!(hidden == draw(&editor, true, true));
+    assert!(solid == draw(&editor, false, false));
+    editor.doc.pmm.timeline.edit_mode = 1;
+    assert!(draw(&editor, false, false) == draw(&editor, false, true));
+    editor.doc.pmm.timeline.edit_mode = 2;
+    editor.doc.pmm.self_shadow_mode = 0;
+    assert!(draw(&editor, false, false) == draw(&editor, false, true));
+}

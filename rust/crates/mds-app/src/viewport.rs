@@ -40,6 +40,23 @@ pub fn fit_viewport([l, t, r, b]: [i32; 4], [width, height]: [u32; 2]) -> [i32; 
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct ModelDisplay {
+    pub transparent: bool,
+    pub hidden: bool,
+    pub disable_mipmaps: bool,
+}
+
+impl ModelDisplay {
+    fn apply(self, editor: &Editor, stage: &mut mds_render::Stage) {
+        stage.disable_mipmaps = self.disable_mipmaps;
+        stage.transparent_models = self.transparent;
+        stage.hide_models = self.hidden
+            && (editor.playing() || editor.doc.pmm.timeline.edit_mode >= 2)
+            && stage.self_shadow.is_some_and(|s| s.mode > 0);
+    }
+}
+
 pub struct Viewport {
     gpu: Gpu,
     renderer: Renderer,
@@ -69,6 +86,16 @@ impl Viewport {
         editor: &Editor,
         size: [u32; 2],
         sample_count: u32,
+    ) -> Result<(&wgpu::Texture, &wgpu::TextureView, bool), String> {
+        self.draw_with_models(editor, size, sample_count, ModelDisplay::default())
+    }
+
+    pub fn draw_with_models(
+        &mut self,
+        editor: &Editor,
+        size: [u32; 2],
+        sample_count: u32,
+        models: ModelDisplay,
     ) -> Result<(&wgpu::Texture, &wgpu::TextureView, bool), String> {
         let limit = self.gpu.device.limits().max_texture_dimension_2d;
         if size.iter().any(|&v| v == 0 || v > limit) {
@@ -109,11 +136,12 @@ impl Viewport {
             let shot = editor.view(editor.shown_frame(), size, elapsed)?;
             let (doc, physics) = (&editor.doc, &editor.physics);
             editor.with_stage(size, &[[0.0, 0.0]], |_, stage| {
-                let stage = if editor.playing() {
+                let mut stage = if editor.playing() {
                     *stage
                 } else {
                     crate::mme::edit_stage(doc, *stage)
                 };
+                models.apply(editor, &mut stage);
                 editor.mme.render_into_with_stage(
                     &self.gpu,
                     doc,
@@ -137,7 +165,9 @@ impl Viewport {
                     .with_edge_origin(crate::scene::state_camera(&editor.doc).target),
                 ..*f
             };
-            renderer.render_into_with(view, &frame, s, sample_count)
+            let mut stage = *s;
+            models.apply(editor, &mut stage);
+            renderer.render_into_with(view, &frame, &stage, sample_count)
         })??;
         Ok((texture, view, resized))
     }
@@ -203,8 +233,20 @@ impl WindowViewport {
         size: [u32; 2],
         antialias: bool,
     ) -> Result<egui::TextureId, String> {
+        self.show_with_models(editor, size, antialias, ModelDisplay::default())
+    }
+
+    pub(crate) fn show_with_models(
+        &mut self,
+        editor: &Editor,
+        size: [u32; 2],
+        antialias: bool,
+        models: ModelDisplay,
+    ) -> Result<egui::TextureId, String> {
         let samples = if antialias { self.samples } else { 1 };
-        let (_, view, resized) = self.viewport.draw(editor, size, samples)?;
+        let (_, view, resized) = self
+            .viewport
+            .draw_with_models(editor, size, samples, models)?;
         let mut egui = self.egui.renderer.write();
         let filter = wgpu::FilterMode::Nearest;
         let id = match self.texture {

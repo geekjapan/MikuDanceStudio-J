@@ -335,3 +335,60 @@ fn additive_models_leave_the_destination_and_skip_outlines() {
         assert!(px[i + 1].abs_diff(green) <= 1, "{} vs {green}", px[i + 1]);
     }
 }
+
+#[test]
+fn changing_mipmaps_reuses_the_mesh_and_restores_the_filtered_image() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut pmx = morph4_pmx();
+    pmx.indices = vec![0, 1, 2, 2, 1, 0];
+    pmx.morphs.clear();
+    pmx.materials.truncate(1);
+    pmx.textures = vec![pmx.name.clone()];
+    pmx.textures[0].text = "stripes.png".into();
+    let m = &mut pmx.materials[0];
+    m.texture = 0;
+    m.flags = 0;
+    m.face_vertex_count = 6;
+    m.ambient = [1.0; 3];
+    m.diffuse = [1.0; 4];
+    for (v, (x, y)) in pmx
+        .vertices
+        .iter_mut()
+        .zip([(-0.5, 0.0), (0.5, 0.0), (0.0, 1.0)])
+    {
+        v.position = [x, y, 0.0];
+        v.uv = [x * 5.0, y * 5.0];
+    }
+    let mut mesh = Mesh::from_pmx(&pmx).unwrap();
+    let stripes = image::GrayImage::from_fn(64, 64, |x, _| {
+        image::Luma([if x % 2 == 0 { 255 } else { 0 }])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    stripes.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    assert!(mesh
+        .load_textures(|name| (name == "stripes.png").then(|| png.get_ref().clone()))
+        .is_empty());
+    let models = [(&mesh, None)];
+    let f = frame(&models);
+    let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
+    let mut draw = |disable_mipmaps| {
+        renderer
+            .render_frame_with(
+                &f,
+                &Stage {
+                    disable_mipmaps,
+                    ..Stage::default()
+                },
+            )
+            .unwrap()
+    };
+    let filtered = draw(false);
+    let base = draw(true);
+    let changes = filtered
+        .chunks_exact(4)
+        .zip(base.chunks_exact(4))
+        .filter(|(a, b)| a[0].abs_diff(b[0]) > 32)
+        .count();
+    assert!(changes > 100, "changed pixels: {changes}");
+    assert_eq!(filtered, draw(false));
+}

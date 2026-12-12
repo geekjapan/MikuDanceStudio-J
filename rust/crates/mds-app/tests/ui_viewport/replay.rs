@@ -78,7 +78,7 @@ fn camera_drag_selects_the_camera_row_unless_the_accessory_coordinate_is_active(
     let light = [false, true, false, false];
     let camera = [true, false, false, false];
     rig.apply(mds_doc::Command::LoadAccessory {
-        path: "tri.x".into(),
+        path: r".\script\inputs\tri.x".into(),
         data: std::fs::read(fixtures().join("script/inputs/tri.x")).unwrap(),
     });
     let rows = timeline::rows(&rig.e.doc, &[]);

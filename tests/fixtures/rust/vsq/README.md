@@ -13,28 +13,22 @@ dropped `.vsq` file.
 | `expected/<file>@<model>.<jp or en>.dump` | Outcome, message boxes, morph keys, frame. Format at the top of `tools/vsq_check/vsq_check.cpp`. |
 | `SHA256SUMS` | Hashes of all of the above. |
 
-## Regenerate and check
+## 検証手順
 
-From the repository root, on macOS with clang++:
+`tools/vsq_check/run.sh` は Rust の `lip_sync` を実行し、生成したファイルを既存の実測値と比較する。
+`--update` を付けると Rust の出力で `expected/` を置き換える。独立した基準値を採取するときは
+[旧 C++ 版の再実行手順](../../../../tools/oracle/fixture-reports.md)を使う。
 
-    python3 -I tests/fixtures/rust/vsq/generate.py
-    tools/vsq_check/run.sh --update        # rewrites expected/ from the real C++
-    (cd tests/fixtures/rust/vsq && shasum -a 256 generate.py cases.tsv *.vsq expected/* > SHA256SUMS)
+```sh
+tools/vsq_check/run.sh
+(cd tests/fixtures/rust/vsq && shasum -a 256 -c SHA256SUMS)
+(cd rust && cargo test --locked -p mds-vsq --test dumps)
+```
 
-Check without writing:
-
-    tools/vsq_check/run.sh                 # builds the C++, diffs against expected/
-    (cd tests/fixtures/rust/vsq && shasum -a 256 -c SHA256SUMS)
-    cd rust && cargo test -p mds-vsq       # Rust against expected/
-
-`run.sh` links the real `src/io/vsq_load.cpp` and the two read helpers of
-`src/model/model_query_helpers.cpp` with the shim headers in
-`tools/vsq_check/shim`. The shims stand in for Win32, the app object, and
-`RegisterMorphKeyCurrent` (it records the morph index, the frame, and the
-weight the file just stored). Build flags that matter: `-fshort-wchar` (the
-file's path type is 2 bytes), `-ffp-contract=off` (MSVC x64 does not fuse),
-`-ftrivial-auto-var-init=zero` (the file reads its `line` buffer before the
-first `fgets` on some inputs).
+元の `56cc6c79` では `src/io/vsq_load.cpp` の読み込み処理に対し、Win32 とキー登録部分を
+テスト用の処理に差し替えた。`-fshort-wchar`、`-ffp-contract=off`、
+`-ftrivial-auto-var-init=zero` を指定して日本語・英語それぞれの結果を記録した。
+入力の再生成には `python3 -I tests/fixtures/rust/vsq/generate.py` を使う。
 
 ## Cases
 

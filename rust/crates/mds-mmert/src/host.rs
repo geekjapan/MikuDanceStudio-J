@@ -97,6 +97,24 @@ pub struct Loaded {
     pub owner: usize,
 }
 
+impl Loaded {
+    /// 割り当てに記載されたファイル名。オフスクリーンの効果には割り当て行がない。
+    pub fn assignment_path<'a>(&self, assignments: &'a [Assignment]) -> Option<&'a str> {
+        if self.binding.turn.is_some() {
+            return None;
+        }
+        let assignment = assignments.get(self.owner)?;
+        if self.binding.subset < 0 {
+            Some(&assignment.effect)
+        } else {
+            assignment
+                .subsets
+                .get(&self.binding.subset)
+                .map(String::as_str)
+        }
+    }
+}
+
 /// A material binding is scoped to the render turn, object, and material subset.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Binding {
@@ -184,10 +202,12 @@ pub struct FrameReport {
 }
 
 impl FrameReport {
-    fn load_failure(&mut self, file: &Path, reason: &str) {
+    fn load_failure(&mut self, file: &Path, reason: &str, optional: bool) {
         let message = format!("{}: {reason}", file.display());
-        self.dialog
-            .get_or_insert_with(|| format!("Failed to load effect file: {message}"));
+        if !optional {
+            self.dialog
+                .get_or_insert_with(|| format!("Failed to load effect file: {message}"));
+        }
         self.log.push(message);
     }
 }
@@ -444,13 +464,19 @@ impl Host {
                 .log
                 .push(format!("Loading effect file: {}", file.display()));
         }
+        // ApplySubsetEffectToModel は読込失敗時にダイアログを出さず、
+        // その材質をモデル全体の割り当てで描く。欠損ファイルは EMM 読込時に検出する。
+        let optional = binding.turn.is_none() && binding.subset >= 0;
         match Effect::load(gpu, vk, file, root, self.backbuffer) {
             Ok(effect) => {
                 if effect.sas.has_errors {
-                    report.load_failure(file, &effect.sas.log);
+                    report.load_failure(file, &effect.sas.log, optional);
                 }
                 if let Some(e) = &effect.hlsl_error {
-                    report.load_failure(file, e);
+                    report.load_failure(file, e, optional);
+                }
+                if optional && (effect.sas.has_errors || effect.hlsl_error.is_some()) {
+                    return None;
                 }
                 if first {
                     report.log.push("done.\n\n".to_owned());
@@ -467,7 +493,7 @@ impl Host {
                 Some(self.effects.len() - 1)
             }
             Err(e) => {
-                report.load_failure(file, &e.to_string());
+                report.load_failure(file, &e.to_string(), optional);
                 None
             }
         }
@@ -628,6 +654,7 @@ impl Host {
 
         // The assigned effects, loaded: (object, effect) per distinct file of each object.
         let mut assigned: Vec<(usize, usize)> = Vec::new();
+        let mut failed_subsets = HashSet::new();
         for o in 0..self.objects.len() {
             let a = assignment(o);
             let files =
@@ -645,12 +672,23 @@ impl Host {
                     if !assigned.contains(&(o, e)) {
                         assigned.push((o, e));
                     }
+                } else if subset >= 0 {
+                    failed_subsets.insert((o, subset));
                 }
             }
         }
         // MmeUpdateControlObjects は非表示の割り当てや、サブセットで隠れた
         // 効果も更新する。描画時の行列と材質は実際に描いた場合だけ設定する。
         for &(owner, index) in &assigned {
+            let subset = self.effects[index].binding.subset;
+            if subset >= 0
+                && self.objects[owner]
+                    .model
+                    .as_ref()
+                    .is_none_or(|m| (subset as usize) >= m.materials.len())
+            {
+                continue;
+            }
             let effect = &mut self.effects[index].effect;
             crate::control::resolve(
                 &effect.sas,
@@ -755,7 +793,10 @@ impl Host {
                     if !a.subset_shown(s) {
                         return (TurnDraw::Hide, -1);
                     }
-                    let p = a.subsets.get(&s).filter(|p| !p.is_empty());
+                    let p = a
+                        .subsets
+                        .get(&s)
+                        .filter(|p| !p.is_empty() && !failed_subsets.contains(&(o, s)));
                     let subset = if p.is_some() { s } else { -1 };
                     let file = p.unwrap_or(&a.effect);
                     let draw = if file.is_empty() {

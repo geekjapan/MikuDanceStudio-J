@@ -800,11 +800,17 @@ fn path_matches(record: &str, object: &str, emm_dir: &str, cwd: &str) -> bool {
         || tail_ieq(&abs_joined, &abs_object)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacedEffect {
+    pub file: String,
+    pub subset: bool,
+}
+
 /// What [`apply_emm`] and [`apply_emd`] report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApplyReport {
-    /// EMM がモデルの自動割り当てを明示的に置き換えたスロット。同じファイルの再指定も含む。
-    pub replaced: Vec<usize>,
+    /// 描画の割り当てから外れた効果。再指定や材質の解除で再構築した分も残る。
+    pub replaced: Vec<ReplacedEffect>,
     /// The file names of the live objects no `[Object]` row matched.
     pub unmatched: Vec<String>,
     /// The assigned effect files that do not exist, sorted and without duplicates.
@@ -876,7 +882,10 @@ pub fn apply_emm(
             let a = &mut assignments[i];
             if !e.effect.is_empty() {
                 if !a.effect.is_empty() {
-                    report.replaced.push(i);
+                    report.replaced.push(ReplacedEffect {
+                        file: a.effect.clone(),
+                        subset: false,
+                    });
                 }
                 a.effect = if e.effect == NONE {
                     String::new()
@@ -896,6 +905,22 @@ pub fn apply_emm(
                     assigned.push(p.clone());
                 }
                 a.subsets.insert(n, p);
+                if a.subsets[&n].is_empty() {
+                    if !a.effect.is_empty() {
+                        report.replaced.push(ReplacedEffect {
+                            file: a.effect.clone(),
+                            subset: false,
+                        });
+                    }
+                    report
+                        .replaced
+                        .extend(a.subsets.values().filter(|p| !p.is_empty()).map(|p| {
+                            ReplacedEffect {
+                                file: p.clone(),
+                                subset: true,
+                            }
+                        }));
+                }
             }
             for (&n, &v) in &e.subset_shows {
                 if n >= 0 && n < live[i].materials {

@@ -300,10 +300,19 @@ fn mme_keeps_both_background_layers_when_every_material_uses_an_effect() {
         frames: vec![1],
         picture_viewport: Some([0., 0., 160., 90.]),
     };
-    dump::run_mode(&gpu, &req, Mode::Requested(Default::default())).unwrap();
-    let image = Image::decode(&fs::read(dir.join("video-1.png")).unwrap()).unwrap();
-    assert_eq!(pixel(&image.rgba, image.width, 5, 5), STILL);
-    assert_eq!(pixel(&image.rgba, image.width, 25, 19), CLIP[2]);
+    for (mode, sample) in [
+        (Mode::Requested(Default::default()), 2),
+        (Mode::Continuous, 1),
+        (Mode::Mme, 2),
+    ] {
+        dump::run_mode(&gpu, &req, mode).unwrap();
+        let image = Image::decode(&fs::read(dir.join("video-1.png")).unwrap()).unwrap();
+        assert_eq!(pixel(&image.rgba, image.width, 5, 5), STILL);
+        assert_eq!(pixel(&image.rgba, image.width, 25, 19), CLIP[sample]);
+    }
+    let probe = fs::read_to_string(dir.join("video-1.mme.txt")).unwrap();
+    assert!(probe.contains("frame 1 "));
+    assert!(probe.contains("control.fx"));
 }
 
 #[test]

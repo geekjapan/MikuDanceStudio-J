@@ -56,6 +56,21 @@ class RustAbiAdmissionTests(unittest.TestCase):
                     measured_profiles.apply_bullet_abi_admission({**old, path: digest}, host)
 
 
+class CrtReadmeAdmissionTests(unittest.TestCase):
+    def test_only_the_documentation_changes_and_only_once(self):
+        path = 'rust/crates/mds-crtmath/README.md'
+        lf = (check.ROOT / path).read_bytes().replace(b'\r\n', b'\n')
+        for host in measured_profiles.HOSTS:
+            windows = host == 'windows-x64'
+            old, new = measured_profiles.CRT_README['crlf' if windows else 'lf']
+            self.assertEqual(new, measured_profiles.sha(lf.replace(b'\n', b'\r\n') if windows else lf))
+            current = measured_profiles.apply_crt_readme_admission({path: old, 'other': 'intact'}, host)
+            self.assertEqual(current, {path: new, 'other': 'intact'})
+            for invalid in ({}, current, {path: '0' * 64}):
+                with self.assertRaisesRegex(ValueError, 'crtmath README old identity'):
+                    measured_profiles.apply_crt_readme_admission(invalid, host)
+
+
 class MmdCollisionAdmissionTests(unittest.TestCase):
     def test_verification_git_layer_requires_exact_paths_modes_and_scope(self):
         blobs = measured_profiles.VERIFICATION_BASE_BLOBS
@@ -1048,6 +1063,7 @@ class FiniteMeasurementTests(unittest.TestCase):
                 'rust/crates/mds-bullet/src/core/world_objects.rs'})
             expected.update('rust/crates/mds-bullet/' + name
                             for name in ('Cargo.toml', 'src/lib.rs', 'examples/chain8.rs'))
+            expected.add('rust/crates/mds-crtmath/README.md')
             self.assertEqual({path for path in old if old[path] != current[path]},expected)
         captured = {**measured_profiles.bridge_protected_source_map(self.manifest, 'linux-arm64'),
                     **measurement['captured_verification_sha256']}

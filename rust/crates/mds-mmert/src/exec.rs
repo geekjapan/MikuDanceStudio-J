@@ -355,6 +355,15 @@ impl Effect {
         backbuffer: (u32, u32),
         vk: &mds_shader::vkd3d::Vkd3d,
     ) -> Result<(), LoadError> {
+        Self::inspect_file(path, backbuffer, vk).map(drop)
+    }
+
+    /// GPU を作らずにエフェクトを検査し、描画前のパラメーターを返す。
+    pub fn inspect_file(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+    ) -> Result<Sas, LoadError> {
         let root = path.ancestors().last().unwrap_or(std::path::Path::new("/"));
         let (fx, sas) = Self::source(path, root, backbuffer)?;
         if sas.has_errors {
@@ -378,7 +387,7 @@ impl Effect {
                 return Err(LoadError::Rejected(compiled.error.unwrap_or(name)));
             }
         }
-        Ok(())
+        Ok(sas)
     }
 
     /// `MmeEngineLoadEffectFile` for `path`, with paths resolved below `root` as

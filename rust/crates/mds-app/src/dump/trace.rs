@@ -42,5 +42,6 @@ pub(super) fn read_project(pmm: &Path) -> Result<mds_doc::Document, String> {
         let path = scene::resolve(dir, &accessory.path.text);
         mds_accessory::vac::load_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    super::checked_media(&doc, dir)?;
     Ok(doc)
 }

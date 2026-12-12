@@ -389,20 +389,17 @@ impl PhysicsDialog {
             ["select", c, item] => {
                 let item: usize = item.parse().map_err(|_| format!("bad item {item}"))?;
                 match id(c)? {
-                    BODY_LIST => {
+                    BODY_LIST if item < rigids.len() => {
                         self.collect_body(rigids)?;
-                        if item < rigids.len() {
-                            self.body = Some(item);
-                            self.show_body(rigids);
-                        }
+                        self.body = Some(item);
+                        self.show_body(rigids);
                     }
-                    JOINT_LIST => {
+                    JOINT_LIST if item < joints.len() => {
                         self.collect_joint(joints)?;
-                        if item < joints.len() {
-                            self.joint = Some(item);
-                            self.show_joint(joints);
-                        }
+                        self.joint = Some(item);
+                        self.show_joint(joints);
                     }
+                    BODY_LIST | JOINT_LIST => return Err(format!("combo {c} has no item {item}")),
                     _ => return Err("not ported".into()),
                 }
             }

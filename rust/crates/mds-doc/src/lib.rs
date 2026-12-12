@@ -2388,10 +2388,10 @@ impl Document {
     }
 }
 
-/// A PMD by its extension, else a PMX.
+/// ModelLoadPMD と同じく、先頭の識別子で PMD と PMX を判別する。
 fn parse_model(path: &str, data: &[u8]) -> Result<ModelFile, Error> {
     let format = |e: mds_formats::Error| Error::Format(format!("{path}: {e}"));
-    Ok(if path.to_ascii_lowercase().ends_with(".pmd") {
+    Ok(if data.starts_with(b"Pmd") {
         ModelFile::Pmd(Box::new(Pmd::read(data).map_err(format)?))
     } else {
         ModelFile::Pmx(Box::new(Pmx::read(data).map_err(format)?))

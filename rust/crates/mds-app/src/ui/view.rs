@@ -5,6 +5,7 @@
 //!
 //! PMM に保存する表示フラグはメニューとパネルで同じ文書コマンドを使う。
 //! 画面固有の設定は egui のメモリに保持する。
+//! ビューポートのアンチエイリアスはメニュー 277 で切り替える。
 //!
 //! Through document commands: the output size dialog (212, `ScreenSizeDlgProc`,
 //! `command_file_menu.cpp:436`; a [`super::edit::Form`] that stays open while the size is refused),
@@ -13,8 +14,7 @@
 //! `command_view_menu.cpp:550`: the slider 0 to 200 sets the selected model's edge scale as it
 //! moves) and the edge color (286, `command_view_menu.cpp:1464`: the color picker in a window).
 //!
-//! The size limit of 212 is `EditState::max_texture_size`, which the shell has to set from its
-//! device; it is `None`, so nothing is refused, until it does.
+//! The window sets `EditState::max_texture_size` from the device for menu 212.
 
 use super::edit::{self, Form};
 use super::help;
@@ -76,6 +76,7 @@ impl ViewOptions {
         let p = &editor.doc.pmm;
         let mut o = previous.cloned().unwrap_or_else(|| ViewOptions {
             ground_shadow_gray: 1.0,
+            antialias: true,
             mipmap: true,
             frame_normalization: 100,
             ..ViewOptions::default()
@@ -371,7 +372,10 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     ui.add_enabled_ui(!camera, |ui| item(ui, ctx, "menu:253", None));
     item(ui, ctx, "menu:286", None);
     ui.separator();
-    item(ui, ctx, "menu:277", Some(o.antialias));
+    let available = ctx.viewport.as_ref().is_none_or(|v| v.supports_antialias());
+    ui.add_enabled_ui(available, |ui| {
+        item(ui, ctx, "menu:277", Some(available && o.antialias))
+    });
     ui.separator();
     item(ui, ctx, "menu:298", Some(o.mipmap));
     ui.separator();

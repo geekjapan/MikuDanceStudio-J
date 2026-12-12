@@ -268,3 +268,28 @@ fn offscreen_and_script_external_draw_shadows_without_replaying_zplot() {
     signals(&dir, &pmm, [-1, 1, 1]);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn additive_standard_models_keep_the_other_models_effect() {
+    let Some(dir) = effect_scene("mixed-standard-blend") else {
+        return;
+    };
+    for (owner, standard) in [("Pmd0", 1), ("Pmd1", 0)] {
+        let mut pmm = project(&dir, owner);
+        pmm.view.ground_shadow = 0;
+        let mut draw = |flag| {
+            pmm.models[standard].post_load = flag;
+            shadow_probe(&dir, &pmm, &["0"]);
+            let px = read_png(&dir.join("shadow-0.png"));
+            (area(&px, [255; 3]), area(&px, [0, 255, 0]))
+        };
+        let normal = draw(0);
+        let added = draw(1);
+        // 旧 Win64 では白が 6,184 / 6,852 画素増え、緑の物体は変化しない。
+        assert!(added.0 > normal.0 + 5000, "{owner} {normal:?} {added:?}");
+        assert!(normal.1 > 5000);
+        assert_eq!(normal.1, added.1);
+        assert_eq!(draw(2), normal);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

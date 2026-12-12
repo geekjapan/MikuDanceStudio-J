@@ -769,3 +769,168 @@ fn parent_middle_input_edits_raw_xy_with_fov_and_keeps_depth() {
         }
     }
 }
+
+#[test]
+fn gizmos_enter_tool_drag_until_release() {
+    for (mode, offset, drag) in [
+        (3, [20., 0.], 1),
+        (3, [0., 20.], 2),
+        (3, [40., 0.], 3),
+        (4, [50., 0.], 7),
+    ] {
+        let mut r = Rig::new(chain());
+        r.apply(Command::SetEditMode(mode));
+        r.select(&[2]);
+        let c = r.bone_at(2);
+        let pos = Some([c[0] + offset[0], c[1] + offset[1]]);
+        r.pass(input(pos, KeyState::Pressed, false));
+        assert_eq!(r.state().drag, drag);
+        assert_eq!(r.e.doc.pmm.timeline.edit_mode, 5);
+        r.pass(input(pos, KeyState::Released, false));
+        assert_eq!(r.e.doc.pmm.timeline.edit_mode, mode);
+    }
+}
+
+#[test]
+fn wheel_selects_camera_unless_already_in_selection() {
+    use mds_app::ui::timeline;
+    for selected in [false, true] {
+        let mut r = Rig::new(startup());
+        r.with(|c| {
+            timeline::update(c, |p| {
+                p.global_rows = [selected, true, true, true];
+                p.accessory_rows = vec![3, 7];
+            })
+        });
+        let before = r.e.doc.camera_controls().distance;
+        r.pass(viewport::Input {
+            wheel: -120.,
+            ..input(Some([300., 300.]), KeyState::Idle, false)
+        });
+        assert_eq!(r.e.doc.camera_controls().distance, before - 6.);
+        let p = r.with(|c| timeline::panel(c));
+        assert_eq!(p.global_rows, [true, selected, selected, selected]);
+        assert_eq!(p.accessory_rows, if selected { vec![3, 7] } else { vec![] });
+    }
+}
+
+#[test]
+fn right_double_click_parks_and_returns_only_from_the_corner() {
+    use egui::{ViewportCommand, ViewportId};
+    let mut r = Rig::new(chain());
+    for (pos, expected) in [
+        ([300., 300.], Some([690., 535.])),
+        ([690., 535.], Some([40., 150.])),
+        ([300., 300.], Some([690., 535.])),
+        ([673., 535.], None),
+    ] {
+        let mut out = r.egui.clone().run_ui(Default::default(), |_| {
+            r.pass(viewport::Input {
+                right_double_click: true,
+                ..input(Some(pos), KeyState::Idle, false)
+            })
+        });
+        out.textures_delta.clear();
+        let cmds = &out.viewport_output[&ViewportId::ROOT].commands;
+        assert_eq!(
+            cmds.iter().find_map(|cmd| match cmd {
+                ViewportCommand::CursorPosition(p) => Some([p.x, p.y]),
+                _ => None,
+            }),
+            expected
+        );
+        assert_eq!(
+            cmds.iter().any(|cmd| matches!(cmd, ViewportCommand::Focus)),
+            expected == Some([40., 150.])
+        );
+    }
+}
+
+#[test]
+fn separate_window_wheel_keeps_parent_depth_and_selection() {
+    use mds_app::ui::timeline;
+    for parent in [false, true] {
+        let mut r = Rig::new(chain());
+        r.apply(Command::SelectCameraMode);
+        if parent {
+            r.apply(Command::SetCameraParentModel(Some(0)));
+        }
+        r.with(|c| timeline::update(c, |p| p.global_rows = [false, true, false, false]));
+        let before = r.e.doc.camera_controls();
+        let id = egui::ViewportId::from_hash_of("separate-view");
+        let mut raw = egui::RawInput {
+            viewport_id: id,
+            ..Default::default()
+        };
+        raw.viewports.insert(id, Default::default());
+        let mut out = r.egui.clone().run_ui(raw, |_| {
+            r.pass(viewport::Input {
+                wheel: 120.,
+                ..input(Some([300., 300.]), KeyState::Idle, false)
+            })
+        });
+        out.textures_delta.clear();
+        let after = r.e.doc.camera_controls();
+        assert_eq!(after.target, before.target);
+        // 親付きでは SetupFrameWorldTransform が距離を親相対の Z に戻す。
+        assert_eq!(
+            after.distance,
+            if parent {
+                before.target[2]
+            } else {
+                before.distance + 6.
+            }
+        );
+        assert_eq!(
+            r.with(|c| timeline::panel(c)).global_rows,
+            [false, true, false, false]
+        );
+    }
+}
+
+#[test]
+fn record_drag_ignores_the_jump_and_restores_the_tool_cursor() {
+    let mut r = Rig::new(chain_pmd());
+    let mds_doc::ModelFile::Pmd(pmd) = &r.e.doc.models[0] else {
+        unreachable!()
+    };
+    let phys = pmd.extension.as_ref().unwrap().physics.as_ref().unwrap();
+    let start = phys.rigids[0].rotation[2];
+    r.e.doc.edit.physics_scratch = Some((phys.rigids.clone(), phys.joints.clone().unwrap()));
+    viewport::set_record_target(
+        &r.egui,
+        Some(RecordTarget {
+            joint: false,
+            index: 0,
+        }),
+    );
+    let mut pass = |state, pos: [f32; 2], expected: Option<[f32; 2]>| {
+        let raw = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(pos.into())],
+            ..Default::default()
+        };
+        let mut out = r
+            .egui
+            .clone()
+            .run_ui(raw, |_| r.pass(input(Some(pos), state, false)));
+        out.textures_delta.clear();
+        assert_eq!(
+            out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    egui::ViewportCommand::CursorPosition(p) => Some([p.x, p.y]),
+                    _ => None,
+                }),
+            expected
+        );
+    };
+    pass(KeyState::Pressed, [772., 533.], Some([400., 300.]));
+    pass(KeyState::Held, [400., 300.], None);
+    pass(KeyState::Held, [400., 295.], None);
+    pass(KeyState::Released, [400., 295.], Some([770., 535.]));
+    assert_eq!(
+        r.e.doc.edit.physics_scratch.unwrap().0[0].rotation[2],
+        (f64::from(start) + 0.05) as f32
+    );
+}

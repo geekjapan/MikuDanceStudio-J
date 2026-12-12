@@ -113,7 +113,7 @@ struct Prepared {
     edge_vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     /// Per material: its uniform buffer and the bind group over it.
-    materials: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    materials: Vec<(wgpu::Buffer, [wgpu::BindGroup; 2])>,
     /// Whether each material draws its edge: the flag, and for PMX a visible edge color.
     edge_drawn: Vec<bool>,
     /// The diffuse alpha of each material after the material morphs.
@@ -163,6 +163,7 @@ pub struct Renderer {
     /// image, 2 does not) passes that image. The background picture keeps `picture_sampler`, the
     /// same without anisotropy: `fs_picture` filters anisotropically itself.
     repeat: wgpu::Sampler,
+    base_level: wgpu::Sampler,
     picture_sampler: wgpu::Sampler,
     sampler: wgpu::Sampler,
     /// The segments of the ground grid and the axes ([`grid_vertices`]).
@@ -271,6 +272,10 @@ impl Renderer {
             }),
             repeat: device.create_sampler(&wgpu::SamplerDescriptor {
                 anisotropy_clamp: 16,
+                ..repeat.clone()
+            }),
+            base_level: device.create_sampler(&wgpu::SamplerDescriptor {
+                lod_max_clamp: 0.0,
                 ..repeat.clone()
             }),
             picture_sampler: device.create_sampler(&repeat),
@@ -616,10 +621,10 @@ impl Renderer {
                     &self.queue,
                     &pic.image.resized(w, h).mip_chain(),
                 );
-                let (buf, group) = self
+                let (buf, [group]) = self
                     .material_groups(
                         vec![[view, self.white.clone(), self.toon.clone()]],
-                        &self.picture_sampler,
+                        [&self.picture_sampler],
                     )
                     .pop()
                     .expect("one group");
@@ -750,10 +755,10 @@ impl Renderer {
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
-            let (rect, group) = self
+            let (rect, [group]) = self
                 .material_groups(
                     vec![[display.clone(), self.white.clone(), self.toon.clone()]],
-                    &self.picture_sampler,
+                    [&self.picture_sampler],
                 )
                 .pop()
                 .expect("one group");
@@ -830,7 +835,7 @@ impl Renderer {
             ),
             edge_vertices: empty_buffer(device, wgpu::BufferUsages::VERTEX, 4),
             indices: index_buf,
-            materials: self.material_groups(views, &self.repeat),
+            materials: self.material_groups(views, [&self.repeat, &self.base_level]),
             edge_drawn: Vec::new(),
             alpha: Vec::new(),
             ranges,
@@ -853,26 +858,28 @@ impl Renderer {
     }
 
     /// A uniform buffer and a bind group per material, over its texture, sphere and toon views.
-    fn material_groups(
+    fn material_groups<const N: usize>(
         &self,
         views: Vec<[wgpu::TextureView; 3]>,
-        texture_sampler: &wgpu::Sampler,
-    ) -> Vec<(wgpu::Buffer, wgpu::BindGroup)> {
+        samplers: [&wgpu::Sampler; N],
+    ) -> Vec<(wgpu::Buffer, [wgpu::BindGroup; N])> {
         views
             .iter()
             .map(|[tex, sphere, toon]| {
                 let buf = empty_buffer(&self.device, wgpu::BufferUsages::UNIFORM, MATERIAL_BYTES);
-                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.material_layout,
-                    entries: &[
-                        bind_entry(0, buf.as_entire_binding()),
-                        bind_entry(1, wgpu::BindingResource::TextureView(tex)),
-                        bind_entry(2, wgpu::BindingResource::TextureView(sphere)),
-                        bind_entry(3, wgpu::BindingResource::TextureView(toon)),
-                        bind_entry(4, wgpu::BindingResource::Sampler(texture_sampler)),
-                        bind_entry(5, wgpu::BindingResource::Sampler(&self.sampler)),
-                    ],
+                let group = samplers.map(|texture_sampler| {
+                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.material_layout,
+                        entries: &[
+                            bind_entry(0, buf.as_entire_binding()),
+                            bind_entry(1, wgpu::BindingResource::TextureView(tex)),
+                            bind_entry(2, wgpu::BindingResource::TextureView(sphere)),
+                            bind_entry(3, wgpu::BindingResource::TextureView(toon)),
+                            bind_entry(4, wgpu::BindingResource::Sampler(texture_sampler)),
+                            bind_entry(5, wgpu::BindingResource::Sampler(&self.sampler)),
+                        ],
+                    })
                 });
                 (buf, group)
             })
@@ -960,7 +967,7 @@ impl Renderer {
                     ]
                 })
                 .collect();
-            self.material_groups(views, &self.repeat)
+            self.material_groups(views, [&self.repeat, &self.base_level])
         })?;
         Ok(Prepared {
             vertices,
@@ -1365,7 +1372,7 @@ impl Renderer {
                         mesh.materials.iter().zip(&res.materials).zip(&res.alpha)
                     {
                         if m.count > 0 && alpha > 0.0 && m.flags & FLAG_GROUND_SHADOW != 0 {
-                            pass.set_bind_group(1, group, &[]);
+                            pass.set_bind_group(1, &group[usize::from(stage.disable_mipmaps)], &[]);
                             pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
                             note(Some(index), Kind::Edge, m.start, m.count / 3, &|| {
                                 probe::ground_world(&frame.view, &frame.light)
@@ -1440,7 +1447,7 @@ impl Renderer {
                             (additive && fixed && alpha < 1.0).then_some(&pipelines.additive_rear);
                         for pipe in rear.into_iter().chain([pipeline]) {
                             pass.set_pipeline(pipe);
-                            pass.set_bind_group(1, group, &[]);
+                            pass.set_bind_group(1, &group[usize::from(stage.disable_mipmaps)], &[]);
                             pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
                             note(Some(index), kind, m.start, m.count / 3, &|| world);
                         }
@@ -1476,7 +1483,7 @@ impl Renderer {
                         .get(index)
                         .is_none_or(|row| row.get(subset).is_some_and(|pass| pass.body));
                     if enabled && count > 0 && alpha > 0.0 {
-                        pass.set_bind_group(1, group, &[]);
+                        pass.set_bind_group(1, &group[usize::from(stage.disable_mipmaps)], &[]);
                         pass.draw_indexed(start..start + count, 0, 0..1);
                         note(None, Kind::Other, start, count / 3, &|| {
                             probe::accessory_world(&a.world, &frame.view)

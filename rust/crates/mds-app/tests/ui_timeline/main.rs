@@ -49,6 +49,13 @@ fn every_row_has_an_action() {
 fn key_presses_map_to_the_registered_chords() {
     let ctrl = Modifiers::COMMAND;
     for (key, mods, id) in [
+        (Key::V, ctrl | Modifiers::SHIFT, "key:Ctrl+V"),
+        (Key::G, ctrl | Modifiers::SHIFT, "key:Shift+G"),
+        (Key::X, Modifiers::SHIFT, "key:X"),
+        (Key::C, ctrl | Modifiers::SHIFT, "key:Ctrl+C"),
+        (Key::Enter, ctrl | Modifiers::ALT, "key:Alt+Enter"),
+        (Key::Tab, ctrl | Modifiers::SHIFT, "key:Shift+Tab"),
+        (Key::E, ctrl | Modifiers::SHIFT, "key:Ctrl+Shift+E"),
         (Key::C, ctrl, "key:Ctrl+C"),
         (Key::V, ctrl, "key:Ctrl+V"),
         (Key::G, Modifiers::NONE, "key:G"),

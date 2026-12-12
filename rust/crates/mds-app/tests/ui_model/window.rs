@@ -88,30 +88,29 @@ fn keyboard(e: &mut Editor, events: Vec<Event>) {
 #[test]
 fn ctrl_z_and_enter_register_the_restored_frame_in_either_event_order() {
     use mds_doc::{history::Entry, Command};
-    for reverse in [false, true] {
-        let mut e = editor();
-        load_model(&mut e, "chain8.pmx");
-        e.apply(Command::SelectBones(vec![0])).unwrap();
-        e.doc.pmm.timeline.current_frame = 99;
-        let h = &mut e.doc.edit.models[0].history;
-        h.undo[0] = Entry::BoneKeys {
-            frame: 47,
-            pose: vec![],
-            keys: vec![],
-        };
-        h.undo_dirty = true;
-        let mut events = vec![
-            press(Key::Z, Modifiers::CTRL),
-            press(Key::Enter, Modifiers::CTRL),
-        ];
-        if reverse {
-            events.reverse();
+    for mods in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+        for reverse in [false, true] {
+            let mut e = editor();
+            load_model(&mut e, "chain8.pmx");
+            e.apply(Command::SelectBones(vec![0])).unwrap();
+            e.doc.pmm.timeline.current_frame = 99;
+            let h = &mut e.doc.edit.models[0].history;
+            h.undo[0] = Entry::BoneKeys {
+                frame: 47,
+                pose: vec![],
+                keys: vec![],
+            };
+            h.undo_dirty = true;
+            let mut events = vec![press(Key::Z, mods), press(Key::Enter, mods)];
+            if reverse {
+                events.reverse();
+            }
+            keyboard(&mut e, events);
+            assert_eq!(e.current_frame(), 47);
+            let pool = &e.doc.pmm.models[0].bone_keys;
+            assert_eq!(pool.records().len(), 1);
+            assert_eq!(pool.records()[0].1.frame, 47);
         }
-        keyboard(&mut e, events);
-        assert_eq!(e.current_frame(), 47);
-        let pool = &e.doc.pmm.models[0].bone_keys;
-        assert_eq!(pool.records().len(), 1);
-        assert_eq!(pool.records()[0].1.frame, 47);
     }
 }
 
@@ -188,24 +187,88 @@ fn rotate_and_select_all_straddle_the_registration() {
 fn ctrl_v_and_f_paste_and_open_the_second_paste_prompt_in_the_same_pass() {
     use mds_app::ui::edit;
     use mds_doc::{Command, SelectAll};
+    for mods in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+        for reverse in [false, true] {
+            let mut e = editor();
+            load_model(&mut e, "chain8.pmx");
+            e.apply(Command::SelectAll(SelectAll::Bone)).unwrap();
+            e.apply(Command::Copy).unwrap();
+            frame(&mut e, 31);
+            let mut events = [Key::V, Key::F].map(|key| press(key, mods));
+            if reverse {
+                events.reverse();
+            }
+            pass(&mut e, events.into(), |ui, c| {
+                c.egui = Some(ui.ctx().clone());
+                mds_app::ui::keys(ui, c);
+                assert!(c.status.is_empty(), "{}", c.status);
+                assert!(edit::current(ui.ctx()).unwrap().message.is_some());
+            });
+            let m = e.doc.selected_model().unwrap();
+            assert_eq!(m.bone_keys.records().len(), m.bone_pose.len());
+            assert!(m.bone_keys.records().iter().all(|(_, k)| k.frame == 31));
+        }
+    }
+}
+
+#[test]
+fn ctrl_v_precedes_ctrl_c_even_when_copy_arrives_first() {
+    use mds_doc::{Command, SelectAll};
     for reverse in [false, true] {
         let mut e = editor();
         load_model(&mut e, "chain8.pmx");
         e.apply(Command::SelectAll(SelectAll::Bone)).unwrap();
-        e.apply(Command::Copy).unwrap();
         frame(&mut e, 31);
-        let mut events = [Key::V, Key::F].map(|key| press(key, Modifiers::CTRL));
+        e.apply(Command::SelectAll(SelectAll::Bone)).unwrap();
+        let mut events = [Key::V, Key::C].map(|k| press(k, Modifiers::CTRL));
         if reverse {
             events.reverse();
         }
-        pass(&mut e, events.into(), |ui, c| {
-            c.egui = Some(ui.ctx().clone());
-            mds_app::ui::keys(ui, c);
-            assert!(c.status.is_empty(), "{}", c.status);
-            assert!(edit::current(ui.ctx()).unwrap().message.is_some());
-        });
-        let m = e.doc.selected_model().unwrap();
-        assert_eq!(m.bone_keys.records().len(), m.bone_pose.len());
-        assert!(m.bone_keys.records().iter().all(|(_, k)| k.frame == 31));
+        keyboard(&mut e, events.into());
+        assert!(e
+            .doc
+            .selected_model()
+            .unwrap()
+            .bone_keys
+            .records()
+            .is_empty());
+        keyboard(&mut e, vec![press(Key::V, Modifiers::CTRL)]);
+        assert_eq!(e.doc.selected_model().unwrap().bone_keys.records().len(), 8);
+    }
+}
+
+#[test]
+fn shift_does_not_block_edit_modes_and_modifiers_do_not_block_select_all() {
+    use mds_doc::Command;
+    for (key, mode) in [(Key::X, 3), (Key::Z, 4)] {
+        let mut e = editor();
+        load_model(&mut e, "chain8.pmx");
+        e.apply(Command::SelectBones(vec![0])).unwrap();
+        frame(&mut e, 17);
+        e.apply(Command::SelectBones(vec![0])).unwrap();
+        keyboard(
+            &mut e,
+            vec![
+                press(Key::Enter, Modifiers::SHIFT),
+                press(key, Modifiers::SHIFT),
+            ],
+        );
+        assert_eq!(e.doc.pmm.timeline.edit_mode, mode);
+        assert_eq!(e.doc.selected_model().unwrap().bone_keys.records().len(), 1);
+        for mods in [
+            Modifiers::CTRL,
+            Modifiers::SHIFT,
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        ] {
+            e.apply(Command::SelectBones(vec![0])).unwrap();
+            keyboard(&mut e, vec![press(Key::A, mods)]);
+            assert!(e
+                .doc
+                .selected_model()
+                .unwrap()
+                .bone_pose
+                .iter()
+                .all(|b| b.flags[2] != 0));
+        }
     }
 }

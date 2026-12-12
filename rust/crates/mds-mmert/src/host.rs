@@ -259,6 +259,9 @@ pub struct Host {
     pub playing: bool,
     last_light_view_projection: Mat,
     target: Option<Target>,
+    /// GUI の AA 設定。ダンプの標準描画は従来の 4 倍を保つ。
+    pub window_samples: Option<u32>,
+    resolved: Option<wgpu::Texture>,
     carriers: Vec<bool>,
 }
 
@@ -530,6 +533,8 @@ impl Host {
             playing: false,
             last_light_view_projection: [0.0; 16],
             target: None,
+            window_samples: None,
+            resolved: None,
             carriers: Vec::new(),
         }
     }
@@ -636,7 +641,28 @@ impl Host {
     /// on the runtime's device, opaque.
     pub fn output_into(&mut self, gpu: &Gpu, dst: &wgpu::Texture) -> Result<(), String> {
         let target = self.target.as_ref().ok_or("no frame drawn")?;
-        let src = target.color.create_view(&Default::default());
+        let color = &target.color;
+        let src = if color.sample_count() > 1 {
+            let resolved = self.resolved.get_or_insert_with(|| {
+                gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("window resolve"),
+                    size: color.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: color.format(),
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            });
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            crate::resource::resolve(&mut enc, color, resolved);
+            gpu.queue.submit([enc.finish()]);
+            resolved.create_view(&Default::default())
+        } else {
+            color.create_view(&Default::default())
+        };
         let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
         blit.run(gpu, &src, dst, BlitMode::Opaque, None);
         Ok(())
@@ -939,12 +965,18 @@ impl Host {
             .inverse()
             .map_or([0.0; 16], |(inv, _)| mul(&inv.0, &lvp));
         scene.light_view_projection = Some(lvp);
-        if self
-            .target
-            .as_ref()
-            .is_none_or(|t| (t.color.width(), t.color.height()) != f.size)
-        {
-            self.target = Some(Target::new(gpu, f.size));
+        let samples = self.window_samples.unwrap_or(1);
+        if self.target.as_ref().is_none_or(|t| {
+            (t.color.width(), t.color.height()) != f.size || t.color.sample_count() != samples
+        }) {
+            self.resolved = None;
+            self.target = Some(Target::with_formats(
+                gpu,
+                f.size,
+                crate::exec::MAIN_COLOR,
+                crate::exec::MAIN_DEPTH,
+                samples,
+            ));
         }
         let n_models = f.pmm.models.len();
         let poses = self.poses(f);
@@ -1707,7 +1739,7 @@ impl Host {
             ) {
                 target.base.color.sample_count()
             } else {
-                STANDARD_SAMPLES
+                self.window_samples.unwrap_or(STANDARD_SAMPLES)
             },
             StandardDraw {
                 models: &model_masks,

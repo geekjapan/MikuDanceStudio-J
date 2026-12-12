@@ -270,6 +270,8 @@ fn self_shadow_in_the_window_follows_edit_mode_without_changing_the_project() {
     let file = dir.join("shadow.pmm");
     fs::write(&file, pmm.write().unwrap()).unwrap();
     let mut editor = mds_app::editor::Editor::open(&file).unwrap();
+    // GUI と同じく、最初の描画前にモデルの姿勢とカメラを同期する。
+    editor.pump(0).unwrap();
     editor.mme.vkd3d = Some(vkd3d_lib());
     let gpu = mds_render::Gpu::new().unwrap().unwrap();
     let (device, queue) = (gpu.device(), gpu.queue());

@@ -36597,11 +36597,12 @@ pub unsafe extern "C" fn vsir_program_validate(
             ctx.invalid_instruction_idx = r#false != 0;
             ctx.instruction_idx = 0 as size_t;
             ins = vsir_program_iterator_head(&raw mut it);
-            while !ins.is_null()
-                && ctx.status.0 != vkd3d_result::VKD3D_ERROR_OUT_OF_MEMORY.0
-            {
-                ctx.location = (*crate::required(ins)).location;
-                vsir_validate_instruction(&raw mut ctx, ins);
+            while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+                if ctx.status.0 == vkd3d_result::VKD3D_ERROR_OUT_OF_MEMORY.0 {
+                    break;
+                }
+                ctx.location = (*current_instruction).location;
+                vsir_validate_instruction(&raw mut ctx, current_instruction);
                 ctx.instruction_idx = ctx.instruction_idx.wrapping_add(1);
                 ins = vsir_program_iterator_next(&raw mut it);
             }
@@ -38385,7 +38386,8 @@ unsafe extern "C" fn vsir_program_cse(
     );
     ins = vsir_program_iterator_head(&raw mut it);
     ins_idx = 0 as ::core::ffi::c_uint;
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut expr: *mut vsir_cse_expr = ::core::ptr::null_mut::<vsir_cse_expr>();
         let mut prev_expr: *mut vsir_cse_expr = ::core::ptr::null_mut::<vsir_cse_expr>();
         match (*crate::required(ins)).opcode {

@@ -27,6 +27,8 @@ pub(crate) fn key<K: mds_formats::key_pool::Key>(pool: &KeyPool<K>, index: u32) 
 
 /// `BoneEase` (x64 `sub_7FF7CB4EDB00`): the VMD curve of `channel` at `t`.
 pub fn bone_ease(rec: &BoneKey, channel: usize, t: f32) -> f32 {
+    #[cfg(test)]
+    replay::ease(rec, channel, t);
     let ip = &rec.interpolation;
     let (x1, y1, x2, y2) = (
         ip[channel],
@@ -137,6 +139,17 @@ fn copy_key(bone: &mut Bone, rec: &BoneKey) {
     bone.trans = rec.position;
 }
 
+#[cfg(test)]
+#[path = "../tests/common/seek_replay.rs"]
+mod replay;
+
+// テストだけが通知直前の姿勢を記録する。剛体の切替は常に実装本体に任せる。
+fn notify(_bone: &Bone, rigids: &mut [Rigid], b: usize, mode: u8) {
+    #[cfg(test)]
+    replay::notify(_bone, b, mode);
+    Model::notify_bone_physics_mode(rigids, b, mode);
+}
+
 /// `MirrorBackupsToWorking`.
 fn arm_working(bone: &mut Bone) {
     bone.ik_working_quat.copy_from_slice(&bone.ik_backup[3..]);
@@ -147,7 +160,7 @@ fn arm_working(bone: &mut Bone) {
 /// physics-off: physics off now, the blend starts here from the backup.
 fn arm_exact(bone: &mut Bone, rigids: &mut [Rigid], b: usize, frame: u32) {
     if bone.physics_disabled == 0 {
-        Model::notify_bone_physics_mode(rigids, b, 1);
+        notify(bone, rigids, b, 1);
     }
     bone.physics_disabled = 1;
     bone.rigid_idx = frame as i32;
@@ -169,14 +182,14 @@ fn arm_segment(
     let start = bone.rigid_idx as u32;
     if start < prev_frame || start >= cur_frame {
         if bone.physics_disabled == 0 {
-            Model::notify_bone_physics_mode(rigids, b, 1);
+            notify(bone, rigids, b, 1);
         }
         bone.physics_disabled = 1;
         bone.rigid_idx = prev_frame as i32;
         arm_working(bone);
     }
     if bone.physics_disabled == 0 {
-        Model::notify_bone_physics_mode(rigids, b, 1);
+        notify(bone, rigids, b, 1);
     }
     bone.physics_disabled = 1;
     (
@@ -189,7 +202,7 @@ fn arm_segment(
 /// Follow the key's physics flag, notifying on a change.
 fn follow_flag(bone: &mut Bone, rigids: &mut [Rigid], b: usize, mode: u8) {
     if bone.physics_disabled != mode {
-        Model::notify_bone_physics_mode(rigids, b, mode);
+        notify(bone, rigids, b, mode);
     }
     bone.physics_disabled = mode;
 }
@@ -346,7 +359,7 @@ pub fn seek_model_frame(model: &mut Model, frame: u32, physics_mode: i32) {
                     && bone.physics_disabled != rec.physics_disabled
                     && physics_mode >= 2
                 {
-                    Model::notify_bone_physics_mode(rigids, b, rec.physics_disabled);
+                    notify(bone, rigids, b, rec.physics_disabled);
                     bone.physics_disabled = rec.physics_disabled;
                 }
                 if let Ok(s) = usize::try_from(bone.slot_index) {
@@ -367,7 +380,7 @@ pub fn seek_model_frame(model: &mut Model, frame: u32, physics_mode: i32) {
                 let mode = rec.physics_disabled;
                 if physics_mode != 3 {
                     if bone.physics_disabled != mode && physics_mode == 2 {
-                        Model::notify_bone_physics_mode(rigids, b, mode);
+                        notify(bone, rigids, b, mode);
                         bone.physics_disabled = mode;
                     }
                 } else if rec.next as i32 <= 0
@@ -393,7 +406,7 @@ pub fn seek_model_frame(model: &mut Model, frame: u32, physics_mode: i32) {
                     follow_flag(bone, rigids, b, prev.physics_disabled);
                 }
             } else if bone.physics_disabled != prev.physics_disabled && physics_mode == 2 {
-                Model::notify_bone_physics_mode(rigids, b, prev.physics_disabled);
+                notify(bone, rigids, b, prev.physics_disabled);
                 bone.physics_disabled = prev.physics_disabled;
             }
         }
@@ -496,7 +509,7 @@ pub fn init_track_cursors(model: &mut Model, cursor: f32, physics_mode: i32) {
         if bone.has_rigid_body != 0 {
             let mode = key(keys, c.index[b]).physics_disabled;
             if physics_mode >= 2 {
-                Model::notify_bone_physics_mode(&mut model.rigids, b, mode);
+                notify(bone, &mut model.rigids, b, mode);
             }
             bone.physics_disabled = mode;
         }
@@ -596,7 +609,7 @@ pub fn advance_model_keyframes(model: &mut Model, cursor: f32, physics_mode: i32
                 && bone.physics_disabled != rec.physics_disabled
                 && physics_mode >= 2
             {
-                Model::notify_bone_physics_mode(rigids, b, rec.physics_disabled);
+                notify(bone, rigids, b, rec.physics_disabled);
                 bone.physics_disabled = rec.physics_disabled;
             }
             if let Ok(s) = usize::try_from(bone.slot_index) {

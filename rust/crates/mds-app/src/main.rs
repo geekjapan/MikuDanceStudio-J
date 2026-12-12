@@ -17,6 +17,7 @@ fn main() -> ExitCode {
         Some("--mds-script") => mds_app::script::run(&args[1..]),
         Some("--mds-trace") => dump::run_trace(&args[1..]),
         Some("--frame-dump") => frame_dump(&args[1..], dump::Mode::Continuous),
+        Some("--mds-mme-dump") => frame_dump(&args[1..], dump::Mode::Mme),
         Some("--mds-frame-dump") => {
             frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels2048))
         }
@@ -24,7 +25,7 @@ fn main() -> ExitCode {
             frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels4096))
         }
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>... | --mds-script <script> <out-dir>".into())
+            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096|--mds-mme-dump} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>... | --mds-script <script> <out-dir>".into())
         }
         pmm => window::run(pmm.map(Into::into)),
     };

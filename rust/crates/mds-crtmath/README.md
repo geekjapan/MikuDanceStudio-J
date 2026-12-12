@@ -30,7 +30,7 @@ feature).
 
 The digests cover every float input of the one-argument functions. For
 `atan2f` and `powf` they cover one second argument per first argument, as
-defined in `tools/oracle/math_digest.hpp`.
+defined in [`src/digest.rs`](src/digest.rs).
 
 - `cargo test -p mds-crtmath` checks 16 blocks per function, chosen to cross
   every code path. It takes about 2 s in a debug build.
@@ -40,8 +40,10 @@ defined in `tools/oracle/math_digest.hpp`.
 
 ## The digest port
 
-`src/digest.rs` ports `tools/oracle/math_digest.hpp`. To check the port,
-`tools/oracle/math_digest_host.cpp` was built with Apple clang and run for
+[`src/digest.rs`](src/digest.rs) is shared by the
+[Windows and host tools](../../../tools/oracle/math.md). To check the original
+port, `tools/oracle/math_digest_host.cpp` (available at `8103cfbd`) was built
+with Apple clang and run for
 `sinf`, `atan2f`, and `powf` over all 4096 blocks. The same functions in
 Rust, `(x as f64).sin() as f32` and so on through the same macOS libm, gave
 identical output for all 12288 lines. Those three functions cover the one-

@@ -18,7 +18,7 @@ mds-skin = { path = "../mds-skin" }
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 pollster = "1"
 # Texture files; already in Cargo.lock. JPEG decodes through zune-jpeg, also in Cargo.lock.
-image = { version = "0.25", default-features = false, features = ["bmp", "dds", "jpeg", "png", "tga"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "dds", "jpeg", "hdr", "png", "tga"] }
 
 [dev-dependencies]
 # Tests only: the library (MIT) does not depend on the physics crate.

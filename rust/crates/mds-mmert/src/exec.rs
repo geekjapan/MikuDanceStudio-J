@@ -15,6 +15,9 @@
 //!   placeholder (D3D9 reads undefined texels).
 //! - Blending is turned off on formats wgpu cannot blend (32-bit float).
 
+mod snapshot;
+pub(crate) use snapshot::SnapshotCache;
+
 use std::collections::HashMap;
 
 use mds_mme::run::S_OK;
@@ -40,6 +43,30 @@ pub const MAIN_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusSten
 pub struct Target {
     pub color: wgpu::Texture,
     pub depth: wgpu::Texture,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SceneTarget<'a> {
+    pub base: &'a Target,
+    pub external: Option<&'a Device>,
+}
+
+impl<'a> From<&'a Target> for SceneTarget<'a> {
+    fn from(base: &'a Target) -> Self {
+        Self {
+            base,
+            external: None,
+        }
+    }
+}
+
+impl SceneTarget<'_> {
+    pub(crate) fn size(&self) -> (u32, u32) {
+        self.external.map_or_else(
+            || (self.base.color.width(), self.base.color.height()),
+            |d| (d.vp.width, d.vp.height),
+        )
+    }
 }
 
 impl Target {
@@ -187,6 +214,7 @@ pub struct Effect {
     row_major: Vec<bool>,
     /// The animated textures (`ANIMATEDTEXTURE`) that decoded.
     pub animes: Vec<AnimeTexture>,
+    pub(crate) snapshots: SnapshotCache,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
     samplers: HashMap<(usize, bool), wgpu::Sampler>,
     placeholders: HashMap<wgpu::TextureViewDimension, wgpu::TextureView>,
@@ -482,6 +510,7 @@ impl Effect {
             values,
             row_major,
             animes: Vec::new(),
+            snapshots: SnapshotCache::default(),
             pipelines: HashMap::new(),
             samplers: HashMap::new(),
             placeholders: HashMap::new(),
@@ -997,13 +1026,15 @@ pub struct Surface {
     pub width: u32,
     pub height: u32,
     render_target: bool,
-    depth: bool,
+    d3d_format: u32,
     view: wgpu::TextureView,
     format: wgpu::TextureFormat,
     /// The resource whose texture this is, for the sample-while-bound check.
     resource: Option<usize>,
     texture: wgpu::Texture,
     layer: u32,
+    staged_color: Option<u32>,
+    staged_depth: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1018,14 +1049,19 @@ const MAIN: usize = 0;
 const MAIN_DEPTH_SURFACE: usize = 1;
 const SCRATCH: usize = 2;
 
+#[derive(Default)]
+pub(crate) struct Resources {
+    tex_surfaces: Vec<Vec<usize>>,
+    depth_of: Vec<Option<usize>>,
+}
+
 /// The bound targets and the surfaces they can name.
 pub struct Device {
     pub surfaces: Vec<Surface>,
     rt: [Option<usize>; 4],
     ds: Option<usize>,
     vp: Viewport,
-    tex_surfaces: Vec<Vec<usize>>,
-    depth_of: Vec<Option<usize>>,
+    pub(crate) resources: Resources,
     scratch_depth: HashMap<(u32, u32), wgpu::TextureView>,
     pub encoder: wgpu::CommandEncoder,
 }
@@ -1041,22 +1077,60 @@ fn single_view(t: &wgpu::Texture, layer: u32) -> wgpu::TextureView {
     })
 }
 
-impl Device {
-    /// `main`, `main.depth`, `scratch`, and every surface of the effect's resources, named as
-    /// `mds_mme::run::Device` names them.
-    pub fn new(gpu: &Gpu, effect: &Effect, target: &Target) -> Device {
-        let s = |name: &str, t: &wgpu::Texture, layer, render_target, depth, resource| Surface {
+impl Surface {
+    fn new(
+        name: &str,
+        t: &wgpu::Texture,
+        layer: u32,
+        render_target: bool,
+        d3d_format: u32,
+        resource: Option<usize>,
+    ) -> Surface {
+        Surface {
             name: name.to_string(),
             width: t.width(),
             height: t.height(),
             render_target,
-            depth,
+            d3d_format,
             view: single_view(t, layer),
             format: t.format(),
             resource,
             texture: t.clone(),
             layer,
-        };
+            staged_color: None,
+            staged_depth: None,
+        }
+    }
+}
+
+impl Device {
+    /// `main`, `main.depth`, `scratch`, and every surface of the effect's resources, named as
+    /// `mds_mme::run::Device` names them.
+    pub fn new(gpu: &Gpu, effect: &Effect, target: &Target) -> Device {
+        let mut dev = Self::main(gpu, target);
+        dev.resources = dev.register(effect);
+        dev
+    }
+
+    pub(crate) fn inherit(&mut self, parent: &Device) {
+        self.vp = parent.vp;
+        for slot in 1..4 {
+            if let Some(i) = parent.rt[slot] {
+                let s = &parent.surfaces[i];
+                self.rt[slot] = Some(self.surfaces.len());
+                self.surfaces.push(Surface::new(
+                    &s.name,
+                    &s.texture,
+                    s.layer,
+                    true,
+                    s.d3d_format,
+                    None,
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn main(gpu: &Gpu, target: &Target) -> Device {
         let scratch = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("scratch"),
             size: wgpu::Extent3d {
@@ -1071,50 +1145,11 @@ impl Device {
             usage: resource::COLOR_USAGE,
             view_formats: &[],
         });
-        let mut surfaces = vec![
-            s("main", &target.color, 0, true, false, None),
-            s("main.depth", &target.depth, 0, false, true, None),
-            s("scratch", &scratch, 0, true, false, None),
+        let surfaces = vec![
+            Surface::new("main", &target.color, 0, true, fmt::A8R8G8B8, None),
+            Surface::new("main.depth", &target.depth, 0, false, fmt::D24S8, None),
+            Surface::new("scratch", &scratch, 0, true, fmt::A8R8G8B8, None),
         ];
-        let mut tex_surfaces = Vec::new();
-        let mut depth_of = Vec::new();
-        for (i, r) in effect.sas.resources.iter().enumerate() {
-            let c = effect.created[i].as_ref();
-            let mut depth = None;
-            if let (Some(d), SEM_RENDER_DEPTH) = (c.and_then(|c| c.depth.as_ref()), r.semantic) {
-                surfaces.push(s(&r.name, d, 0, false, true, None));
-                depth = Some(surfaces.len() - 1);
-            }
-            if let (Some(d), SEM_OFFSCREEN) = (c.and_then(|c| c.depth.as_ref()), r.semantic) {
-                surfaces.push(s(&format!("{}.depth", r.name), d, 0, false, true, None));
-            }
-            let mut mine = Vec::new();
-            if let (Some(t), Some(tex)) = (r.texture, c.and_then(|c| c.texture.as_ref())) {
-                let rt = t.is_render_target();
-                match t.kind {
-                    TexKind::Plain => {
-                        surfaces.push(s(&r.name, tex, 0, rt, false, Some(i)));
-                        mine.push(surfaces.len() - 1);
-                    }
-                    TexKind::Cube => {
-                        for face in 0..6 {
-                            surfaces.push(s(
-                                &format!("{}[{face}]", r.name),
-                                tex,
-                                face,
-                                rt,
-                                false,
-                                Some(i),
-                            ));
-                            mine.push(surfaces.len() - 1);
-                        }
-                    }
-                    TexKind::Volume => {}
-                }
-            }
-            tex_surfaces.push(mine);
-            depth_of.push(depth);
-        }
         let (w, h) = (target.color.width(), target.color.height());
         Device {
             surfaces,
@@ -1126,10 +1161,56 @@ impl Device {
                 width: w,
                 height: h,
             },
-            tex_surfaces,
-            depth_of,
+            resources: Resources::default(),
             scratch_depth: HashMap::new(),
             encoder: gpu.device.create_command_encoder(&Default::default()),
+        }
+    }
+
+    pub(crate) fn register(&mut self, effect: &Effect) -> Resources {
+        let surfaces = &mut self.surfaces;
+        let mut tex_surfaces = vec![Vec::new(); effect.created.len()];
+        let mut depth_of = vec![None; effect.created.len()];
+        for (i, r) in effect.sas.resources.iter().enumerate() {
+            let Some(c) = &effect.created[i] else {
+                continue;
+            };
+            if let Some(d) = &c.depth {
+                let name = if r.semantic == SEM_RENDER_DEPTH {
+                    depth_of[i] = Some(surfaces.len());
+                    r.name.clone()
+                } else {
+                    format!("{}.depth", r.name)
+                };
+                surfaces.push(Surface::new(&name, d, 0, false, c.depth_format, None));
+            }
+            let (Some(t), Some(tex)) = (r.texture, &c.texture) else {
+                continue;
+            };
+            let mut bind = |name: &str, layer| {
+                tex_surfaces[i].push(surfaces.len());
+                surfaces.push(Surface::new(
+                    name,
+                    tex,
+                    layer,
+                    t.is_render_target(),
+                    c.format,
+                    Some(i),
+                ));
+            };
+            match t.kind {
+                TexKind::Plain => bind(&r.name, 0),
+                TexKind::Cube => {
+                    for face in 0..6 {
+                        bind(&format!("{}[{face}]", r.name), face);
+                    }
+                }
+                TexKind::Volume => {}
+            }
+        }
+        Resources {
+            tex_surfaces,
+            depth_of,
         }
     }
 
@@ -1196,7 +1277,7 @@ impl Device {
     }
 
     fn set_depth(&mut self, s: Option<usize>) -> u32 {
-        if s.is_some_and(|i| !self.surfaces[i].depth) {
+        if s.is_some_and(|i| !self.surfaces[i].format.is_depth_stencil_format()) {
             return INVALIDCALL;
         }
         self.ds = s;
@@ -1262,10 +1343,14 @@ impl Device {
     }
 
     pub fn clear_main(&mut self, color: u32) {
+        self.clear_backbuffer(color, 1.0);
+    }
+
+    fn clear_backbuffer(&mut self, color: u32, depth: f32) {
         let (rt, ds) = (self.rt, self.ds);
         self.rt = [Some(MAIN), None, None, None];
         self.ds = Some(MAIN_DEPTH_SURFACE);
-        self.clear(7, color, 1.0);
+        self.clear(7, color, depth);
         (self.rt, self.ds) = (rt, ds);
     }
 
@@ -1275,6 +1360,7 @@ impl Device {
         if flags & 1 != 0 {
             let value = d3d_color(color);
             for s in self.rt.into_iter().flatten() {
+                self.surfaces[s].staged_color = Some(color);
                 let view = self.surfaces[s].view.clone();
                 self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Clear=Color"),
@@ -1296,6 +1382,7 @@ impl Device {
         }
         if flags & 6 != 0 {
             if let Some(ds) = self.ds {
+                self.surfaces[ds].staged_depth = Some(depth);
                 let view = self.surfaces[ds].view.clone();
                 let stencil = self.surfaces[ds].format.has_stencil_aspect();
                 self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1324,7 +1411,7 @@ impl Device {
 /// `SasRunState`.
 pub struct RunState {
     command: usize,
-    mask: u32,
+    pub(crate) mask: u32,
     saved_color: [Option<usize>; 4],
     saved_depth: Option<usize>,
     saved_vp: Viewport,
@@ -1395,7 +1482,27 @@ pub struct Run<'a> {
     pub skipped: Vec<String>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    pub(crate) fn new(
+        gpu: &'a Gpu,
+        effect: &'a mut Effect,
+        dev: &'a mut Device,
+        input: &'a DrawInput<'a>,
+        tech: usize,
+    ) -> Self {
+        Self {
+            gpu,
+            effect,
+            dev,
+            input,
+            tech,
+            draws: 0,
+            drawn: 0,
+            out: String::new(),
+            skipped: Vec::new(),
+        }
+    }
+
     fn restore(&mut self, st: &mut RunState) {
         if st.mask == 0 {
             return;
@@ -1414,6 +1521,9 @@ impl Run<'_> {
 
     fn draw(&mut self, kind: u8, pass: usize) -> u32 {
         self.draws += 1;
+        for s in self.dev.rt.into_iter().flatten() {
+            self.dev.surfaces[s].staged_color = None;
+        }
         let t = &self.effect.sas.techniques[self.tech];
         let p = &t.passes[pass];
         let line = format!(
@@ -1499,7 +1609,15 @@ impl Run<'_> {
         let attached: Vec<usize> = colors
             .iter()
             .flatten()
-            .filter_map(|&i| self.dev.surfaces[i].resource)
+            .filter_map(|&i| {
+                let r = self.dev.surfaces[i].resource?;
+                self.dev
+                    .resources
+                    .tex_surfaces
+                    .get(r)?
+                    .contains(&i)
+                    .then_some(r)
+            })
             .collect();
         let groups = [
             self.effect.bind_group(
@@ -1681,7 +1799,7 @@ impl Run<'_> {
                     None => None,
                     Some(r) => {
                         let tex = self.effect.sas.resources[r].texture.map(|t| t.kind);
-                        let faces = &self.dev.tex_surfaces[r];
+                        let faces = &self.dev.resources.tex_surfaces[r];
                         let pick = match (cmd.value, tex) {
                             (e, Some(TexKind::Cube)) if e >= 0 => faces.get(e as usize).copied(),
                             (e, Some(TexKind::Plain)) if e < 0 => faces.first().copied(),
@@ -1721,7 +1839,7 @@ impl Run<'_> {
                 };
                 let surf = match self.effect.sas.bound[param] {
                     None => None,
-                    Some(r) => match self.dev.depth_of[r] {
+                    Some(r) => match self.dev.resources.depth_of[r] {
                         Some(s) => Some(s),
                         None => {
                             self.report_target(Some(param), None, CODE_1);

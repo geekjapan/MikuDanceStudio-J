@@ -287,6 +287,8 @@ pub struct Model {
     pub bone_keys: mds_formats::key_pool::KeyPool<pmm::BoneKey>,
     pub morph_keys: mds_formats::key_pool::KeyPool<pmm::MorphKey>,
     pub display_keys: mds_formats::key_pool::KeyPool<pmm::DisplayKey>,
+    /// `ModelRecord::loadComplete`, the visibility set by the display track.
+    pub visible: u8,
     pub display_cursor: u32,
     pub display_active: bool,
     pub morph_cursors: Cursors,
@@ -320,6 +322,7 @@ impl Model {
             bone_keys: mds_formats::key_pool::KeyPool::new(0, Vec::new()).unwrap(),
             morph_keys: mds_formats::key_pool::KeyPool::new(0, Vec::new()).unwrap(),
             display_keys: mds_formats::key_pool::KeyPool::new(0, Vec::new()).unwrap(),
+            visible: 1,
             display_cursor: 0,
             display_active: false,
             morph_cursors: Cursors::default(),
@@ -828,6 +831,7 @@ impl Model {
         self.bone_keys = source.bone_keys.clone();
         self.morph_keys = source.morph_keys.clone();
         self.display_keys = source.display_keys.clone();
+        self.visible = source.selection.load_complete;
         self.order = source.display_order;
         let bones = self.bones.len();
         let morphs = self.morphs.len();

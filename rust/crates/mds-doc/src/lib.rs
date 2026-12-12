@@ -113,6 +113,7 @@ pub use camera::{
     CameraPoseRequest, CameraViewPreset,
 };
 mod delete_model;
+mod fit_model;
 pub mod frame;
 pub mod global;
 pub mod history;
@@ -133,6 +134,7 @@ mod timeline;
 pub mod vmd_save;
 
 pub use accessory::vac_mesh_name;
+pub use fit_model::ProjectModel;
 pub use global::{GlobalClipboard, GlobalTrack};
 pub use model::ModelClipboard;
 pub use panel::{ModelFlag, ViewOption};
@@ -988,7 +990,17 @@ impl Document {
     /// [`ModelFile::Missing`]. [`Document::load_scene`] is "open project",
     /// which keeps the check boxes of the document it replaces.
     pub fn load(data: &[u8], read: impl FnMut(&str) -> Option<Vec<u8>>) -> Result<Document, Error> {
-        Self::load_with_assets(data, read, 1.0, |_| Ok(None))
+        Self::load_with_assets(data, read, 1.0, |_| Ok(None), false)
+    }
+
+    /// v2 ではモデルを一件ずつ確認してから ProjectModel::install で取り込む。
+    /// v1 は PMD がないとレコード長が決まらないため、解析時に読み込む。
+    pub fn load_for_model_dialogs(
+        data: &[u8],
+        read: impl FnMut(&str) -> Option<Vec<u8>>,
+        locate_legacy: impl FnMut(ProjectAsset<'_>) -> Result<Option<String>, Error>,
+    ) -> Result<Document, Error> {
+        Self::load_with_assets(data, read, 1.0, locate_legacy, true)
     }
 
     fn load_with_assets(
@@ -996,12 +1008,14 @@ impl Document {
         mut read: impl FnMut(&str) -> Option<Vec<u8>>,
         shadow_ambient: f32,
         mut replacement: impl FnMut(ProjectAsset<'_>) -> Result<Option<String>, Error>,
+        mut defer_models: bool,
     ) -> Result<Document, Error> {
         let mut replacements = Vec::new();
         let mut load_error = None;
         let parsed = Pmm::read_with_shadow_ambient(
             data,
             |slot, name, path| {
+                defer_models = false;
                 if let Some(pmd) = read(&path.text).and_then(|bytes| Pmd::read(&bytes).ok()) {
                     return Some(pmd);
                 }
@@ -1056,7 +1070,8 @@ impl Document {
                 key.visible = u8::from(key.visible == 1);
             }
             let path = m.path.text.as_str();
-            models.push(match read(path) {
+            let data = if defer_models { None } else { read(path) };
+            models.push(match data {
                 None => ModelFile::Missing,
                 Some(b) => parse_model(path, &b)?,
             });
@@ -1120,6 +1135,7 @@ impl Document {
             read,
             self.pmm.physics.projected_shadow_ambient,
             replacement,
+            false,
         )?;
         // The display groups come from the model file; the saved flags are
         // kept (as `b == 1`) only when the counts agree.

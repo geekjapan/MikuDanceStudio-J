@@ -89,27 +89,19 @@ fn apply_pose(m: &mut Model, pose: &[PoseSnapshot]) -> Vec<PoseSnapshot> {
     before
 }
 
-/// Puts each record back; returns what it overwrites.
-fn apply_keys(
-    pool: &mut KeyPool<BoneKey>,
-    keys: &[(u32, Option<BoneKey>)],
-) -> Vec<(u32, Option<BoneKey>)> {
+fn restore_keys(pool: &mut KeyPool<BoneKey>, keys: &[(u32, Option<BoneKey>)]) {
     let heads = pool.heads().len() as u32;
-    keys.iter()
-        .map(|(i, k)| {
-            let before = pool.get(*i).cloned();
-            match k {
-                Some(k) if *i < heads => pool.heads_mut()[*i as usize] = k.clone(),
-                Some(k) => {
-                    pool.insert(*i, k.clone());
-                }
-                None => {
-                    pool.remove(*i);
-                }
+    for (i, k) in keys.iter().rev() {
+        match k {
+            Some(k) if *i < heads => pool.heads_mut()[*i as usize] = k.clone(),
+            Some(k) => {
+                pool.insert(*i, k.clone());
             }
-            (*i, before)
-        })
-        .collect()
+            None => {
+                pool.remove(*i);
+            }
+        }
+    }
 }
 
 impl History {
@@ -120,6 +112,38 @@ impl History {
         self.undo[self.cursor] = entry;
         self.undo_dirty = true;
         self.redo_dirty = false;
+    }
+
+    /// 削除後の SeekModelFrame が作る姿勢は、古い側の枠だけが上書きされた後の
+    /// Undo でも必要になる。登録直前のレコードをポーズ用のコピーで復元する。
+    pub(crate) fn push_range(
+        &mut self,
+        m: &Model,
+        file: &crate::ModelFile,
+        frame: u32,
+        mode: u8,
+        [removed, inserted]: [Vec<(u32, Option<BoneKey>)>; 2],
+    ) {
+        let original = snapshot(m, 0..m.bone_pose.len());
+        let mut after_delete = original.clone();
+        if let Some(mut model) = crate::refresh::model_pose(m, file) {
+            restore_keys(&mut model.bone_keys, &inserted);
+            mds_pose::keys::seek_model_frame(&mut model, frame, i32::from(mode));
+            for (key, bone) in after_delete.iter_mut().zip(model.bones) {
+                key.translation = bone.trans;
+                key.rotation = bone.rot_quat;
+            }
+        }
+        self.push(Entry::ChainedBoneKeys {
+            frame,
+            pose: original,
+            keys: removed,
+        });
+        self.push(Entry::BoneKeys {
+            frame,
+            pose: after_delete,
+            keys: inserted,
+        });
     }
 
     /// `UndoModelEdit` and the button tail. Returns the frame to move to.
@@ -146,10 +170,15 @@ impl History {
                 } => {
                     frame = Some(*f);
                     apply_pose(m, pose);
+                    let before = keys
+                        .iter()
+                        .map(|(i, _)| (*i, m.bone_keys.get(*i).cloned()))
+                        .collect();
+                    restore_keys(&mut m.bone_keys, keys);
                     Entry::BoneKeys {
                         frame: *f,
                         pose: Vec::new(),
-                        keys: apply_keys(&mut m.bone_keys, keys),
+                        keys: before,
                     }
                 }
             };
@@ -180,7 +209,7 @@ impl History {
                     apply_pose(m, pose);
                 }
                 Entry::BoneKeys { keys, .. } => {
-                    apply_keys(&mut m.bone_keys, keys);
+                    restore_keys(&mut m.bone_keys, keys);
                     frame = match &self.undo[c] {
                         Entry::BoneKeys { frame, .. }
                         | Entry::ChainedBoneKeys { frame, .. }

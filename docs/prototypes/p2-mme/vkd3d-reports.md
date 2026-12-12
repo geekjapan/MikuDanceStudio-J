@@ -3,7 +3,9 @@
 These two cases are tracked in issues #11 (E9022) and #12 (E5027). Filing them
 upstream is on hold. A search of bugs.winehq.org (product vkd3d) and of
 gitlab.winehq.org/wine/vkd3d on 2026-10-24 found no report of either case.
-Both reproduce with `vkd3d-compiler` 2.1 built by `tools/vkd3d/build.sh`.
+The reproducers and diagnostics below describe vkd3d 2.1 at the time of P2.
+
+このフォークのビルドでは、[入力レジスターの修正](../../../tools/vkd3d/patches/0001-vpos-vface-io.patch)で #11 を、[定数のべき乗の修正](../../../tools/vkd3d/patches/0002-fold-zero-pow.patch)で #12 を解決している。どちらも `tools/vkd3d/build.sh` が全ターゲットに適用する。
 
 ## E9022 when a ps_3_0 shader reads VPOS after a TEXCOORD input
 

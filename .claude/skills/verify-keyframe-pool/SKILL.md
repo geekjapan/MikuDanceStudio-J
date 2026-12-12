@@ -101,6 +101,15 @@ cmp rust/crates/mds-edit/tests/data/keypool-depth4.txt "$out/native.txt"
 対象ファイルの変更を読み、探索条件と操作表が実装に対応し、該当コミットで実行が成功したときに
 同期記録を進める。実行の省略やキャンセルは合格に含めない。
 
+Rust 版の Sync commit は `bdb3aa62215b99b661372f87191331064d916c8f`。
+[実行 48960441385](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/48960441385)
+の成果物番号は `16610951400`、ZIP の SHA-256 は
+`7049578bba6706fd560091c3ac3c0b3c3b9530cf09e843ab7afba82384f6e011`。
+Rust 1.95.0（Linux x86_64）で深さ 4 の全 4 設定を探索し、各設定で 12,319 状態、
+121,814 遷移を確認した。出力は旧版の基準データとバイト単位で一致した。
+セレクターの検査を外した場合はフレーム 0 への表示キーの貼り付け 1 回で異常を検出し、
+通常版での再生試験は成功した。
+
 旧 C++ 版の Sync commit は `06c1d0678ebf2abf62271a34d39311b2880757f7`。
 [実行 40570323822](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/40570323822)
 の成果物番号は `12765327787`、ZIP の SHA-256 は

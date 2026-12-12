@@ -7091,6 +7091,12 @@ unsafe extern "C" fn add_assignment(
     mut rhs: *mut hlsl_ir_node,
     mut is_function_out_arg: bool,
 ) -> bool {
+    let (Some(mut lhs), Some(mut rhs)) = (
+        crate::RequiredPointer::checked(lhs),
+        crate::RequiredPointer::checked(rhs),
+    ) else {
+        return false;
+    };
     let mut lhs_type: *mut hlsl_type = (*crate::required(lhs)).data_type;
     let mut matrix_writemask: bool = r#false != 0;
     let mut writemask: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;

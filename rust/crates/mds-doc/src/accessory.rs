@@ -2,14 +2,15 @@
 //! `src/render/accessory.cpp`, VA 0x00460B30) and "load WAVE" (menu 206,
 //! `LoadWaveFile`, `src/media/wave_audio.cpp`).
 
+use crate::charset::{control_bytes, fixed_path};
 use crate::Error;
 use mds_formats::key_pool::{KeyPool, GLOBAL_KEY_CAPACITY};
 use mds_formats::pmm::{self, AccessoryKey, AccessoryState, Pmm};
 use mds_formats::text::FixedSjis;
 
-pub(crate) fn fixed<const N: usize>(text: &str) -> FixedSjis<N> {
-    let mut raw = [0; N];
-    let s = crate::add_model::sjis(text, N).raw;
+fn fixed_name(text: &str) -> FixedSjis<100> {
+    let mut raw = [0; 100];
+    let s = control_bytes(text, 99);
     raw[..s.len()].copy_from_slice(&s);
     FixedSjis {
         raw,
@@ -41,7 +42,7 @@ pub(crate) fn record_name(a: &mut pmm::Accessory) {
         return;
     };
     let saved = cstr(&a.name.raw).to_vec();
-    let mut name = fixed::<100>("");
+    let mut name = fixed_name("");
     strcpy_name(&mut name, &path[at + 1..]);
     strcpy_name(&mut name, &saved);
     a.name = name;
@@ -143,15 +144,15 @@ fn place(
     };
     // `LoadAccessoryObject`: the file name of the path, then a `.vac`'s
     // mesh name over it (`accessory.cpp` 445, 477).
-    let mut record = fixed::<100>("");
+    let mut record = fixed_name("");
     let tail = path.rsplit_once('\\').map_or(path, |(_, t)| t);
-    strcpy_name(&mut record, &crate::add_model::sjis(tail, 100).raw);
-    strcpy_name(&mut record, &crate::add_model::sjis(name, 100).raw);
+    strcpy_name(&mut record, &control_bytes(tail, 99));
+    strcpy_name(&mut record, &control_bytes(name, 99));
     let a = pmm::Accessory {
-        list_name: fixed(name),
+        list_name: fixed_name(name),
         slot,
         name: record,
-        path: fixed(path),
+        path: fixed_path(path),
         order,
         keys: KeyPool::new(GLOBAL_KEY_CAPACITY, vec![head])
             .ok_or(Error::NotApplicable("accessory keys"))?,
@@ -168,7 +169,7 @@ fn place(
 pub(crate) fn load_wave(p: &mut Pmm, path: &str, data: &[u8]) {
     let ok = mds_media::wav::Wave::validate(data).is_ok();
     p.wave.enabled = u8::from(ok);
-    p.wave.path = fixed(if ok { path } else { "" });
+    p.wave.path = fixed_path(if ok { path } else { "" });
 }
 
 impl crate::Document {

@@ -8,7 +8,7 @@
 //! fit it to the viewport width. The size, the frame range and the decoded
 //! frames are the renderer's, which opens the saved path itself.
 
-use crate::accessory::fixed;
+use crate::charset::fixed_path;
 use crate::{not, Document, Error};
 use mds_formats::pmm::Background;
 use mds_media::background::media_aspect;
@@ -35,7 +35,7 @@ impl Document {
         use mds_media::movie::Movie;
         match Movie::open(std::io::Cursor::new(data)).and_then(Movie::into_background) {
             Err(e) => {
-                self.pmm.avi.path = fixed("");
+                self.pmm.avi.path = fixed_path("");
                 self.pmm.avi.enabled = 0;
                 Err(Error::Format(e.message(true)))
             }
@@ -57,7 +57,7 @@ impl Document {
         }
         match mds_media::picture::decode(data) {
             Err(e) => {
-                self.pmm.picture.path = fixed("");
+                self.pmm.picture.path = fixed_path("");
                 Err(Error::Format(e.message(true)))
             }
             Ok(p) => {
@@ -70,7 +70,7 @@ impl Document {
 }
 
 fn set(b: &mut Background, path: &str, offset: [i32; 2], scale: f32) {
-    b.path = fixed(path);
+    b.path = fixed_path(path);
     b.offset = offset;
     b.scale = scale;
     b.enabled = 1;

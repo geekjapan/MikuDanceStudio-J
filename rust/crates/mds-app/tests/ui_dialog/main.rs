@@ -4,6 +4,7 @@
 mod events;
 mod forms;
 mod model_dialogs;
+mod project;
 mod prompts;
 mod replay;
 

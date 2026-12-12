@@ -996,3 +996,194 @@ fn opening_again_keeps_the_active_dialog_and_scratch_records() {
     assert_eq!(rig.shown(), Some("IDD_PHYSICS_MODEL"));
     rig.cancel();
 }
+
+fn parent_labels(rig: &mut Rig) -> Vec<String> {
+    rig.draw(vec![]);
+    let mut out = rig.egui.clone().run_ui(egui::RawInput::default(), |ui| {
+        rig.with(|ctx| dialog::show(ui, ctx))
+    });
+    out.textures_delta.clear();
+    out.shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn outside_parent_uses_selector_names_and_filtered_indices() {
+    use mds_app::ui::help;
+    use mds_doc::EnglishName;
+    for en in [false, true] {
+        let mut rig = Rig::open("swing600.pmm");
+        rig.editor.apply(Command::SelectModel(0)).unwrap();
+        let selector = rig.editor.doc.pmm.models[0].selector_bones[2] as u32;
+        rig.editor
+            .apply(Command::SelectBones(vec![selector]))
+            .unwrap();
+        for n in 0..8 {
+            rig.editor
+                .apply(Command::SetEnglishName {
+                    name: EnglishName::Bone(n),
+                    text: format!("en{n}"),
+                })
+                .unwrap();
+        }
+        let model = &rig.editor.doc.pmm.models[0];
+        let name = |n: usize| {
+            if en {
+                format!("en{n}")
+            } else {
+                model.bone_names[n].text.clone()
+            }
+        };
+        let source = name(selector as usize);
+        let target = name(3);
+        let model_name = format!(
+            "({})",
+            if en {
+                &model.name_en.text
+            } else {
+                &model.name.text
+            }
+        );
+        for (bone, kind) in rig.editor.physics.scene.models[0]
+            .bones
+            .iter_mut()
+            .zip([0, 7, 9, 8, 1, 2, 3, 4])
+        {
+            bone.kind = kind;
+        }
+        help::set_english(&rig.egui, en);
+        rig.run(if en {
+            "ctl:442"
+        } else {
+            "dlg:IDD_OUTSIDE_PARENT"
+        })
+        .unwrap();
+        let labels = parent_labels(&mut rig);
+        assert!(labels.contains(&source), "{labels:?} {source}");
+        rig.with(|c| dialog::op_pick(c, OpCombo::Target, 2))
+            .unwrap();
+        rig.with(|c| dialog::op_pick(c, OpCombo::Bone, 1)).unwrap();
+        assert_eq!(
+            rig.with(|c| dialog::op_record(c, 2)),
+            Some(OutsideParent::Bone { model: 0, bone: 3 })
+        );
+        let labels = parent_labels(&mut rig);
+        assert!(
+            labels.contains(&target) && labels.contains(&model_name),
+            "{labels:?}"
+        );
+        rig.with(|c| dialog::op_pick(c, OpCombo::Selector, 0))
+            .unwrap();
+        rig.with(|c| dialog::op_step_selector(c, false)).unwrap();
+        let labels = parent_labels(&mut rig);
+        assert!(
+            labels.contains(&if en {
+                "root".into()
+            } else {
+                "ルート".into()
+            }),
+            "{labels:?}"
+        );
+        assert_eq!(rig.field(0), "------");
+        rig.with(|c| dialog::op_pick(c, OpCombo::Selector, 2))
+            .unwrap();
+        assert!(parent_labels(&mut rig).contains(&target));
+        rig.with(|c| dialog::op_pick(c, OpCombo::Target, 1))
+            .unwrap();
+        assert_eq!(
+            rig.with(|c| dialog::op_record(c, 2)),
+            Some(OutsideParent::Ground)
+        );
+        assert!(parent_labels(&mut rig).contains(&"------".into()));
+        rig.cancel();
+    }
+}
+
+#[test]
+fn outside_parent_does_not_replace_an_unlisted_saved_bone() {
+    let mut rig = Rig::open("swing600.pmm");
+    rig.editor.apply(Command::SelectModel(0)).unwrap();
+    rig.editor.apply(Command::SelectBones(vec![])).unwrap();
+    mds_app::ui::help::set_english(&rig.egui, true);
+    rig.editor
+        .apply(Command::SetEnglishName {
+            name: mds_doc::EnglishName::Bone(0),
+            text: "FirstParent".into(),
+        })
+        .unwrap();
+    let model = &mut rig.editor.doc.pmm.models[0];
+    model.selector_pose[1][2] = 0;
+    model.selector_pose[1][3] = 3;
+    rig.editor.physics.scene.models[0].bones[0].kind = 1;
+    rig.editor.physics.scene.models[0].bones[3].kind = 7;
+    rig.run("ctl:442").unwrap();
+    let labels = parent_labels(&mut rig);
+    // 同じ名前が対象ボーンにも出るので、親ボーン欄だけを見る。
+    let target = |labels: Vec<String>| {
+        let i = labels
+            .iter()
+            .position(|label| label == "target bone")
+            .unwrap();
+        labels[i + 1].clone()
+    };
+    assert_eq!(target(labels), "");
+    assert_eq!(
+        rig.with(|c| dialog::op_record(c, 1)),
+        Some(OutsideParent::Bone { model: 0, bone: 3 })
+    );
+    rig.with(|c| dialog::op_pick(c, OpCombo::Target, 2))
+        .unwrap();
+    assert_eq!(
+        rig.with(|c| dialog::op_record(c, 1)),
+        Some(OutsideParent::Bone { model: 0, bone: 0 })
+    );
+    assert_eq!(target(parent_labels(&mut rig)), "FirstParent");
+    rig.with(|c| dialog::op_pick(c, OpCombo::Target, 0))
+        .unwrap();
+    assert_eq!(
+        rig.with(|c| dialog::op_record(c, 1)),
+        Some(OutsideParent::None)
+    );
+    assert!(parent_labels(&mut rig).contains(&"------".into()));
+}
+
+#[test]
+fn outside_parent_button_opens_the_selected_models_dialog_in_both_languages() {
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+    for (english, label) in [(false, "外"), (true, "OP")] {
+        let mut rig = Rig::open("swing600.pmm");
+        rig.editor.apply(Command::SelectModel(0)).unwrap();
+        mds_app::ui::help::set_english(&rig.egui, english);
+        let mut frame = |events| {
+            let mut out = rig.egui.clone().run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| rig.with(|ctx| model_panel::show(ui, ctx)),
+            );
+            out.textures_delta.clear();
+            out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() / 2.)
+                }
+                _ => None,
+            })
+        };
+        let pos: Pos2 = frame(vec![]).unwrap();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos), click(true)]);
+        frame(vec![click(false)]);
+        assert_eq!(rig.shown(), Some("IDD_OUTSIDE_PARENT"));
+    }
+}

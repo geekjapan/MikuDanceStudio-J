@@ -644,3 +644,119 @@ Material B { 0;1;0;1;; 1; 0;0;0;; 0;0;0;; }
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// tests/mme_assignment_graph_test.cpp と同じ 3 所有者と 1 つの子モデル。
+/// 同名の描画先を共有せず、2 回目の描画と割り当て解除で必要なものだけが残る。
+#[test]
+fn assignments_keep_independent_parent_and_child_targets_until_unbound() {
+    let Some(gpu) = common::gpu() else { return };
+    let Some(vk) = common::vkd3d() else { return };
+    let dir = std::env::temp_dir().join(format!("mds-assignment-graph-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, mapping) in [
+        ("parent.fx", "leaf.pmx=child.fx;*=none;"),
+        ("child.fx", "*=none;"),
+    ] {
+        let source = format!(
+            r#"
+            float4x4 Self : CONTROLOBJECT < string name="(self)"; >;
+            float4x4 Owner : CONTROLOBJECT < string name="(OffscreenOwner)"; >;
+            texture SceneColor : OFFSCREENRENDERTARGET <
+                int Width=16; int Height=16; string Format="A8R8G8B8";
+                float4 ClearColor = {{0,0,1,1}}; string DefaultEffect="{mapping}"; >;
+            float4 VS(float4 p : POSITION) : POSITION {{return p;}}
+            float4 PS() : COLOR0 {{return float4(1,0,0,1);}}
+            technique T < string MMDPass="object"; string Script="ClEaR=Color;Pass=P;"; > {{
+                pass P {{VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS();}}
+            }}
+        "#
+        );
+        std::fs::write(dir.join(file), source).unwrap();
+    }
+    let fixtures = common::fixtures();
+    let mut pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let mut pmx = Pmx::read(&std::fs::read(fixtures.join("chain8.pmx")).unwrap()).unwrap();
+    let mut second = pmx.materials[0].clone();
+    let n = second.face_vertex_count;
+    pmx.materials[0].face_vertex_count = n / 6 * 3;
+    second.face_vertex_count = n - n / 6 * 3;
+    pmx.materials.push(second);
+    let mut host = Host::new((W, H));
+    let mut poses = Vec::new();
+    let model = pmm.models[0].clone();
+    pmm.models.clear();
+    for (slot, name) in ["a.pmx", "b.pmx", "c.pmx", "leaf.pmx"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut m = model.clone();
+        m.slot = slot as u8;
+        let mut pose = mds_pose::model::Model::from_pmx(m.slot, &pmx).unwrap();
+        for bone in &mut pose.bones {
+            bone.mat_init = Mat4::IDENTITY;
+        }
+        poses.push(pose);
+        pmm.models.push(m);
+        host.add(&gpu, name, Source::Pmx(&pmx), 0.0, |_| None)
+            .unwrap();
+    }
+    let parent = dir.join("parent.fx").to_string_lossy().into_owned();
+    let mut assignments = [
+        effect(&parent),
+        effect(&parent),
+        Assignment::default(),
+        Assignment::default(),
+    ];
+    assignments[2].subsets.insert(1, parent.clone());
+    let targets = |host: &Host| {
+        host.effects()
+            .iter()
+            .map(|loaded| {
+                let r = loaded.effect.created.iter().flatten().next().unwrap();
+                r.texture.clone().unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let ((), errors) = gpu.scoped(|| {
+        draw_scene(&gpu, &vk, &mut host, &pmm, &poses, &assignments);
+        let initial = targets(&host);
+        assert_eq!(initial.len(), 6);
+        for (pos, texture) in initial.iter().enumerate() {
+            assert!(!initial[..pos].contains(texture));
+        }
+        let ids = host
+            .offscreen_targets()
+            .into_iter()
+            .map(|t| (t.owner, t.name))
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [0, 1, 2, 3, 3, 3].map(|id| (id, "SceneColor".into())));
+        draw_scene(&gpu, &vk, &mut host, &pmm, &poses, &assignments);
+        assert_eq!(targets(&host), initial);
+        assignments[2].subsets.clear();
+        draw_scene(&gpu, &vk, &mut host, &pmm, &poses, &assignments);
+        assert_eq!(targets(&host), [0, 1, 3, 4].map(|i| initial[i].clone()));
+        assignments[2].subsets.insert(1, parent);
+        draw_scene(&gpu, &vk, &mut host, &pmm, &poses, &assignments);
+        let rebound = targets(&host);
+        assert_eq!(rebound.len(), 6);
+        assert!(!rebound.contains(&initial[2]) && !rebound.contains(&initial[5]));
+
+        // すべて外した後で循環する子を読み込んでも毎フレーム増殖しない。
+        assignments.fill_with(Assignment::default);
+        draw_scene(&gpu, &vk, &mut host, &pmm, &poses, &assignments);
+        assert!(host.effects().is_empty());
+        let source = std::fs::read_to_string(dir.join("child.fx")).unwrap();
+        std::fs::write(
+            dir.join("child.fx"),
+            source.replace("*=none;", "leaf.pmx=child.fx;*=none;"),
+        )
+        .unwrap();
+        assignments[0] = effect(&dir.join("parent.fx").to_string_lossy());
+        for _ in 0..2 {
+            draw_scene(&gpu, &vk, &mut host, &pmm, &poses, &assignments);
+            assert_eq!(host.offscreen_targets().len(), 2);
+        }
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

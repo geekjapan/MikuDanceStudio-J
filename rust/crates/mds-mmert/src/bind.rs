@@ -138,6 +138,8 @@ pub struct Scene {
     pub elapsed: f32,
     /// The BeginScene viewport, which `VIEWPORTPIXELSIZE` reports.
     pub viewport: (u32, u32),
+    /// ホストのシザー矩形 [左, 上, 右, 下]。右端と下端は含めない。
+    pub scissor: Option<[u32; 4]>,
     /// The host clear color (ARGB), the start value of `ClearSetColor`.
     pub background: u32,
 }
@@ -168,6 +170,7 @@ impl Scene {
             time: 0.0,
             elapsed: 0.0,
             viewport: (width, height),
+            scissor: None,
             background: 0xFFFF_FFFF,
         }
     }

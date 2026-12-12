@@ -432,3 +432,175 @@ fn prior_instances_and_occupied_temporary_paths_obey_probe_write_order() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 旧版の非対話出力は、シェーダーの不一致だけで SAS を拒否しなくても、
+/// MikuMikuEffect のダイアログを検出すると終了 1 で既存の出力を保つ。
+#[test]
+fn shader_dialog_stops_native_output_even_on_a_subset() {
+    let Some(dir) = control_scene("shader-dialog") else {
+        return;
+    };
+    let emm = dir.join("control.emm");
+    let whole = fs::read_to_string(&emm).unwrap();
+    let (objects, effects) = whole.split_once("[Effect]").unwrap();
+    let subset = format!(
+        "{objects}[Effect]{}",
+        effects.replace("Pmd0 = ", "Pmd0[0] = ")
+    );
+    let file = dir.join("mmegold/control.fx");
+    let original = fs::read(&file).unwrap();
+    let shader = b"PixelShader = compile ps_3_0 PS();";
+    let pos = original
+        .windows(shader.len())
+        .position(|w| w == shader)
+        .unwrap();
+    let dialog = "Error: vs_3_0 or ps_3_0 may not be used with any other shader versions. (pass: P0, technique: Main)";
+    let out = dir.join("out");
+    fs::create_dir_all(&out).unwrap();
+    let report = out.join("report.txt");
+    let log = dir.join("MMEffect.txt");
+    let previous = b"Existing documentation must survive.\r\n";
+    for (map, replacement) in [
+        (&whole, "PixelShader = compile ps_2_0 PS();"),
+        (&subset, ""),
+    ] {
+        fs::write(&emm, map).unwrap();
+        let mut fx = original.clone();
+        fx.splice(pos..pos + shader.len(), replacement.bytes());
+        fs::write(&file, fx).unwrap();
+        let sentinel = replacement.is_empty();
+        if sentinel {
+            fs::write(&log, previous).unwrap();
+            fs::write(&report, previous).unwrap();
+        }
+        for command in [
+            "mme-dump",
+            "frame-dump",
+            "frame-dump-4096",
+            "trace",
+            "msaa-probe",
+            "edge-probe",
+            "ground-probe",
+            "mesh-dump",
+        ] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_mds-app"));
+            cmd.current_dir(&dir)
+                .env("MDS_VKD3D_LIB", vkd3d_lib())
+                .arg(format!("--mds-{command}"))
+                .arg(dir.join("control.pmm"));
+            match command {
+                "trace" => {
+                    cmd.arg(&report).arg("1");
+                }
+                "msaa-probe" => {
+                    cmd.arg(&report);
+                }
+                "edge-probe" | "ground-probe" => {
+                    cmd.arg(&report).arg("0");
+                }
+                "mesh-dump" => {
+                    cmd.arg(&out).arg(fixtures().join("golden2/floor.x"));
+                }
+                _ => {
+                    cmd.arg(&out).arg("0");
+                }
+            }
+            let result = cmd.output().unwrap();
+            let err = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(1), "{command}: {err}");
+            assert!(err.contains(dialog), "{command}: {err}");
+            assert_eq!(
+                fs::read_dir(&out).unwrap().count(),
+                usize::from(sentinel),
+                "{command}"
+            );
+            if sentinel {
+                assert_eq!(fs::read(&report).unwrap(), previous);
+                assert_eq!(fs::read(&log).unwrap(), previous);
+            } else {
+                assert!(!log.exists());
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// ScriptExternal の前と後で平面テクスチャのキューブ面を指定すると、旧版では
+/// 処理を止めるダイアログではなく、一度だけログを出して効果を無効にする。
+#[test]
+fn script_failure_is_latched_but_keeps_the_native_dump_and_bound_parameters() {
+    let Some(dir) = control_scene("run-failed") else {
+        return;
+    };
+    stage("post", &dir, Path::new(""));
+    let fx = dir.join("mmegold/post.fx");
+    let source = fs::read_to_string(&fx).unwrap();
+    for (name, index) in [("Work", 0), ("Small", 7)] {
+        let cmd = format!("RenderColorTarget0={name}");
+        let modified = source
+            .replace(&format!("texture2D {name} :"), &format!("texture {name} :"))
+            .replace(&format!("{cmd};"), &format!("{cmd}[0];"));
+        fs::write(&fx, modified).unwrap();
+        let result = run(&dir.join("post.pmm"), &dir, &["0", "1"]);
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{err}");
+        assert_eq!(
+            err.matches(&format!(
+                "Error: invalid render target: {cmd}  (technique: Post)"
+            ))
+            .count(),
+            1,
+            "{err}"
+        );
+        let expected = format!("Error: script run failed, effect disabled (runFailed latch): script command, command {index} (RenderColorTarget0), hr=0x00000001");
+        assert_eq!(err.matches(&expected).count(), 1, "{err}");
+        for frame in 0..=1 {
+            let probe = fs::read_to_string(dir.join(format!("post-{frame}.mme.txt"))).unwrap();
+            assert!(
+                probe.contains("effect mmegold/post.fx class 1 order 2 errors 1"),
+                "{probe}"
+            );
+            assert!(
+                probe.contains("param ViewportSize VIEWPORTPIXELSIZE 1 3 1x2x0 640 360"),
+                "{probe}"
+            );
+            assert!(dir.join(format!("post-{frame}.png")).is_file());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 旧版の 2×1 の描画先を 3 要素の配列へ読み出した値。赤のビット位置が
+/// 異なる 2 形式で、両画素の RGBA と余りのゼロが一致する。
+#[test]
+fn texture_value_preserves_both_ten_bit_orders_and_zero_fills_the_tail() {
+    let Some(dir) = control_scene("texture-value") else {
+        return;
+    };
+    stage("post", &dir, Path::new(""));
+    let fx = dir.join("mmegold/post.fx");
+    let expected = "0.748778105 0.49755621 0.247311831 0.666666687";
+    for format in ["A2R10G10B10", "A2B10G10R10"] {
+        fs::write(
+            &fx,
+            include_str!("texture-value.fx").replace("A2R10G10B10", format),
+        )
+        .unwrap();
+        let result = run(&dir.join("post.pmm"), &dir, &["0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let probe = fs::read_to_string(dir.join("post-0.mme.txt")).unwrap();
+        assert_eq!(
+            probe
+                .lines()
+                .find(|l| l.starts_with("param Samples "))
+                .unwrap(),
+            format!("param Samples TEXTUREVALUE 1 3 1x4x3 {expected} {expected} 0 0 0 0"),
+            "{format}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

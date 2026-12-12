@@ -68,6 +68,9 @@ impl Viewport {
             self.target = Some((texture, view));
         }
         let (texture, view) = self.target.as_ref().expect("target created above");
+        editor
+            .mme
+            .retry_failed_device(&editor.doc, size, &self.device, &self.queue);
         if editor.mme.active() {
             let now = std::time::Instant::now();
             let elapsed = self.last_mme.map_or(0.0, |t| (now - t).as_secs_f32());

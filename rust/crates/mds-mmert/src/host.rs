@@ -46,7 +46,7 @@ use crate::control::{Controls, Object};
 use crate::emm::Assignment;
 use crate::model::STRIDE;
 use crate::scene::{turn_binding, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
-use crate::{DrawInput, Effect, Gpu, Model, Scene, Target};
+use crate::{DrawInput, Effect, Gpu, LoadError, Model, Scene, Target};
 
 /// MMEffect `SasMmdPass`: the draw modes `plan::select` takes.
 const PASS_OBJECT: i32 = 0;
@@ -94,6 +94,8 @@ pub struct Loaded {
     pub file: PathBuf,
     pub stamp: Option<SystemTime>,
     pub effect: Effect,
+    active: bool,
+    log_size: usize,
     pub owner: usize,
 }
 
@@ -120,6 +122,15 @@ impl Loaded {
 struct Binding {
     turn: Option<(usize, usize)>, // the declaring effect's stable id and resource index
     subset: i32,
+}
+
+/// 内容が不正な FX も、割り当ての解除か再読み込みまでは同じ警告を繰り返さない。
+struct Rejected {
+    file: PathBuf,
+    stamp: Option<SystemTime>,
+    owner: usize,
+    binding: Binding,
+    active: bool,
 }
 
 /// An `OFFSCREENRENDERTARGET` of a loaded effect: a tab of the mapping dialog
@@ -204,11 +215,23 @@ enum StandardPass {
 #[derive(Default)]
 pub struct FrameReport {
     pub log: Vec<String>,
+    /// 非対話コマンドを止める最初のダイアログ。
     pub dialog: Option<String>,
+    /// このフレームで表示するシェーダー診断。ログには重複もすべて残す。
+    pub warnings: Vec<String>,
     pub skipped: Vec<String>,
 }
 
 impl FrameReport {
+    fn shader_warning(&mut self, file: &Path, line: String) {
+        let message = format!("{}\n\n{line}", file.display());
+        self.log.push(line);
+        self.dialog.get_or_insert_with(|| message.clone());
+        if !self.warnings.contains(&message) {
+            self.warnings.push(message);
+        }
+    }
+
     fn load_failure(&mut self, file: &Path, reason: &str, optional: bool) {
         let message = format!("{}: {reason}", file.display());
         if !optional {
@@ -225,6 +248,7 @@ pub struct Host {
     objects: Vec<Item>,
     /// The assigned effects, then those the offscreen turns load.
     effects: Vec<Loaded>,
+    rejected: Vec<Rejected>,
     next_effect: usize,
     standard: Option<Standard>,
     blit: Option<Blit>,
@@ -334,6 +358,7 @@ impl Host {
             backbuffer,
             objects: Vec::new(),
             effects: Vec::new(),
+            rejected: Vec::new(),
             next_effect: 0,
             standard: None,
             blit: None,
@@ -419,7 +444,7 @@ impl Host {
     /// Drops the effects whose file changed on disk since they loaded: those load again at the
     /// next frame. Returns how many.
     pub fn reload_changed(&mut self) -> usize {
-        let before = self.effects.len();
+        let before = self.effects.len() + self.rejected.len();
         let mut removed = std::collections::HashSet::new();
         self.effects.retain(|l| {
             let changed = stamp(&l.file) != l.stamp
@@ -431,7 +456,14 @@ impl Host {
             }
             !changed
         });
-        before - self.effects.len()
+        self.rejected.retain(|l| {
+            stamp(&l.file) == l.stamp
+                && !l
+                    .binding
+                    .turn
+                    .is_some_and(|(owner, _)| removed.contains(&owner))
+        });
+        before - self.effects.len() - self.rejected.len()
     }
 
     /// The last frame into `dst`, a texture of the target's size with `RENDER_ATTACHMENT` usage
@@ -460,7 +492,28 @@ impl Host {
             .iter()
             .position(|l| l.file == file && l.owner == owner && l.binding == binding)
         {
+            self.effects[i].active = true;
             return Some(i);
+        }
+        if let Some(previous) = self
+            .rejected
+            .iter_mut()
+            .find(|l| l.file == file && l.owner == owner && l.binding == binding)
+        {
+            previous.active = true;
+            return None;
+        }
+        // 自分へ戻る DefaultEffect は無限に別インスタンスを作らず、通常描画に戻す。
+        let mut ancestor = binding.turn;
+        while let Some((id, _)) = ancestor {
+            let parent = self.effects.iter().find(|p| p.id == id)?;
+            if parent.file == file
+                && parent.owner == owner
+                && parent.binding.subset == binding.subset
+            {
+                return None;
+            }
+            ancestor = parent.binding.turn;
         }
         // The effect's includes and textures may sit anywhere above it (`..\ray.conf`), so the
         // root it resolves below is the file system's.
@@ -474,7 +527,16 @@ impl Host {
         // ApplySubsetEffectToModel は読込失敗時にダイアログを出さず、
         // その材質をモデル全体の割り当てで描く。欠損ファイルは EMM 読込時に検出する。
         let optional = binding.turn.is_none() && binding.subset >= 0;
-        match Effect::load(gpu, vk, file, root, self.backbuffer) {
+        let rejected = || Rejected {
+            file: file.to_owned(),
+            stamp: stamp(file),
+            owner,
+            binding,
+            active: true,
+        };
+        match Effect::load_reporting(gpu, vk, file, root, self.backbuffer, &mut |line| {
+            report.shader_warning(file, line);
+        }) {
             Ok(effect) => {
                 if effect.sas.has_errors {
                     report.load_failure(file, &effect.sas.log, optional);
@@ -483,6 +545,7 @@ impl Host {
                     report.load_failure(file, e, optional);
                 }
                 if optional && (effect.sas.has_errors || effect.hlsl_error.is_some()) {
+                    self.rejected.push(rejected());
                     return None;
                 }
                 if first {
@@ -494,6 +557,8 @@ impl Host {
                     binding,
                     file: file.to_path_buf(),
                     stamp: stamp(file),
+                    active: true,
+                    log_size: effect.sas.log.len(),
                     effect,
                     owner,
                 });
@@ -501,6 +566,10 @@ impl Host {
             }
             Err(e) => {
                 report.load_failure(file, &e.to_string(), optional);
+                // 読めないファイルや一時的なリソース不足は次のフレームで再試行する。
+                if matches!(e, LoadError::Rejected(_)) {
+                    self.rejected.push(rejected());
+                }
                 None
             }
         }
@@ -660,6 +729,12 @@ impl Host {
         let assignment = |o: usize| f.assignments.get(o).unwrap_or(&default);
 
         // The assigned effects, loaded: (object, effect) per distinct file of each object.
+        for l in &mut self.effects {
+            l.active = false;
+        }
+        for l in &mut self.rejected {
+            l.active = false;
+        }
         let mut assigned: Vec<(usize, usize)> = Vec::new();
         let mut failed_subsets = HashSet::new();
         for o in 0..self.objects.len() {
@@ -747,7 +822,15 @@ impl Host {
 
         // The offscreen turns: each target of each loaded effect, every object drawn as its rows
         // and the dialog's overrides say.
-        for c in 0..self.effects.len() {
+        // 子は必ず親の後に作られる。計画中に末尾へ追加した子のターゲットも
+        // このフレームから処理し、今回の割り当てから外れた親子には触れない。
+        let mut cursor = 0;
+        while cursor < self.effects.len() {
+            let c = cursor;
+            cursor += 1;
+            if !self.effects[c].active {
+                continue;
+            }
             let owner = self.effects[c].owner;
             let targets: Vec<usize> = (0..self.effects[c].effect.sas.resources.len())
                 .filter(|&r| self.effects[c].effect.sas.resources[r].semantic == SEM_OFFSCREEN)
@@ -880,8 +963,18 @@ impl Host {
                 skipped.push(e);
             }
         }
+        self.effects.retain(|l| l.active);
+        self.rejected.retain(|l| l.active);
         for l in &mut self.effects {
             l.effect.tick_animes(gpu, scene.time);
+            // MmeFlushSasLogDelta。実行エラーはログにだけ追加し、出力は続ける。
+            let sas = &l.effect.sas;
+            if sas.log.len() > l.log_size {
+                report
+                    .log
+                    .push(sas.log[l.log_size..].replace(&sas.path, &l.file.to_string_lossy()));
+                l.log_size = sas.log.len();
+            }
         }
         for item in &mut self.objects {
             if let Kind::Model(shape) = &mut item.kind {
@@ -949,6 +1042,9 @@ impl Host {
             return false;
         };
         let sas = &self.effects[e].effect.sas;
+        if sas.run_failed {
+            return false;
+        }
         let tex = (m.has_texture, m.sphere_mode > 0, m.toon);
         mds_mme::plan::select(sas, PASS_OBJECT, s as i32, tex.0, tex.1, tex.2)
             .0
@@ -1617,6 +1713,28 @@ impl Blit {
 mod tests {
     use super::*;
     use mds_render::Camera;
+
+    #[test]
+    fn repeated_shader_dialogs_are_suppressed_only_within_the_same_frame() {
+        let message = "Error: vs_3_0 or ps_3_0 may not be used with any other shader versions. (pass: P, technique: Mixed)\n";
+        let mut report = FrameReport::default();
+        for file in ["a.fx", "a.fx", "b.fx", "a.fx"] {
+            report.shader_warning(Path::new(file), message.into());
+        }
+        assert_eq!(report.log, [message; 4]);
+        let first = format!("a.fx\n\n{message}");
+        assert_eq!(report.dialog.as_ref(), Some(&first));
+        assert_eq!(
+            report.warnings,
+            [first.clone(), format!("b.fx\n\n{message}")]
+        );
+        let mut next = FrameReport::default();
+        next.shader_warning(Path::new("a.fx"), message.into());
+        next.load_failure(Path::new("a.fx"), "invalid Script", false);
+        assert_eq!(next.warnings, std::slice::from_ref(&first));
+        assert_eq!(next.dialog, Some(first));
+        assert_eq!(next.log, [message, "a.fx: invalid Script"]);
+    }
 
     /// The orthographic `PROJECTION` is `SetupFrameWorldTransform`'s matrix
     /// (`debug_geometry.cpp`, 0x46BC20): `-2 / distance`, the aspect times it, `0.0013`, `1`.

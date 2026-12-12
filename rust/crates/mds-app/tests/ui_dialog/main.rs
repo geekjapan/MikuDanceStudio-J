@@ -1,6 +1,7 @@
 //! The `dialog` area of the UI through the action table, with no window: an action opens the
 //! dialog, the seams type into its form and press its buttons, the document is the result.
 
+mod events;
 mod forms;
 mod model_dialogs;
 mod prompts;

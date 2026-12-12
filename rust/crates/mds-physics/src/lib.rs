@@ -670,15 +670,31 @@ impl PhysicsScene {
 
     /// The header and frames `0..frames`, stepping the scene.
     pub fn trace(&mut self, frames: u32) -> Result<String, String> {
-        let mut out = String::from(mds_pose::trace::HEADER);
+        let mut out = Vec::new();
+        self.write_trace(&mut out, frames)?;
+        String::from_utf8(out).map_err(|e| e.to_string())
+    }
+
+    /// Streams an L2 trace with at most one frame of text in memory.
+    pub fn write_trace(
+        &mut self,
+        out: &mut impl std::io::Write,
+        frames: u32,
+    ) -> Result<(), String> {
+        out.write_all(mds_pose::trace::HEADER.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let mut lines = String::new();
         for frame in 0..frames {
             if frame > 0 {
                 self.step().map_err(|e| format!("frame {frame}: {e}"))?;
             }
-            self.write_frame(&mut out, frame)
+            lines.clear();
+            self.write_frame(&mut lines, frame)
+                .map_err(|e| format!("frame {frame}: {e}"))?;
+            out.write_all(lines.as_bytes())
                 .map_err(|e| format!("frame {frame}: {e}"))?;
         }
-        Ok(out)
+        Ok(())
     }
 }
 

@@ -9,7 +9,7 @@ fn main() -> ExitCode {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let [dir, file] = args.as_slice() else {
         eprintln!("usage: skin_check <fixture dir> <case file>");
-        return 2.into();
+        return ExitCode::FAILURE;
     };
     let result = std::fs::read_to_string(file)
         .map_err(|e| format!("{}: {e}", file.to_string_lossy()))

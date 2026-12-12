@@ -922,3 +922,31 @@ fn a_vpd_pose_on_a_fixed_axis_bone_gets_the_twist_correction() {
         assert!((a - b).abs() < 1e-6, "{q:?}");
     }
 }
+
+#[test]
+fn range_scale_keeps_the_pose_after_deletion_if_only_the_second_slot_survives() {
+    let mut d = mds_doc::script::Runner::new();
+    let read = &mut |name: &str| std::fs::read(dir().join(name)).ok();
+    for line in [
+        "load model chain8_ik.pmx",
+        "load vmd swing600.vmd",
+        "frame 17",
+        "scale range 5 210 2 on off off",
+    ] {
+        d.run_line(line, read).unwrap();
+    }
+    for _ in 0..29 {
+        d.run_line("line insert bone", read).unwrap();
+    }
+    for _ in 0..30 {
+        d.run_line("undo", read).unwrap();
+    }
+    let m = &d.doc.pmm.models[0];
+    assert!(m.bone_keys.records().iter().all(|(_, k)| k.frame == 0));
+    for p in &m.bone_pose {
+        assert_eq!(p.translation, [0.0; 3]);
+        assert_eq!(p.rotation, [0.0, 0.0, 0.0, 1.0]);
+    }
+    assert!(!d.doc.edit.models[0].history.undo_dirty);
+    validate(&d.doc);
+}

@@ -37,6 +37,19 @@ pub struct RangeScale {
     pub display: bool,
 }
 
+impl RangeScale {
+    /// 旧ダイアログはこの検査に失敗すると、何も変更せずに閉じる。
+    pub fn validate(&self) -> Result<()> {
+        if self.end.wrapping_sub(self.start) <= 0 {
+            return Err(Error::EmptyRange);
+        }
+        if self.scale < 0.000_009_999_999_7 || self.scale == 1.0 {
+            return Err(Error::ScaleOutOfRange);
+        }
+        Ok(())
+    }
+}
+
 /// `ScaledRelativeFrame` (`src/window/frame_range_apply.cpp` 68-76): the
 /// product and its truncation stay in single precision, as the x64 SSE code
 /// does. Returns the frame relative to `start`, which the registrar adds
@@ -260,12 +273,7 @@ pub fn scale_frame_range_with_history(
 ) -> Result<()> {
     edit.undo = None;
     let m = active_model(pmm)?;
-    if p.end.wrapping_sub(p.start) <= 0 {
-        return Err(Error::EmptyRange);
-    }
-    if p.scale < 0.000_009_999_999_7 || p.scale == 1.0 {
-        return Err(Error::ScaleOutOfRange);
-    }
+    p.validate()?;
     let (mut tracks, mut rig) = open(&pmm.models[m], facts)?;
     rig.auto_interpolation = edit.auto_interpolation;
     tracks.search_cursor = edit.search_cursor;

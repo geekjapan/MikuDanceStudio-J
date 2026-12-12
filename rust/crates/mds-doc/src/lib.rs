@@ -2051,19 +2051,14 @@ impl Document {
                 let r = mds_ops::scale_frame_range_with_history(&mut self.pmm, &f, &p, &mut range)
                     .map_err(ops);
                 e.search_cursor = range.search_cursor;
-                if let Some([removed, inserted]) = range.undo {
-                    let m = &self.pmm.models[i];
-                    let pose = history::snapshot(m, 0..m.bone_pose.len());
-                    e.history.push(history::Entry::ChainedBoneKeys {
+                if let Some(keys) = range.undo {
+                    e.history.push_range(
+                        &self.pmm.models[i],
+                        &self.models[i],
                         frame,
-                        pose: pose.clone(),
-                        keys: removed,
-                    });
-                    e.history.push(history::Entry::BoneKeys {
-                        frame,
-                        pose,
-                        keys: inserted,
-                    });
+                        self.pmm.physics.playback_mode,
+                        keys,
+                    );
                 }
                 if matches!(r, Ok(()) | Err(Error::Edit(mds_edit::Error::Full { .. }))) {
                     self.seek(i);

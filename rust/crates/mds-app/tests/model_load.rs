@@ -105,3 +105,6 @@ fn swapping_worlds_discards_the_previous_fractional_step() {
         assert_ne!(editor.physics.body_poses().unwrap(), initial);
     }
 }
+
+#[path = "model_load/gpu.rs"]
+mod gpu;

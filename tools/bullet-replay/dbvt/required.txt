@@ -1,3 +1,4 @@
+dbvt::tests::external_address_ranks_override_real_order_in_both_directions
 dbvt::tests::large_finite_optimization_subprocess
 dbvt::tests::merge_preserves_right_operand_zero_and_nan_bits
 dbvt::tests::native_empty_partition_regression_terminates

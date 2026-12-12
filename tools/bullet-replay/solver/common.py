@@ -65,11 +65,7 @@ def snapshot(root, paths):
 
 
 def sources():
-    dbvt = ROOT / "tools/bullet-rust-dbvt-check"
-    return snapshot(ROOT, [
-        CORE, CORE.parents[1] / "tests", CRT, HERE,
-        dbvt / "fixtures.rs", dbvt / "native-topdown-nontermination.tsv",
-    ])
+    return snapshot(ROOT, [CORE, CORE.parents[1] / "tests", CRT, HERE])
 
 
 def mixed_sources():

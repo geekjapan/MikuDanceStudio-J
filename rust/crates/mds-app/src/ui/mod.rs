@@ -32,7 +32,7 @@
 use crate::actions::{self, Action};
 use crate::editor::Editor;
 use crate::viewport::WindowViewport;
-use egui::{Event, Key};
+use egui::{Event, Id, Key};
 
 pub mod accessory_panel;
 pub mod background;
@@ -85,12 +85,15 @@ impl Ctx<'_> {
 
 /// A button (or menu item) for action `id`, greyed out when the action cannot run.
 pub fn button(ui: &mut egui::Ui, ctx: &mut Ctx, id: &str, label: &str) {
-    if ui
-        .add_enabled(ctx.enabled(id), egui::Button::new(label))
-        .clicked()
-    {
+    action_button(ui, ctx, id, label);
+}
+
+fn action_button(ui: &mut egui::Ui, ctx: &mut Ctx, id: &str, label: &str) -> Id {
+    let r = ui.add_enabled(ctx.enabled(id), egui::Button::new(label));
+    if r.clicked() {
         ctx.run(id);
     }
+    r.id
 }
 
 /// Where the shell draws an area's `show`.
@@ -229,11 +232,121 @@ fn shortcut(key: Key, m: egui::Modifiers, playing: bool) -> Option<(u8, &'static
     })
 }
 
-/// Runs the action of every key press of this pass (see the module doc).
-pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
-    if ui.ctx().egui_wants_keyboard_input() {
+// ConsumeKeyboardInput はフォーカスとビューポートのどちらかが有効なら、
+// 最小化の有無にかかわらず届いたキーを扱う。
+fn app_focused(egui: &egui::Context) -> bool {
+    egui.input(|i| i.focused || i.viewport().focused == Some(true))
+}
+
+fn shortcuts_available(egui: &egui::Context) -> bool {
+    !dialog::modal(egui) && !edit::blocks_shortcuts(egui)
+}
+
+fn keyboard_active(egui: &egui::Context) -> bool {
+    app_focused(egui) && shortcuts_available(egui)
+}
+
+fn viewport_active(egui: &egui::Context) -> bool {
+    egui.input(|i| i.viewport().focused.unwrap_or(i.focused)) && shortcuts_available(egui)
+}
+
+/// Tab で移動する前後の編集を別々のパスで処理する。egui は同じパスの文字を
+/// すべて現在の欄に渡すため、数値と Tab がまとめて届くと入力先が入れ替わる。
+pub fn split_tab_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let id = Id::unique("mds-tab-events");
+    let pending = ctx.data_mut(|d| d.remove_temp::<Vec<Event>>(id));
+    if !raw.focused && raw.viewport().focused != Some(true) {
         return;
     }
+    // 同じバッチで復帰した場合、focused には復帰後の状態だけが残る。
+    let mut start = 0;
+    if let Some(lost) = raw
+        .events
+        .iter()
+        .rposition(|e| matches!(e, Event::WindowFocused(false)))
+    {
+        start = lost + 1;
+    } else if let Some(mut events) = pending {
+        events.append(&mut raw.events);
+        raw.events = events;
+    }
+    let mut last = None;
+    for (i, e) in raw.events.iter().enumerate().skip(start) {
+        let tab = match e {
+            Event::Key {
+                key, pressed: true, ..
+            } => *key == Key::Tab,
+            Event::Text(_)
+            | Event::Paste(_)
+            | Event::Cut
+            | Event::Copy
+            | Event::Ime(_)
+            | Event::PointerButton { pressed: true, .. } => false,
+            _ => continue,
+        };
+        if last == Some(true) || tab && last.is_some() {
+            let tail = raw.events.split_off(i);
+            ctx.data_mut(|d| d.insert_temp(id, tail));
+            ctx.request_repaint();
+            break;
+        }
+        last = Some(tab);
+    }
+}
+
+// PumpPanelFocusChain の循環順は描画順と異なる。次のパスのキー処理は
+// 描画より先なので、フォーカスのある欄だけ前後の移動先を記録しておく。
+fn tab_group(ui: &egui::Ui, ids: &[Id]) {
+    let Some(id) = ui.memory(|m| m.focused()) else {
+        return;
+    };
+    let Some(i) = ids.iter().position(|&x| x == id) else {
+        return;
+    };
+    let n = ids.len();
+    remember_tab(ui, id, [ids[(i + 1) % n], ids[(i + n - 1) % n]]);
+}
+
+fn tab_to(ui: &egui::Ui, from: Id, to: Id) {
+    if ui.memory(|m| m.has_focus(from)) {
+        remember_tab(ui, from, [to, to]);
+    }
+}
+
+fn remember_tab(ui: &egui::Ui, from: Id, targets: [Id; 2]) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(from.with("mds-tab"), (pass, targets)));
+}
+
+fn panel_tab(ui: &egui::Ui, shift: Option<bool>) {
+    let focus = ui.memory(|m| m.focused());
+    let pass = ui.ctx().cumulative_pass_nr();
+    let targets = focus.and_then(|id| {
+        ui.data(|d| d.get_temp::<(u64, [Id; 2])>(id.with("mds-tab")))
+            .filter(|(last, _)| *last + 1 == pass)
+    });
+    // ダイアログなど、パネルに属さない欄は egui の順序を使う。
+    if focus.is_some() && targets.is_none() {
+        return;
+    }
+    ui.memory_mut(|m| {
+        // 初回の押下だけ移動し、長押し時も egui の標準移動を抑える。
+        m.move_focus(egui::FocusDirection::None);
+        if let (Some((_, ids)), Some(reverse)) = (targets, shift) {
+            let next = ids[usize::from(reverse)];
+            if focus != Some(next) {
+                m.request_focus(next);
+            }
+        }
+    });
+}
+
+/// Runs the action of every key press of this pass (see the module doc).
+pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
+    if !keyboard_active(ui.ctx()) {
+        return;
+    }
+    let editing = ui.ctx().egui_wants_keyboard_input();
     let mut presses: Vec<_> = ui.input(|i| {
         i.events
             .iter()
@@ -251,9 +364,32 @@ pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
     });
     presses.sort_by_key(|&(order, _)| order);
     presses.dedup_by_key(|(order, _)| *order);
+    if ui.input(|i| i.key_pressed(Key::Tab)) {
+        let shift = presses.iter().find_map(|&(_, chord)| match chord {
+            "Tab" => Some(false),
+            "Shift+Tab" => Some(true),
+            _ => None,
+        });
+        panel_tab(ui, shift);
+    }
     for (_, chord) in presses {
-        // フレーム送りで録画している間は再生切り替えと別フレームへの貼り付けを送らない。
-        if ctx.editor.recording.is_some() && matches!(chord, "P" | "F") {
+        // PumpViewAndPlaybackShortcuts は入力欄の編集中でも保存だけは許可する。
+        if editing && chord != "Ctrl+S" {
+            continue;
+        }
+        if matches!(chord, "Tab" | "Shift+Tab") && !model_panel::can_cycle(ui.ctx(), ctx) {
+            continue;
+        }
+        // PumpDeleteRebuild と PumpFrameLineShortcuts はメインのみ、
+        // PumpFullscreenKeys はビューポートのみで受け取る。
+        if matches!(chord, "Delete" | "H" | "I" | "K" | "U" | "J") && !ui.input(|i| i.focused) {
+            continue;
+        }
+        if chord == "Alt+Enter" && !viewport_active(ui.ctx()) {
+            continue;
+        }
+        // フレーム送りで録画している間は再生、別フレームへの貼り付け、全画面切替を送らない。
+        if ctx.editor.recording.is_some() && matches!(chord, "P" | "F" | "Alt+Enter") {
             continue;
         }
         let mode = match ctx.editor.doc.pmm.settings.options[0] {

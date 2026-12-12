@@ -3,12 +3,9 @@
 //!
 //! # Contract
 //!
-//! [`open`] stores the dialog name (`"IDD_FRAME_SHIFT"`) in egui's temp memory under
-//! `egui::Id::unique("mds.dialog")`, which is what the deprecated `Id::new("mds.dialog")` hashes
-//! to as well. [`show`] draws the open dialog and closes it on OK, Cancel, Esc or the window's
-//! close button. Each implemented `dlg:*` action opens its dialog; the menus of other areas that
-//! open one call [`open`] or run the action. Enter is OK in the modal dialogs, as the
-//! `DEFPUSHBUTTON` is.
+//! [`open`] はフォームごとに編集中の値を保持する。[`show`] は最後に開いた
+//! ダイアログを描画し、OK、取り消し、Esc、閉じるボタンで元の画面へ戻る。
+//! Enter はリソースで定義された既定のボタンに対応する。
 //!
 //! The edit boxes keep the text the user typed, and OK reads them the way the dialog procs do:
 //! `GetWindowTextA` into a 20 byte buffer and `atol` / `atof` ([`field_int`], [`field_float`]).
@@ -46,7 +43,7 @@
 //!   committed model rebuilds the live physics world, and the rigid body and joint names are
 //!   written in Shift-JIS.
 //! * The English names dialog keeps no `FrameRangeStartFrame` for the frame scale dialog.
-//! * The window is not modal. Playback still greys out the actions that edit the document.
+//! * モーダル中はフォーカス移動をダイアログ内に限定し、背後のショートカットを止める。
 //!
 //! `MDS_APP_DIALOG=<name>` opens a dialog when the window starts, for screenshots.
 
@@ -207,15 +204,24 @@ fn open_in(egui: &Context, name: &'static str) {
     if current(egui) == Some(name) {
         return;
     }
+    egui.memory_mut(|m| m.stop_text_input());
     egui.data_mut(|d| {
-        d.insert_temp(slot(), name);
-        d.remove::<Form>(form_id(name));
+        let open = d.get_temp_mut_or_default::<Vec<&'static str>>(slot());
+        open.retain(|&id| id != name);
+        open.push(name);
     });
 }
 
-/// The name of the open dialog.
+/// 前面のダイアログ名。背後のフォームは確定・取り消しまで保持する。
 pub fn current(egui: &Context) -> Option<&'static str> {
-    egui.data(|d| d.get_temp::<&'static str>(slot()))
+    egui.data(|d| d.get_temp::<Vec<&'static str>>(slot())?.last().copied())
+}
+
+pub(super) fn is_open(egui: &Context, name: &str) -> bool {
+    egui.data(|d| {
+        d.get_temp::<Vec<&'static str>>(slot())
+            .is_some_and(|open| open.contains(&name))
+    })
 }
 
 fn close(egui: &Context, name: &str) {
@@ -223,7 +229,8 @@ fn close(egui: &Context, name: &str) {
         viewport::set_record_target(egui, None);
     }
     egui.data_mut(|d| {
-        d.remove::<&'static str>(slot());
+        d.get_temp_mut_or_default::<Vec<&'static str>>(slot())
+            .retain(|&id| id != name);
         d.remove::<Form>(form_id(name));
     });
 }
@@ -261,12 +268,21 @@ enum Done {
     Cancel,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keyboard {
+    // OK が既定ボタン。
+    Accept,
+    // モーダルだが既定ボタンの動作は個別の画面で扱う。
+    Custom,
+    // 重力など、表示中もシーンの操作を受け付ける。
+    Modeless,
+}
+
 struct Spec {
     name: &'static str,
     ja: &'static str,
     en: &'static str,
-    /// Enter is OK. The live dialogs (edge thickness, gravity) apply as they go.
-    modal: bool,
+    keyboard: Keyboard,
     init: fn(&Ctx) -> Form,
     body: fn(&mut egui::Ui, &mut Ctx, &mut Form, bool) -> Done,
     ok: fn(&mut Ctx, &Form) -> Result<(), String>,
@@ -289,7 +305,7 @@ const MODAL: Spec = Spec {
     name: "",
     ja: "",
     en: "",
-    modal: true,
+    keyboard: Keyboard::Accept,
     init: |_| Form::default(),
     body: |_, _, _, _| Done::Cancel,
     ok: accept,
@@ -375,7 +391,7 @@ const SPECS: &[Spec] = &[
         name: "IDD_EDGE_THICKNESS",
         ja: "エッジ太さ設定",
         en: "thickness of edge line",
-        modal: false,
+        keyboard: Keyboard::Modeless,
         init: edge_init,
         body: edge_body,
         ok: ok_edge,
@@ -403,7 +419,7 @@ const SPECS: &[Spec] = &[
         name: "IDD_GRAVITY",
         ja: "重力設定",
         en: "gravity setting",
-        modal: false,
+        keyboard: Keyboard::Modeless,
         init: gravity_init,
         body: gravity_body,
         live: gravity_sync,
@@ -434,6 +450,7 @@ const SPECS: &[Spec] = &[
     },
     Spec {
         name: "IDD_ACCESSORY_ORDER",
+        keyboard: Keyboard::Custom,
         ja: "アクセサリ設定",
         en: "accessory",
         init: accessory_init,
@@ -444,6 +461,7 @@ const SPECS: &[Spec] = &[
     },
     Spec {
         name: "IDD_MODEL_DRAW_ORDER",
+        keyboard: Keyboard::Custom,
         ja: "モデル描画順設定",
         en: "model disply order",
         init: |c| order_init(c, false),
@@ -453,6 +471,7 @@ const SPECS: &[Spec] = &[
     },
     Spec {
         name: "IDD_MODEL_CALCULATE_ORDER",
+        keyboard: Keyboard::Custom,
         ja: "モデル計算順設定",
         en: "model calculate order",
         init: |c| order_init(c, true),
@@ -464,7 +483,7 @@ const SPECS: &[Spec] = &[
         name: "IDD_OUTSIDE_PARENT",
         ja: "外部親設定",
         en: "outside parent(OP) setting",
-        modal: false,
+        keyboard: Keyboard::Modeless,
         init: op_init,
         body: op_body,
         cancel: op_close,
@@ -475,7 +494,7 @@ const SPECS: &[Spec] = &[
         name: "IDD_ENGLISH_NAMES",
         ja: "英語名編集(半角英数字で入力、Enterキーで決定)",
         en: "If name is writen by Japanese Font,Rename it to English Font.",
-        modal: false,
+        keyboard: Keyboard::Modeless,
         init: names_init,
         body: names_body,
         ok: ok_names,
@@ -497,7 +516,7 @@ const SPECS: &[Spec] = &[
         name: "IDD_PHYSICS_MODEL",
         ja: "物理演算モデル",
         en: "physics model",
-        modal: false,
+        keyboard: Keyboard::Modeless,
         init: physics_init,
         body: physm_body,
         ok: ok_physics_model,
@@ -509,7 +528,7 @@ const SPECS: &[Spec] = &[
         name: "IDD_PMM_MISSING_MODEL",
         ja: "pmm ver.2.0 ロード",
         en: "pmm ver.2.0 load",
-        modal: false,
+        keyboard: Keyboard::Custom,
         body: missing_body,
         cancel: abort_unless_chosen,
         ..MODAL
@@ -518,7 +537,7 @@ const SPECS: &[Spec] = &[
         name: "IDD_PMM_MODEL_MISMATCH",
         ja: "pmm ver.2.0 ロード",
         en: "pmm ver.2.0 load",
-        modal: false,
+        keyboard: Keyboard::Custom,
         body: mismatch_body,
         cancel: abort_unless_chosen,
         ..MODAL
@@ -560,6 +579,10 @@ fn spec_of(egui: &Context) -> Option<&'static Spec> {
     SPECS.iter().find(|s| s.name == name)
 }
 
+pub(super) fn modal(egui: &Context) -> bool {
+    spec_of(egui).is_some_and(|spec| spec.keyboard != Keyboard::Modeless)
+}
+
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let egui = ui.ctx().clone();
     let Some(name) = current(&egui) else {
@@ -583,12 +606,19 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .open(&mut open)
-        .show(&egui, |ui| done = (spec.body)(ui, ctx, &mut form, en));
+        .show(&egui, |ui| {
+            if spec.keyboard != Keyboard::Modeless {
+                let layer = ui.layer_id();
+                ui.memory_mut(|m| m.set_modal_layer(layer));
+            }
+            done = (spec.body)(ui, ctx, &mut form, en);
+        });
     form.fresh = false;
+    let receives_keys = super::app_focused(&egui) && !super::edit::blocks_shortcuts(&egui);
     let (enter, esc) = egui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-    if !open || esc {
+    if !open || (receives_keys && esc) {
         done = Done::Cancel;
-    } else if enter && spec.modal && done == Done::Open {
+    } else if receives_keys && enter && spec.keyboard == Keyboard::Accept && done == Done::Open {
         done = Done::Ok;
     }
     settle(ctx, &egui, spec, form, done);
@@ -1124,7 +1154,10 @@ fn open_bone_numeric(ctx: &mut Ctx) -> Result<(), String> {
 /// and camera mode returns. A model has to be selected for the dialog to have anything to edit.
 /// Opening it sets edit mode 0 and selects bone 0 alone (`english_name_dialog.cpp:291-304`).
 fn open_english_names(ctx: &mut Ctx) -> Result<(), String> {
-    let open = ctx.egui.as_ref().and_then(current) == Some("IDD_ENGLISH_NAMES");
+    let open = ctx
+        .egui
+        .as_ref()
+        .is_some_and(|e| is_open(e, "IDD_ENGLISH_NAMES"));
     open_for_model(ctx, "IDD_ENGLISH_NAMES")?;
     if open {
         return Ok(());
@@ -1148,7 +1181,7 @@ fn open_toon(ctx: &mut Ctx) -> Result<(), String> {
 
 /// Menu 262.
 fn open_physics_model(ctx: &mut Ctx) -> Result<(), String> {
-    let open = ctx.egui.as_ref().and_then(current) == Some(PHYSICS_MODEL);
+    let open = ctx.egui.as_ref().is_some_and(|e| is_open(e, PHYSICS_MODEL));
     // `InitPhysicsModelDialog` copies the model's records for the dialog and the viewport; the
     // copy is made only once the dialog really opens.
     let copy = if open {
@@ -1625,7 +1658,15 @@ fn order_init(ctx: &Ctx, calc: bool) -> Form {
     Form {
         rows: models
             .into_iter()
-            .map(|m| (m.slot, if en { &m.name_en } else { &m.name }.text.clone()))
+            .map(|m| {
+                let label = if calc {
+                    if en { &m.name_en } else { &m.name }.text.clone()
+                } else {
+                    // ModelDisplayOrderDlgProc はメインのコンボから表示文字列を転記する。
+                    model_panel::combo_text(&ctx.editor.doc, m.selection.combo_index)
+                };
+                (m.slot, label)
+            })
             .collect(),
         ..Form::default()
     }
@@ -1664,16 +1705,17 @@ fn move_row(f: &mut Form, up: bool) {
     }
 }
 
-fn order_buttons(ui: &mut egui::Ui, f: &mut Form, en: bool, label: &str) {
+fn order_buttons(ui: &mut egui::Ui, f: &mut Form, en: bool, label: &str) -> bool {
     ui.label(label);
     ui.horizontal(|ui| {
-        if ui.button(tr(en, "上", "up")).clicked() {
-            move_row(f, true);
+        let up = ui.button(tr(en, "上", "up")).clicked();
+        let down = ui.button(tr(en, "下", "down")).clicked();
+        if up || down {
+            move_row(f, up);
         }
-        if ui.button(tr(en, "下", "down")).clicked() {
-            move_row(f, false);
-        }
-    });
+        up || down
+    })
+    .inner
 }
 
 fn draw_order_body(ui: &mut egui::Ui, _: &mut Ctx, f: &mut Form, en: bool) -> Done {
@@ -1799,16 +1841,17 @@ fn accessory_live(_: &mut Ctx, f: &mut Form) {
 
 fn accessory_body(ui: &mut egui::Ui, ctx: &mut Ctx, f: &mut Form, en: bool) -> Done {
     let mut clicked = None;
-    let mut enter = false;
+    let mut count_focused = false;
+    let mut moved = false;
     ui.horizontal(|ui| {
         clicked = list_box(ui, f, "mds.dialog.accessory");
         ui.vertical(|ui| {
             ui.label(tr(en, "ｱｸｾｻﾘ名(決定:Enter)", "name(press 'Enter')"));
-            let r = ui.add(egui::TextEdit::singleline(&mut f.t[0]).desired_width(65.0));
-            enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            order_buttons(ui, f, en, tr(en, "  描画順序", "drawing order"));
+            ui.add(egui::TextEdit::singleline(&mut f.t[0]).desired_width(65.0));
+            moved = order_buttons(ui, f, en, tr(en, "  描画順序", "drawing order"));
             ui.horizontal(|ui| {
-                edit(ui, &mut f.t[1], 25.0, false);
+                let r = ui.add(egui::TextEdit::singleline(&mut f.t[1]).desired_width(25.0));
+                count_focused = r.has_focus() || r.lost_focus();
                 ui.label(tr(en, "番目より後の", "th"));
             });
             ui.label(tr(
@@ -1821,11 +1864,19 @@ fn accessory_body(ui: &mut egui::Ui, ctx: &mut Ctx, f: &mut Form, en: bool) -> D
     if let Some(i) = clicked {
         choose_row(f, i, true);
     }
-    if enter {
+    accessory_live(ctx, f);
+    let done = ok_cancel(ui, en);
+    // 既定ボタン 633 は件数欄 635 以外で行名だけを確定し、閉じない。
+    // 上下ボタンに移動してからの Enter は 630 / 631 だけを実行する。
+    if done == Done::Open
+        && !moved
+        && !count_focused
+        && super::app_focused(ui.ctx())
+        && ui.input(|i| i.key_pressed(Key::Enter))
+    {
         rename_row(f);
     }
-    accessory_live(ctx, f);
-    ok_cancel(ui, en)
+    done
 }
 
 /// OK (632): `accessoryRenderSplitOrder` from the count box, then `ApplyAccessorySettingsDialog`:

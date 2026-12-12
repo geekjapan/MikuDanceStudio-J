@@ -111,11 +111,21 @@ jobs:
       - name: C++ 版と Rust 版でカメラドラッグ後の PMM を照合
         run: |
           $exeDir = Join-Path $env:GITHUB_WORKSPACE 'out/ci/build/Release'
+          # res/mmd_manifest_x64.xml は VC90 の CRT と OpenMP を要求する。
+          $vc2008 = Join-Path $env:RUNNER_TEMP 'vc2008-x64.exe'
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe' -OutFile $vc2008
+          if ((Get-FileHash $vc2008 -Algorithm SHA256).Hash -ne 'c5e273a4a16ab4d5471e91c7477719a2f45ddadb76c7f98a38fa5074a6838654') {
+            throw 'Unexpected Visual C++ 2008 redistributable'
+          }
+          $vc = Start-Process $vc2008 -ArgumentList '/q','/norestart' -Wait -PassThru
+          if ($vc.ExitCode -notin 0,1638,3010) { throw "VC90 installation exited $($vc.ExitCode)" }
+          $data = New-Item -ItemType Directory -Force (Join-Path $exeDir 'Data')
+          Copy-Item (Join-Path $exeDir 'MMDxShow.dll') $data
           $fixtures = Join-Path $env:GITHUB_WORKSPACE 'tests/fixtures/rust'
           Copy-Item (Join-Path $fixtures 'script2/pmm1/expected/v1_rig/v1_rig.pmm') $exeDir
           Copy-Item (Join-Path $fixtures 'pmm1/rig3.pmd') $exeDir
           $script = Join-Path $fixtures 'camera-drag/view.txt'
-          $env:MDS_CAMERA_DRAG_PMM_DIR = Join-Path $env:RUNNER_TEMP 'camera-drag-pmm'
+          $env:MDS_CAMERA_DRAG_PMM_DIR = Join-Path $env:GITHUB_WORKSPACE 'out/ci/build/camera-drag-pmm'
           New-Item -ItemType Directory -Force $env:MDS_CAMERA_DRAG_PMM_DIR | Out-Null
           $log = Join-Path $env:GITHUB_WORKSPACE 'out/ci/build/camera-drag.log'
           $p = Start-Process (Join-Path $exeDir 'MikuDanceStudio.exe') -WorkingDirectory $exeDir -Wait -PassThru -RedirectStandardError $log `
@@ -137,7 +147,9 @@ jobs:
             out/ci/build/test-results.xml
             out/ci/build/Testing/Temporary/*.log
             out/ci/build/camera-drag.log
-            ${{ runner.temp }}/camera-drag-pmm/*.pmm
+            out/ci/build/camera-drag-pmm/*.pmm
+            out/ci/build/Release/MikuDanceStudio.exe
+            out/ci/build/Release/Data/MMDxShow.dll
           if-no-files-found: warn
       - name: Verify native camera evidence
         if: always()

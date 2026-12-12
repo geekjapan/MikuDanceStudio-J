@@ -2,9 +2,12 @@
 //! model and accessory files with their textures, the background picture ([`Assets`]), and the
 //! [`Frame`] and [`Stage`] of one physics state from one camera.
 //!
-//! Files: the path the PMM stores when that file exists, else the file of the same name in the
-//! PMM's folder ([`resolve`]). Textures resolve against the folder of the model or accessory
-//! file that names them.
+//! 素材の探索は [`resolve`] に集約する。テクスチャの基準は読み込んだモデルや
+//! アクセサリの実際のフォルダーとする。
+
+mod asset;
+pub(crate) use asset::effect_source;
+pub use asset::resolve;
 
 use mds_doc::{Document, ModelFile};
 use mds_physics::PhysicsScene;
@@ -19,28 +22,6 @@ use std::sync::Arc;
 /// The background of the C++ application without `Data\color.txt` (white, as the golden images
 /// show it).
 pub const BACKGROUND: [u8; 4] = [255; 4];
-
-/// Where a path as the PMM stores it is on disk: the stored path when it exists (with `\` as the
-/// separator of the system), else the file of that name in `dir`. Lookup ignores case after
-/// exact direct candidates. Stored document strings are never rewritten.
-pub fn resolve(dir: &Path, stored: &str) -> PathBuf {
-    // A path stored with `\` separators names the same file on a system with `/` ones.
-    let native = stored.replace('\\', std::path::MAIN_SEPARATOR_STR);
-    if let Some(direct) = [stored, &native]
-        .map(Path::new)
-        .into_iter()
-        .find(|p| p.is_file())
-    {
-        return direct.to_path_buf();
-    }
-    for candidate in [stored, &native].map(Path::new) {
-        if let Some(path) = mds_formats::path::resolve_path_ci(candidate) {
-            return path;
-        }
-    }
-    let name = stored.rsplit(['\\', '/']).next().unwrap_or(stored);
-    mds_formats::path::resolve_ci(dir, name).unwrap_or_else(|| dir.join(name))
-}
 
 /// The bytes of a model path as the PMM stores it.
 pub fn read_model(dir: &Path, stored: &str) -> Result<Vec<u8>, String> {

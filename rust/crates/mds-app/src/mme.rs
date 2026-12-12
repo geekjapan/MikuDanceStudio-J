@@ -256,9 +256,10 @@ impl Mme {
         self.objects = live.iter().map(key).collect();
         for (a, l) in self.assignments.iter_mut().zip(&live) {
             if a.effect.is_empty() {
-                let object = crate::scene::resolve(&self.dir, &l.path);
+                let app = self.diagnostic_dir.as_deref();
+                let object = crate::scene::effect_source(&self.dir, &l.path, app);
                 a.effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
-                    effect_file(Path::new(""), p).is_file()
+                    effect_file(app.unwrap_or(&self.dir), p).is_file()
                 });
             }
         }

@@ -203,7 +203,7 @@ fn picture_rect(pmm: &Pmm, image: &Image) -> [f32; 4] {
         pmm.picture.scale,
         pmm.picture.offset,
         [v[6], v[7], v[8], v[9]],
-        pmm.settings.render_width as u32,
+        mds_render::picture::OVERLAY_WIDTH,
     )
     .rect
 }
@@ -316,10 +316,14 @@ fn score(px: &[u8], gold: &[u8], mask: &[bool], name: &str, dir: Option<&Path>) 
 }
 
 fn gate(scene: &str, frame: u32) {
+    gate_map(scene, scene, frame, ShadowMapSize::default());
+}
+
+fn gate_map(scene: &str, stem: &str, frame: u32, size: ShadowMapSize) {
     let Some(gpu) = gpu_or_skip() else { return };
     let pmm = pmm(scene);
-    let (px, view) = render_at(&gpu, &pmm, frame, ShadowMapSize::default());
-    let name = format!("{scene}-{frame}");
+    let (px, view) = render_at(&gpu, &pmm, frame, size);
+    let name = format!("{stem}-{frame}");
     let (w, h, gold) = read_png(&golden2().join(format!("{name}.png")));
     assert_eq!((w, h), (W, H));
     let mask = grid_mask(&view);
@@ -402,7 +406,22 @@ fn groundshadow_30() {
     gate("groundshadow", 30);
 }
 
-/// No golden image has the 4096 map. It must render, change the picture (the map is used), and
+#[test]
+fn selfshadow4096_0() {
+    gate_map("selfshadow", "selfshadow4096", 0, ShadowMapSize::Texels4096);
+}
+
+#[test]
+fn selfshadow4096_30() {
+    gate_map(
+        "selfshadow",
+        "selfshadow4096",
+        30,
+        ShadowMapSize::Texels4096,
+    );
+}
+
+/// The larger map must render, change the picture (the map is used), and
 /// keep it close to the 2048 map's; the 2048 render after it checks that the map is made again.
 #[test]
 fn selfshadow_0_map_4096() {
@@ -464,7 +483,6 @@ fn selfshadow_0() {
 }
 
 #[test]
-#[ignore = "within 4 is 0.99998, but max 56: 3 pixels where a shadow map texel edge falls 1 px off"]
 fn selfshadow_30() {
     gate("selfshadow", 30);
 }
@@ -481,13 +499,13 @@ fn accessory_30() {
 }
 
 #[test]
-#[ignore = "within 4 is 0.99927, max 107: the edge hull and the body of a translucent face meet in a 23 px sliver (depth rounding), and the translucent faces' edges"]
+#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 130 画素（許容 20）、最大 47"]
 fn skin_0() {
     gate("skin", 0);
 }
 
 #[test]
-#[ignore = "within 4 is 0.99889: the translucent faces and their edges"]
+#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 211 画素（許容 20）、最大 47"]
 fn skin_30() {
     gate("skin", 30);
 }
@@ -505,4 +523,25 @@ fn perspective_0() {
 #[test]
 fn perspective_30() {
     gate("perspective", 30);
+}
+
+#[test]
+fn the_cube_adds_to_the_background_only_while_enabled() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut p = pmm("accessory");
+    let mut draw = |flag| {
+        p.accessories[0].state.additive = flag;
+        render_at(&gpu, &p, 0, ShadowMapSize::default()).0
+    };
+    let normal = draw(0);
+    let sum = draw(1);
+    let changed = normal
+        .chunks_exact(4)
+        .zip(sum.chunks_exact(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .inspect(|(a, b)| assert!((0..3).all(|c| a[c] <= b[c])))
+        .count();
+    assert!(changed > 100, "{changed}");
+    assert_eq!(draw(2), normal);
+    assert_eq!(draw(0), normal);
 }

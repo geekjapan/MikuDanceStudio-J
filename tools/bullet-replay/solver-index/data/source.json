@@ -1,0 +1,28 @@
+{
+  "commit": "4672dad08cffb13b06ff9db250a580ce1a80baca",
+  "hosts": {
+    "macos-15": {
+      "artifact": 16615542270,
+      "sha256": "1c30f94167e0f25e488067c7aeb4a05dd577778a6db9db452bc53f5e70bf2225"
+    },
+    "ubuntu-24.04": {
+      "artifact": 16615138687,
+      "sha256": "4ece34e66b185a6fd5adc745de5cf5fc08c65c6417d2bc813297a1b57f5ebd91"
+    },
+    "ubuntu-24.04-arm": {
+      "artifact": 16615293013,
+      "sha256": "0573882f8a1c2c68238fd8e68220fc6b87fda37f07632c79bf5bede466846c2f"
+    },
+    "windows-2022": {
+      "artifact": 16615411477,
+      "sha256": "1c2e5d07b03eb2e59d3f0333463f62d065b2fb017c7541688ce57b04dc46c21f"
+    }
+  },
+  "run": 48971351571,
+  "sha256": {
+    "observed-events": "47cf01146e748a05787c4519f8b3de2ec034fd7610174a482b16f5cf1346f379",
+    "original": "23e70ceef51c1438aa23702ae25834aa5bf22b57a93bc27753842948ca93f8c7",
+    "reset": "783664451255bb5a733a20f6b4dd66fe998bbfe1e68a4a117d12da4a1ed1cced",
+    "reset-events": "0cf4bd99bfa5c5efbf3ab28bcb9100673256a7df56db699e0539483e35480aff"
+  }
+}

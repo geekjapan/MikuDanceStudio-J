@@ -2,8 +2,8 @@
 //! `mds_shader::compile`, counted per vkd3d error class before and after the workarounds of
 //! this crate:
 //!
-//! - E5027: the first vkd3d try (before) and the try on the [`mds_shader::guard_pow`] source
-//!   (after).
+//! - E5027: the patched compiler must accept the zero-base powers on the first try, before
+//!   the compatibility retry with [`mds_shader::guard_pow`].
 //! - E9015: the D3D assembly listing of each compiled entry (before; `mds-mmert` reads its
 //!   `dcl` lines) and [`Vkd3d::scan_hlsl`] (after). Where the listing exists, the scan gives the
 //!   same declarations.
@@ -349,6 +349,11 @@ fn ray_mmd_entries_compile_per_error_class() {
     }
 
     assert!(wrong.is_empty(), "{} entries are wrong", wrong.len());
+    assert_eq!(
+        spirv.0.get("E5027"),
+        None,
+        "the compiler needed the pow retry"
+    );
     assert_eq!(spirv.1.get("E5027"), None, "E5027 remains");
     assert!(decls.1.is_empty(), "scan failures: {:?}", decls.1);
     assert!(after < before, "{after} failing after, {before} before");

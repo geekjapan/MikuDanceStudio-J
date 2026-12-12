@@ -1,0 +1,24 @@
+view drag right none 65536 0
+save pmm bound000.pmm
+view drag middle shift 0 -65536
+save pmm bound001.pmm
+view drag right ctrl 65539 65537
+save pmm bound002.pmm
+view drag middle ctrl -65543 131078
+save pmm bound003.pmm
+view drag right none 32768 -32768
+save pmm bound004.pmm
+view drag right none 58735 59485
+save pmm bound005.pmm
+view drag right none 58736 59486
+save pmm bound006.pmm
+view drag right none -6800 -6050
+save pmm bound007.pmm
+view drag right none -6801 -6051
+save pmm bound008.pmm
+view drag right none -7000 0
+save pmm bound009.pmm
+view drag right none 2147483647 -2147483648
+save pmm bound010.pmm
+view drag right none -2147483648 2147483647
+save pmm bound011.pmm

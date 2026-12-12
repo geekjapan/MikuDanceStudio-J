@@ -7,3 +7,5 @@ src/**/*.cpp text eol=lf
 src/**/*.hpp text eol=lf
 src/**/*.inc text eol=lf
 tools/ui_inventory/* text eol=lf
+tests/fixtures/rust/camera-reload/*.txt text eol=lf
+tests/fixtures/rust/camera-reload/*.tsv text eol=lf

@@ -1125,7 +1125,8 @@ impl Host {
         // DrawPreModelQuads は MME が全材質を描く場合も、シーン冒頭に一度実行する。
         let background = pass == StandardPass::Scene
             && (drawn.stage.picture.is_some() || drawn.stage.movie.is_some());
-        if list.is_empty() && !display && !background {
+        let grid = pass == StandardPass::Scene && drawn.stage.grid;
+        if list.is_empty() && !display && !grid && !background {
             return Ok(());
         }
         for &(o, mask) in list {
@@ -1203,7 +1204,7 @@ impl Host {
             accessories: &accessories,
             shadow_map: f.shadow_map,
             shadow_map_display: display.then_some([0.0, 0.0, w as f32, h as f32]),
-            grid: false,
+            grid,
             picture: if background {
                 drawn.stage.picture
             } else {

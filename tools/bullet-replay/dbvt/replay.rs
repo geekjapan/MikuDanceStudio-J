@@ -6,7 +6,6 @@ pub use dbvt_math as math;
 pub mod pair_cache;
 
 #[cfg(test)]
-#[path = "../../bullet-rust-dbvt-check/select.rs"]
 mod select;
 
 fn policy() -> dbvt::DbvtPolicy {

@@ -723,5 +723,5 @@ impl Dbvt {
 }
 
 #[cfg(test)]
-#[path = "../../../../../tools/bullet-rust-dbvt-check/fixtures.rs"]
+#[path = "../../tests/dbvt/fixtures.rs"]
 pub(crate) mod tests;

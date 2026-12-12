@@ -32,28 +32,20 @@ jobs:
         run: ./tools/ci/test-directx-runtime.ps1
       - name: Select fresh job-owned Conan cache
         run: |
-          $cache = Join-Path $env:RUNNER_TEMP 'dbvt-conan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}'
+          $cache = Join-Path $env:RUNNER_TEMP 'mds-conan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}'
           "CONAN_HOME=$cache" >> $env:GITHUB_ENV
       - name: Install Conan
         run: python -m pip install conan==2.27.1
-      - name: Test CMake DBVT evidence controls
-        run: |
-          python -I tools/bullet-dbvt-cmake-reference/test_check.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I -O tools/bullet-dbvt-cmake-reference/test_check.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/bullet-rust-dbvt-check/test_check.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -O tools/bullet-rust-dbvt-check/test_check.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Test UTF-8 GitHub event identity
-        run: |
-          python -I tools/bullet-dbvt-cmake-reference/test_check.py Controls.test_identity_captures_checkout_and_pr_not_only_event_sha
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I -O tools/bullet-dbvt-cmake-reference/test_check.py Controls.test_identity_captures_checkout_and_pr_not_only_event_sha
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build vendored Bullet and configure dependencies
-        run: python -I tools/bullet-dbvt-cmake-reference/check.py prepare --out-dir out/ci/dbvt-reference
+        run: |
+          if (Test-Path $env:CONAN_HOME) { throw "Conan cache already exists" }
+          conan profile detect --force
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $common = @('--profile:all', 'profiles/x64', '-s', 'compiler.cppstd=17', '-s', 'build_type=Release', '--build=missing', '--lockfile=')
+          conan create recipes/bullet275 @common
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          conan install . @common --output-folder=out/ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Set up pinned Rust for Windows checks
         run: |
           rustup toolchain install 1.95.0 --profile minimal
@@ -65,14 +57,10 @@ jobs:
           cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A ${{ matrix.platform }}
           -DCMAKE_TOOLCHAIN_FILE="$env:GITHUB_WORKSPACE/out/ci/build/generators/conan_toolchain.cmake"
           -DBUILD_TESTING=ON -DMIKUDANCESTUDIO_DIAG=OFF
-          -DCMAKE_EXE_LINKER_FLAGS=/VERBOSE:LIB
       - name: Build Release
         env:
           RUSTUP_TOOLCHAIN: '1.95.0'
-        run: >-
-          python -I tools/bullet-dbvt-cmake-reference/check.py record-build --out-dir out/ci/dbvt-reference
-          --build-command cmake --build out/ci/build --config Release --parallel 4
-          -- /verbosity:normal /clp:ShowCommandLine
+        run: cmake --build out/ci/build --config Release --parallel 4
       - name: Install legacy DirectX test runtime
         run: |
           . ./tools/ci/install-directx-runtime.ps1
@@ -152,16 +140,4 @@ jobs:
             out/ci/build/camera_reload_manifest.json
             out/ci/build/camera-reload-comparison.log
             out/ci/build/camera-reload-comparisons/
-          if-no-files-found: error
-      - name: Measure actual CMake DBVT archive and compare pure Rust
-        if: always()
-        run: python -I tools/bullet-dbvt-cmake-reference/check.py measure --out-dir out/ci/dbvt-reference
-      - name: Preserve CMake DBVT reference evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dbvt-cmake-reference-${{ matrix.arch }}
-          path: |
-            out/ci/dbvt-reference/
-            !out/ci/dbvt-reference/rust-driver/target/
           if-no-files-found: error

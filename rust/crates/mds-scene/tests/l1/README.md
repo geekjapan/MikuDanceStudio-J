@@ -80,3 +80,20 @@ done
 `mds_scene_cli` はトレース出力後にシーンを編集して再保存する。
 `--seconds 0` は再保存時のカメラ補間を避けるための指定で、600 フレームの採取位置には影響しない。
 `cmp` がすべて終了コード 0 なら一致している。
+
+## 旧 CLI のトレースを照合する
+
+`mds_scene_cli` は PR #3 のトレース専用の呼び出しに対応する。第2引数は旧コマンドと同じ位置に置く。シーンの編集や再保存は行わない。モデルは PMM の親ディレクトリ、指定した `--root` の順で探し、`--reselect` で指定したスロットではそのファイルだけを使う。
+
+```sh
+cargo test --manifest-path rust/Cargo.toml --locked -p mds-scene --test scene_cli
+d=rust/crates/mds-scene/tests/l1/resolve
+work=$(mktemp -d)
+cargo run --manifest-path rust/Cargo.toml --locked -p mds-scene --bin mds_scene_cli -- \
+    "$d/scene.pmm" "$work/unused.pmm" --reselect 1 "$d/recovered.pmd" \
+    --trace "$work/current.trace" --frames 4
+cmp "$d/native.trace" "$work/current.trace"
+test ! -e "$work/unused.pmm"
+```
+
+`resolve` の PMM と PMD は `dc1290ca8c3be739cadcb7909bb4a60ac0c7a293` の `mds_scene_fixture` で作った。旧 `mds_scene_cli` で上記と同じ条件で採取した `native.trace` の SHA-256 は `3ffd1e4a0b5d06f7aaae44087c893664c1d176c2dc5ddfcb3f517b47cb0ffee6`。入力と出力の同一指定は終了値2、モデルの読込失敗は3、出力失敗は7。両方の Rust コマンドは既存の `.tmp` を保護するため、一時ファイルがある場合も7で終了する。

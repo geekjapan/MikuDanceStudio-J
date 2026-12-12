@@ -208,6 +208,22 @@ jobs:
           path: ${{ runner.temp }}/format-facts/evidence/
           retention-days: 7
           if-no-files-found: error
+      - name: 全翻訳単位の構文木を保持するためのメモリを確保
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/format-facts/evidence/memory.log"
+          exec > >(tee "$log") 2>&1
+          free -b
+          # このジョブ専用の一時 VM でのみ追加する。既存のスワップは変更しない。
+          if [[ "${{ runner.environment }}" != github-hosted ]]; then exit 1; fi
+          swap=$(mktemp "$RUNNER_TEMP/format-plan-swap.XXXXXXXX")
+          chmod 600 "$swap"
+          fallocate -l 16G "$swap"
+          sudo chown root:root "$swap"
+          sudo mkswap "$swap"
+          sudo swapon "$swap"
+          free -b
       - name: Exercise complete compiler-owned common plan and atomic output controls
         timeout-minutes: 38
         run: |

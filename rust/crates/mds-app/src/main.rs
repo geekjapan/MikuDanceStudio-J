@@ -10,9 +10,10 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("--mds-trace") => dump::run_trace(&args[1..]),
         Some("--frame-dump") => frame_dump(&args[1..]),
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [<pmm>] | --frame-dump <pmm> <out-dir> <frame>...".into())
+            Err("usage: mds-app [<pmm>] | --frame-dump <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames>".into())
         }
         pmm => window::run(pmm.map(Into::into)),
     };

@@ -1,0 +1,240 @@
+{
+  "commit": "83aa3e151c43129ee880976419a4492cdac4a73f",
+  "workflow": 48971215714,
+  "artifact": 16615563083,
+  "sha256": "fe70c8ac8f72807ad848b8cb03814bede70007d47f5ea901f4eff69322f36189",
+  "files": {
+    "activation/inputs.tsv": {
+      "bytes": 551913,
+      "lines": 22008,
+      "sha256": "c94c55c6644dedf970956c11194cf9e3583696b448c23f9a934a46acdfade9ba"
+    },
+    "activation/native.tsv": {
+      "bytes": 2354193,
+      "lines": 22008,
+      "sha256": "7a0c5d80f8b1ef1cad52daf6e269b662bba606a42afd10cf7d6c4826b3515fdf"
+    },
+    "box-box/inputs.tsv": {
+      "bytes": 1706812,
+      "lines": 11082,
+      "sha256": "ff21d525becf3d57f4a695ed8c6df3b13982beb8463e674c0a7ac7dfe9bb2ae3"
+    },
+    "box-box/native.tsv": {
+      "bytes": 4360891,
+      "lines": 16760,
+      "sha256": "7c102319fb2a39b26134dad94c5e8572c43b8cb94f5766d0da6c6c34ab6bf45b"
+    },
+    "capsule-capsule/inputs.tsv": {
+      "bytes": 197548,
+      "lines": 1282,
+      "sha256": "939e64c5d407f854deeb6d2c9c49e8626b065623153aa9bb8478c14880b5bb85"
+    },
+    "capsule-capsule/native.tsv": {
+      "bytes": 123206,
+      "lines": 846,
+      "sha256": "97c5e9b2a18d38cda001cc1c0e30f538ee3026a693f57a3cdd00ae4acba07212"
+    },
+    "gjk-epa/inputs.tsv": {
+      "bytes": 2082750,
+      "lines": 6810,
+      "sha256": "df38e9f5e3784b6fe10bc357a004f22adb8d5402bd7327f44a244e875d13a8d2"
+    },
+    "gjk-epa/native.tsv": {
+      "bytes": 1507530,
+      "lines": 6810,
+      "sha256": "7562426abf775f8569386e42ddab873cfe4cc5e24a300919900acabb6c153f44"
+    },
+    "gjk-pair/inputs.tsv": {
+      "bytes": 1655296,
+      "lines": 5081,
+      "sha256": "c2d062c601c5cc2a8f9cbf269fb3aec3974511d70d2a7003719c9cf953091522"
+    },
+    "gjk-pair/native.tsv": {
+      "bytes": 991204,
+      "lines": 5081,
+      "sha256": "0404fc2f726b21d0b215537f132dc7563d355391888bce2830c7715e9480d71b"
+    },
+    "islands/inputs.tsv": {
+      "bytes": 629728,
+      "lines": 894,
+      "sha256": "0b49bd903b649aefcc9e80001575ced177ff1e79fa04864ff6d202f90de5a72b"
+    },
+    "islands/native.tsv": {
+      "bytes": 1510479,
+      "lines": 2774,
+      "sha256": "4d991f770ddaac9de1226ddb50d3bc7264e85f65283928f6c283cbb0e39d9407"
+    },
+    "simplex/finite-inputs.tsv": {
+      "bytes": 796600,
+      "lines": 29940,
+      "sha256": "893a9598c0c1088d6211f0f7f8de4d6f1261702fc0247e8839497c6b7de619c8"
+    },
+    "simplex/finite-native.tsv": {
+      "bytes": 9690765,
+      "lines": 29940,
+      "sha256": "ed4f54765e43760520f2708906bca763e5cbad4789a3aa96c3334e7e34c0b753"
+    },
+    "support/inputs.tsv": {
+      "bytes": 204887,
+      "lines": 3377,
+      "sha256": "e22e11df7465941494b2f4957c28c5f1854d5b7914cb236447a96065c2220fd8"
+    },
+    "support/native.tsv": {
+      "bytes": 289312,
+      "lines": 3377,
+      "sha256": "ef87ab09ae5c5bbe59bf7bed847327e4f5a651928dea4ff3f6e8e1c7504f697d"
+    }
+  },
+  "fixed": {
+    "axis-sweep/inputs.tsv": {
+      "path": "axis_sweep_data/inputs.tsv",
+      "sha256": "d4c54489fd9e87f7f186ede30f2d0c53e1af02f26c112757149e2e3001670562",
+      "lines": 4974,
+      "bytes": 138199
+    },
+    "axis-sweep/native.tsv": {
+      "path": "axis_sweep_data/native.tsv",
+      "sha256": "a4da1a802339d3174801b6b79c62260b4e148a7f52c934789d5e02738e9eac3d",
+      "lines": 4974,
+      "bytes": 4590651
+    },
+    "bodies/native.tsv": {
+      "path": "body_data/native.tsv",
+      "sha256": "d7e063427cffe8bd3ecc7ee5db83f0505bb9c7e22af061c64dcf1eefcc1d74f2",
+      "lines": 5247,
+      "bytes": 3286890
+    },
+    "capsule-capsule/selected-inputs.tsv": {
+      "path": "capsule_capsule_data/inputs.tsv",
+      "sha256": "be0f2b4d81e746d879814887b688ba95304b8d99349615ade49b7f9e2af908f7",
+      "lines": 322,
+      "bytes": 59468
+    },
+    "capsule-capsule/selected-native.tsv": {
+      "path": "capsule_capsule_data/native.tsv",
+      "sha256": "799faca66f3d81c46e5bac75ba3017aa6e0ce811c6049637a5b72575bf412d51",
+      "lines": 286,
+      "bytes": 63617
+    },
+    "contact-solver/edges.tsv": {
+      "path": "contact_solver_data/edges.tsv",
+      "sha256": "ae0f3d6650db74d16f38965913720460ea0e33aea8379ae2d51e3f0c46ce3523",
+      "lines": 3,
+      "bytes": 378
+    },
+    "contact-solver/native.tsv": {
+      "path": "contact_solver_data/native.tsv",
+      "sha256": "94f260deb40bf9ffc38212edcdd74af89a66565a8da079ecc24f93d1c146c0a1",
+      "lines": 144,
+      "bytes": 2478130
+    },
+    "contacts/inputs.tsv": {
+      "path": "contact_data/inputs.tsv",
+      "sha256": "f84c8beb3626abfa862ec41485add19154d5ee3a6dc132853da8e0db86564a24",
+      "lines": 2371,
+      "bytes": 341125
+    },
+    "contacts/native.tsv": {
+      "path": "contact_data/native.tsv",
+      "sha256": "e451d7543daba66e239640ec09657cc947d12c13bb1e4d7497d137fbdd305d32",
+      "lines": 2371,
+      "bytes": 782270
+    },
+    "coordinates/native.tsv": {
+      "path": "coordinate_data/native.tsv",
+      "sha256": "3fd04f7f643fe4e191e2dc4424f84f64c0ba7092d641336f8bf54b972ded5657",
+      "lines": 2120,
+      "bytes": 1898410
+    },
+    "gjk-epa/raw-inputs.tsv": {
+      "path": "gjk_epa_data/raw-inputs.tsv",
+      "sha256": "7ae9fd18e47085886e49a9efcc28085ece59720c5a1ae92903675e892f157eed",
+      "lines": 9,
+      "bytes": 2754
+    },
+    "gjk-epa/raw-native.tsv": {
+      "path": "gjk_epa_data/raw-native-linux-x64.tsv",
+      "sha256": "2831fe65a5c36c26bca58c5ed0a83245623356f50a3334e100f1c81ac83c52d8",
+      "lines": 9,
+      "bytes": 1710
+    },
+    "gjk-pair/compact-inputs.tsv": {
+      "path": "gjk_pair_data/inputs.tsv",
+      "sha256": "a0806ee817d293f530a6f1fcf646ac344f2b579b955c6164f73e3b9b7dd96164",
+      "lines": 1800,
+      "bytes": 585690
+    },
+    "gjk-pair/compact-native.tsv": {
+      "path": "gjk_pair_data/native-x64.tsv",
+      "sha256": "8dd1bbcc577f1f50594d444e925c45a9eb7fe7bcf9f1b991db3f5b40cf2f66ad",
+      "lines": 1800,
+      "bytes": 439000
+    },
+    "gjk-pair/fallback-inputs.tsv": {
+      "path": "gjk_pair_data/fallback-inputs.tsv",
+      "sha256": "b866e78a9832b560158b7b90169cac924d961a5b869b4d4cb8dde645b9979f86",
+      "lines": 6,
+      "bytes": 1956
+    },
+    "gjk-pair/fallback-native.tsv": {
+      "path": "gjk_pair_data/fallback-native.tsv",
+      "sha256": "93355d170cf732594680801b78cf824d9b9987bfe58bacc4caaee46f388b3a3f",
+      "lines": 6,
+      "bytes": 739
+    },
+    "joint-rows/native.tsv": {
+      "path": "joint_data/native.tsv",
+      "sha256": "8c4cb5408fedf2d21f31a26036b58fdca2b7b0e6e8a07ac5cb87f8325444917a",
+      "lines": 378,
+      "bytes": 950056
+    },
+    "math/native.tsv": {
+      "path": "data/math-native-bits.tsv",
+      "sha256": "76eab68b60995a7f9a8792e06a084c202ccf5354b5a205c48b5eca08eb97e5ef",
+      "lines": 1115,
+      "bytes": 331058
+    },
+    "pair-cache/inputs.tsv": {
+      "path": "pair_cache_data/inputs.tsv",
+      "sha256": "e2563cde66b8f1526d377137fcc4502502c8245a783e1e71e30c624affd4747d",
+      "lines": 2323,
+      "bytes": 15522
+    },
+    "pair-cache/native.tsv": {
+      "path": "pair_cache_data/native.tsv",
+      "sha256": "934dd09c7ef6b322574924fbe447a85b1b9e99e2c47a214a7ae4f737f5299ae9",
+      "lines": 2323,
+      "bytes": 1149744
+    },
+    "shapes/native.tsv": {
+      "path": "shape_data/native.tsv",
+      "sha256": "83ba3b0b07c245db1ac8460ad1b1e11d184bb833a1a76d676e673290cf2d968d",
+      "lines": 288,
+      "bytes": 66418
+    },
+    "simplex/nonfinite-inputs.tsv": {
+      "path": "simplex_data/nonfinite-inputs.tsv",
+      "sha256": "d9a3379c4403d4d26d0af910d74b4b228caeded1360b36ebab1d79e5196ef7e4",
+      "lines": 172,
+      "bytes": 3781
+    },
+    "simplex/nonfinite-native.tsv": {
+      "path": "simplex_data/nonfinite-native.tsv",
+      "sha256": "b7a711205a045d9ed26bfadb2d089998b8d9ea962a80d979a92cfc9f66cb0c8a",
+      "lines": 172,
+      "bytes": 45885
+    },
+    "solver/factors.tsv": {
+      "path": "solver_data/factors.tsv",
+      "sha256": "f090187b3a026a9e3aba19b16a6cc49ca332b212aeeefba907859696bfeb6a46",
+      "lines": 64,
+      "bytes": 126326
+    },
+    "solver/native.tsv": {
+      "path": "solver_data/native-x86_64.tsv",
+      "sha256": "d0a64453bce494764fcfb8a43bdb284ad4634666aac141ad9ede3a635fa568f5",
+      "lines": 518,
+      "bytes": 4790286
+    }
+  }
+}

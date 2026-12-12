@@ -421,6 +421,8 @@ impl Drawn<'_> {
 
     fn outlines(&self, o: usize) -> bool {
         !self.stage.suppress_outlines
+            && !self.stage.hide_models
+            && !self.stage.transparent_models
             && self
                 .f
                 .pmm
@@ -1391,7 +1393,9 @@ impl Host {
                     }
                 };
                 plan.host.push(MaterialPasses {
-                    body: drawn.order[plan.o].foreground && standard(plan.object_pass),
+                    body: (plan.o >= drawn.f.pmm.models.len() || !drawn.stage.hide_models)
+                        && drawn.order[plan.o].foreground
+                        && standard(plan.object_pass),
                     edge: m.edge && drawn.outlines(plan.o) && standard(PASS_EDGE),
                 });
             }
@@ -1517,7 +1521,10 @@ impl Host {
         mode: i32,
     ) -> Vec<String> {
         let mut skipped = Vec::new();
+        let model = p.o < drawn.f.pmm.models.len();
         if !drawn.visible(p.o)
+            || (model && mode == p.object_pass && drawn.stage.hide_models)
+            || (model && mode == PASS_GROUND && drawn.stage.transparent_models)
             || (mode == p.object_pass && !drawn.order[p.o].foreground)
             || (mode == PASS_EDGE && !drawn.outlines(p.o))
             || p.subsets.iter().all(|s| *s == Subset::Hide)

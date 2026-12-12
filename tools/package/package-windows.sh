@@ -31,13 +31,14 @@ for f in "$vk"/*.dll; do scp -q "$f" "$host:$fwd/vkd3d/"; done
 ssh "$host" "if exist $win\\repo\\.git (git -C $win\\repo fetch -q $win\\w2-package.bundle $branch && git -C $win\\repo reset -q --hard FETCH_HEAD) else (git clone -q -b $branch $win\\w2-package.bundle $win\\repo)"
 
 remote_ps -File "$win\\repo\\tools\\package\\package.ps1" -Root "$win\\repo" -Vkd3d "$win\\vkd3d" \
-  -Out "$win\\out" -Name "$name" | tee "$out/package-windows.log"
+  -Out "$win\\out" -Name "$name" -DedicatedHost | tee "$out/package-windows.log"
 remote_ps -File "$win\\repo\\tools\\windows\\runtask.ps1" -Script "$win\\repo\\tools\\package\\smoke.ps1" \
   -Log "$win\\smoke.log" -TimeoutSec 1800 \
   -ScriptArgs "\"-Zip $win\\out\\$name.zip -Root $win\\repo -Dir $win\\smoke\""
 
 rm -rf "$out/smoke-windows"; mkdir -p "$out/smoke-windows/out"
 scp -q "$host:$fwd/out/$name.zip" "$out/"
+scp -q "$host:$fwd/out/$name.zip.sha256" "$out/"
 scp -q "$host:$fwd/smoke.log" "$out/smoke-windows/smoke.log"
 scp -q "$host:$fwd/smoke/out/*.png" "$out/smoke-windows/out/"
 {

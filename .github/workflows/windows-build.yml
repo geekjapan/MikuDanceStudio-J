@@ -2,12 +2,6 @@ name: Windows build
 
 on:
   workflow_call:
-    inputs:
-      release-tag:
-        description: Existing tag to validate and package; empty for CI
-        required: false
-        default: ''
-        type: string
 
 permissions:
   contents: read
@@ -28,7 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.release-tag || github.ref }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -37,11 +30,6 @@ jobs:
         run: python -I tools/windows/test_runtask.py
       - name: Test DirectX response diagnostics and execution guards
         run: ./tools/ci/test-directx-runtime.ps1
-      - name: Validate tag and version
-        if: inputs.release-tag != ''
-        env:
-          RELEASE_TAG: ${{ inputs.release-tag }}
-        run: python scripts/release.py --tag "$env:RELEASE_TAG"
       - name: Select fresh job-owned Conan cache
         run: |
           $cache = Join-Path $env:RUNNER_TEMP 'dbvt-conan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}'
@@ -165,18 +153,6 @@ jobs:
             out/ci/build/camera-reload-comparison.log
             out/ci/build/camera-reload-comparisons/
           if-no-files-found: error
-      - name: Package
-        if: inputs.release-tag != ''
-        env:
-          RELEASE_TAG: ${{ inputs.release-tag }}
-        run: python scripts/release.py --tag "$env:RELEASE_TAG" --build-dir out/ci/build --arch ${{ matrix.arch }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.release-tag != ''
-        with:
-          name: release-${{ matrix.arch }}
-          path: out/release/*
-          if-no-files-found: error
-
       - name: Measure actual CMake DBVT archive and compare pure Rust
         if: always()
         run: python -I tools/bullet-dbvt-cmake-reference/check.py measure --out-dir out/ci/dbvt-reference

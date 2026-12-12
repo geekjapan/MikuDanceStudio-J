@@ -5,8 +5,7 @@
 //! 494 and A (`command_panel_toggles.cpp:658`), select unregistered 501 and S
 //! (`command_frame_register.cpp:399`), reset 495, copy 496, paste 497 and reverse paste 498
 //! (`command_panel_toggles.cpp:696` to `:730`), and the collapse and expand buttons 502 and 503
-//! (`command_frame_register.cpp:402`; kept in the window, although `Command::SetPanelExpanded`
-//! could now store it in `options[4]`).
+//! (`command_frame_register.cpp:424`, PMM `options[4]`).
 //!
 //! The camera parent combos 449 and 450 (`command_dispatch.cpp:203` to `:293`) are filed under
 //! this area by their id; they exist in camera mode only, so `show` draws them there. The bone
@@ -31,6 +30,8 @@ const NONE: i32 = 2;
 const ROTATE: i32 = 3;
 const MOVE: i32 = 4;
 
+pub(super) const PANEL: super::Panel = super::Panel::new(4, "ctl:502", "ctl:503");
+
 const ACTIONS: &[Action] = &[
     Action::inline("ctl:449"),
     Action::inline("ctl:450"),
@@ -45,8 +46,8 @@ const ACTIONS: &[Action] = &[
     Action::run("ctl:498", |c| paste(c, true), true),
     Action::run("ctl:500", register, true),
     Action::run("ctl:501", select_unregistered, true),
-    Action::inline("ctl:502"),
-    Action::inline("ctl:503"),
+    Action::run(PANEL.collapse, |c| PANEL.set(c, false), false),
+    Action::run(PANEL.expand, |c| PANEL.set(c, true), false),
     Action::run("key:C", |c| model_key(c, toggle_bone_mode), true),
     Action::run("key:X", |c| model_key(c, |c| edit_mode(c, ROTATE)), true),
     Action::run("key:Z", |c| model_key(c, |c| edit_mode(c, MOVE)), true),
@@ -240,18 +241,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
     if selected_index(&ctx.editor.doc).is_none() {
         ui.label("no model selected");
-        return;
-    }
-    let id = egui::Id::unique("bone-panel-expanded");
-    let initial = ctx.editor.doc.pmm.settings.options[4] != 0;
-    let expanded: bool = ui.data(|d| d.get_temp(id)).unwrap_or(initial);
-    // 502 collapses and 503 expands; each shows while the other state holds.
-    if expanded && ui.small_button("-").clicked() {
-        ui.data_mut(|d| d.insert_temp(id, false));
-    } else if !expanded && ui.small_button("+").clicked() {
-        ui.data_mut(|d| d.insert_temp(id, true));
-    }
-    if !expanded {
         return;
     }
     let mode = ctx.editor.doc.pmm.timeline.edit_mode;

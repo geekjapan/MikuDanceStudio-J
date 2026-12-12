@@ -217,7 +217,7 @@ fn select_video(hdrl: &[u8]) -> Result<VideoStream, MovieError> {
         .map(|(_, b)| sub_chunks(&b[4..]))
         .collect();
 
-    let mut best: Option<(u16, VideoStream)> = None;
+    let mut best = None;
     for i in 0..streams as usize {
         let strl = strls.get(i).ok_or(MovieError::GetStream)?;
         let strh = strl
@@ -234,20 +234,17 @@ fn select_video(hdrl: &[u8]) -> Result<VideoStream, MovieError> {
             continue;
         }
         let priority = u16::from_le_bytes([strh[12], strh[13]]);
-        if best.as_ref().is_some_and(|(p, _)| priority >= *p) {
-            continue;
+        if best.is_none_or(|(p, _, _, _, _)| priority < p) {
+            best = Some((priority, i, scale, rate, u32_at(strh, 28).unwrap()));
         }
-        let strf = strl
-            .iter()
-            .find(|(id, _)| id == b"strf")
-            .map(|(_, b)| *b)
-            .unwrap_or(&[]);
-        best = Some((
-            priority,
-            video_stream(i, strf, scale, rate, u32_at(strh, 28).unwrap())?,
-        ));
     }
-    best.map(|(_, v)| v).ok_or(MovieError::NoVideoStream)
+    let (_, index, scale, rate, start) = best.ok_or(MovieError::NoVideoStream)?;
+    let strf = strls[index]
+        .iter()
+        .find(|(id, _)| id == b"strf")
+        .map(|(_, b)| *b)
+        .unwrap_or(&[]);
+    video_stream(index, strf, scale, rate, start)
 }
 
 /// The decoder gate: `AVIStreamGetFrameOpen` returns NULL for a format it

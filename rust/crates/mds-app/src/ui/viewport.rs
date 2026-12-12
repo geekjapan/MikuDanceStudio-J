@@ -101,9 +101,10 @@ fn view(ctx: &mut Ctx, b: ViewButton) -> Result<(), String> {
 
 /// `ConsumeNumpadViewPresets` runs in the stopped branch of the pump only.
 fn numpad(ctx: &mut Ctx, digit: u8) -> Result<(), String> {
-    let focus = ctx.egui.as_ref().is_none_or(|egui| {
-        egui.input(|i| i.viewport().focused.unwrap_or(true)) && !egui.egui_wants_keyboard_input()
-    });
+    let focus = ctx
+        .egui
+        .as_ref()
+        .is_none_or(|egui| super::viewport_active(egui) && !egui.egui_wants_keyboard_input());
     if focus
         && !ctx.editor.playing()
         && (camera_mode(ctx.editor) || !ctx.editor.doc.camera_follows_selected_model(false))

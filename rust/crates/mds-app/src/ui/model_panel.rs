@@ -319,7 +319,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
 /// Tab and Shift+Tab are one-shot chords ([`super::keys`]); the extra key left of Z, VK 226, is
 /// egui's `IntlBackslash` and has no chord name, so it is read here as the C++ reads it.
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
-    if ui.ctx().egui_wants_keyboard_input() {
+    if !super::keyboard_active(ui.ctx()) || ui.ctx().egui_wants_keyboard_input() {
         return;
     }
     let shift = ui.input(|i| {

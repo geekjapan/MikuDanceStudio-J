@@ -8,11 +8,11 @@ publish.workspace = true
 
 [dependencies]
 mds-bullet-core = { path = "../mds-bullet-core" }
-mds-bullet-sys = { path = "../mds-bullet-sys" }
 mds-crtmath = { path = "../mds-crtmath" }
 mds-formats = { path = "../mds-formats" }
 mds-math = { path = "../mds-math" }
 mds-pose = { path = "../mds-pose" }
 
 [dev-dependencies]
+mds-bullet-sys = { path = "../mds-bullet-sys" }
 mds-trace = { path = "../mds-trace" }

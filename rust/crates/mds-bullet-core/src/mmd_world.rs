@@ -55,6 +55,14 @@ impl MmdWorld {
         self.collision.set_motion_state(body, world)
     }
 
+    pub fn reseat(&mut self, body: BodyHandle, world: Transform) -> Result<(), InvalidArgument> {
+        self.collision.reseat(body, world)
+    }
+
+    pub fn stop_at(&mut self, body: BodyHandle, origin: Vec3) -> Result<(), InvalidArgument> {
+        self.collision.stop_at(body, origin)
+    }
+
     pub fn body_transform(&self, body: BodyHandle) -> Result<Transform, InvalidArgument> {
         let objects = self.collision.objects();
         Ok(objects.bodies()[objects.index(body)?].snapshot().world)

@@ -2869,7 +2869,7 @@ unsafe extern "C" fn fold_add(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -2959,7 +2959,7 @@ unsafe extern "C" fn fold_and(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3039,7 +3039,7 @@ unsafe extern "C" fn fold_or(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3119,7 +3119,7 @@ unsafe extern "C" fn fold_bit_xor(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3198,7 +3198,7 @@ unsafe extern "C" fn fold_dot(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3298,7 +3298,7 @@ unsafe extern "C" fn fold_dp2add(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3316,7 +3316,7 @@ unsafe extern "C" fn fold_dp2add(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src3).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src3)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_1: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3434,7 +3434,7 @@ unsafe extern "C" fn fold_div(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3594,7 +3594,7 @@ unsafe extern "C" fn fold_equal(
         );
     }
     if !((*(*src1).node.data_type).e.numeric.r#type.0
-        == (*(*src2).node.data_type).e.numeric.r#type.0)
+        == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0)
     {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -3667,7 +3667,7 @@ unsafe extern "C" fn fold_gequal(
         );
     }
     if !((*(*src1).node.data_type).e.numeric.r#type.0
-        == (*(*src2).node.data_type).e.numeric.r#type.0)
+        == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0)
     {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -3743,7 +3743,7 @@ unsafe extern "C" fn fold_less(
         );
     }
     if !((*(*src1).node.data_type).e.numeric.r#type.0
-        == (*(*src2).node.data_type).e.numeric.r#type.0)
+        == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0)
     {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -3820,7 +3820,7 @@ unsafe extern "C" fn fold_lshift(
                 .as_ptr(),
         );
     }
-    if !((*(*src2).node.data_type).e.numeric.r#type.0 == hlsl_base_type::HLSL_TYPE_INT.0)
+    if !((*(*crate::required(src2)).node.data_type).e.numeric.r#type.0 == hlsl_base_type::HLSL_TYPE_INT.0)
     {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -3908,7 +3908,7 @@ unsafe extern "C" fn fold_mad(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3926,7 +3926,7 @@ unsafe extern "C" fn fold_mad(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src3).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src3)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_1: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -4023,7 +4023,7 @@ unsafe extern "C" fn fold_max(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -4125,7 +4125,7 @@ unsafe extern "C" fn fold_min(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -4230,7 +4230,7 @@ unsafe extern "C" fn fold_mod(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -4347,7 +4347,7 @@ unsafe extern "C" fn fold_mul(
                 .as_ptr(),
         );
     }
-    if !(r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0) {
+    if !(r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0) {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -4437,7 +4437,7 @@ unsafe extern "C" fn fold_nequal(
         );
     }
     if !((*(*src1).node.data_type).e.numeric.r#type.0
-        == (*(*src2).node.data_type).e.numeric.r#type.0)
+        == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0)
     {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -4492,7 +4492,7 @@ unsafe extern "C" fn fold_ternary(
     mut src3: *const hlsl_ir_constant,
 ) -> bool {
     let mut k: ::core::ffi::c_uint = 0;
-    if !((*dst_type).e.numeric.r#type.0 == (*(*src2).node.data_type).e.numeric.r#type.0)
+    if !((*dst_type).e.numeric.r#type.0 == (*(*crate::required(src2)).node.data_type).e.numeric.r#type.0)
     {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -4512,7 +4512,7 @@ unsafe extern "C" fn fold_ternary(
                 .as_ptr(),
         );
     }
-    if !((*dst_type).e.numeric.r#type.0 == (*(*src3).node.data_type).e.numeric.r#type.0)
+    if !((*dst_type).e.numeric.r#type.0 == (*(*crate::required(src3)).node.data_type).e.numeric.r#type.0)
     {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -4592,7 +4592,7 @@ unsafe extern "C" fn fold_rshift(
                 .as_ptr(),
         );
     }
-    if !((*(*src2).node.data_type).e.numeric.r#type.0 == hlsl_base_type::HLSL_TYPE_INT.0)
+    if !((*(*crate::required(src2)).node.data_type).e.numeric.r#type.0 == hlsl_base_type::HLSL_TYPE_INT.0)
     {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -4883,7 +4883,7 @@ pub unsafe extern "C" fn hlsl_fold_constant_exprs(
         hlsl_ir_expr_op::HLSL_OP2_POW => {
             for lane in 0..(*(*instr).data_type).e.numeric.dimx as usize {
                 let base = (*arg1).value.u[lane].f;
-                let exponent = (*arg2).value.u[lane].f;
+                let exponent = (*crate::required(arg2)).value.u[lane].f;
                 res.u[lane].f = if base == 0.0 && exponent > 0.0 {
                     0.0
                 } else {
@@ -5128,8 +5128,8 @@ unsafe extern "C" fn collect_exprs(
     let mut e2: *mut hlsl_ir_expr = ::core::ptr::null_mut::<hlsl_ir_expr>();
     let mut opl: hlsl_ir_expr_op = hlsl_ir_expr_op::HLSL_OP0_ERROR;
     if node1.is_null() || node2.is_null()
-        || (*node1).r#type.0 != hlsl_ir_node_type::HLSL_IR_EXPR.0
-        || (*node2).r#type.0 != hlsl_ir_node_type::HLSL_IR_EXPR.0
+        || (*crate::required(node1)).r#type.0 != hlsl_ir_node_type::HLSL_IR_EXPR.0
+        || (*crate::required(node2)).r#type.0 != hlsl_ir_node_type::HLSL_IR_EXPR.0
     {
         return ::core::ptr::null_mut::<hlsl_ir_node>();
     }
@@ -5223,7 +5223,7 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
         } else {
             ::core::ptr::null_mut::<hlsl_ir_expr>()
         };
-        if !e1.is_null() && (*e1).op.0 == op.0
+        if !e1.is_null() && (*crate::required(e1)).op.0 == op.0
             && (*(*e1).operands[0usize].node).r#type.0
                 != hlsl_ir_node_type::HLSL_IR_CONSTANT.0
             && (*(*e1).operands[1usize].node).r#type.0
@@ -5252,7 +5252,7 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
             }
         }
         if !progress && (*arg1).r#type.0 != hlsl_ir_node_type::HLSL_IR_CONSTANT.0
-            && !e2.is_null() && (*e2).op.0 == op.0
+            && !e2.is_null() && (*crate::required(e2)).op.0 == op.0
             && (*(*e2).operands[0usize].node).r#type.0
                 != hlsl_ir_node_type::HLSL_IR_CONSTANT.0
             && (*(*e2).operands[1usize].node).r#type.0
@@ -5268,7 +5268,7 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
             arg2 = (*e2).operands[1usize].node;
             progress = r#true != 0;
         }
-        if !progress && !e1.is_null() && (*e1).op.0 == op.0
+        if !progress && !e1.is_null() && (*crate::required(e1)).op.0 == op.0
             && {
                 tmp = collect_exprs(
                     ctx,
@@ -5286,7 +5286,7 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
             progress = r#true != 0;
         }
         if !progress && is_op_commutative(op) as ::core::ffi::c_int != 0 && !e1.is_null()
-            && (*e1).op.0 == op.0
+            && (*crate::required(e1)).op.0 == op.0
             && {
                 tmp = collect_exprs(
                     ctx,
@@ -5303,7 +5303,7 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
             arg2 = (*e1).operands[1usize].node;
             progress = r#true != 0;
         }
-        if !progress && !e2.is_null() && (*e2).op.0 == op.0
+        if !progress && !e2.is_null() && (*crate::required(e2)).op.0 == op.0
             && {
                 tmp = collect_exprs(
                     ctx,
@@ -5321,7 +5321,7 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
             progress = r#true != 0;
         }
         if !progress && is_op_commutative(op) as ::core::ffi::c_int != 0 && !e2.is_null()
-            && (*e2).op.0 == op.0
+            && (*crate::required(e2)).op.0 == op.0
             && {
                 tmp = collect_exprs(
                     ctx,

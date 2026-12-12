@@ -29,6 +29,9 @@ pub fn load(
 ) -> Result<Texture, String> {
     let bytes = std::fs::read(path).map_err(|_| D3DXERR_INVALIDDATA.to_string())?;
     let h = header(&bytes).ok_or_else(|| D3DXERR_INVALIDDATA.to_string())?;
+    if texture_type == 9 && (bytes.starts_with(b"\xff\xd8") || bytes.starts_with(b"#?")) {
+        return Err("An undetermined error occurred [80004005]".into());
+    }
     // 0 and D3DX_DEFAULT take the file size rounded up to a power of two.
     let size = |req: i32, file: u32| {
         if req > 0 {
@@ -170,4 +173,26 @@ fn png_has_chunk(b: &[u8], name: &[u8; 4]) -> bool {
         i += 12 + len as usize;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_jpeg_supplies_an_image_plane_but_no_cube_faces() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mds-media/tests/fixtures/bgmovie/picture.jpg");
+        for (texture_type, kind) in [(7, TexKind::Plain), (8, TexKind::Volume)] {
+            let texture = load(&path, texture_type, 32, 24, 1).unwrap();
+            assert_eq!(
+                (texture.kind, texture.width, texture.height, texture.format),
+                (kind, 32, 24, fmt::X8R8G8B8)
+            );
+        }
+        assert_eq!(
+            load(&path, 9, -1, -1, -1).unwrap_err(),
+            "An undetermined error occurred [80004005]"
+        );
+    }
 }

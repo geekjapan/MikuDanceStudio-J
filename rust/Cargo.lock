@@ -1403,6 +1403,8 @@ name = "mds-mmert"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "half",
+ "image",
  "mds-accessory",
  "mds-formats",
  "mds-fx",

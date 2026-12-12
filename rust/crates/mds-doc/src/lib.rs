@@ -1033,6 +1033,7 @@ impl Document {
             if let Some(path) = replacement(ProjectAsset::Accessory(a))? {
                 a.path = charset::fixed_path(&path);
             }
+            a.state.additive = u8::from(a.state.additive == 1);
             accessory::record_name(a);
         }
         // The combo rows stay in place; the accessories move to their rows
@@ -1050,6 +1051,7 @@ impl Document {
         for m in &mut pmm.models {
             // 旧 PMM 読込では 1 だけが表示。保存時は編集後の非ゼロを 1 にする。
             m.selection.load_complete = u8::from(m.selection.load_complete == 1);
+            m.post_load = u8::from(m.post_load == 1);
             for key in m.display_keys.values_mut() {
                 key.visible = u8::from(key.visible == 1);
             }

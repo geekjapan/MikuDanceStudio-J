@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 struct Session {
     editor: Editor,
+    english: bool,
     now: u64,
     root: PathBuf,
     out: PathBuf,
@@ -23,6 +24,100 @@ struct Session {
     messages: Vec<(String, String)>,
 }
 impl Session {
+    fn project_asset(
+        &mut self,
+        asset: mds_doc::ProjectAsset<'_>,
+    ) -> Result<Option<String>, mds_doc::Error> {
+        let name = match asset {
+            mds_doc::ProjectAsset::MissingLegacyModel(raw) => {
+                let name = mds_formats::text::decode_sjis(raw);
+                if self.english {
+                    self.messages.push((
+                        "open file".into(),
+                        format!(
+                            "Cannot open the model file:{name}\\n\\nPlease select the same model"
+                        ),
+                    ));
+                } else {
+                    self.messages.push((
+                        "ファイル読込".into(),
+                        format!(
+                            "{name}のモデルファイルが見つかりません\\n\\n\
+                            モデルファイルの場所を指定して下さい\\n\\n\
+                            (ポリゴン頂点数やボーン構造、表情の種類等全く同じモデルファイルでないと\\n\
+                            読み込みエラーが発生しMMDが強制終了する可能性がありますので注意して下さい)"
+                        ),
+                    ));
+                }
+                name
+            }
+            mds_doc::ProjectAsset::Accessory(acc) => {
+                if acc.path.text.contains('\\')
+                    && resolve(&self.root, &self.out, &acc.path.text).is_file()
+                {
+                    return Ok(None);
+                }
+                let name = &acc.name.text;
+                if self.english {
+                    self.messages.push(("load accessory".into(), concat!(
+                        "Cannot find xfile!!\\n\\n",
+                        "If Japanese font is included in the filename,please rewrite it in English font."
+                    ).into()));
+                    self.messages.push((
+                        "open file".into(),
+                        format!("Cannot open file:{name}.\\n\\nPlease select accessory of {name}."),
+                    ));
+                } else {
+                    self.messages
+                        .push(("アクセサリ読込".into(), "xファイルが見つかりません".into()));
+                    self.messages.push(("ファイル読込".into(), format!("アクセサリファイル({name})が見つかりません\\n\\n{name}の場所を指定して下さい(代替可)")));
+                }
+                name.clone()
+            }
+        };
+        self.answers.pop_front().map(Some).ok_or_else(|| {
+            mds_doc::Error::Format(format!("unexpected open file dialog for {name}"))
+        })
+    }
+
+    fn report_edit(&mut self, name: &str, model_notice: bool) {
+        let message = match (name, self.editor.doc.edit.reported, self.english) {
+            ("delete unused", Some(n), true) => {
+                Some(("delete unused frame", format!("{n} point was deleted.")))
+            }
+            ("delete unused", Some(n), false) => Some((
+                "不要ポイントの削除",
+                format!("{n}個のポイントを削除しました"),
+            )),
+            ("register blink", Some(n), true) => {
+                Some(("register blinking", format!("{n} blinking is registerd")))
+            }
+            ("register blink", Some(n), false) => {
+                Some(("まばたき追加", format!("{n}回のまばたきを追加しました")))
+            }
+            ("save pmd refused", _, true) => Some((
+                "save enhanced model",
+                "A PMX model cannot be saved as a PMD.".into(),
+            )),
+            ("save pmd refused", _, false) => Some((
+                "拡張モデル保存",
+                "PMXモデルは拡張モデル保存できません".into(),
+            )),
+            (_, _, true) if model_notice => Some((
+                "enhance model",
+                "Please preserve the edit result as a new model by 'save enhanced model'.".into(),
+            )),
+            (_, _, false) if model_notice => Some((
+                "モデル拡張",
+                "編集結果は'拡張モデル保存'で新しいモデルとして保存して下さい".into(),
+            )),
+            _ => None,
+        };
+        if let Some((caption, text)) = message {
+            self.messages.push((caption.into(), text));
+        }
+    }
+
     fn after_frame(&mut self) -> Result<(), String> {
         let editor = &mut self.editor;
         mds_doc::frame::write_back(&mut editor.doc, &editor.physics.scene.models);
@@ -54,10 +149,14 @@ impl Session {
             if !dropped {
                 return Err("menu item 224 is disabled".into());
             }
-            self.messages.push((
-                "vsq".into(),
-                "カメラ・照明モードではvsqデータは読めません".into(),
-            ));
+            self.messages.push(if self.english {
+                ("open vsq data".into(), "Not selected model!".into())
+            } else {
+                (
+                    "vsq".into(),
+                    "カメラ・照明モードではvsqデータは読めません".into(),
+                )
+            });
             return Ok(());
         }
         let result = self.editor.lip_sync(&path, dropped)?;
@@ -65,7 +164,7 @@ impl Session {
             let mds_vsq::Stop::Rejected(reject) = stop else {
                 return Err(format!("lip sync stopped: {stop:?}"));
             };
-            let (text, caption) = reject.message(false);
+            let (text, caption) = reject.message(self.english);
             let caption = mds_formats::text::decode_sjis(caption);
             let text = mds_formats::text::decode_sjis(text);
             if !dropped {
@@ -135,7 +234,7 @@ impl Session {
                 viewport: None,
                 status: &mut status,
             };
-            crate::ui::file::drop_files(&mut ctx, &[path]);
+            crate::ui::file::drop_in_language(&mut ctx, &[path], self.english);
             if let Some((title, text)) = status.split_once(": ") {
                 self.messages
                     .push((title.to_owned(), text.replace('\n', "\\n")));
@@ -179,25 +278,8 @@ impl Host for Session {
     ) -> Result<(), String> {
         let path = resolve(&self.root, &self.out, path);
         let mut doc = self.editor.doc.clone();
-        doc.load_scene_with_assets(data, &mut *read, |asset| {
-            let name = match asset {
-                mds_doc::ProjectAsset::MissingLegacyModel(raw) => {
-                    let name = mds_formats::text::decode_sjis(raw);
-                    self.messages.push(("ファイル読込".into(), format!("{name}のモデルファイルが見つかりません\\n\\nモデルファイルの場所を指定して下さい\\n\\n(ポリゴン頂点数やボーン構造、表情の種類等全く同じモデルファイルでないと\\n読み込みエラーが発生しMMDが強制終了する可能性がありますので注意して下さい)")));
-                    name
-                }
-                mds_doc::ProjectAsset::Accessory(acc) => {
-                    if acc.path.text.contains('\\') && resolve(&self.root, &self.out, &acc.path.text).is_file() {
-                        return Ok(None);
-                    }
-                    let name = &acc.name.text;
-                    self.messages.push(("アクセサリ読込".into(), "xファイルが見つかりません".into()));
-                    self.messages.push(("ファイル読込".into(), format!("アクセサリファイル({name})が見つかりません\\n\\n{name}の場所を指定して下さい(代替可)")));
-                    name.clone()
-                }
-            };
-            self.answers.pop_front().map(Some).ok_or_else(|| mds_doc::Error::Format(format!("unexpected open file dialog for {name}")))
-        }).map_err(|e| e.to_string())?;
+        doc.load_scene_with_assets(data, &mut *read, |asset| self.project_asset(asset))
+            .map_err(|e| e.to_string())?;
         crate::scene::checked_media(&doc, &self.root)?;
         if doc.pmm.settings.options[0] != 0 {
             let frame = f64::from(doc.pmm.timeline.current_frame);
@@ -359,6 +441,7 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
     let editor = Editor::new(doc, Some(root.join("Untitled.pmm")))?;
     let mut runner = Runner::with_host(Session {
         editor,
+        english: crate::ui::help::startup_english(root),
         now: 0,
         root: root.into(),
         out: out.into(),
@@ -459,31 +542,7 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
                         || step.name == "dialog ok" && runner.model_dialog_open();
                     let saved = runner.step(step.text, &mut read)?;
                     let session = &mut runner.doc;
-                    let doc = &session.editor.doc;
-                    if let Some(n) = doc.edit.reported {
-                        if step.name == "delete unused" {
-                            session.messages.push((
-                                "不要ポイントの削除".into(),
-                                format!("{n}個のポイントを削除しました"),
-                            ));
-                        } else if step.name == "register blink" {
-                            session.messages.push((
-                                "まばたき追加".into(),
-                                format!("{n}回のまばたきを追加しました"),
-                            ));
-                        }
-                    }
-                    if model_notice {
-                        session.messages.push((
-                            "モデル拡張".into(),
-                            "編集結果は'拡張モデル保存'で新しいモデルとして保存して下さい".into(),
-                        ));
-                    } else if step.name == "save pmd refused" {
-                        session.messages.push((
-                            "拡張モデル保存".into(),
-                            "PMXモデルは拡張モデル保存できません".into(),
-                        ));
-                    }
+                    session.report_edit(step.name, model_notice);
                     for saved in saved {
                         let path = out.join(&saved.name);
                         write(&path, &saved.bytes)?;

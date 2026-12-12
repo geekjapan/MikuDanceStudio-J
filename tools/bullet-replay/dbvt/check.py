@@ -16,7 +16,6 @@ from zipfile import ZipFile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 NUMERIC = ROOT / 'rust/crates/mds-bullet/tests/dbvt_data'
-DBVT = ROOT / 'tools/bullet-rust-dbvt-check'
 RUSTC = ['rustup', 'run', '1.95.0', 'rustc', '--edition=2021', '-D', 'warnings', '-C', 'opt-level=2']
 HOSTS = ('windows-x64', 'linux-x64', 'linux-arm64', 'macos-arm64', 'windows-x64-ffi')
 
@@ -63,9 +62,9 @@ def validate_corpus(data):
 def validate_test_result(data):
     summaries = re.findall(rb'test result: (.+)', data)
     if len(summaries) != 1 or not re.fullmatch(
-            rb'ok\. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in .+',
+            rb'ok\. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in .+',
             summaries[0]):
-        raise AssertionError('expected all 18 DBVT tests with none ignored or filtered')
+        raise AssertionError('expected all 19 DBVT tests with none ignored or filtered')
 
 
 def parse_snapshot(line, op, *, rust=False):
@@ -233,7 +232,7 @@ def reference(folder=None):
     if set(files) != expected:
         raise ValueError('DBVT の記録に不足または余分なファイルがあります')
     inputs = read_data('inputs', files['inputs'])
-    generated = subprocess.check_output([sys.executable, '-I', '-B', DBVT / 'cases.py'])
+    generated = subprocess.check_output([sys.executable, '-I', '-B', HERE / 'cases.py'])
     if validate_corpus(inputs) != 2355 or inputs != generated.replace(b'\r\n', b'\n'):
         raise ValueError('旧検査と入力が異なります')
     return manifest
@@ -254,7 +253,7 @@ def build(work):
     suffix = '.exe' if os.name == 'nt' else ''
     lifecycle = work / ('lifecycle' + suffix)
     replay = work / ('replay' + suffix)
-    compile_rust([*deps, DBVT / 'lifecycle.rs', '-o', lifecycle])
+    compile_rust([*deps, HERE / 'lifecycle.rs', '-o', lifecycle])
     compile_rust([*deps, '--test', HERE / 'replay.rs', '-o', replay])
     return lifecycle, replay
 
@@ -290,7 +289,7 @@ def replay_host(key, info, files, work, out, programs):
     if actual != set((HERE / 'required.txt').read_text(encoding='utf-8').splitlines()):
         raise ValueError(f'DBVT 試験一覧が異なります ({key})')
     compare_streams(work)
-    print(key, policy, '18 tests, 4 x 2355 operations, 10 life cycles', flush=True)
+    print(key, policy, '19 tests, 4 x 2355 operations, 10 life cycles', flush=True)
     return dict(policy=policy, artifact=info['artifact'], tests=sorted(actual), operations=4 * 2355,
                 lifecycle=len(events))
 

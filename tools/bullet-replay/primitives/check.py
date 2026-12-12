@@ -22,7 +22,6 @@ import mutations
 
 BULLET = Path("rust/crates/mds-bullet")
 TESTS = BULLET / "tests"
-DBVT = Path("tools/bullet-rust-dbvt-check")
 RUSTC = ["rustup", "run", "1.95.0", "rustc", "--edition=2021"]
 EXTENDED = ("box-box", "capsule-capsule", "simplex")
 PROFILES = ("activation", "gjk-epa", "gjk-pair", "islands", "support")
@@ -96,9 +95,6 @@ def stage_sources(work, full):
     # テスト用のコピーだけを拡張して既存の非公開関数を使う。製品のソースは変更しない。
     for directory in (BULLET / "src/core", TESTS):
         shutil.copytree(ROOT / directory, work / directory)
-    (work / DBVT).mkdir(parents=True, exist_ok=True)
-    for name in ("fixtures.rs", "native-topdown-nontermination.tsv"):
-        shutil.copyfile(ROOT / DBVT / name, work / DBVT / name)
     if full:
         extra = (HERE / "full_trace.rs").read_bytes()
         for case in EXTENDED:

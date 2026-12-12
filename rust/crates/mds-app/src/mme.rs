@@ -180,6 +180,8 @@ pub fn emm_path(pmm: &Path) -> PathBuf {
 pub(crate) fn edit_stage<'a>(doc: &Document, mut stage: Stage<'a>) -> Stage<'a> {
     if doc.pmm.timeline.edit_mode < 2 {
         stage.self_shadow = None;
+        stage.ground_shadow = None;
+        stage.suppress_outlines = true;
     }
     stage
 }

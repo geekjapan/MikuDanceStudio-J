@@ -5,6 +5,7 @@
 
 use crate::editor::Editor;
 use eframe::egui_wgpu;
+use mds_mmert::Gpu;
 use mds_render::Renderer;
 
 /// Hardware multisampling of the window. WebGPU guarantees 4 for `Rgba8Unorm` and
@@ -15,8 +16,7 @@ pub const WINDOW_SAMPLES: u32 = 4;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub struct Viewport {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    gpu: Gpu,
     renderer: Renderer,
     target: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// When the last MME frame was drawn (its `ELAPSEDTIME`).
@@ -25,10 +25,13 @@ pub struct Viewport {
 
 impl Viewport {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Viewport, String> {
+        Self::on_gpu(Gpu::from_device(device, queue, "window"))
+    }
+
+    fn on_gpu(gpu: Gpu) -> Result<Viewport, String> {
         Ok(Viewport {
-            device: device.clone(),
-            queue: queue.clone(),
-            renderer: Renderer::new(device, queue)?,
+            renderer: Renderer::new(&gpu.device, &gpu.queue)?,
+            gpu,
             target: None,
             last_mme: None,
         })
@@ -47,7 +50,7 @@ impl Viewport {
             .as_ref()
             .is_none_or(|(t, _)| [t.width(), t.height()] != size);
         if resized {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("viewport"),
                 size: wgpu::Extent3d {
                     width: size[0],
@@ -68,9 +71,7 @@ impl Viewport {
             self.target = Some((texture, view));
         }
         let (texture, view) = self.target.as_ref().expect("target created above");
-        editor
-            .mme
-            .retry_failed_device(&editor.doc, size, &self.device, &self.queue);
+        editor.mme.retry_failed_device(&editor.doc, size, &self.gpu);
         if editor.mme.active() {
             let now = std::time::Instant::now();
             let elapsed = self.last_mme.map_or(0.0, |t| (now - t).as_secs_f32());
@@ -83,14 +84,9 @@ impl Viewport {
                 } else {
                     crate::mme::edit_stage(doc, *stage)
                 };
-                editor.mme.render_into_with_stage(
-                    (&self.device, &self.queue),
-                    doc,
-                    physics,
-                    &shot,
-                    texture,
-                    stage,
-                )
+                editor
+                    .mme
+                    .render_into_with_stage(&self.gpu, doc, physics, &shot, texture, stage)
             })??;
             return Ok((texture, view, resized));
         }
@@ -127,7 +123,9 @@ pub struct WindowViewport {
 impl WindowViewport {
     pub fn new(egui: &egui_wgpu::RenderState) -> Result<WindowViewport, String> {
         Ok(WindowViewport {
-            viewport: Viewport::new(&egui.device, &egui.queue)?,
+            viewport: Viewport::on_gpu(
+                Gpu::from_device(&egui.device, &egui.queue, "window").with_adapter(&egui.adapter),
+            )?,
             egui: egui.clone(),
             texture: None,
         })

@@ -203,7 +203,7 @@ struct Standard {
 enum StandardPass {
     Scene,
     Background,
-    Foreground,
+    Foreground { offscreen: bool },
     Offscreen,
     ShadowMap,
 }
@@ -632,6 +632,13 @@ impl Host {
             Ok(effect) => {
                 if effect.sas.has_errors {
                     report.load_failure(file, &effect.sas.log, optional);
+                } else if first && !effect.sas.log.is_empty() {
+                    report.log.push(
+                        effect
+                            .sas
+                            .log
+                            .replace(&effect.sas.path, &file.to_string_lossy()),
+                    );
                 }
                 if let Some(e) = &effect.hlsl_error {
                     report.load_failure(file, e, optional);
@@ -1085,6 +1092,9 @@ impl Host {
                         &base,
                         Some(owner),
                     ));
+                    if let Some(created) = &self.effects[c].effect.created[r] {
+                        created.resolve_turn(gpu);
+                    }
                 }
             }
         }
@@ -1241,7 +1251,9 @@ impl Host {
                     }
                 }
             }
-            StandardPass::Foreground
+            StandardPass::Foreground {
+                offscreen: turn.is_some(),
+            }
         } else if turn.is_some() {
             StandardPass::Offscreen
         } else {
@@ -1521,7 +1533,14 @@ impl Host {
             &view,
             &frame,
             &stage,
-            STANDARD_SAMPLES,
+            if matches!(
+                pass,
+                StandardPass::Offscreen | StandardPass::Foreground { offscreen: true }
+            ) {
+                target.color.sample_count()
+            } else {
+                STANDARD_SAMPLES
+            },
             StandardDraw {
                 models: &model_masks,
                 accessories: &accessory_masks,
@@ -1529,7 +1548,7 @@ impl Host {
             },
         )?;
         let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
-        let stencil = (pass == StandardPass::Foreground
+        let stencil = (matches!(pass, StandardPass::Foreground { .. })
             && target.depth.format().has_stencil_aspect())
         .then_some(&target.depth);
         blit.run(gpu, &view, &target.color, BlitMode::Over, stencil);
@@ -1618,8 +1637,15 @@ struct Blit {
     shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    pipelines:
-        HashMap<(wgpu::TextureFormat, BlitMode, Option<wgpu::TextureFormat>), wgpu::RenderPipeline>,
+    pipelines: HashMap<
+        (
+            wgpu::TextureFormat,
+            BlitMode,
+            Option<wgpu::TextureFormat>,
+            u32,
+        ),
+        wgpu::RenderPipeline,
+    >,
 }
 
 const BLIT: &str = "
@@ -1684,14 +1710,19 @@ impl Blit {
         let depth = mode == BlitMode::Depth;
         let over = mode == BlitMode::Over;
         let format = dst.format();
-        let blendable = format
-            .guaranteed_format_features(gpu.features)
+        let blendable = gpu
+            .format_features(format)
             .flags
             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
         let (shader, layout) = (&self.shader, &self.pipeline_layout);
         let pipeline = self
             .pipelines
-            .entry((format, mode, stencil.map(wgpu::Texture::format)))
+            .entry((
+                format,
+                mode,
+                stencil.map(wgpu::Texture::format),
+                dst.sample_count(),
+            ))
             .or_insert_with(|| {
                 let targets = [Some(wgpu::ColorTargetState {
                     format,
@@ -1735,7 +1766,10 @@ impl Blit {
                         },
                         primitive: Default::default(),
                         depth_stencil,
-                        multisample: Default::default(),
+                        multisample: wgpu::MultisampleState {
+                            count: dst.sample_count(),
+                            ..Default::default()
+                        },
                         fragment: Some(wgpu::FragmentState {
                             module: shader,
                             entry_point: Some(match mode {

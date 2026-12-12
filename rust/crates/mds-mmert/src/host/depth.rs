@@ -15,6 +15,7 @@ pub(super) enum Pass {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     pass: Pass,
+    samples: u32,
     depth: wgpu::TextureFormat,
     color: Option<wgpu::TextureFormat>,
     hull: bool,
@@ -111,8 +112,8 @@ impl Depth {
                 }
             };
             let colors = [key.color.map(|format| {
-                let blendable = format
-                    .guaranteed_format_features(gpu.features)
+                let blendable = gpu
+                    .format_features(format)
                     .flags
                     .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
                 wgpu::ColorTargetState {
@@ -155,7 +156,10 @@ impl Depth {
                         stencil,
                         bias: Default::default(),
                     }),
-                    multisample: Default::default(),
+                    multisample: wgpu::MultisampleState {
+                        count: key.samples,
+                        ..Default::default()
+                    },
                     fragment: key.color.map(|_| wgpu::FragmentState {
                         module: shader,
                         entry_point: Some(if use_alpha {
@@ -212,7 +216,7 @@ impl Depth {
         });
         let depth = target.depth.create_view(&Default::default());
         let output = matches!(pass, Pass::Ground | Pass::Zplot)
-            .then(|| target.color.create_view(&Default::default()));
+            .then(|| crate::exec::single_view(&target.color, 0));
         let attachments = [output.as_ref().map(|view| wgpu::RenderPassColorAttachment {
             view,
             depth_slice: None,
@@ -275,6 +279,7 @@ impl Depth {
                     gpu,
                     Key {
                         pass,
+                        samples: target.depth.sample_count(),
                         depth: depth_format,
                         color: output.as_ref().map(|_| target.color.format()),
                         hull: hull.is_some(),

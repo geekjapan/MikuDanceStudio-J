@@ -60,7 +60,7 @@ fn fixture(variant: u8) -> Model {
         bone.slot_index = if variant & 4 != 0 { -1 } else { (b % 2) as i32 };
         bone.has_rigid_body = u8::from(variant & 8 == 0);
         bone.physics_disabled = variant % 2;
-        bone.rigid_idx = if variant % 3 == 0 { 40 } else { 3 };
+        bone.rigid_idx = if variant.is_multiple_of(3) { 40 } else { 3 };
         bone.ik_backup = std::array::from_fn(|c| (c + 1) as f32 * 0.125);
         bone.rot_quat = [0.0; 4];
     }

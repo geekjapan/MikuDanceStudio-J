@@ -375,8 +375,12 @@ impl Editor {
         if let Some(w) = wave {
             audio::stop();
             self.wave = None;
-            if self.doc.pmm.wave.enabled != 0 {
-                self.wave = Some(Arc::new(w.map_err(|e| format!("WAV: {e:?}"))?));
+            match w {
+                Ok(wave) => self.wave = Some(Arc::new(wave)),
+                Err(mds_media::wav::Reject::NotPcm) => {
+                    return Err("WAVE: WAVE(PCM)ファイルではありません".into());
+                }
+                Err(_) => {}
             }
         }
         if new_scene {

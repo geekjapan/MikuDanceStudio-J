@@ -174,19 +174,23 @@ impl Wave {
         Wave::from_bytes(std::fs::read(path)?).map_err(Error::Reject)
     }
 
-    /// `WaveLoadFile` on the bytes of a file.
-    pub fn from_bytes(file: Vec<u8>) -> Result<Wave, Reject> {
-        if file.get(..4) != Some(&b"RIFF"[..]) || u16_at(&file, 20) != 1 {
+    /// 波形のメモリを確保せず、読み込み時と同じ条件でデータを検査する。
+    pub fn validate(file: &[u8]) -> Result<(), Reject> {
+        Self::layout(file).map(|_| ())
+    }
+
+    fn layout(file: &[u8]) -> Result<(Format, DataChunk, i32, usize), Reject> {
+        if file.get(..4) != Some(&b"RIFF"[..]) || u16_at(file, 20) != 1 {
             return Err(Reject::NotPcm);
         }
         let format = Format {
-            channels: u16_at(&file, 22),
-            samples_per_sec: u32_at(&file, 24),
-            avg_bytes_per_sec: u32_at(&file, 28),
-            block_align: u16_at(&file, 32),
-            bits_per_sample: u16_at(&file, 34),
+            channels: u16_at(file, 22),
+            samples_per_sec: u32_at(file, 24),
+            avg_bytes_per_sec: u32_at(file, 28),
+            block_align: u16_at(file, 32),
+            bits_per_sample: u16_at(file, 34),
         };
-        let data = scan_data_chunk(&file, SCAN_START).ok_or(Reject::NoDataChunk)?;
+        let data = scan_data_chunk(file, SCAN_START).ok_or(Reject::NoDataChunk)?;
         let avg = format.avg_bytes_per_sec as f32;
         let block = i32::from(format.block_align);
         if block == 0 {
@@ -201,6 +205,12 @@ impl Wave {
         let columns = (data.size / col_bytes)
             .checked_add(1)
             .ok_or(Reject::Unusable)? as usize;
+        Ok((format, data, col_bytes, columns))
+    }
+
+    /// `WaveLoadFile` on the bytes of a file.
+    pub fn from_bytes(file: Vec<u8>) -> Result<Wave, Reject> {
+        let (format, data, col_bytes, columns) = Self::layout(&file)?;
         let empty = || Waveform {
             len: columns,
             stored: Vec::new(),

@@ -272,6 +272,23 @@ impl<H: Host> Runner<H> {
             }
             ["select", "camera"] => Command::SelectCameraMode,
             ["frame", f] => Command::SetFrame(atol(f, 8) as u32),
+            // 位置と角度の欄はカメラとボーンで共用する。距離欄はカメラ操作時だけ読み取る。
+            ["bone", what @ ("position" | "rotation"), x, y, z]
+            | ["camera", what @ ("position" | "rotation"), x, y, z]
+                if self.doc.borrow().selected_model().is_some() =>
+            {
+                let base = if *what == "position" { 0 } else { 3 };
+                for (i, v) in [x, y, z].into_iter().enumerate() {
+                    let cmd = Command::BoneReadoutEdit {
+                        axis: base + i as u8,
+                        value: atof(v, 100),
+                    };
+                    self.doc.apply_command(cmd)?;
+                }
+                return Ok(Vec::new());
+            }
+            ["bone", "position" | "rotation", ..] => return Err("no model selected".into()),
+            ["camera", "distance", _] if !self.doc.borrow().camera_mode() => return Ok(Vec::new()),
             ["camera", "position", x, y, z] => {
                 for (axis, v) in [x, y, z].into_iter().enumerate() {
                     let mut v = atof(v, 100);
@@ -326,7 +343,12 @@ impl<H: Host> Runner<H> {
                 return Ok(Vec::new());
             }
             ["shadow", "mode", m] => Command::SetSelfShadow {
-                mode: m.parse().map_err(|_| "bad mode")?,
+                mode: match *m {
+                    "0" => 0,
+                    "1" => 1,
+                    "2" => 2,
+                    _ => return Err("the self-shadow mode is 0, 1, or 2".into()),
+                },
                 distance: self.doc.borrow().pmm.physics_interval,
             },
             ["shadow", "range", v] => {
@@ -435,15 +457,7 @@ impl<H: Host> Runner<H> {
                     .ok_or_else(|| format!("the selected model has no bone {name}"))?;
                 Command::SelectBones(vec![b as u32])
             }
-            ["bone", what @ ("position" | "rotation"), x, y, z] => {
-                let base = if *what == "position" { 0 } else { 3 };
-                for (i, v) in [x, y, z].into_iter().enumerate() {
-                    let cmd = Command::BoneReadoutEdit {
-                        axis: base + i as u8,
-                        value: atof(v, 100),
-                    };
-                    self.doc.apply_command(cmd)?;
-                }
+            ["register", "bone"] if self.doc.borrow().selected_model().is_none() => {
                 return Ok(Vec::new());
             }
             ["register", "bone"] => Command::RegisterBoneKeys,
@@ -528,9 +542,14 @@ impl<H: Host> Runner<H> {
                     .ok_or_else(|| format!("no bone {bone}"))?;
                 Command::SetAccessoryParentBone(b as u32)
             }
-            ["register", "accessory"] => Command::RegisterGlobalKeys(vec![GlobalTrack::Accessory(
-                self.doc.borrow().pmm.selected_accessory_slot,
-            )]),
+            ["register", "accessory"] => {
+                let pmm = &self.doc.borrow().pmm;
+                let slot = pmm.selected_accessory_slot;
+                if !pmm.accessories.iter().any(|a| a.slot == slot) {
+                    return Ok(Vec::new());
+                }
+                Command::RegisterGlobalKeys(vec![GlobalTrack::Accessory(slot)])
+            }
             ["select", "morph", lane, name] => {
                 let lane = lane_of(lane)?;
                 Command::SelectMorphLane {
@@ -567,8 +586,17 @@ impl<H: Host> Runner<H> {
             }
             ["load", "vmd", p] => Command::LoadMotion(load(p)?),
             ["copy"] => Command::Copy,
-            ["paste"] => Command::Paste,
-            ["paste", "reverse"] => Command::PasteMirrored,
+            ["paste"] | ["paste", "reverse"] => {
+                let (cmd, control) = if w.len() == 1 {
+                    (Command::Paste, 421)
+                } else {
+                    (Command::PasteMirrored, 422)
+                };
+                if self.doc.borrow().paste_runs(&cmd) == Some(false) {
+                    return Err(format!("control {control} is disabled"));
+                }
+                cmd
+            }
             ["paste", "different"] => Command::PasteToSelectedBone,
             ["delete"] => Command::DeleteSelectedKeys,
             ["line", op, track] => Command::FrameLine {
@@ -757,6 +785,9 @@ impl<H: Host> Runner<H> {
             },
             // The refusal is a box; no file is written.
             ["save", "pmd", "refused", name] => {
+                if self.doc.borrow().selected_model().is_none() {
+                    return Err("the handler showed no box".into());
+                }
                 return match self.doc.borrow_mut().save_pmd(&format!(".\\{name}")) {
                     Err(_) => Ok(Vec::new()),
                     Ok(_) => Err(format!("{name} was saved, not refused")),

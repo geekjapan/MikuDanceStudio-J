@@ -87,6 +87,13 @@ pub const FORMATS: [(&str, u32); 60] = [
     ("CxV8U8", 117),
 ];
 
+pub fn texture_format_name(format: u32) -> String {
+    FORMATS
+        .iter()
+        .find(|(_, id)| *id == format)
+        .map_or_else(|| format.to_string(), |(name, _)| name.to_string())
+}
+
 struct Entry {
     id: i32,
     name: &'static str,
@@ -227,6 +234,10 @@ pub struct Texture {
 }
 
 impl Texture {
+    pub fn auto_mips(&self) -> bool {
+        self.usage & 0x400 != 0
+    }
+
     pub fn is_render_target(&self) -> bool {
         self.usage & 1 != 0
     }
@@ -1004,26 +1015,22 @@ impl Sas {
         res.mip_levels = if mip_raw >= 0 { mip_raw } else { 1 };
 
         if let Some(f) = self.ann_string(&p, "Format", 0) {
-            let lower = f.to_ascii_lowercase();
-            let stripped = lower
-                .strip_prefix("fmt_")
-                .or_else(|| lower.strip_prefix("d3dfmt_"))
-                .unwrap_or(&lower);
+            let stripped = ["FMT_", "D3DFMT_"]
+                .into_iter()
+                .find_map(|prefix| {
+                    f.get(..prefix.len())
+                        .filter(|text| text.eq_ignore_ascii_case(prefix))
+                        .map(|_| &f[prefix.len()..])
+                })
+                .unwrap_or(&f);
             match FORMATS
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(stripped))
             {
                 Some((_, v)) => res.format = *v,
                 None => {
-                    let raw = if f.len() >= 4 && f[..4].eq_ignore_ascii_case("FMT_") {
-                        &f[4..]
-                    } else if f.len() >= 7 && f[..7].eq_ignore_ascii_case("D3DFMT_") {
-                        &f[7..]
-                    } else {
-                        &f
-                    };
                     return self.fail(format!(
-                        "Error: unknown texture format: {raw}  (parameter: '{name}')\n"
+                        "Error: unknown texture format: {stripped}  (parameter: '{name}')\n"
                     ));
                 }
             }
@@ -1181,6 +1188,26 @@ impl Sas {
             res.req_height
         } as u32;
         let mip = res.tex_mips as u32;
+        let mut format = res.format;
+        if matches!(res.semantic, SEM_RENDER_COLOR | SEM_OFFSCREEN) && res.texture_type != 9 {
+            format = match render_format(res) {
+                Ok(f) => f,
+                Err(error) => {
+                    self.fail(format!(
+                        "Error: failed to create texture (parameter: '{}'): {error}\n",
+                        res.name
+                    ));
+                    return;
+                }
+            };
+            if format != res.format {
+                let old = texture_format_name(res.format);
+                let new = texture_format_name(format);
+                self.logf(format!(
+                    "Warning: texture format of '{}' was automatically adjusted: {w}x{h}({old}) -> {w}x{h}({new})\n", res.name
+                ));
+            }
+        }
         let r = &mut self.resources[i];
         if r.semantic == SEM_RENDER_DEPTH {
             r.surface = Some((w, h, r.format));
@@ -1203,7 +1230,7 @@ impl Sas {
                     width: w,
                     height: w,
                     levels: levels(mip, w, w),
-                    format: r.format,
+                    format,
                     pool,
                     usage,
                 }
@@ -1214,7 +1241,7 @@ impl Sas {
                     width: w,
                     height: h,
                     levels: 1,
-                    format: r.format,
+                    format,
                     pool: 0,
                     usage: 0x401,
                 }
@@ -1224,7 +1251,7 @@ impl Sas {
                     width: w,
                     height: h,
                     levels: levels(mip, w, h),
-                    format: r.format,
+                    format,
                     pool,
                     usage,
                 }
@@ -1662,6 +1689,37 @@ fn version(profile: &str) -> u32 {
         })
     };
     (digit(3) << 8) | digit(5)
+}
+
+// D3DXCreateTexture の代替形式。自動 mip は CreateTexture を直接呼ぶ。
+fn render_format(r: &Resource) -> Result<u32, &'static str> {
+    let requested = r.format;
+    let adjusted = match requested {
+        70 | 71 | 73 | 75 | 77 | 79 | 80 | 82 | 83 => {
+            return Err(if r.tex_mips <= 0 {
+                "Invalid call [8876086C]"
+            } else {
+                "unsupported parameter"
+            });
+        }
+        20 | 33 => fmt::X8R8G8B8,
+        27 | 30 => 24,
+        0 | 25 | 26 | 29 | 40 | 41 | 51 | 52 | 100..=102 => fmt::A8R8G8B8,
+        61 | 62 | 117 => 60,
+        67 => 110,
+        81 => 36,
+        f => match &f.to_le_bytes() {
+            b"MET1" | b"DXT1" | b"DXT2" | b"DXT3" | b"DXT4" | b"DXT5" => fmt::A8R8G8B8,
+            b"UYVY" | b"YUY2" | b"RGBG" | b"GRGB" => fmt::X8R8G8B8,
+            _ => f,
+        },
+    };
+    if (r.semantic == SEM_RENDER_COLOR && r.tex_mips < 0)
+        || (r.tex_mips <= 0 && adjusted != requested)
+    {
+        return Err("Invalid call [8876086C]");
+    }
+    Ok(adjusted)
 }
 
 /// The mip count D3DX creates: 0 or `D3DX_DEFAULT` give the full chain.

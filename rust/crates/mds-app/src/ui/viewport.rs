@@ -1283,7 +1283,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     } else {
         egui::WindowLevel::Normal
     };
-    let id = egui::ViewportId::from_hash_of("separate-view");
+    let id = super::view::window::viewport_id();
     let mut builder = egui::ViewportBuilder::default()
         .with_title("MMD")
         .with_window_level(level);

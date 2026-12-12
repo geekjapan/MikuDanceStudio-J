@@ -1,14 +1,17 @@
 """capture.py の子プロセス。固定 SHA から別展開した旧検査の採取と検証だけを使う。"""
+import ast
 import gzip
+import inspect
 import json
 import lzma
 from pathlib import Path
+import shutil
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from capture import POLICY, SUITES, digest, require, run, save
+from capture import POLICY, RUSTC, SUITES, digest, require, run, save
 
-name, destination = sys.argv[1:]
+name, destination = sys.argv[1:3]
 require(name in SUITES, '不明な検査')
 root = Path.cwd()
 scratch = root.parent
@@ -146,6 +149,69 @@ def capture(inputs, mode, macros):
     return expected, None if mmd else ranked_input(inputs, records)
 
 
+def historical_run(target, inputs):
+    # 変更を加える先は固定コミットの旧 Rust トレース実行器の専用コピー。
+    exe = work / 'old-rust'
+    runner = target / suite.relative_to(root) / 'runner.rs'
+    args = [*RUSTC, '--cfg', 'test', '--extern', f'mds_crtmath={scratch / "libmds_crtmath.rlib"}']
+    if not broad:
+        args.append('-O')
+    run([*args, runner, '-o', exe], cwd=root / 'rust')
+    command = [exe] if mmd else [exe, POLICY]
+    raw = run(command, data=inputs.encode())
+    if broad:
+        rows = trace.validate(raw, inputs, False)
+        raw = raw.replace(b' ', b'')
+    elif mmd:
+        rows = trace.frames(raw, inputs)
+        trace.validate_lifetimes(rows)
+    else:
+        rows = trace.validate(raw, inputs)
+    return raw, rows
+
+
+def directed(label, baseline, changed):
+    if broad:
+        # 旧 DBVT の witness は列番号を関数内に持つ。再定義せず同じ表を記録する。
+        function = ast.parse(inspect.getsource(check.witness)).body[0]
+        columns = ast.literal_eval(function.body[0].value.value)
+        return columns[label], check.witness(label, baseline, changed)
+    if mmd:
+        field = hooks.MUTANTS[label][3]
+        return [field], [i for i, (a, b) in enumerate(zip(baseline, changed, strict=True))
+                         if trace.semantic_projection(a, field) != trace.semantic_projection(b, field)]
+    fields = evidence.semantic_fields(label)
+    return fields, [i for i, (a, b) in enumerate(zip(baseline, changed, strict=True))
+                    if any(a[key] != b[key] for key in fields)]
+
+
+def historical_controls(inputs, expected):
+    original = root if broad else shadow
+    target = work / 'controls'
+    for folder in ('rust/crates/mds-bullet/src/core', 'rust/crates/mds-bullet/tests',
+                   'tools/bullet-rust-dbvt-check', suite.relative_to(root)):
+        shutil.copytree(original / folder, target / folder)
+    core = target / 'rust/crates/mds-bullet/src/core'
+    sources = {p: p.read_bytes() for p in core.glob('*.rs')}
+    plain, baseline = historical_run(target, inputs)
+    require(plain == expected, '対照用 Rust 実行器が旧 C++ 出力と異なる')
+    results = {}
+    for label in check.CONTROLS if broad else hooks.MUTANTS:
+        require(all(p.read_bytes() == content for p, content in sources.items()), '対照の変更が混在')
+        edit = check.mutate(target, label) if broad else hooks.mutate(target, label)[0]
+        path = target / edit['path']
+        require(path in sources, 'Rust コア以外の変更')
+        raw, changed = historical_run(target, inputs)
+        watched, indices = directed(label, baseline, changed)
+        require(raw != expected and indices, f'狙った観測に差異がない {label}')
+        results[label] = {'file': path.name, 'old': edit['old'], 'new': edit['new'],
+                          'watched': watched, 'first': indices[0], 'hits': len(indices),
+                          'sha256': digest(raw)}
+        path.write_bytes(sources[path])
+        print(name, label, indices[0], len(indices), digest(raw), flush=True)
+    save(log / 'mutations.json', results)
+
+
 def main():
     for directory in (data, log, work):
         directory.mkdir()
@@ -186,6 +252,8 @@ def main():
         if bound is not None:
             record(f'{mode}.xz', bound)
         print(name, mode, len(histories), len(inputs.splitlines()), digest(raw), flush=True)
+    if sys.argv[3:] == ['--mutations']:
+        historical_controls(inputs, expected)
     save(log / 'suite.json', {'cases': len(histories), 'steps': len(inputs.splitlines()), 'files': files})
 
 

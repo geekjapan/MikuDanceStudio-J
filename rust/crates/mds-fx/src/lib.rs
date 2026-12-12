@@ -22,6 +22,7 @@ mod discover;
 pub mod entries;
 mod error;
 pub mod lex;
+pub mod numeric;
 pub mod parse;
 pub mod preprocess;
 pub mod reflect;
@@ -65,13 +66,15 @@ impl Effect {
     pub fn parse_bytes_with(path: &Path, bytes: &[u8], opts: &Options) -> Result<Effect, FxError> {
         let pre = preprocess::preprocess_bytes(path, bytes, opts)?;
         let toks = lex::lex(&pre.text).map_err(|e| pre.error(e.line, e.message))?;
-        let ast = parse::parse(&pre.text, &toks).map_err(|e| pre.error(e.line, e.message))?;
-        let shader = build_shader_source(&pre.text, &toks, &ast);
+        let mut defaults = Vec::new();
+        let ast = parse::parse_with_defaults(&pre.text, &toks, &mut defaults)
+            .map_err(|e| pre.error(e.line, e.message))?;
+        let shader = build_shader_source(&pre.text, &toks, &ast, defaults);
         Ok(Effect { ast, pre, shader })
     }
 
-    /// The preprocessed text with `technique` blocks removed (their lines stay blank) and
-    /// adjacent string literals joined.
+    /// The preprocessed text prepared for HLSL compilation. Technique blocks are blanked,
+    /// string literals are joined, and numeric types and defaults follow D3DX.
     pub fn shader_source(&self) -> &str {
         &self.shader
     }
@@ -136,8 +139,22 @@ impl Effect {
     }
 }
 
-fn build_shader_source(src: &str, toks: &[lex::Token], ast: &EffectAst) -> String {
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+fn build_shader_source(
+    src: &str,
+    toks: &[lex::Token],
+    ast: &EffectAst,
+    defaults: Vec<std::ops::Range<usize>>,
+) -> String {
+    let mut edits: Vec<(usize, usize, String)> = defaults
+        .into_iter()
+        .map(|range| {
+            (
+                range.start,
+                range.end,
+                format!("0{}", "\n".repeat(src[range].matches('\n').count())),
+            )
+        })
+        .collect();
     for t in &ast.techniques {
         let mut end = t.span.end;
         let rest = &src[end..];
@@ -215,6 +232,75 @@ technique T2 { pass { PixelShader = compile ps_3_0 PS(0.5); } };
     fn shader_source_joins_strings_outside_techniques() {
         let fx = parse("string S = \"a;\"\n \"b;\";\nfloat x;\n");
         assert_eq!(fx.shader_source(), "string S = \"a;b;\"\n;\nfloat x;\n");
+    }
+
+    #[test]
+    fn d3dx_literals_are_checked_before_unary_minus_even_in_shader_bodies() {
+        let tree = TempTree::new();
+        for literal in [
+            "-2147483648",
+            "2147483648",
+            "-2147483649",
+            "4294967295",
+            "0x100000000",
+            "08",
+            "0XFF",
+            "7UU",
+        ] {
+            for statement in [
+                format!("uint V = {literal};"),
+                format!("int F() {{ return {literal}; }}"),
+            ] {
+                let source = format!("float OK;\n{statement}");
+                let err = Effect::parse_bytes(&tree.path("a.fx"), source.as_bytes()).unwrap_err();
+                assert_eq!(err.line, 2);
+                assert!(err.message.contains("X3000"), "{err}");
+            }
+        }
+        parse("int A=2147483647; int B=(-2147483647-1); int C=0x80000000; uint D=4294967295u;");
+    }
+
+    #[test]
+    fn numeric_spelling_is_shared_by_parameters_and_shader_source() {
+        let src = "half3 halfColor=half3(1,2,3);\nvector<\nhalf,2+1> V;\nmatrix<float,2,2> M;\nstring S=\"half3\";\n";
+        let fx = parse(src);
+        assert_eq!(fx.ast.globals[0].ty, "float3");
+        assert_eq!(fx.ast.globals[1].ty, "float3");
+        assert_eq!(fx.ast.globals[2].ty, "float2x2");
+        assert_eq!(
+            fx.shader_source(),
+            "float3 halfColor=float3(1,2,3);\nfloat3\n V;\nfloat2x2 M;\nstring S=\"half3\";\n"
+        );
+        assert_eq!(fx.origin(4).unwrap().1, 4);
+    }
+
+    #[test]
+    fn d3dx_rejects_invalid_dimensions_and_scalar_double_storage() {
+        let tree = TempTree::new();
+        for (src, code) in [
+            ("vector<float,0> V;", "X3052"),
+            ("vector<float,5> V;", "X3052"),
+            ("vector<float,2", "X3000"),
+            ("fixed V=1;", "X3000"),
+            ("column_major half3 V;", "X3077"),
+            ("matrix<int,2,5> M;", "X3053"),
+            ("double D; technique T { pass P { PixelShader=compile ps_3_0 F(); } }", "X3651"),
+            ("static const double2x2 D=1; technique T { pass P { VertexShader=compile vs_3_0 F(); } }", "X3651"),
+        ] {
+            let err = Effect::parse_bytes(&tree.path("a.fx"), src.as_bytes()).unwrap_err();
+            assert!(err.message.contains(code), "{err}");
+        }
+        parse("double D=1.0; technique T { pass P {} }");
+        parse("double D[2]={1,2}; technique T { pass P { PixelShader=compile ps_3_0 F(); } }");
+    }
+
+    #[test]
+    fn global_defaults_do_not_rewrite_shader_arithmetic() {
+        let fx = parse("int A=1/(2-2);\nfloat B=true ? 3 :\n4;\nstatic const int C=1/0;\nint F(int x) { return x / 0; }");
+        assert_eq!(
+            fx.shader_source(),
+            "int A=0;\nfloat B=0\n;\nstatic const int C=1/0;\nint F(int x) { return x / 0; }"
+        );
     }
 
     #[test]

@@ -15,7 +15,8 @@ struct Scene {
     // The ground shadow color and alpha.
     ground_shadow: vec4<f32>,
     // x: the height the ground shadow is lifted to; yz: the multisample position this
-    // render stands for, in pixels from the pixel center (y down); w unused.
+    // render stands for, in pixels from the pixel center (y down).
+    // w は固定機能の透視投影で複数の描画に共通の頂点位置を使うときに 1。
     ground_shadow_plane: vec4<f32>,
     // Self-shadow: the light view projection of a scene point (`view::self_shadow_matrices`).
     light_view_proj: mat4x4<f32>,
@@ -70,17 +71,36 @@ struct VsOut {
     @location(2) uv: vec2<f32>,
     // Self-shadow off: the highlight, lit per vertex.
     @location(3) specular: vec3<f32>,
+    @location(4) shadow: vec4<f32>,
 }
 
 fn shifted(clip: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(clip.x + scene.screen.z * clip.w, clip.y + scene.screen.w * clip.w, clip.z, clip.w);
 }
 
+// D3D9 の MSAA では一度の投影で全サンプルの被覆と深度が決まる。
+// 個別描画では View::clip と同じ順で積和を取り、シフトの前に本体と
+// 輪郭の XY を同じ 1/256 画素単位にそろえる。Z と W は丸めない。
+fn model_clip(p: vec3<f32>) -> vec4<f32> {
+    let m = scene.view_proj;
+    if scene.ground_shadow_plane.w == 0.0 {
+        return shifted(m * vec4<f32>(p, 1.0));
+    }
+    let c = m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3];
+    if c.w <= 0.0 || c.z < 0.0 {
+        return shifted(c);
+    }
+    let scale = scene.screen.xy * (256.0 * 0.5);
+    let xy = round((c.xy / c.w) * scale) / scale * c.w;
+    return shifted(vec4<f32>(xy, c.zw));
+}
+
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
     var o: VsOut;
-    o.clip = shifted(scene.view_proj * vec4<f32>(v.position, 1.0));
+    o.clip = model_clip(v.position);
     o.world = v.position;
+    o.shadow = scene.light_view_proj * vec4<f32>(v.position, 1.0);
     o.normal = v.normal;
     o.uv = v.uv;
     o.specular = vertex_specular(v.position, v.normal);
@@ -107,31 +127,22 @@ fn vertex_specular(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // center, for all its samples; `render_frame` draws one render per sample instead, so it takes
 // the texture back to the center (golden2 `accessory-*.png`: the cube's checker is as sharp as one
 // lookup per pixel).
-fn center_uv(uv: vec2<f32>, q: f32) -> vec2<f32> {
+fn center_uv(uv: vec2<f32>) -> vec2<f32> {
     let o = scene.ground_shadow_plane.yz;
-    let n = uv * q;
-    let numerator = n - dpdx(n) * o.x - dpdy(n) * o.y;
-    let denominator = q - dpdx(q) * o.x - dpdy(q) * o.y;
-    return numerator / denominator;
+    return uv - dpdx(uv) * o.x - dpdy(uv) * o.y;
 }
 
-// How lit a point is under self-shadow, 1 lit to 0 in shadow, from the depth the shadow map holds
-// where the point projects. Outside the map nothing is shadowed. The depth is filtered between
-// the four nearest texels (golden2 `selfshadow-*.png` shows no texel steps on the models; 0.996
-// and 0.995 within 4 against 0.991 and 0.990 with the nearest texel). The comparison `1 - saturate(max(z - map, 0) * k - 0.3)`, with k 1500 in mode 1 and
-// 8000 times the map's v in mode 2, takes the constants the golden2 README names; its form is
-// fitted to golden2 `selfshadow-0.png` and `selfshadow-30.png` (the penumbra ramps).
 // The shadow map at a texel, clamped to its edge.
 fn map_depth(texel: vec2<i32>) -> f32 {
     let n = i32(scene.self_shadow.w) - 1;
     return textureLoad(shadow_map, clamp(texel, vec2<i32>(0), vec2<i32>(n)), 0);
 }
 
-fn lit_fraction(world: vec3<f32>) -> f32 {
+// D3D9 の ZCalcTex は頂点で計算し、補間後に同次除算する。
+fn lit_fraction(c: vec4<f32>) -> f32 {
     if scene.self_shadow.x == 0.0 || mat.params.z == 0.0 {
         return 1.0;
     }
-    let c = scene.light_view_proj * vec4<f32>(world, 1.0);
     if c.w <= 0.0 {
         return 1.0;
     }
@@ -141,13 +152,16 @@ fn lit_fraction(world: vec3<f32>) -> f32 {
         return 1.0;
     }
     let t = uv * scene.self_shadow.w - 0.5;
-    let f = fract(t);
     let i = vec2<i32>(floor(t));
-    let depth = mix(
-        mix(map_depth(i), map_depth(i + vec2<i32>(1, 0)), f.x),
-        mix(map_depth(i + vec2<i32>(0, 1)), map_depth(i + vec2<i32>(1, 1)), f.x),
-        f.y,
-    );
+    // 境界で遠い側の深度が混ざると明暗が反転する。旧画像に合わせて
+    // 補間係数と積を 1/256 に丸め、4 項の和と縦横の重みを保つ。
+    let f = floor(fract(t) * 256.0 + 0.5) / 256.0;
+    let xy = floor(f.x * f.y * 256.0 + 0.5) / 256.0;
+    let weights = vec4<f32>(1.0 - f.x - f.y + xy, f.x - xy, f.y - xy, xy);
+    let depth = dot(weights, vec4<f32>(
+        map_depth(i), map_depth(i + vec2<i32>(1, 0)),
+        map_depth(i + vec2<i32>(0, 1)), map_depth(i + vec2<i32>(1, 1)),
+    ));
     var k = scene.self_shadow.y;
     if scene.self_shadow.z == 1.0 {
         k = k * uv.y;
@@ -156,32 +170,25 @@ fn lit_fraction(world: vec3<f32>) -> f32 {
 }
 
 // A varying at the pixel center, as `center_uv` takes the texture coordinate there.
-fn center_value(v: vec3<f32>, q: f32) -> vec3<f32> {
+fn center_value(v: vec3<f32>) -> vec3<f32> {
     let o = scene.ground_shadow_plane.yz;
-    let n = v * q;
-    let numerator = n - dpdx(n) * o.x - dpdy(n) * o.y;
-    let denominator = q - dpdx(q) * o.x - dpdy(q) * o.y;
-    return numerator / denominator;
+    return v - dpdx(v) * o.x - dpdy(v) * o.y;
 }
 
-// The scene point at the pixel center, as `center_uv` takes the texture coordinate there.
-fn center_world(world: vec3<f32>, q: f32) -> vec3<f32> {
+fn center_light(c: vec4<f32>) -> vec4<f32> {
     let o = scene.ground_shadow_plane.yz;
-    let n = world * q;
-    let numerator = n - dpdx(n) * o.x - dpdy(n) * o.y;
-    let denominator = q - dpdx(q) * o.x - dpdy(q) * o.y;
-    return numerator / denominator;
+    return c - dpdx(c) * o.x - dpdy(c) * o.y;
 }
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
-    let lit = lit_fraction(center_world(i.world, i.clip.w));
+    let lit = lit_fraction(center_light(i.shadow));
     // Without self-shadow (toon 1) the normal is used as interpolated, not renormalized.
     var n = i.normal;
     if scene.light_dir.w != 1.0 {
         n = normalize(n);
     }
-    let uv = center_uv(i.uv, i.clip.w);
+    let uv = center_uv(i.uv);
     let to_light = -normalize(scene.light_dir.xyz);
     let lc = scene.light_color.rgb;
     var color = clamp(mat.ambient.rgb + mat.diffuse.rgb * lc, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -205,7 +212,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     // Self-shadow off draws the fixed-function highlight, lit per vertex; self-shadow on lights it
     // per pixel.
     if scene.light_dir.w == 1.0 {
-        specular = center_value(i.specular, i.clip.w);
+        specular = center_value(i.specular);
     } else if power > 0.0 {
         let to_eye = normalize(scene.eye.xyz - i.world);
         let h = normalize(to_light + to_eye);
@@ -244,9 +251,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 // emissive and diffuse values are extrapolated.
 @fragment
 fn fs_accessory(i: VsOut) -> @location(0) vec4<f32> {
-    let lit = lit_fraction(center_world(i.world, i.clip.w));
+    let lit = lit_fraction(center_light(i.shadow));
     let n = normalize(i.normal);
-    let uv = center_uv(i.uv, i.clip.w);
+    let uv = center_uv(i.uv);
     let to_light = -normalize(scene.light_dir.xyz);
     let lc = scene.light_color.rgb;
     let ndl = max(dot(n, to_light), 0.0);
@@ -297,7 +304,7 @@ fn vs_picture(@builtin(vertex_index) k: u32) -> PictureOut {
 // trilinear sample, at any LOD, below 0.986 within 4 on the picture's pixels.
 @fragment
 fn fs_picture(i: PictureOut) -> @location(0) vec4<f32> {
-    let uv = center_uv(i.uv, i.clip.w);
+    let uv = center_uv(i.uv);
     let size = vec2<f32>(textureDimensions(tex));
     let dx = dpdx(i.uv);
     let dy = dpdy(i.uv);
@@ -324,7 +331,7 @@ fn fs_picture(i: PictureOut) -> @location(0) vec4<f32> {
 @vertex
 fn vs_edge(v: EdgeIn) -> EdgeOut {
     var o: EdgeOut;
-    o.clip = shifted(scene.view_proj * vec4<f32>(v.position, 1.0));
+    o.clip = model_clip(v.position);
     o.color = v.color;
     return o;
 }

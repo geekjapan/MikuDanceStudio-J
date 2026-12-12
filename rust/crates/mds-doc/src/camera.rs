@@ -236,12 +236,7 @@ impl Document {
         playing: bool,
         pose: &mut super::CameraPoseProvider<'_>,
     ) -> Result<(), Error> {
-        if !self.camera_mode()
-            && self.pmm.appearance.camera_parent_model >= 0
-            && self.pmm.appearance.camera_parent_model == i32::from(self.pmm.selected_model_slot)
-            && self.pmm.appearance.follow_camera != 0
-            && !playing
-        {
+        if !self.camera_mode() && self.camera_follows_selected_model(playing) {
             return Ok(());
         }
         if !self.camera_mode() && preset == CameraViewPreset::Bottom {

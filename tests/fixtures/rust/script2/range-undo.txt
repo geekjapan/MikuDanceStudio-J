@@ -1,0 +1,26 @@
+# ボーンを同じフレームに重ねる。表示キーは Undo 対象外。
+load model chain8_ik.pmx
+load vmd swing600.vmd
+frame 77
+register display
+frame 28
+scale range 1 300 0.01 on on on
+save pmm short.pmm
+frame 300
+undo
+save pmm restored.pmm
+redo
+save pmm redone.pmm
+
+# 登録を 1 回、範囲変更を 1 回戻し、別の範囲変更に分岐する。
+frame 42
+select bone センター
+register bone
+save pmm registered.pmm
+undo
+undo
+save pmm rewound.pmm
+scale range 30 300 1.5 on off off
+undo
+redo
+save pmm long.pmm

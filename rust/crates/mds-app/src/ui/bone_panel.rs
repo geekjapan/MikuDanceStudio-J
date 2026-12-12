@@ -193,7 +193,7 @@ fn camera_parent_row(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let mut parent_bone = None;
     ui.add_enabled_ui(!ctx.editor.playing(), |ui| {
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("camera-parent-model")
+            let model_row = egui::ComboBox::from_id_salt("camera-parent-model")
                 .selected_text(text(entry))
                 .show_ui(ui, |ui| {
                     for n in 0..len {
@@ -202,7 +202,7 @@ fn camera_parent_row(ui: &mut egui::Ui, ctx: &mut Ctx) {
                         }
                     }
                 });
-            egui::ComboBox::from_id_salt("camera-parent-bone")
+            let bone_row = egui::ComboBox::from_id_salt("camera-parent-bone")
                 .selected_text(bones.get(bone).map_or("", String::as_str))
                 .show_ui(ui, |ui| {
                     for (i, name) in bones.iter().enumerate() {
@@ -211,6 +211,7 @@ fn camera_parent_row(ui: &mut egui::Ui, ctx: &mut Ctx) {
                         }
                     }
                 });
+            super::tab_group(ui, &[model_row.response.id, bone_row.response.id]);
         });
     });
     let result = match (model, parent_bone) {

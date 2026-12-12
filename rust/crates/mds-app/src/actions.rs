@@ -55,6 +55,7 @@ pub struct Action {
     /// Set by [`Action::in_mode`]; ids ending in `@camera-mode` or `@model-mode` take the mode of
     /// the suffix ([`Action::mode`]).
     pub only: Mode,
+    available: Option<fn(&Ctx) -> bool>,
 }
 
 impl Action {
@@ -64,6 +65,7 @@ impl Action {
             handler: Handler::Run(run),
             needs_document,
             only: Mode::Any,
+            available: None,
         }
     }
 
@@ -73,6 +75,7 @@ impl Action {
             handler: Handler::Inline,
             needs_document: false,
             only: Mode::Any,
+            available: None,
         }
     }
 
@@ -82,12 +85,22 @@ impl Action {
             handler: Handler::Dropped(reason),
             needs_document: false,
             only: Mode::Any,
+            available: None,
         }
     }
 
     /// The action, run only in `mode` ([`enabled`] and [`run`] refuse it in the other).
     pub const fn in_mode(self, mode: Mode) -> Action {
         Action { only: mode, ..self }
+    }
+
+    /// Mirror the command's document gate in buttons and key dispatch.
+    /// The handler still checks this when called directly, with its own error.
+    pub const fn when(self, available: fn(&Ctx) -> bool) -> Action {
+        Action {
+            available: Some(available),
+            ..self
+        }
     }
 
     /// The mode the action runs in.
@@ -119,10 +132,14 @@ pub fn find(id: &str) -> Option<&'static Action> {
     all().find(|a| a.id == id)
 }
 
-/// Whether [`run`] would run `id` now: implemented, not refused while playing, and in its mode
-/// ([`Action::mode`]).
+/// Buttons and key dispatch check the handler, playback, [`Action::mode`],
+/// and any document condition supplied by [`Action::when`].
 pub fn enabled(ctx: &Ctx, id: &str) -> bool {
-    find(id).is_some_and(|a| matches!(a.handler, Handler::Run(_)) && a.refusal(ctx).is_none())
+    find(id).is_some_and(|a| {
+        matches!(a.handler, Handler::Run(_))
+            && a.refusal(ctx).is_none()
+            && a.available.is_none_or(|test| test(ctx))
+    })
 }
 
 pub fn run(ctx: &mut Ctx, id: &str) -> Result<(), String> {

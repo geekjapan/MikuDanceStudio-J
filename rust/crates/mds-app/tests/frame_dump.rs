@@ -85,26 +85,35 @@ fn frame_dump_meets_the_golden_rule() {
         .unwrap_or_else(|| {
             std::env::temp_dir().join(format!("mds-app-dump-{}", std::process::id()))
         });
+    // Combo index zero selects the camera on load, even though the PMM
+    // header requests model mode. Both initial and moving views matter.
+    let requested = out.join("requested");
+    std::fs::create_dir_all(&requested).unwrap();
+    check_frames("--mds-frame-dump", &requested, &[0, 150]);
+    check_frames("--frame-dump", &out, &FRAMES);
+    if std::env::var_os("MDS_APP_DUMP_DIR").is_none() {
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+}
+
+fn check_frames(flag: &str, out: &Path, frames: &[u32]) {
     let status = Command::new(env!("CARGO_BIN_EXE_mds-app"))
-        .arg("--frame-dump")
+        .arg(flag)
         .arg(fixtures().join("swing600-golden.pmm"))
-        .arg(&out)
-        .args(FRAMES.map(|f| f.to_string()))
+        .arg(out)
+        .args(frames.iter().map(u32::to_string))
         .status()
         .unwrap();
-    assert!(status.success(), "mds-app --frame-dump: {status}");
-    for frame in FRAMES {
+    assert!(status.success(), "mds-app {flag}: {status}");
+    for frame in frames {
         let px = read_png(&out.join(format!("swing600-golden-{frame}.png")));
         let gold = read_png(&fixtures().join(format!("golden/swing600-golden-{frame}.png")));
         let s = score(&px, &gold);
         eprintln!(
-            "frame {frame}: {} px, within {} {:.5}, max {}, mean {:.4}",
+            "{flag} frame {frame}: {} px, within {} {:.5}, max {}, mean {:.4}",
             s.pixels, LIMITS.tolerance, s.close, s.max, s.mean
         );
         assert!(s.close >= LIMITS.min_close, "frame {frame}: {s:?}");
         assert!(s.max <= LIMITS.max_diff, "frame {frame}: {s:?}");
-    }
-    if std::env::var_os("MDS_APP_DUMP_DIR").is_none() {
-        std::fs::remove_dir_all(&out).unwrap();
     }
 }

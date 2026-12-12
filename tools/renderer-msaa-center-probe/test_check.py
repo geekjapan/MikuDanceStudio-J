@@ -160,7 +160,7 @@ def fixture(directory):
     host = {'icd': identity('icd.json', '{}'), 'libraries': [identity('lib.so', 'inert')],
             'commands': [record('version', 'rustc 1.95.0'), record('vulkan', adapter)]}
     variants = []
-    revision = '1'*40
+    revision = check.CANDIDATE
     for variant in ('A', 'B'):
         source = root/variant
         (source/Path(check.SHADER).parent).mkdir(parents=True)

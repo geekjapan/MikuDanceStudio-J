@@ -445,6 +445,17 @@ pub const BACKBUFFER: (i32, i32) = (1000, 600);
 
 /// The result of `MmeEngineLoadEffectFile`: the parsed model, or the error text.
 pub fn parse(fx: Fx, path: &str, loc: &Location) -> Result<Sas, String> {
+    parse_reporting(fx, path, loc, &mut |_| {})
+}
+
+/// SasScanTechnique のシェーダー診断は致命的なエラーと別に、その場で通知する。
+/// 同じパスでこの後に Script の不備が見つかっても、この通知は先に届く。
+pub fn parse_reporting(
+    fx: Fx,
+    path: &str,
+    loc: &Location,
+    notify: &mut dyn FnMut(String),
+) -> Result<Sas, String> {
     let mut sas = Sas {
         bound: vec![None; fx.params.len()],
         technique_order: (0..fx.techniques.len()).collect(),
@@ -474,7 +485,7 @@ pub fn parse(fx: Fx, path: &str, loc: &Location) -> Result<Sas, String> {
         }
     }
     for t in seen {
-        if sas.scan_technique(t) {
+        if sas.scan_technique(t, notify) {
             return Err(sas.log);
         }
     }
@@ -1229,7 +1240,7 @@ impl Sas {
     }
 
     /// FUN_1800169d0: true when the technique scan failed (the load is rejected).
-    fn scan_technique(&mut self, t: usize) -> bool {
+    fn scan_technique(&mut self, t: usize, notify: &mut dyn FnMut(String)) -> bool {
         let ft = self.fx.techniques[t].clone();
         let mut rec = TechRec {
             fx: t,
@@ -1334,7 +1345,10 @@ impl Sas {
             let mix_ok = !((vs >= 0x300 || ps >= 0x300) && vs != ps);
             if !mix_ok {
                 rec.shader_mix_ok = false;
-                // ponytail: the original also shows a message box here; no plan has one.
+                notify(format!(
+                    "Error: vs_3_0 or ps_3_0 may not be used with any other shader versions. (pass: {}, technique: {tname})\n",
+                    fp.name
+                ));
             }
             let psize15 = fp.vs.as_ref().is_some_and(|(_, f)| {
                 self.fx.functions.iter().any(|(name, params)| {

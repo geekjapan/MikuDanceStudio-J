@@ -216,11 +216,37 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     item(ui, ctx, "menu:mme-40003", about.0, about.1, None);
 }
 
+/// MmeLogWrite は入力ごとに CR、LF、CRLF を 1 改行にし、最後の行も CRLF で閉じる。
+fn log_text(entries: &[String]) -> String {
+    let mut text = String::new();
+    for entry in entries {
+        let entry = entry.split_once('\0').map_or(entry.as_str(), |(s, _)| s);
+        for line in entry.replace("\r\n", "\n").split_terminator(['\r', '\n']) {
+            text.push_str(line);
+            text.push_str("\r\n");
+        }
+    }
+    text
+}
+
 /// The log window (`IDD_MME_LOG`: the read-only log, Close) and the About box.
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
+    let warnings = &ctx.editor.mme.warnings;
+    let next = warnings.borrow().front().cloned();
+    if let Some(message) = next {
+        let dialog =
+            egui::Modal::new(egui::Id::unique("mme-shader-warning")).show(ui.ctx(), |ui| {
+                ui.heading("MikuMikuEffect");
+                ui.label(message);
+                ui.button("OK").clicked()
+            });
+        if dialog.inner || dialog.should_close() {
+            warnings.borrow_mut().pop_front();
+        }
+    }
     let [mut log, mut about, _] = open_windows();
     if log {
-        let mut text = ctx.editor.mme.log.borrow().join("\r\n");
+        let mut text = log_text(&ctx.editor.mme.log.borrow());
         egui::Window::new("MMEffect Log")
             .open(&mut log)
             .show(ui.ctx(), |ui| {
@@ -982,5 +1008,22 @@ pub mod dialog {
                 *ctx.status = e;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_text;
+
+    #[test]
+    fn log_preserves_history_with_one_crlf_per_line() {
+        let mut entries = vec!["first\r\nsecond\nthird\rfourth".to_string()];
+        let first = "first\r\nsecond\r\nthird\r\nfourth\r\n";
+        assert_eq!(log_text(&entries), first);
+        entries.extend(["error\n", "error\n", "", "\r\n\r", "end\0ignored"].map(str::to_owned));
+        assert_eq!(
+            log_text(&entries),
+            format!("{first}error\r\nerror\r\n\r\n\r\nend\r\n")
+        );
     }
 }

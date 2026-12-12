@@ -261,7 +261,7 @@ struct Drawn<'a> {
     poses: Vec<Option<Pose>>,
     accessories: Vec<Option<(AccessoryState, Mat)>>,
     frame_world: Mat,
-    self_shadow: bool,
+    stage: Stage<'a>,
     f: &'a Frame<'a>,
 }
 
@@ -470,7 +470,7 @@ impl Host {
                 camera_position: drawn.f.camera.target,
                 camera_fov: drawn.f.camera.fov_deg,
                 edge_scale: shape.edge_scale,
-                self_shadow: drawn.self_shadow,
+                self_shadow: drawn.stage.self_shadow.is_some_and(|s| s.shades()),
             },
         );
         model.update(&gpu.queue, skin);
@@ -525,6 +525,18 @@ impl Host {
         gpu: &Gpu,
         vk: &Vkd3d,
         f: &Frame,
+        log: &mut Vec<String>,
+    ) -> Vec<String> {
+        self.render_with_stage(gpu, vk, f, mds_render::scene::stage_at(f.pmm, f.frame), log)
+    }
+
+    /// 再生開始時やカメラ追従を切ったモデル操作時は保存位置の影設定で描画する。
+    pub fn render_with_stage(
+        &mut self,
+        gpu: &Gpu,
+        vk: &Vkd3d,
+        f: &Frame,
+        stage: Stage<'_>,
         log: &mut Vec<String>,
     ) -> Vec<String> {
         let Some((mut scene, frame_world, inverse)) =
@@ -594,9 +606,7 @@ impl Host {
             poses,
             accessories,
             frame_world,
-            self_shadow: mds_render::scene::stage_at(f.pmm, f.frame)
-                .self_shadow
-                .is_some_and(|s| s.shades()),
+            stage,
             f,
         };
         let base = DrawInput {
@@ -702,7 +712,8 @@ impl Host {
         }
         // shortcut: the map uses posed mesh geometry; use effect depth passes for vertex deformations.
         if f.shadow_map_display
-            && mds_render::scene::stage_at(f.pmm, f.frame)
+            && drawn
+                .stage
                 .self_shadow
                 .is_some_and(|shadow| shadow.shades() && shadow.distance > 0.0)
         {
@@ -942,7 +953,7 @@ impl Host {
             shadow_map: f.shadow_map,
             shadow_map_display: display.then_some([0.0, 0.0, w as f32, h as f32]),
             grid: false,
-            ..mds_render::scene::stage_at(f.pmm, f.frame)
+            ..drawn.stage
         };
         let standard = match &mut self.standard {
             Some(s) => s,

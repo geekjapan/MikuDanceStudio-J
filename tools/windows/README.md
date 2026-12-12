@@ -22,6 +22,21 @@ command. The helper releases its mutex on exit. Confirm that the retained task
 has stopped before deleting its registration and wrapper or starting another
 exclusive lane.
 
+## D3D9 の機能とセルフシャドウの検査
+
+Windows x64 のリポジトリ直下で実行する。
+
+```powershell
+cargo +1.95.0 build --locked --manifest-path rust/Cargo.toml -p mds-app -p mds-d3d9 --bins
+python -I tools/oracle/d3d9_capture.py --rust-app --root . --build rust/target/debug --out out/d3d9-capture
+```
+
+D3D9 の HAL とソフトウェア頂点処理で MSAA 20 条件を照会し、R32F の読み戻しを検査する。アプリは別プロセスで 0・30 フレームの画像と輪郭の値を出力する。診断用のデバイスとアプリの描画デバイスは別々に選ばれる。両方の出力が揃っても旧版との画素一致は別途確認する。
+
+旧版と比較する場合は保存済みの `MikuDanceStudio.exe` と必要な DLL を置いたディレクトリに `d3d9_capability.exe` をコピーする。その場所を `--build` に指定し、`--rust-app` を外して新しい `--out` で実行する。旧版で DirectSound の確認ダイアログを調べる場合だけ `--observe-recoverable-dialog` を追加する。
+
+旧版の VC90 とオーディオの起動準備に使ったスクリプトは、現在の CI では模擬環境でテストする。以下は旧ジョブの記録である。
+
 ## Capture-only VC90 provisioning
 
 `provision_capture_vc90.ps1` runs only in the GitHub-hosted Windows x64 job

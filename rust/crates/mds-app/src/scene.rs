@@ -2,45 +2,30 @@
 //! model and accessory files with their textures, the background picture ([`Assets`]), and the
 //! [`Frame`] and [`Stage`] of one physics state from one camera.
 //!
-//! Files: the path the PMM stores when that file exists, else the file of the same name in the
-//! PMM's folder ([`resolve`]). Textures resolve against the folder of the model or accessory
-//! file that names them.
+//! 素材の探索は [`resolve`] に集約する。テクスチャの基準は読み込んだモデルや
+//! アクセサリの実際のフォルダーとする。
+
+mod asset;
+pub(crate) use asset::effect_source;
+pub use asset::resolve;
 
 use mds_doc::{Document, ModelFile};
+use mds_media::movie::{Movie, MovieError, PlaybackState};
 use mds_physics::PhysicsScene;
 use mds_render::picture::PictureQuad;
 use mds_render::{
     scene, AccessoryDraw, AccessoryMesh, Camera, CameraFrame, Frame, Image, Light, Mesh, Picture,
     Stage, PIXEL_OFFSET_D3D9,
 };
+use std::cell::RefCell;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The background of the C++ application without `Data\color.txt` (white, as the golden images
 /// show it).
 pub const BACKGROUND: [u8; 4] = [255; 4];
-
-/// Where a path as the PMM stores it is on disk: the stored path when it exists (with `\` as the
-/// separator of the system), else the file of that name in `dir`. Lookup ignores case after
-/// exact direct candidates. Stored document strings are never rewritten.
-pub fn resolve(dir: &Path, stored: &str) -> PathBuf {
-    // A path stored with `\` separators names the same file on a system with `/` ones.
-    let native = stored.replace('\\', std::path::MAIN_SEPARATOR_STR);
-    if let Some(direct) = [stored, &native]
-        .map(Path::new)
-        .into_iter()
-        .find(|p| p.is_file())
-    {
-        return direct.to_path_buf();
-    }
-    for candidate in [stored, &native].map(Path::new) {
-        if let Some(path) = mds_formats::path::resolve_path_ci(candidate) {
-            return path;
-        }
-    }
-    let name = stored.rsplit(['\\', '/']).next().unwrap_or(stored);
-    mds_formats::path::resolve_ci(dir, name).unwrap_or_else(|| dir.join(name))
-}
 
 /// The bytes of a model path as the PMM stores it.
 pub fn read_model(dir: &Path, stored: &str) -> Result<Vec<u8>, String> {
@@ -61,17 +46,23 @@ pub fn meshes(doc: &Document, dir: &Path) -> Result<Vec<Mesh>, String> {
     doc.models
         .iter()
         .zip(&doc.pmm.models)
-        .map(|(file, m)| {
-            let mut mesh = match file {
-                ModelFile::Pmx(pmx) => Mesh::from_pmx(pmx),
-                ModelFile::Pmd(pmd) => Mesh::from_pmd(pmd),
-                ModelFile::Missing => Err(format!("{}: model file not found", m.path.text)),
-            }?;
-            mesh.load_textures(beside(&resolve(dir, &m.path.text)));
-            mesh.set_edge_scale(m.edge_scale);
-            Ok(mesh)
-        })
+        .map(|(file, m)| model_mesh(file, m, dir))
         .collect()
+}
+
+pub(crate) fn model_mesh(
+    file: &ModelFile,
+    model: &mds_formats::pmm::Model,
+    dir: &Path,
+) -> Result<Mesh, String> {
+    let mut mesh = match file {
+        ModelFile::Pmx(pmx) => Mesh::from_pmx(pmx),
+        ModelFile::Pmd(pmd) => Mesh::from_pmd(pmd),
+        ModelFile::Missing => Err(format!("{}: model file not found", model.path.text)),
+    }?;
+    mesh.load_textures(beside(&resolve(dir, &model.path.text)));
+    mesh.set_edge_scale(model.edge_scale);
+    Ok(mesh)
 }
 
 /// What a document draws that its files hold: the model meshes, the accessory meshes and the
@@ -84,6 +75,48 @@ pub struct Assets {
     pub accessories: Vec<Option<AccessoryMesh>>,
     /// The picture of `pmm.picture` when it is enabled and decodes.
     pub picture: Option<Arc<Image>>,
+    pub(crate) movie: Option<BackgroundMovie>,
+}
+
+pub(crate) struct BackgroundMovie(RefCell<MovieFrames>);
+
+struct MovieFrames {
+    stream: Movie<BufReader<File>>,
+    last: Option<(i32, Arc<Image>)>,
+}
+
+impl BackgroundMovie {
+    fn open(path: &Path) -> Result<Self, MovieError> {
+        let stream = Movie::open_path(path)?.into_background()?;
+        Ok(Self(RefCell::new(MovieFrames { stream, last: None })))
+    }
+
+    fn frame(&self, mut time: PlaybackState) -> Result<Arc<Image>, MovieError> {
+        let mut frames = self.0.borrow_mut();
+        let sample = frames.stream.info().select_sample(&mut time);
+        if let Some((index, image)) = &frames.last {
+            if sample == *index {
+                return Ok(image.clone());
+            }
+        }
+        let frame = frames.stream.frame(sample)?;
+        let image = Arc::new(Image::new(frame.width, frame.height, frame.rgba));
+        frames.last = Some((sample, image.clone()));
+        Ok(image)
+    }
+}
+
+pub(crate) fn movie(doc: &Document, dir: &Path) -> Option<BackgroundMovie> {
+    let avi = &doc.pmm.avi;
+    if avi.enabled != 1 || avi.path.text.is_empty() {
+        return None;
+    }
+    BackgroundMovie::open(&resolve(dir, &avi.path.text)).ok()
+}
+
+pub(crate) struct CheckedMedia {
+    pub movie: Option<BackgroundMovie>,
+    pub picture: Option<Arc<Image>>,
 }
 
 impl Assets {
@@ -92,6 +125,7 @@ impl Assets {
             meshes: meshes(doc, dir)?,
             accessories: Assets::load_accessories(doc, dir),
             picture: picture(doc, dir),
+            movie: movie(doc, dir),
         })
     }
 
@@ -134,6 +168,50 @@ pub fn accessory(dir: &Path, stored: &str) -> Option<AccessoryMesh> {
     Some(mesh)
 }
 
+pub(crate) enum MediaIssue {
+    Wave(mds_media::wav::Error),
+    Movie(mds_media::movie::MovieError),
+    Picture(String),
+}
+
+/// PMM の復元では、WAV は有効時だけ、AVI と画像は表示フラグにかかわらず開く。
+pub(crate) fn checked_media(
+    doc: &Document,
+    dir: &Path,
+) -> Result<CheckedMedia, (PathBuf, MediaIssue)> {
+    use mds_media::wav::{Error, Reject, Wave};
+
+    let pmm = &doc.pmm;
+    if pmm.wave.enabled != 0 {
+        let path = resolve(dir, &pmm.wave.path.text);
+        let bytes = std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Wave(e.into())))?;
+        if let Err(e @ Reject::NotPcm) = Wave::validate(&bytes) {
+            return Err((path, MediaIssue::Wave(Error::Reject(e))));
+        }
+    }
+    let mut media = CheckedMedia {
+        movie: None,
+        picture: None,
+    };
+    if !pmm.avi.path.text.is_empty() {
+        let path = resolve(dir, &pmm.avi.path.text);
+        let movie = BackgroundMovie::open(&path).map_err(|e| (path, MediaIssue::Movie(e)))?;
+        if pmm.avi.enabled == 1 {
+            media.movie = Some(movie);
+        }
+    }
+    let picture = &pmm.picture;
+    if picture.path.text.is_empty() {
+        return Ok(media);
+    }
+    let path = resolve(dir, &picture.path.text);
+    let bytes =
+        std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Picture(e.to_string())))?;
+    let image = decode_picture(&bytes).map_err(|e| (path, MediaIssue::Picture(e)))?;
+    media.picture = (picture.enabled != 0).then(|| Arc::new(image));
+    Ok(media)
+}
+
 /// The background picture of `pmm.picture` when it is enabled and decodes.
 pub fn picture(doc: &Document, dir: &Path) -> Option<Arc<Image>> {
     let p = &doc.pmm.picture;
@@ -141,7 +219,12 @@ pub fn picture(doc: &Document, dir: &Path) -> Option<Arc<Image>> {
         return None;
     }
     let data = std::fs::read(resolve(dir, &p.path.text)).ok()?;
-    Image::decode(&data).ok().map(Arc::new)
+    decode_picture(&data).ok().map(Arc::new)
+}
+
+fn decode_picture(data: &[u8]) -> Result<Image, String> {
+    let p = mds_media::picture::decode(data).map_err(|e| e.to_string())?;
+    Ok(Image::new(p.width, p.height, p.rgba))
 }
 
 /// What one frame is drawn from besides the document and its assets.
@@ -180,21 +263,56 @@ pub fn with_stage_lit<R>(
     light: Light,
     draw: impl FnOnce(&Frame, &Stage) -> R,
 ) -> Result<R, String> {
+    let time = PlaybackState {
+        current_frame: shot.frame as i32,
+        ..Default::default()
+    };
+    with_stage_at(doc, assets, shot, light, time, draw)
+}
+
+pub(crate) fn posed_meshes<'a>(
+    doc: &'a Document,
+    assets: &'a Assets,
+    physics: &'a PhysicsScene,
+) -> impl Iterator<Item = Result<(&'a mds_pose::model::Model, &'a Mesh), &'static str>> {
+    doc.pmm.models.iter().zip(&assets.meshes).map(|(m, mesh)| {
+        let model = physics
+            .scene
+            .models
+            .iter()
+            .find(|s| s.slot == m.slot)
+            .ok_or("model slot lost")?;
+        Ok((model, mesh))
+    })
+}
+
+/// 動画だけは整数フレームのほかに再生カーソルや録画の通し番号を参照する。
+pub(crate) fn with_stage_at<R>(
+    doc: &Document,
+    assets: &Assets,
+    shot: &Shot,
+    light: Light,
+    time: PlaybackState,
+    draw: impl FnOnce(&Frame, &Stage) -> R,
+) -> Result<R, String> {
     let pmm = &doc.pmm;
     let models = &shot.physics.scene.models;
-    let poses: Vec<_> = pmm
+    let mut poses = Vec::with_capacity(pmm.models.len());
+    let mut additive_models = Vec::with_capacity(pmm.models.len());
+    for (record, pair) in pmm
         .models
         .iter()
-        .map(|m| {
-            let model = models.iter().find(|s| s.slot == m.slot);
-            model.map(scene::pose_of).ok_or("model slot lost")
-        })
-        .collect::<Result<_, _>>()?;
-    let drawn: Vec<_> = assets
-        .meshes
+        .zip(posed_meshes(doc, assets, shot.physics))
+    {
+        let (model, mesh) = pair?;
+        if model.visible != 0 {
+            additive_models.push(record.post_load == 1);
+            poses.push((mesh, scene::pose_of(model)));
+        }
+    }
+    let drawn: Vec<_> = poses
         .iter()
-        .zip(&poses)
-        .map(|(m, p)| (m, Some(p)))
+        .map(|(mesh, pose)| (*mesh, Some(pose)))
         .collect();
     let states: Vec<_> = pmm
         .accessories
@@ -211,27 +329,9 @@ pub fn with_stage_lit<R>(
         })
         .collect();
     let [width, height] = shot.size;
-    let picture = assets.picture.as_ref().map(|image| {
-        let viewport = shot
-            .picture_viewport
-            .unwrap_or([0.0, 0.0, width as f32, height as f32]);
-        let p = &pmm.picture;
-        let quad = PictureQuad::in_viewport(
-            image.width,
-            image.height,
-            p.scale,
-            p.offset,
-            viewport,
-            pmm.settings.render_width as u32,
-        );
-        Picture {
-            image,
-            rect: quad.rect,
-        }
-    });
     let stage = Stage {
+        additive_models: &additive_models,
         accessories: &accessories,
-        picture,
         ..scene::stage_at(pmm, shot.frame)
     };
     let frame = Frame {
@@ -239,15 +339,67 @@ pub fn with_stage_lit<R>(
         height,
         view: shot
             .camera
-            .view_with_offset(shot.view_offset, width, height),
+            .view_with_offset(shot.view_offset, width, height)
+            .with_edge_origin(state_camera(doc).target),
         light,
-        background: BACKGROUND,
+        background: scene::clear_color(pmm),
         toon: true,
         models: &drawn,
         samples: shot.samples,
         pixel_offset: PIXEL_OFFSET_D3D9,
     };
-    Ok(draw(&frame, &stage))
+    assets.with_background(
+        doc,
+        shot.size,
+        shot.picture_viewport,
+        time,
+        stage,
+        |stage| draw(&frame, &stage),
+    )
+}
+
+impl Assets {
+    pub(crate) fn with_background<R>(
+        &self,
+        doc: &Document,
+        size: [u32; 2],
+        viewport: Option<[f32; 4]>,
+        time: PlaybackState,
+        stage: Stage<'_>,
+        draw: impl FnOnce(Stage<'_>) -> R,
+    ) -> Result<R, String> {
+        let pmm = &doc.pmm;
+        let movie = self
+            .movie
+            .as_ref()
+            .filter(|_| pmm.avi.enabled == 1)
+            .map(|m| m.frame(time))
+            .transpose()
+            .map_err(|e| format!("{}: {e}", pmm.avi.path.text))?;
+        let viewport = viewport.unwrap_or([0.0, 0.0, size[0] as f32, size[1] as f32]);
+        let rect = |image: &Image, media: &mds_formats::pmm::Background| {
+            PictureQuad::in_viewport(
+                image.width,
+                image.height,
+                media.scale,
+                media.offset,
+                viewport,
+                mds_render::picture::OVERLAY_WIDTH,
+            )
+            .rect
+        };
+        Ok(draw(Stage {
+            picture: self.picture.as_ref().map(|image| Picture {
+                image,
+                rect: rect(image, &pmm.picture),
+            }),
+            movie: movie.as_ref().map(|image| Picture {
+                image,
+                rect: rect(image, &pmm.avi),
+            }),
+            ..stage
+        }))
+    }
 }
 
 /// The camera of the PMM camera track at `frame`.

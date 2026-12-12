@@ -1,12 +1,10 @@
-name: Native D3D9 capability and unchanged capture
+name: Native D3D9 capability and Rust selfshadow capture
 
 on:
   pull_request:
     paths:
       - '.github/workflows/native-d3d9-capture.yml'
-      - '.github/workflows/windows-build.yml'
-      - 'CMakeLists.txt'
-      - 'tools/oracle/d3d9_capability.cpp'
+      - 'rust/crates/mds-d3d9/**'
       - 'tools/oracle/d3d9_capture.py'
       - 'tools/oracle/test_d3d9_capture.py'
       - 'tools/windows/provision_capture_vc90.ps1'
@@ -21,6 +19,44 @@ permissions:
 
 jobs:
   capture:
-    uses: ./.github/workflows/windows-build.yml
-    with:
-      d3d9-capture: true
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: 診断と描画の入力を記録
+        run: >-
+          python -I tools/oracle/d3d9_capture.py --prepare --rust-app --root .
+          --build rust/target/debug --out out/d3d9-capture
+      - name: 記録処理と旧版の起動準備を模擬環境で検査
+        run: |
+          foreach ($test in @('tools/oracle/test_d3d9_capture.py', 'tools/windows/test_provision_capture_audio.py', 'tools/windows/test_provision_capture_vc90.py')) {
+            python -I $test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            python -I -O $test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Windows 用の診断とアプリをビルド
+        working-directory: rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.95.0 build --locked -p mds-d3d9 -p mds-app --bins
+      - name: D3D9 の診断と Rust 版の 0・30 フレームを記録
+        run: >-
+          python -I tools/oracle/d3d9_capture.py --rust-app --root .
+          --build rust/target/debug --out out/d3d9-capture
+      - name: 失敗時も作成済みの証跡を保存
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-d3d9-capture-x64
+          path: out/d3d9-capture/
+          if-no-files-found: error

@@ -59,7 +59,7 @@ jobs:
           sha256sum "$MDS_VKD3D_LIB" > shader-contracts/compiler-sha256.txt
       - name: Test contract capture and comparator
         run: |
-          (cd rust && cargo test --locked -p mds-shader --bin mds-shader)
+          (cd rust && cargo test --locked -p mds-shader --bin mds-shader --test pow_zero)
           python3 -m unittest discover -s tools/shader -p 'test_*.py'
       - name: Capture every native entry contract
         run: |

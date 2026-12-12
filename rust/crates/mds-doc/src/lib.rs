@@ -45,7 +45,7 @@
 //!   redo slots, a cursor, the latest cursor, and the two dirty flags that
 //!   gate Ctrl+Z and Ctrl+X. Only bone keys and the saved bone pose are
 //!   undoable, as in the C++: morph, display and camera-mode edits push
-//!   nothing.
+//!   nothing. A bone range scale uses two slots for a single undo.
 //!
 //! # Saving
 //!
@@ -90,7 +90,6 @@
 //!   world it has; a failing motion load requests no settle.
 //! * The model-name fallbacks of the loaders (unmappable characters, the
 //!   `Null_NN` names of textures and materials).
-//! * Range scaling (`ChainedBoneKeys` undo entries).
 //! * Bone matrices are those of the saved pose without physics, and
 //!   without outside parents in other models, wherever the C++ reads the
 //!   frame loop's `matInit` ([`Command::SetCameraReference`],
@@ -108,6 +107,7 @@ pub mod background;
 mod bulk;
 mod camera;
 mod camera_reference;
+mod charset;
 pub use camera::{
     camera_anchors, CameraAnchors, CameraBone, CameraControls, CameraFrame, CameraPoseProvider,
     CameraPoseRequest, CameraViewPreset,
@@ -118,6 +118,7 @@ pub mod global;
 pub mod history;
 mod lip_sync;
 pub mod model;
+pub mod navigation;
 pub mod new_scene;
 mod order;
 pub mod outside_parent;
@@ -135,7 +136,7 @@ pub use accessory::vac_mesh_name;
 pub use global::{GlobalClipboard, GlobalTrack};
 pub use model::ModelClipboard;
 pub use panel::{ModelFlag, ViewOption};
-pub use pmd_edit::EnglishName;
+pub use pmd_edit::{EnglishName, EnglishNames};
 
 use mds_formats::pmd::Pmd;
 use mds_formats::pmm::Pmm;
@@ -148,12 +149,14 @@ use std::fmt;
 pub(crate) const POST_PROCESS_SHADOW_MODE: u8 = 1;
 
 /// `kPiLit` of the edit handlers (3.141592025756836, the float pi).
-pub(crate) const PI_LIT: f64 = 3.141592025756836;
+pub const PI_LIT: f64 = 3.141592025756836;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The PMM or a model file does not parse.
     Format(String),
+    BackgroundMovie(mds_media::movie::MovieError),
+    BackgroundPicture(mds_media::picture::PictureError),
     /// A key-pool operation failed.
     Edit(mds_edit::Error),
     /// The command needs a model, accessory or mode that is not there.
@@ -164,6 +167,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Format(e) => write!(f, "{e}"),
+            Error::BackgroundMovie(e) => e.fmt(f),
+            Error::BackgroundPicture(e) => e.fmt(f),
             Error::Edit(e) => write!(f, "{e:?}"),
             Error::NotApplicable(what) => write!(f, "not applicable: {what}"),
         }
@@ -212,6 +217,10 @@ pub enum Command {
     /// follow the camera, light, self-shadow, gravity and accessories follow
     /// their keys.
     SetFrame(u32),
+    /// 418/419 and the arrow keys snapshot the frame being left.
+    StepFrame {
+        forward: bool,
+    },
     ResetViewPreset {
         preset: CameraViewPreset,
         playing: bool,
@@ -336,8 +345,12 @@ pub enum Command {
     PasteToSelectedBone,
     /// The delete button (423) and the Delete key (`DeleteMarkedKeyframes`).
     DeleteSelectedKeys,
+    /// Ctrl+Z and Ctrl+X use the selected model's history.
     Undo,
     Redo,
+    /// 400/401 (also the script clicks) can differ after a frame change.
+    UndoButton,
+    RedoButton,
     NewScene,
     /// "Load motion" (menu 209), `LoadVmdMotion` (`src/model/vmd_load.cpp`,
     /// VA 0x00434B60) with the file bytes: in camera mode onto the camera,
@@ -456,9 +469,8 @@ pub enum Command {
     /// 297-340, [`mds_ops::scale_frame_range`]), then the seek.
     ScaleFrames(mds_ops::RangeScale),
     /// A click on the frame strip of the timeline ([`Document::click_frame`]):
-    /// unlike [`Command::SetFrame`] (the frame edit and the step buttons,
-    /// which clear the bone selection), it clears the edited marks and keeps
-    /// the selection.
+    /// clears the edited marks and keeps the bone selection. Both
+    /// [`Command::SetFrame`] and [`Command::StepFrame`] clear that selection.
     ClickFrame(u32),
     /// The edit-mode radios 490..493 and keys C, X, Z
     /// (`command_panel_toggles.cpp` 612-650, `key_ladder.cpp` 99, 259, 290):
@@ -616,8 +628,8 @@ pub enum Command {
     /// the model directory; that check is the caller's.
     SetToonFileNames(Vec<String>),
     /// The OK of the physics model dialog (menu 262, `CommitPhysicsEdits`,
-    /// `physics_model_dialog.cpp` 1129-1295) on the selected PMD: the rigid
-    /// bodies and joints as the dialog left them, in file form.
+    /// `physics_model_dialog.cpp` 1129-1295). Positions are bone-relative
+    /// in the dialog and converted back to absolute positions for a PMX.
     SetPhysicsModel {
         rigids: Vec<mds_formats::pmd::Rigid>,
         joints: Vec<mds_formats::pmd::Joint>,
@@ -823,6 +835,8 @@ impl Command {
                 | C::DeleteSelectedKeys
                 | C::Undo
                 | C::Redo
+                | C::UndoButton
+                | C::RedoButton
                 // command_impl.cpp 441, 363; add_model.cpp 70;
                 // render/accessory.cpp 615.
                 | C::LoadMotion(_)
@@ -926,6 +940,9 @@ pub struct EditState {
     /// (`%3.2f` sizes and positions, `%5.4f` joint positions), and clears
     /// it when it closes.
     pub physics_scratch: Option<(Vec<mds_formats::pmd::Rigid>, Vec<mds_formats::pmd::Joint>)>,
+    /// Original PMX rows after dialog deletions. The editable lists omit the
+    /// English names and joint kind, which stay on the original rows.
+    pub physics_sources: Option<[Vec<usize>; 2]>,
     /// `AccessoryApplyGate`: 630 or 632 of the outside-parent dialog ran.
     pub outside_parent_applied: bool,
 }
@@ -958,17 +975,67 @@ pub(crate) fn not(what: &'static str) -> Error {
     Error::NotApplicable(what)
 }
 
+/// プロジェクト読込中のモデル選択とアクセサリ選択。ファイルに現れる順に処理する。
+pub enum ProjectAsset<'a> {
+    MissingLegacyModel(&'a [u8; 20]),
+    Accessory(&'a mds_formats::pmm::Accessory),
+}
+
 impl Document {
     /// Loads a PMM and the model files it names, with the edit state of a
     /// start-up ([`EditState::startup`]). `read` maps a model path as stored
     /// in the PMM to the file bytes; a path it cannot read gives
     /// [`ModelFile::Missing`]. [`Document::load_scene`] is "open project",
     /// which keeps the check boxes of the document it replaces.
-    pub fn load(
+    pub fn load(data: &[u8], read: impl FnMut(&str) -> Option<Vec<u8>>) -> Result<Document, Error> {
+        Self::load_with_assets(data, read, 1.0, |_| Ok(None))
+    }
+
+    fn load_with_assets(
         data: &[u8],
         mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+        shadow_ambient: f32,
+        mut replacement: impl FnMut(ProjectAsset<'_>) -> Result<Option<String>, Error>,
     ) -> Result<Document, Error> {
-        let mut pmm = Pmm::read(data).map_err(|e| Error::Format(e.to_string()))?;
+        let mut replacements = Vec::new();
+        let mut load_error = None;
+        let parsed = Pmm::read_with_shadow_ambient(
+            data,
+            |slot, name, path| {
+                if let Some(pmd) = read(&path.text).and_then(|bytes| Pmd::read(&bytes).ok()) {
+                    return Some(pmd);
+                }
+                let path = match replacement(ProjectAsset::MissingLegacyModel(name)) {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return None,
+                    Err(error) => {
+                        load_error = Some(error);
+                        return None;
+                    }
+                };
+                let pmd = Pmd::read(&read(&path)?).ok()?;
+                replacements.push((slot, path));
+                Some(pmd)
+            },
+            shadow_ambient,
+        );
+        if let Some(error) = load_error {
+            return Err(error);
+        }
+        let mut pmm = parsed.map_err(|e| Error::Format(e.to_string()))?;
+        for (slot, path) in replacements {
+            if let Some(model) = pmm.models.iter_mut().find(|m| m.slot == slot) {
+                model.path = charset::fixed_path(&path);
+            }
+        }
+        // LoadAccessoryObject opens each file in the order of records in the project.
+        for a in &mut pmm.accessories {
+            if let Some(path) = replacement(ProjectAsset::Accessory(a))? {
+                a.path = charset::fixed_path(&path);
+            }
+            a.state.additive = u8::from(a.state.additive == 1);
+            accessory::record_name(a);
+        }
         // The combo rows stay in place; the accessories move to their rows
         // ([`order`]).
         let rows: Vec<_> = pmm
@@ -979,10 +1046,15 @@ impl Document {
         pmm.accessories.sort_by_key(|a| a.order);
         for (a, r) in pmm.accessories.iter_mut().zip(rows) {
             a.list_name = r;
-            accessory::record_name(a);
         }
         let mut models = Vec::with_capacity(pmm.models.len());
-        for m in &pmm.models {
+        for m in &mut pmm.models {
+            // 旧 PMM 読込では 1 だけが表示。保存時は編集後の非ゼロを 1 にする。
+            m.selection.load_complete = u8::from(m.selection.load_complete == 1);
+            m.post_load = u8::from(m.post_load == 1);
+            for key in m.display_keys.values_mut() {
+                key.visible = u8::from(key.visible == 1);
+            }
             let path = m.path.text.as_str();
             models.push(match read(path) {
                 None => ModelFile::Missing,
@@ -1033,7 +1105,22 @@ impl Document {
         data: &[u8],
         read: impl FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<(), Error> {
-        let mut d = Document::load(data, read)?;
+        self.load_scene_with_assets(data, read, |_| Ok(None))
+    }
+
+    /// 読み込むプロジェクトに現れる順にモデル・アクセサリの代替パスを受け取る。
+    pub fn load_scene_with_assets(
+        &mut self,
+        data: &[u8],
+        read: impl FnMut(&str) -> Option<Vec<u8>>,
+        replacement: impl FnMut(ProjectAsset<'_>) -> Result<Option<String>, Error>,
+    ) -> Result<(), Error> {
+        let mut d = Document::load_with_assets(
+            data,
+            read,
+            self.pmm.physics.projected_shadow_ambient,
+            replacement,
+        )?;
         // The display groups come from the model file; the saved flags are
         // kept (as `b == 1`) only when the counts agree.
         for (m, f) in d.pmm.models.iter_mut().zip(&d.models) {
@@ -1065,6 +1152,9 @@ impl Document {
         d.edit.blink_phase = self.edit.blink_phase;
         d.edit.max_texture_size = self.edit.max_texture_size;
         d.edit.viewport = self.edit.viewport;
+        // RefreshSelfShadowPanel runs after loading the saved track, even in
+        // model mode. Its distance can differ from the PMM's stored value.
+        refresh::self_shadow(&mut d.pmm, &mut d.edit.self_shadow_mode);
         // `LoadSceneV2_ReleaseTracks`: no model in the selected slot means
         // camera mode.
         if d.active().is_none() {
@@ -1181,6 +1271,22 @@ impl Document {
         self.pmm.models.iter().position(|m| m.slot == slot)
     }
 
+    /// `key_ladder.cpp` checks the dirty bits, while Click(400/401)
+    /// checks the state of the controls set by RefreshFrameContext.
+    pub fn history_enabled(&self, command: &Command) -> bool {
+        let Some(i) = self.active().filter(|_| !self.camera_mode()) else {
+            return false;
+        };
+        let h = &self.edit.models[i].history;
+        match command {
+            Command::Undo => h.undo_dirty,
+            Command::Redo => h.redo_dirty,
+            Command::UndoButton => h.undo_button,
+            Command::RedoButton => h.redo_button,
+            _ => false,
+        }
+    }
+
     fn active_model(&self) -> Result<usize, Error> {
         self.active().ok_or(not("no model in the selected slot"))
     }
@@ -1201,16 +1307,21 @@ impl Document {
         *last = (*last).max(max);
     }
 
-    /// `RefreshAfterFrameApply` (`src/window/ui_frame_step.cpp`) after the
-    /// current frame changed.
-    fn apply_frame(&mut self, pose: &mut CameraPoseProvider<'_>) -> Result<(), Error> {
-        let frame = self.frame();
+    /// Both frame edits and steps call SnapshotAndClearBoneSelection.
+    /// Only the edit has already updated the current frame at that point.
+    fn apply_frame(
+        &mut self,
+        target: u32,
+        snapshot: u32,
+        pose: &mut CameraPoseProvider<'_>,
+    ) -> Result<(), Error> {
         for (m, e) in self.pmm.models.iter_mut().zip(&mut self.edit.models) {
             if m.bone_pose.iter().any(|p| p.flags[2] != 0) {
-                model::push_frame_change(m, &mut e.history, frame);
+                model::push_frame_change(m, &mut e.history, snapshot);
                 m.bone_pose.iter_mut().for_each(|p| p.flags[2] = 0);
             }
         }
+        self.pmm.timeline.current_frame = target as i32;
         self.seek_frame(pose)
     }
 
@@ -1270,9 +1381,11 @@ impl Document {
             Command::PasteBonePose { .. } => {
                 model_mode && !self.edit.bone_pose_clipboard.is_empty()
             }
-            Command::LoadPose(_) | Command::Undo | Command::Redo => {
-                model_mode && self.active().is_some()
-            }
+            Command::LoadPose(_)
+            | Command::Undo
+            | Command::Redo
+            | Command::UndoButton
+            | Command::RedoButton => model_mode && self.active().is_some(),
             Command::CenterPositionBias(_) => model_mode,
             Command::SetPhysicsMode(m) => (1..=3).contains(m),
             Command::RegisterKinectCapture { .. } => model_mode && self.active().is_some(),
@@ -1321,9 +1434,14 @@ impl Document {
 
         match cmd {
             Command::SelectModel(slot) => {
-                if !self.pmm.models.iter().any(|m| m.slot == slot) {
-                    return Err(not("no model in that slot"));
-                }
+                let i = self
+                    .pmm
+                    .models
+                    .iter()
+                    .position(|m| m.slot == slot)
+                    .ok_or(not("no model in that slot"))?;
+                // ApplyModelComboSelection does this even for the same slot.
+                self.edit.models[i].history.sync_buttons();
                 let old = self.pmm.selected_model_slot;
                 self.pmm.selected_model_slot = slot;
                 if self.camera_mode() {
@@ -1434,9 +1552,19 @@ impl Document {
                 }
                 self.edit.physics_reset_pending = true;
             }
-            Command::SetFrame(f) => {
-                self.pmm.timeline.current_frame = f as i32;
-                self.apply_frame(pose)?;
+            Command::SetFrame(f) => self.apply_frame(f, f, pose)?,
+            Command::StepFrame { forward } => {
+                let target = if forward {
+                    frame.wrapping_add(1)
+                } else {
+                    frame.saturating_sub(1)
+                };
+                // Frame 0 still goes through the complete refresh on a back step.
+                self.apply_frame(target, frame, pose)?;
+                let mode3 = self.pmm.physics.playback_mode == 3;
+                if forward || mode3 {
+                    self.edit.physics_reset_pending = mode3;
+                }
             }
             Command::SetGravityChannel(ch, v) => {
                 let p = &mut self.pmm.physics;
@@ -1754,31 +1882,28 @@ impl Document {
                 }
                 self.refresh_context();
             }
-            Command::Undo | Command::Redo => {
+            Command::Undo | Command::Redo | Command::UndoButton | Command::RedoButton => {
                 if self.camera_mode() {
                     return Err(not("undo is model mode only"));
                 }
                 let i = self.active_model()?;
+                let undo = matches!(cmd, Command::Undo | Command::UndoButton);
+                if !self.history_enabled(&cmd) {
+                    return Err(not(if undo {
+                        "nothing to undo"
+                    } else {
+                        "nothing to redo"
+                    }));
+                }
                 let h = &mut self.edit.models[i].history;
                 let m = &mut self.pmm.models[i];
-                let to = if cmd == Command::Undo {
-                    if !h.undo_dirty {
-                        return Err(not("nothing to undo"));
-                    }
-                    h.undo(m)
-                } else {
-                    if !h.redo_dirty {
-                        return Err(not("nothing to redo"));
-                    }
-                    h.redo(m)
-                };
+                let to = if undo { h.undo(m) } else { h.redo(m) };
                 if let Some(f) = to {
                     self.pmm.timeline.current_frame = f as i32;
                 }
                 // `RedoKeyframeEdit` seeks unless the entry it redid is a pose.
                 let h = &self.edit.models[i].history;
-                if cmd == Command::Redo && !matches!(h.undo[h.cursor], history::Entry::BonePose(_))
-                {
+                if !undo && !matches!(h.undo[h.cursor], history::Entry::BonePose(_)) {
                     self.refresh_context();
                 }
             }
@@ -1973,8 +2098,27 @@ impl Document {
             }
             Command::ScaleFrames(p) => {
                 let (i, f) = self.ops_model()?;
-                let r = mds_ops::scale_frame_range(&mut self.pmm, &f, &p).map_err(ops);
-                self.seek(i);
+                let e = &mut self.edit.models[i];
+                let mut range = mds_ops::RangeEdit {
+                    auto_interpolation: self.edit.auto_interpolation,
+                    search_cursor: e.search_cursor,
+                    undo: None,
+                };
+                let r = mds_ops::scale_frame_range_with_history(&mut self.pmm, &f, &p, &mut range)
+                    .map_err(ops);
+                e.search_cursor = range.search_cursor;
+                if let Some(keys) = range.undo {
+                    e.history.push_range(
+                        &self.pmm.models[i],
+                        &self.models[i],
+                        frame,
+                        self.pmm.physics.playback_mode,
+                        keys,
+                    );
+                }
+                if matches!(r, Ok(()) | Err(Error::Edit(mds_edit::Error::Full { .. }))) {
+                    self.seek(i);
+                }
                 r?;
             }
             Command::ClickFrame(f) => self.click_frame(f, pose)?,

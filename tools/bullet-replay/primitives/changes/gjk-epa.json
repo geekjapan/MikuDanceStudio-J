@@ -1,0 +1,65 @@
+{
+  "delete-penetration": [
+    [
+      "src/core/gjk_epa.rs",
+      "    if let QueryResult::Success(solution) = penetration(shapes, transforms, guess, true) {\n",
+      "    if let QueryResult::Success(solution) = QueryResult::Failure(Status::Separated) {\n"
+    ]
+  ],
+  "delete-distance-fallback": [
+    [
+      "src/core/gjk_epa.rs",
+      "    } else if let QueryResult::Success(solution) = distance(shapes, transforms, guess) {\n",
+      "    } else if let QueryResult::Success(solution) = QueryResult::Failure(Status::GjkFailed) {\n"
+    ]
+  ],
+  "nonvalid-is-failure": [
+    [
+      "src/core/gjk_epa.rs",
+      "            if epa.evaluate(&mut gjk, guess.negate()) == EpaStatus::Failed {\n",
+      "            if epa.evaluate(&mut gjk, guess.negate()) != EpaStatus::Valid {\n"
+    ]
+  ],
+  "face-tie-selection": [
+    [
+      "src/core/gjk_epa.rs",
+      "            if face.p >= maxp && sqd < mind {\n",
+      "            if face.p >= maxp && sqd <= mind {\n"
+    ]
+  ],
+  "margin-removal": [
+    [
+      "src/core/gjk_epa.rs",
+      "    let shape = Minkowski::new(shapes, transforms, use_margins);\n",
+      "    let shape = Minkowski::new(shapes, transforms, false);\n"
+    ]
+  ],
+  "epa-accuracy": [
+    [
+      "src/core/gjk_epa.rs",
+      "                        if wdist > 0.0001 {\n",
+      "                        if wdist > 0.001 {\n"
+    ]
+  ],
+  "nonnative-double-length": [
+    [
+      "src/core/gjk_epa.rs",
+      "        let d = d.scale(1.0 / d.length());\n",
+      "        let d = d.scale(1.0 / (d.0.into_iter().map(|v| f64::from(v)*f64::from(v)).sum::<f64>().sqrt() as f32));\n"
+    ]
+  ],
+  "world-normal": [
+    [
+      "src/core/gjk_epa.rs",
+      "                normal: epa.normal.negate(),\n",
+      "                normal: transforms[0].basis.apply(epa.normal.negate()),\n"
+    ]
+  ],
+  "gjk-reduction": [
+    [
+      "src/core/gjk_epa.rs",
+      "                    if mask & (1 << i) != 0 {\n",
+      "                    if weight > 0.0 {\n"
+    ]
+  ]
+}

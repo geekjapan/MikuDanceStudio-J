@@ -250,12 +250,26 @@ impl eframe::App for App {
                 }
             });
         });
-        egui::Panel::bottom("bottom").show(ui, |ui| {
+        let bottom = egui::Panel::bottom("bottom").show(ui, |ui| {
             for area in AREAS.iter().filter(|a| a.place == Place::Bottom) {
                 ui.horizontal(|ui| (area.show)(ui, &mut ctx));
             }
             ui.label(ctx.status.as_str());
         });
+        if !ctx.editor.playing()
+            && ctx.editor.doc.pmm.settings.options[0] == 0
+            && ui.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Secondary)
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|pos| bottom.response.rect.contains(pos))
+            })
+        {
+            if let Err(error) = ui::model_panel::select_combo(&mut ctx, 0) {
+                *ctx.status = error;
+            }
+        }
         let side: Vec<_> = AREAS
             .iter()
             .filter(|a| a.place == Place::Side && !(a.actions)().is_empty())

@@ -106,6 +106,10 @@ fn the_fps_radio_stores_its_limit() {
     ] {
         rig.run(id).unwrap();
         assert_eq!(rig.options().fps_limit, limit, "{id}");
+        let saved = rig.editor.doc.save().unwrap();
+        let pmm = mds_formats::pmm::Pmm::read(&saved).unwrap();
+        assert_eq!(pmm.view.fps_limit, limit, "{id}");
+        assert!(!rig.editor.modified);
     }
 }
 

@@ -16,6 +16,12 @@ cargo +1.95.0 test --locked -p mds-doc --test save
 cargo +1.95.0 clippy --locked -p mds-doc --no-deps --all-targets -- -D warnings
 ```
 
+Windows MSVC では通常の構成に加え、配布用の静的 CRT でも確認する。MSVC はコンパイラが選んだ CRT、Windows GNU は直接指定した `ucrtbase.dll` のロケール関数を使う。
+
+```sh
+RUSTFLAGS="-C target-feature=+crt-static" cargo +1.95.0 test --locked --target x86_64-pc-windows-msvc -p mds-doc --lib --test charset --test save
+```
+
 | 試験 | 確認する動作 |
 | --- | --- |
 | 共通の単体試験 | 先頭と途中の NUL、空文字での書き込み抑止、CP932 を 2 バイト文字の途中で切る幅、半角カナ・拡張文字 |

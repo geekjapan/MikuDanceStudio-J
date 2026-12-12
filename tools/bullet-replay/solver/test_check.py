@@ -223,7 +223,7 @@ class IntegrityChecks(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.root = Path(root.name)
+        self.root = Path(root.name).resolve()
 
     def test_raw_bytes_membership_and_special_files(self):
         source = self.root / "src"

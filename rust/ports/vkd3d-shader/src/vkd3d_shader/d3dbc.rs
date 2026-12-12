@@ -4837,7 +4837,7 @@ unsafe extern "C" fn add_signature_element(
     }
     element = find_signature_element(signature, name, index);
     if !element.is_null() {
-        (*element).mask = make_mask_contiguous((*element).mask | mask);
+        (*crate::required(element)).mask = make_mask_contiguous((*element).mask | mask);
         if !is_dcl {
             (*element).used_mask |= mask;
         }
@@ -4932,7 +4932,7 @@ unsafe extern "C" fn add_signature_mask(
         );
         return;
     }
-    (*element).used_mask |= mask;
+    (*crate::required(element)).used_mask |= mask;
     if (*program).normalisation_level.0
         >= vsir_normalisation_level::VSIR_NORMALISED_SM4.0
     {
@@ -6005,7 +6005,7 @@ unsafe extern "C" fn d3dbc_parse_instruction(
         >> VKD3D_SM1_INSTRUCTION_FLAGS_SHIFT;
     (*ins).coissue = opcode_token & VKD3D_SM1_COISSUE as uint32_t != 0;
     (*ins).predicated = opcode_token & VKD3D_SM1_INSTRUCTION_PREDICATED as uint32_t != 0;
-    (*ins).dst_count = (*opcode_info).dst_count;
+    (*ins).dst_count = (*crate::required(opcode_info)).dst_count;
     (*ins).src_count = (*opcode_info).src_count;
     p = *ptr;
     shader_sm1_skip_opcode(sm1, ptr, opcode_info, opcode_token);
@@ -6205,7 +6205,7 @@ unsafe extern "C" fn vsir_src_operand_from_d3dbc(
     vsir_operand_from_d3dbc(
         parser,
         &raw mut (*vsir).reg,
-        &raw const (*d3dbc).o,
+        &raw const (*crate::required(d3dbc)).o,
         rel_addr,
     );
     (*vsir).modifiers = (*d3dbc).modifiers;
@@ -6339,7 +6339,7 @@ unsafe extern "C" fn shader_sm1_read_instruction(
                 program,
                 ins,
                 &raw mut (*parser).p.location,
-                (*opcode_info).vkd3d_opcode,
+                (*crate::required(opcode_info)).vkd3d_opcode,
                 1 as ::core::ffi::c_uint,
                 1 as ::core::ffi::c_uint,
             ) {
@@ -6437,7 +6437,7 @@ unsafe extern "C" fn shader_sm1_read_instruction(
                 program,
                 ins,
                 &raw mut (*parser).p.location,
-                (*opcode_info).vkd3d_opcode,
+                (*crate::required(opcode_info)).vkd3d_opcode,
                 0 as ::core::ffi::c_uint,
                 1 as ::core::ffi::c_uint,
             ) {
@@ -6468,7 +6468,7 @@ unsafe extern "C" fn shader_sm1_read_instruction(
                 program,
                 ins,
                 &raw mut (*parser).p.location,
-                (*opcode_info).vkd3d_opcode,
+                (*crate::required(opcode_info)).vkd3d_opcode,
                 (*d3dbc_ins).dst_count,
                 (*d3dbc_ins).src_count,
             ) {
@@ -7242,7 +7242,7 @@ pub unsafe extern "C" fn sm1_register_from_semantic_name(
                 == register_table[i as usize].major_version
         {
             if !sysval.is_null() {
-                *sysval = register_table[i as usize].sysval;
+                *crate::required(sysval) = register_table[i as usize].sysval;
             }
             *r#type = register_table[i as usize].r#type;
             if register_table[i as usize].r#type.0
@@ -7438,7 +7438,7 @@ unsafe extern "C" fn shader_sm1_get_opcode_info_from_vsir_instruction(
         (*compiler).failed = r#true != 0;
         return ::core::ptr::null::<vkd3d_sm1_opcode_info>();
     }
-    if (*ins).dst_count != (*info).dst_count as size_t {
+    if (*ins).dst_count != (*crate::required(info)).dst_count as size_t {
         vkd3d_shader_error_(
             (*compiler).message_context,
             &raw const (*ins).location,
@@ -7787,7 +7787,7 @@ unsafe extern "C" fn d3dbc_write_instruction(
     if is_inconsequential_instr(ins) {
         return;
     }
-    token = (*info).sm1_opcode.0 as uint32_t;
+    token = (*crate::required(info)).sm1_opcode.0 as uint32_t;
     token = (token as ::core::ffi::c_uint
         | (VKD3D_SM1_INSTRUCTION_FLAGS_MASK as uint32_t
             & (*ins).flags << VKD3D_SM1_INSTRUCTION_FLAGS_SHIFT) as ::core::ffi::c_uint)
@@ -8149,7 +8149,7 @@ unsafe extern "C" fn d3dbc_write_vsir_instruction(
     mut ins: *const vkd3d_shader_instruction,
 ) {
     let mut writemask: uint32_t = 0;
-    match (*ins).opcode {
+    match (*crate::required(ins)).opcode {
         vkd3d_shader_opcode::VSIR_OP_NOP => {}
         vkd3d_shader_opcode::VSIR_OP_DEF => {
             d3dbc_write_vsir_def(compiler, ins);

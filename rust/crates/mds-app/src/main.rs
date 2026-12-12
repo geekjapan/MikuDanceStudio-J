@@ -14,6 +14,7 @@ fn main() -> ExitCode {
         Some("--mds-edge-probe") => dump::run_probe(&args[1..], dump::Probe::Edge),
         Some("--mds-ground-probe") => dump::run_probe(&args[1..], dump::Probe::Ground),
         Some("--mds-mesh-dump") => dump::run_mesh(&args[1..]),
+        Some("--mds-script") => mds_app::script::run(&args[1..]),
         Some("--mds-trace") => dump::run_trace(&args[1..]),
         Some("--frame-dump") => frame_dump(&args[1..], dump::Mode::Continuous),
         Some("--mds-mme-dump") => frame_dump(&args[1..], dump::Mode::Mme),
@@ -24,14 +25,19 @@ fn main() -> ExitCode {
             frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels4096))
         }
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096|--mds-mme-dump} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>...".into())
+            Err("usage: mds-app [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096|--mds-mme-dump} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>... | --mds-script <script> <out-dir>".into())
         }
         pmm => window::run(pmm.map(Into::into)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("mds-app: {e}");
+            let tool = if args.first().is_some_and(|a| a == "--mds-script") {
+                "mds-script"
+            } else {
+                "mds-app"
+            };
+            eprintln!("{tool}: {e}");
             ExitCode::FAILURE
         }
     }

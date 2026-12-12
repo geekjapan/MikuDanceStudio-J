@@ -623,22 +623,6 @@ if(BUILD_TESTING)
     add_test(NAME frame_dump_args COMMAND frame_dump_args_test)
     add_executable(script_parse_test src/tools/script_parse_test.cpp)
     add_test(NAME script_parse COMMAND script_parse_test)
-    # RM-3 oracle tools for the Windows host (runbook in tools/oracle/math_vectors.cpp).
-    add_executable(math_vectors tools/oracle/math_vectors.cpp)
-    target_include_directories(math_vectors PRIVATE include tools/oracle)
-    target_link_libraries(math_vectors PRIVATE D3DXRuntime)
-    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/camera_reload_body.inc
-        ${CMAKE_CURRENT_BINARY_DIR}/camera_reload_source.cpp
-        ${CMAKE_CURRENT_BINARY_DIR}/camera_reload_manifest.json
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/oracle/extract_camera_reload.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/window/ui_model_reload.cpp
-            ${CMAKE_CURRENT_BINARY_DIR}/camera_reload_body.inc
-        DEPENDS tools/oracle/extract_camera_reload.py src/window/ui_model_reload.cpp
-        VERBATIM)
-    add_executable(camera_reload_oracle tools/oracle/camera_reload.cpp
-        ${CMAKE_CURRENT_BINARY_DIR}/camera_reload_body.inc)
-    target_include_directories(camera_reload_oracle PRIVATE include ${CMAKE_CURRENT_BINARY_DIR})
-    target_link_libraries(camera_reload_oracle PRIVATE D3DXRuntime)
     add_executable(fx_reflect tools/oracle/fx_reflect.cpp)
     target_link_libraries(fx_reflect PRIVATE D3DXRuntime d3d9 user32)
     # MME pass-plan dump (wave 2 slice passplan): runs the engine's effect loader

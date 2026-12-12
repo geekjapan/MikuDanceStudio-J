@@ -129,6 +129,21 @@ pub fn live(doc: &Document) -> Vec<Live> {
     models.chain(accessories).collect()
 }
 
+// ExpGetPmdFilename / ExpGetAcsFilename は使用中スロットを数えた番号を受け取る。
+// assignments と描画メッシュの対応順はそのままに、EMM のキーだけをこの番号にする。
+fn emm_objects(doc: &Document) -> Vec<Live> {
+    let mut objects = live(doc);
+    let mut slots: Vec<_> = objects.iter_mut().collect();
+    slots.sort_by_key(|o| (o.model, o.slot));
+    let mut next = [0, 0];
+    for object in slots {
+        let index = &mut next[usize::from(object.model)];
+        object.slot = *index;
+        *index += 1;
+    }
+    objects
+}
+
 /// An effect path as an EMM or the assignment stores it, on this system: `\` as the separator,
 /// relative to `dir`, with the case-insensitive lookup of Windows.
 pub fn effect_file(dir: &Path, stored: &str) -> PathBuf {
@@ -180,6 +195,23 @@ impl Mme {
         diagnostic: Option<(u32, u32)>,
     ) -> (Mme, Option<String>) {
         let dir = pmm.and_then(Path::parent).unwrap_or(Path::new("."));
+        Self::autoload_at(doc, pmm, dir, diagnostic)
+    }
+
+    pub(crate) fn autoload_in(
+        doc: &Document,
+        pmm: Option<&Path>,
+        dir: &Path,
+    ) -> (Mme, Option<String>) {
+        Self::autoload_at(doc, pmm, dir, None)
+    }
+
+    fn autoload_at(
+        doc: &Document,
+        pmm: Option<&Path>,
+        dir: &Path,
+        diagnostic: Option<(u32, u32)>,
+    ) -> (Mme, Option<String>) {
         let mut mme = Mme::none(dir);
         if diagnostic.is_some() {
             mme.diagnostic_dir = std::env::current_exe()
@@ -255,7 +287,7 @@ impl Mme {
             .borrow_mut()
             .extend(log.into_iter().map(|l| l.text));
         let parsed = parsed.ok_or_else(|| format!("{name}: not an EMM file"))?;
-        let live = live(doc);
+        let live = emm_objects(doc);
         self.assignments
             .resize_with(live.len(), Assignment::default);
         let dir = self.dir.clone();
@@ -300,7 +332,7 @@ impl Mme {
     /// `MmeEmmSave`: the EMM bytes of the assignment.
     pub fn save_emm(&self, doc: &Document) -> Vec<u8> {
         let cwd = self.dir.to_string_lossy();
-        emm::save_emm(&live(doc), &self.assignments, &self.default, &cwd)
+        emm::save_emm(&emm_objects(doc), &self.assignments, &self.default, &cwd)
     }
 
     /// The folder relative effect paths resolve against.

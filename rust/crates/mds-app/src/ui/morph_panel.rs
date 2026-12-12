@@ -7,9 +7,7 @@
 //! * Edit 506, 511, 516, 521: `CommitEditControl` (`src/window/ui_edit_commit.cpp:405`).
 //! * Previous and next 507 to 523: `MorphStep` (`src/window/command_frame_register.cpp:253`).
 //! * Register 525, 524, 527, 526 for lanes 0 to 3 (`command_frame_register.cpp:496`).
-//! * Collapse and expand 528 and 529 (`command_frame_register.cpp:528`): the panel's rows are
-//!   hidden or shown. The C++ keeps the state in `options[5]` of the PMM, which no command sets,
-//!   so here it only lives in the window.
+//! * Collapse and expand 528 and 529 (`command_frame_register.cpp:547`, PMM `options[5]`).
 //!
 //! The C++ disables 504 to 527 while playing (`StartPlayback`, `src/app/playback_state.cpp:337`),
 //! and so does the table through `needs_document`.
@@ -18,6 +16,8 @@ use super::model_panel::selected_index;
 use super::Ctx;
 use crate::actions::Action;
 use mds_doc::{Command, Document, ModelFile};
+
+pub(super) const PANEL: super::Panel = super::Panel::new(5, "ctl:528", "ctl:529");
 
 const ACTIONS: &[Action] = &[
     Action::inline("ctl:504"),
@@ -44,8 +44,8 @@ const ACTIONS: &[Action] = &[
     Action::run("ctl:524", |c| register(c, 1), true),
     Action::run("ctl:527", |c| register(c, 2), true),
     Action::run("ctl:526", |c| register(c, 3), true),
-    Action::inline("ctl:528"),
-    Action::inline("ctl:529"),
+    Action::run(PANEL.collapse, |c| PANEL.set(c, false), false),
+    Action::run(PANEL.expand, |c| PANEL.set(c, true), false),
 ];
 
 pub fn actions() -> &'static [Action] {
@@ -203,22 +203,10 @@ fn register(ctx: &mut Ctx, lane: u8) -> Result<(), String> {
 }
 
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
-    let id = egui::Id::unique("morph-panel-expanded");
     let Some(i) = selected_index(&ctx.editor.doc) else {
         ui.label("no model selected");
         return;
     };
-    let initial = ctx.editor.doc.pmm.settings.options[5] != 0;
-    let expanded: bool = ui.data(|d| d.get_temp(id)).unwrap_or(initial);
-    // 528 collapses and 529 expands; each shows while the other state holds.
-    if expanded && ui.small_button("-").clicked() {
-        ui.data_mut(|d| d.insert_temp(id, false));
-    } else if !expanded && ui.small_button("+").clicked() {
-        ui.data_mut(|d| d.insert_temp(id, true));
-    }
-    if !expanded {
-        return;
-    }
     let playing = ctx.editor.playing();
     for lane in 0..4u8 {
         let [combo, _, _, previous, next, register] = LANES[usize::from(lane)];

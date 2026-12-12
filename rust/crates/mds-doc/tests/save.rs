@@ -122,3 +122,56 @@ fn a_file_without_the_tail_gets_registration_3() {
     }
     assert_eq!(saved, expect);
 }
+
+/// tests/pmm_display_group_save_test.cpp の 0 / 1 / 255 グループ。255 個を一つずらして
+/// 0..=255 の全フラグを通し、後続の二つの i32 を目印にファイル上の幅も調べる。
+#[test]
+fn every_nonzero_group_flag_occupies_one_byte_and_the_source_stays_intact() {
+    let (_, mut doc) = load("swing600.pmm");
+    for count in [0u8, 1, 255] {
+        for shift in [0u8, 1] {
+            let flags: Vec<_> = (0..count).map(|i| i + shift).collect();
+            let m = &mut doc.pmm.models[0];
+            m.group_count = count;
+            m.selection.group_flags = flags.clone();
+            m.selection.bone_list_pos = 0x12345678;
+            m.selection.max_frame = 0x23456789;
+            let bytes = doc.save().unwrap();
+            let marker = [0x78, 0x56, 0x34, 0x12, 0x89, 0x67, 0x45, 0x23];
+            let at = bytes
+                .windows(marker.len())
+                .position(|w| w == marker)
+                .unwrap();
+            let first = at - usize::from(count);
+            let expected: Vec<_> = flags.iter().map(|&v| u8::from(v != 0)).collect();
+            assert_eq!(bytes[first - 1], count);
+            assert_eq!(&bytes[first..at], &expected);
+            assert_eq!(doc.pmm.models[0].selection.group_flags, flags);
+        }
+    }
+}
+
+/// tests/pmm_playback_options_test.cpp の 12 バイトを PMM の読込と保存に通す。
+#[test]
+fn raw_camera_reference_mode_keeps_the_following_playback_fields_aligned() {
+    let mut doc = Document::startup();
+    for mode in [0, 1, 2, 255] {
+        let t = &mut doc.pmm.timeline;
+        t.camera_reference_mode = mode;
+        t.playback_loop = 1;
+        t.return_to_start = 0;
+        t.start_at_current = 1;
+        t.play_start_frame = 12;
+        t.play_stop_frame = 34;
+        let bytes = doc.save().unwrap();
+        let expected = [mode, 1, 0, 1, 12, 0, 0, 0, 34, 0, 0, 0];
+        assert_eq!(bytes.windows(12).filter(|&s| s == expected).count(), 1);
+        let t = Document::load(&bytes, |_| None).unwrap().pmm.timeline;
+        assert_eq!(t.camera_reference_mode, mode);
+        assert_eq!(
+            (t.playback_loop, t.return_to_start, t.start_at_current),
+            (1, 0, 1)
+        );
+        assert_eq!((t.play_start_frame, t.play_stop_frame), (12, 34));
+    }
+}

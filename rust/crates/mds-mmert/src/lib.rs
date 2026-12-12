@@ -60,7 +60,7 @@ mod target;
 mod texture_shader;
 
 pub use bind::Scene;
-pub use exec::{Device, DrawInput, Effect, LoadError, Program, Run, RunState, Target};
+pub use exec::{Device, DrawInput, Effect, LoadError, Program, Run, RunState, Target, MAIN_COLOR};
 pub use gpu::Gpu;
 pub use model::Model;
 

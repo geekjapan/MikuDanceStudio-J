@@ -165,7 +165,7 @@ impl Editor {
         let frame =
             doc.prepare_camera_frame(mds_doc::camera_anchors(&doc, &physics.scene.models), false);
         Ok(Editor {
-            mme: Mme::autoload_in(&doc, path.as_deref(), &dir),
+            mme: Mme::autoload_in(&doc, path.as_deref(), &dir).0,
             last_reload_ms: 0,
             assets: Assets::load(&doc, &dir)?,
             wave: wave_of(&doc, &dir),

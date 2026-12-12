@@ -34,6 +34,8 @@ pub mod pose;
 pub mod register;
 pub mod sensor;
 pub mod session;
+#[cfg(all(windows, feature = "dxopenni"))]
+pub mod window;
 
 pub use capture::{Bone, Capture, IkChain, SetupOptions, TraceSample};
 pub use error::Error;

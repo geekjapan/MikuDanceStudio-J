@@ -20,23 +20,17 @@
 //!   after it in the C++.
 //! * The overlay (`PrepareFrameTextOverlay`, `src/render/overlay_producers.cpp:162`): the
 //!   countdown digit of stages 1 to 3 and the recording mark of stage 4, drawn as text where the
-//!   C++ draws cells of its sprite sheet. The red man (`ComposeCallbackTexture`,
-//!   `src/render/frame_scene.cpp:254`) is the DLL's depth texture in the C++, an
-//!   `IDirect3DTexture9` this wgpu window cannot sample; here it is a red stick figure of the
-//!   smoothed joints in the same 160 x 120 inset (`ui_viewport_refresh.cpp:144`).
+//!   C++ draws cells of its sprite sheet. 赤人表示は DLL の深度テクスチャを
+//!   読み取り、旧版の右上の表示領域と UV で描く。画像がないときは描画しない。
 //!
-//! Not done here, for want of a document command: the pump computes the standard pose every frame
-//! but does not put it on the model (the C++ writes `trans` and `rotQuat` of the standard bones
-//! without an undo entry or the edited mark, which [`Command::DragBonePose`] sets), and
-//! `DisableKinect`'s `SeekModelFrame` has nothing to undo while no pose is written. The `.oni`
-//! file's temporary 30 fps override is not set.
+//! 標準姿勢はモデルと表示用の骨へ直接反映し、編集フラグ・履歴・キーには触れない。
+//! 停止時は選択スロットを現在フレームへ戻し、録画時だけキー登録後に再評価する。
 //!
-//! The device path is unverified: no Kinect, no DLL, and the window handle and Direct3D 9 device
-//! `OpenNIInit` takes are null (the window has no D3D9 device; [`Ctx`] has no window handle).
+//! Windows の実デバイスと DxOpenNI.dll での動作は未検証。
 
 use super::{help, Ctx};
 use crate::actions::{Action, Mode};
-use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke};
+use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect};
 use mds_doc::Command;
 use mds_kinect::joints::{Joints, TrackedJoint, LOST};
 use mds_kinect::session::record_gate;
@@ -52,8 +46,21 @@ pub const STAGE_TIMER_MS: u64 = 1500;
 /// The stage in which the pump records (`oni_skeleton_pump.cpp`, `autoRepeat == 4`).
 pub const STAGE_RECORDING: u8 = 4;
 
-/// This build can open `Data\DxOpenNI.dll`.
-const DEVICE: bool = cfg!(all(windows, feature = "dxopenni"));
+/// スクリプト実行時やウィンドウのない試験ではファイル選択を開かない。
+fn can_open(ctx: &Ctx) -> bool {
+    #[cfg(all(windows, feature = "dxopenni"))]
+    {
+        ctx.egui.as_ref().is_some_and(|egui| {
+            egui.data(|d| d.get_temp::<HostWindow>(state_id()))
+                .is_some_and(|w| w.1 == std::thread::current().id())
+        })
+    }
+    #[cfg(not(all(windows, feature = "dxopenni")))]
+    {
+        let _ = ctx;
+        false
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct State {
@@ -111,10 +118,9 @@ pub fn update<R>(egui: &egui::Context, f: impl FnOnce(&mut State) -> R) -> R {
 struct Live {
     sensor: Box<dyn Sensor>,
     session: Session,
+    texture: Option<egui::TextureHandle>,
     /// The Kinect fields of each model, by slot (`currentJoints`, `skeletonHistory`, the trace).
     captures: BTreeMap<u8, Capture>,
-    /// The selected model's bones as the pump left them, with its slot.
-    bones: Option<(u8, Vec<Bone>)>,
 }
 
 #[derive(Clone, Default)]
@@ -157,29 +163,50 @@ fn kinect(ctx: &mut Ctx) -> Result<(), String> {
     start_session(ctx, sensor, false)
 }
 
-/// `OpenNiInit` with the DLL: the loader's failures as the C++ words them.
+#[cfg(all(windows, feature = "dxopenni"))]
+#[derive(Clone)]
+struct HostWindow(isize, std::thread::ThreadId);
+
+/// メインウィンドウのハンドルは eframe の終了処理まで有効。
+#[cfg(all(windows, feature = "dxopenni"))]
+pub fn attach_window(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(window) = cc.window_handle() {
+        if let RawWindowHandle::Win32(handle) = window.as_raw() {
+            cc.egui_ctx.data_mut(|d| {
+                d.insert_temp(
+                    state_id(),
+                    HostWindow(handle.hwnd.get(), std::thread::current().id()),
+                )
+            });
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "dxopenni"))]
+pub fn detach_window(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<HostWindow>(state_id()));
+    if let Some(live) = device(ctx).with(Option::take) {
+        live.sensor.stop();
+    }
+}
+
 #[cfg(all(windows, feature = "dxopenni"))]
 fn open(ctx: &Ctx, oni: Option<&std::ffi::CStr>) -> Result<Box<dyn Sensor>, String> {
-    let english = ctx.egui.as_ref().is_some_and(help::english);
+    let egui = ctx.egui.as_ref().ok_or(UNAVAILABLE)?;
+    let window = egui
+        .data(|d| d.get_temp::<HostWindow>(state_id()))
+        .ok_or(UNAVAILABLE)?;
+    if window.1 != std::thread::current().id() {
+        return Err(UNAVAILABLE.into());
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or(UNAVAILABLE)?;
-    // SAFETY: null window and device (see the module doc); the DLL keeps neither past `stop`.
-    let opened = unsafe {
-        mds_kinect::dll::OpenNi::start(
-            dir,
-            std::ptr::null_mut(),
-            english,
-            std::ptr::null_mut(),
-            oni,
-        )
-    };
-    match opened {
-        Ok(sensor) => Ok(Box::new(sensor)),
-        Err(e) => Err(match e.message() {
-            Some(m) => [m.jp, m.en][usize::from(english)].to_string(),
-            None => e.to_string(),
-        }),
-    }
+    // SAFETY: attach_window で得た HWND は on_exit でセンサーを停止するまで保持される。
+    let sensor = unsafe {
+        mds_kinect::window::WindowSensor::start(dir, window.0 as *mut _, help::english(egui), oni)
+    }?;
+    Ok(Box::new(sensor))
 }
 
 #[cfg(not(all(windows, feature = "dxopenni")))]
@@ -200,22 +227,29 @@ pub fn start_session(
     let selected = (Mode::of(ctx) == Mode::Model)
         .then(|| ctx.editor.doc.selected_model().map(|m| m.slot))
         .flatten();
-    let (session, _fps_limit) = Session::start(sensor.version(), from_file, 0.0);
+    if state(&egui).kinect {
+        stop_session(ctx);
+    }
+    let (session, fps_limit) = Session::start(
+        sensor.version(),
+        from_file,
+        ctx.editor.doc.pmm.view.fps_limit,
+    );
+    ctx.editor.doc.pmm.view.fps_limit = fps_limit;
     let mut live = Live {
         sensor,
         session,
+        texture: None,
         captures: BTreeMap::new(),
-        bones: None,
     };
     if let Some(slot) = selected {
         live.captures
             .insert(slot, Capture::new(session.version.code()));
     }
-    let old = device(&egui).with(|d| d.replace(live));
-    if let Some(old) = old {
-        old.sensor.stop();
-    }
-    update(&egui, |s| (s.kinect, s.stage) = (true, 0));
+    device(&egui).with(|d| *d = Some(live));
+    update(&egui, |s| {
+        (s.kinect, s.stage, s.tracking) = (true, 0, false)
+    });
     Ok(())
 }
 
@@ -227,6 +261,10 @@ fn stop_session(ctx: &mut Ctx) {
     };
     if let Some(live) = device(&egui).with(Option::take) {
         live.sensor.stop();
+        ctx.editor
+            .doc
+            .seek_after_kinect(&mut ctx.editor.physics.scene.models);
+        ctx.editor.doc.pmm.view.fps_limit = live.session.stop();
     }
     update(&egui, |s| {
         (s.kinect, s.stage, s.tracking) = (false, 0, false)
@@ -292,34 +330,61 @@ fn toggle(ctx: &mut Ctx, flag: fn(&mut State) -> &mut bool) -> Result<(), String
 /// otherwise the `.oni` file dialog, `DisableKinect` of a running session, and `OpenNiInit` on
 /// the file.
 fn load_oni(ctx: &mut Ctx) -> Result<(), String> {
+    let available = can_open(ctx);
+    load_oni_with(
+        ctx,
+        |english| {
+            if !available {
+                return Err(UNAVAILABLE.into());
+            }
+            let mut picker = rfd::FileDialog::new()
+                .set_title(if english {
+                    "open file data"
+                } else {
+                    "ファイルを開く"
+                })
+                .add_filter("oni files(*.oni)", &["oni"])
+                .add_filter("All Files(*.*)", &["*"]);
+            if let Some(dir) = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|d| d.join("UserFile")))
+            {
+                picker = picker.set_directory(dir);
+            }
+            Ok(picker.pick_file())
+        },
+        open,
+    )
+}
+
+/// ドロップ時は選択ダイアログを開かず、そのファイルを使う。
+pub(crate) fn load_oni_path(ctx: &mut Ctx, path: &std::path::Path) -> Result<(), String> {
+    load_oni_with(ctx, |_| Ok(Some(path.to_owned())), open)
+}
+
+fn load_oni_with(
+    ctx: &mut Ctx,
+    choose: impl FnOnce(bool) -> Result<Option<std::path::PathBuf>, String>,
+    start: impl FnOnce(&Ctx, Option<&std::ffi::CStr>) -> Result<Box<dyn Sensor>, String>,
+) -> Result<(), String> {
+    let english = ctx.egui.as_ref().is_some_and(help::english);
     if Mode::of(ctx) == Mode::Camera {
-        let en = ctx.egui.as_ref().is_some_and(help::english);
-        return Err(match en {
-            true => "Please select model!",
-            false => "カメラ・照明モードではoniデータは読めません",
+        return Err(if english {
+            "Please select model!"
+        } else {
+            "カメラ・照明モードではoniデータは読めません"
         }
         .into());
     }
-    if !DEVICE {
-        return Err(UNAVAILABLE.into());
-    }
-    let Some(path) = rfd::FileDialog::new()
-        .set_title("open file data")
-        .add_filter("oni files(*.oni)", &["oni"])
-        .pick_file()
-    else {
+    let Some(path) = choose(english)? else {
         return Ok(());
     };
-    // The DLL takes the path in the system code page (`WideToSjis`, `0x407910`).
-    let sjis = encoding_rs::SHIFT_JIS
-        .encode(&path.to_string_lossy())
-        .0
-        .into_owned();
-    let path = std::ffi::CString::new(sjis).map_err(|e| e.to_string())?;
     if ctx.egui.as_ref().is_some_and(|e| state(e).kinect) {
         stop_session(ctx);
     }
-    let sensor = open(ctx, Some(&path))?;
+    let sjis = mds_doc::fixed_path(&path.to_string_lossy());
+    let path = std::ffi::CStr::from_bytes_until_nul(&sjis.raw).map_err(|e| e.to_string())?;
+    let sensor = start(ctx, Some(path))?;
     start_session(ctx, sensor, true)
 }
 
@@ -335,15 +400,16 @@ pub const LABELS: &[(&str, &str, &str)] = &[
 
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let st = state(ui.ctx());
+    let available = can_open(ctx);
     let record_gate = st.tracking && Mode::of(ctx) == Mode::Model;
     for &(id, ja, en) in LABELS {
         let (checked, runs) = match id {
-            "menu:291" => (st.kinect, DEVICE || st.kinect),
+            "menu:291" => (st.kinect, available || st.kinect),
             "menu:292" => (st.stage != 0, record_gate),
             "menu:293" => (st.mirror, true),
             "menu:294" => (st.lost_bone, true),
             "menu:295" => (st.red_man, true),
-            _ => (false, DEVICE),
+            _ => (false, available),
         };
         let item = egui::Button::new(help::pick(ui.ctx(), ja, en)).selected(checked);
         if ui.add_enabled(runs && ctx.enabled(id), item).clicked() {
@@ -355,18 +421,38 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
 }
 
-/// The selected model's bones and IK chains as `ModelStandardPoseSetup` reads them: the PMM
-/// names (Shift-JIS, which PMX bones also get on load), the bind height of the live model, the
-/// saved pose.
-fn standard_bones(ctx: &Ctx) -> Option<(u8, Vec<Bone>, Vec<IkChain>)> {
-    let m = ctx.editor.doc.selected_model()?;
+/// PMM と描画用のモデルは選択スロットで対応付ける。
+fn selected_models<'a>(
+    ctx: &'a mut Ctx<'_>,
+) -> Option<(
+    &'a mut mds_formats::pmm::Model,
+    &'a mut mds_pose::model::Model,
+)> {
+    let slot = ctx.editor.doc.selected_model()?.slot;
+    let m = ctx
+        .editor
+        .doc
+        .pmm
+        .models
+        .iter_mut()
+        .find(|m| m.slot == slot)?;
     let live = ctx
         .editor
         .physics
         .scene
         .models
-        .iter()
-        .find(|p| p.slot == m.slot)?;
+        .iter_mut()
+        .find(|p| p.slot == slot)?;
+    Some((m, live))
+}
+
+/// The selected model's bones and IK chains as `ModelStandardPoseSetup` reads them: the PMM
+/// names (Shift-JIS, which PMX bones also get on load), the bind height of the live model, the
+/// saved pose.
+fn standard_bones(
+    m: &mds_formats::pmm::Model,
+    live: &mds_pose::model::Model,
+) -> (Vec<Bone>, Vec<IkChain>) {
     let bones = m
         .bone_names
         .iter()
@@ -394,7 +480,7 @@ fn standard_bones(ctx: &Ctx) -> Option<(u8, Vec<Bone>, Vec<IkChain>)> {
             })
         })
         .collect();
-    Some((m.slot, bones, ik))
+    (bones, ik)
 }
 
 /// One window pass of the Kinect: the frame-rate counter, `WM_TIMER` 101, the tracking probe
@@ -426,9 +512,8 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
 
     let dev = device(&egui);
     let st = state(&egui);
-    let bones = st.kinect.then(|| standard_bones(ctx)).flatten();
     let frame = ctx.editor.current_frame();
-    let (finished, joints) = dev.with(|d| {
+    let (finished, depth) = dev.with(|d| {
         let Some(live) = d else {
             update(&egui, |s| s.tracking = false);
             return (None, None);
@@ -444,12 +529,9 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             }
         }
         let mut finished = None;
-        if let Some((slot, fresh, ik)) = bones {
-            let carried = live
-                .bones
-                .take()
-                .filter(|(s, b)| *s == slot && b.len() == fresh.len());
-            let mut bones = carried.map_or(fresh, |(_, b)| b);
+        if let Some((saved, scene)) = selected_models(ctx) {
+            let slot = saved.slot;
+            let (mut bones, ik) = standard_bones(saved, scene);
             let version = live.session.version.code();
             let capture = live
                 .captures
@@ -457,7 +539,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 .or_insert_with(|| Capture::new(version));
             let samples = capture.trace().len() as u32;
             let sensor = &mut live.sensor;
-            let pump = capture.pump(
+            let pump = capture.pump_with_pose(
                 PumpInput {
                     tracking: st.tracking,
                     model_mode: model,
@@ -471,17 +553,44 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 |id, slot| sensor.joint(id, slot),
                 &mut bones,
                 &ik,
+                |index, translation, rotation| {
+                    let pose = &mut saved.bone_pose[index];
+                    let bone = &mut scene.bones[index];
+                    if let Some(t) = translation {
+                        pose.translation = t;
+                        bone.trans = t;
+                    }
+                    if let Some(q) = rotation {
+                        pose.rotation = q;
+                        bone.rot_quat = q;
+                    }
+                },
             );
             st.stage = pump.stage;
             finished = pump.finished.map(|keys| (samples, keys));
-            live.bones = Some((slot, bones));
         }
-        let joints = st.red_man.then(|| {
-            let slot = live.bones.as_ref().map(|b| b.0)?;
-            live.captures.get(&slot).map(|c| c.joints.clone())
-        });
+        let depth = if st.red_man && !frame_step && finished.is_none() {
+            live.sensor.depth_image().map(|image| {
+                let pixels = egui::ColorImage::from_rgba_unmultiplied(image.size, &image.rgba);
+                match &mut live.texture {
+                    Some(texture) => {
+                        texture.set(pixels, egui::TextureOptions::LINEAR);
+                        texture.id()
+                    }
+                    None => {
+                        let handle =
+                            egui.load_texture("DxOpenNI", pixels, egui::TextureOptions::LINEAR);
+                        let id = handle.id();
+                        live.texture = Some(handle);
+                        id
+                    }
+                }
+            })
+        } else {
+            None
+        };
         update(&egui, |s| (s.tracking, s.stage) = (st.tracking, st.stage));
-        (finished, joints.flatten())
+        (finished, depth)
     });
     if let Some((samples, keys)) = finished {
         if let Err(e) = register_capture(ctx, frame, samples, keys) {
@@ -516,15 +625,14 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
         );
         painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
     }
-    if st.kinect && st.red_man && !frame_step {
-        if let Some(j) = joints {
-            for [a, b] in red_man(view, &j) {
-                painter.line_segment(
-                    [a, b].map(|p| (p.to_vec2() / ppp).to_pos2()),
-                    Stroke::new(2.0, Color32::RED),
-                );
-            }
-        }
+    if let Some(texture) = depth {
+        // ui_viewport_refresh.cpp の RightViewportVertices。余白は表示しない。
+        painter.image(
+            texture,
+            to_points(red_man_rect(view)),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(0.625, 0.9375)),
+            Color32::WHITE,
+        );
     }
 }
 
@@ -605,4 +713,72 @@ pub fn red_man(view: [f32; 4], joints: &Joints) -> Vec<[Pos2; 2]> {
         .iter()
         .filter_map(|&(a, b)| Some([at(seen(a)?), at(seen(b)?)]))
         .collect()
+}
+
+#[cfg(test)]
+mod oni_tests {
+    use super::*;
+    use crate::editor::Editor;
+    use mds_kinect::{Fake, Version};
+
+    #[test]
+    fn menu_cancellation_keeps_sensor_but_open_failure_stops_it() {
+        let mut editor = Editor::empty();
+        editor.doc.pmm.settings.options[0] = 0;
+        editor.doc.pmm.view.fps_limit = 60.;
+        let mut ctx = Ctx {
+            editor: &mut editor,
+            now_ms: 0,
+            egui: Some(egui::Context::default()),
+            viewport: None,
+            status: &mut String::new(),
+        };
+        let (sensor, handle) = Fake::start(Version::V130);
+        start_session(&mut ctx, sensor, true).unwrap();
+        load_oni_with(&mut ctx, |_| Ok(None), |_, _| panic!("cancel")).unwrap();
+        assert_eq!(ctx.editor.doc.pmm.view.fps_limit, 30.);
+        assert!(!handle.state().stopped);
+        let result = load_oni_with(
+            &mut ctx,
+            |_| Ok(Some("初音.oni".into())),
+            |ctx, path| {
+                assert_eq!(path.unwrap().to_bytes(), b"\x8f\x89\x89\xb9.oni");
+                assert!(handle.state().stopped);
+                assert_eq!(ctx.editor.doc.pmm.view.fps_limit, 60.);
+                Err(UNAVAILABLE.into())
+            },
+        );
+        assert_eq!(result, Err(UNAVAILABLE.into()));
+        assert!(!state(ctx.egui.as_ref().unwrap()).kinect);
+    }
+
+    #[test]
+    fn fixed_oni_path_and_sensor_replacement() {
+        let mut editor = Editor::empty();
+        editor.doc.pmm.settings.options[0] = 0;
+        editor.doc.pmm.view.fps_limit = 1000.;
+        let mut ctx = Ctx {
+            editor: &mut editor,
+            now_ms: 0,
+            egui: Some(egui::Context::default()),
+            viewport: None,
+            status: &mut String::new(),
+        };
+        let (sensor, handle) = Fake::start(Version::V140);
+        load_oni_with(
+            &mut ctx,
+            |_| Ok(Some(format!("{}.oni", "a".repeat(256)).into())),
+            |_, path| {
+                assert_eq!(path.unwrap().to_bytes(), &[b'a'; 255]);
+                Ok(sensor)
+            },
+        )
+        .unwrap();
+        assert_eq!(ctx.editor.doc.pmm.view.fps_limit, 30.);
+        let (live, _) = Fake::start(Version::V150);
+        start_session(&mut ctx, live, false).unwrap();
+        assert!(handle.state().stopped);
+        assert_eq!(ctx.editor.doc.pmm.view.fps_limit, 1000.);
+        stop_session(&mut ctx);
+    }
 }

@@ -21,7 +21,7 @@
 //!
 //! The drops of `.avi`, `.bmp` and `.jpg` load the background through the background area's
 //! loads, a `.vsq` runs the lip sync of the expression area, and an `.oni` runs the MoCap menu's
-//! load (296), which has no sensor session to open it yet. The C++ main window takes no MMEffect
+//! load on the dropped path without a second dialog. The C++ main window takes no MMEffect
 //! files; here an `.emm` loads as on the mapping dialog, and an `.fx`, `.fxm` or `.fxsub` is
 //! assigned to the selected model (the selected accessory in camera mode).
 
@@ -790,7 +790,7 @@ pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
                 Ok(())
             }
             "vsq" => super::expression::lip_sync(ctx, path, true),
-            "oni" => crate::actions::run(ctx, "menu:296"),
+            "oni" => super::mocap::load_oni_path(ctx, path),
             "emm" => super::mme_dialog::drop_files(ctx, std::slice::from_ref(path)),
             "fx" | "fxm" | "fxsub" => assign_effect(ctx, path),
             _ => Err(format!(

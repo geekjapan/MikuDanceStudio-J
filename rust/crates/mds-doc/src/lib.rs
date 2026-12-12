@@ -112,6 +112,7 @@ pub use camera::{
     camera_anchors, CameraAnchors, CameraBone, CameraControls, CameraFrame, CameraPoseProvider,
     CameraPoseRequest, CameraViewPreset,
 };
+pub use charset::fixed_path;
 mod delete_model;
 pub mod frame;
 pub mod global;

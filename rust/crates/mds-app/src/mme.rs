@@ -434,7 +434,7 @@ impl Mme {
         stop_on_dialog: bool,
     ) -> Result<Vec<u8>, String> {
         let mut slot = self.runtime.borrow_mut();
-        let rt = self.runtime_on(&mut slot, doc, view, None)?;
+        let rt = self.runtime_on(&mut slot, doc, view.size, None)?;
         let dialog = self.frame(rt, doc, physics, view, stage);
         if let (true, Some(error)) = (stop_on_dialog, dialog) {
             return Err(error);
@@ -459,10 +459,30 @@ impl Mme {
         texture: &wgpu::Texture,
     ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
-        let rt = self.runtime_on(&mut slot, doc, view, Some((device, queue)))?;
+        let rt = self.runtime_on(&mut slot, doc, view.size, Some((device, queue)))?;
         self.frame(rt, doc, physics, view, stage_at(&doc.pmm, view.frame));
         let Runtime { gpu, host, .. } = rt;
         host.output_into(gpu, texture)
+    }
+
+    /// 初期化が失敗したフレーム以降も、旧版と同じく成功するまで試す。
+    /// 成功してもエフェクトは再読み込みまで無効のままにする。
+    pub(crate) fn retry_failed_device(
+        &self,
+        doc: &Document,
+        size: [u32; 2],
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        if self.failed.get() {
+            // エラーは runtime_on が記録する。画面は通常描画を続ける。
+            let _ = self.runtime_on(
+                &mut self.runtime.borrow_mut(),
+                doc,
+                size,
+                Some((device, queue)),
+            );
+        }
     }
 
     /// The runtime, started at the first frame (and on `device` when it runs on another one).
@@ -470,7 +490,7 @@ impl Mme {
         &self,
         slot: &'a mut Option<Runtime>,
         doc: &Document,
-        view: &View,
+        size: [u32; 2],
         device: Option<(&wgpu::Device, &wgpu::Queue)>,
     ) -> Result<&'a mut Runtime, String> {
         // Devices of two wgpu instances can compare equal, so the runtime also starts again
@@ -481,7 +501,7 @@ impl Mme {
             *slot = None;
         }
         if slot.is_none() {
-            let started = self.start(doc, view.size, device).inspect_err(|e| {
+            let started = self.start(doc, size, device).inspect_err(|e| {
                 self.failed.set(true);
                 self.log.borrow_mut().push(e.clone());
             });

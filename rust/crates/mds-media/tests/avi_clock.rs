@@ -74,7 +74,8 @@ fn sample_clock_matches_windows_avi_streams() {
             audio: None,
         };
         let mut writer = AviWriter::new(File::create(&path).unwrap(), cfg).unwrap();
-        for i in 0..90 {
+        // ストリームの末尾とその直後も調べる。
+        for i in 0..=91 {
             writer.write_frame(&[i; 8 * 4 * 3]).unwrap();
         }
         drop(writer.finish().unwrap());
@@ -82,14 +83,15 @@ fn sample_clock_matches_windows_avi_streams() {
         let info = movie.info();
         let stream = native(&path);
         let mut errors = Vec::new();
-        for i in 0..90 {
+        // ストリームの末尾とその直後も調べる。
+        for i in 0..=91 {
             // SAFETY: stream はこのスコープの終わりまで解放しない。
             let expected = unsafe { AVIStreamSampleToTime(stream.0, i) };
             if info.sample_to_time(i) != expected {
                 errors.push(("sample", i, expected, info.sample_to_time(i)));
             }
         }
-        for ms in 0..=1000 {
+        for ms in 0..=6100 {
             // SAFETY: 上記と同じストリームの時刻だけを問い合わせる。
             let expected = unsafe { AVIStreamTimeToSample(stream.0, ms) };
             if info.time_to_sample(ms) != expected {

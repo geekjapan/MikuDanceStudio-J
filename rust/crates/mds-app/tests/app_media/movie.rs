@@ -53,12 +53,12 @@ fn scene(folder: &Path, fps: u32) -> PathBuf {
     pmm.view.ground_grid = 0;
     pmm.view.ground_shadow = 0;
     pmm.picture.path = stored("still.png");
-    pmm.picture.scale = 20.;
+    pmm.picture.scale = 160.;
     pmm.picture.offset = [0, 0];
     pmm.picture.enabled = 1;
     pmm.avi.path = stored("movie.avi");
-    pmm.avi.offset = [16, 12];
-    pmm.avi.scale = 4.;
+    pmm.avi.offset = [128, 96];
+    pmm.avi.scale = 32.;
     pmm.avi.enabled = 1;
     pmm.timeline.current_frame = 2;
     let path = folder.join("video.pmm");
@@ -191,6 +191,86 @@ fn native_dump_keeps_the_saved_avi_sample_and_continuous_output_follows_the_fram
             let image =
                 Image::decode(&fs::read(dir.join(format!("video-{frame}.png"))).unwrap()).unwrap();
             assert_eq!(pixel(&image.rgba, image.width, 25, 19), CLIP[n]);
+        }
+    }
+}
+
+#[test]
+fn the_main_window_sets_avi_placement_independently_of_the_pmm_render_width() {
+    let Some(gpu) = Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter");
+        return;
+    };
+    let dir = scratch("movie-viewport");
+    let req = Request {
+        pmm: scene(&dir, 30),
+        out: dir.clone(),
+        frames: vec![0],
+        picture_viewport: Some([259., 103., 1272., 671.]),
+    };
+    let mut saved = Pmm::read(&fs::read(&req.pmm).unwrap()).unwrap();
+    saved.avi.scale = 8.;
+    saved.picture.enabled = 0;
+    // 旧版の同じビューポートで、8×4 の AVI が覆う最初と最後の画素。
+    for width in [640, 1280, 1920] {
+        saved.settings.render_width = width;
+        saved.settings.render_height = width * 9 / 16;
+        for (offset, bounds) in [
+            ([192, 48], [411, 141, 461, 165]),
+            ([0, 0], [259, 103, 309, 127]),
+        ] {
+            saved.avi.offset = offset;
+            fs::write(&req.pmm, saved.write().unwrap()).unwrap();
+            dump::run_mode(&gpu, &req, Mode::Requested(Default::default())).unwrap();
+            let image = Image::decode(&fs::read(dir.join("video-0.png")).unwrap()).unwrap();
+            let mut rect = [image.width, image.height, 0, 0];
+            for (n, px) in image.rgba.chunks_exact(4).enumerate() {
+                if px[..3] == CLIP[2] {
+                    let (x, y) = (n as u32 % image.width, n as u32 / image.width);
+                    rect = [
+                        rect[0].min(x),
+                        rect[1].min(y),
+                        rect[2].max(x),
+                        rect[3].max(y),
+                    ];
+                }
+            }
+            assert_eq!(rect, bounds, "PMM {width}, offset {offset:?}");
+        }
+    }
+}
+
+#[test]
+fn a_background_without_sample_zero_keeps_the_existing_outputs_even_when_hidden() {
+    let Some(gpu) = Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter");
+        return;
+    };
+    let dir = scratch("movie-offset");
+    let pmm = scene(&dir, 30);
+    let path = dir.join("movie.avi");
+    let mut bytes = fs::read(&path).unwrap();
+    let start = bytes.windows(4).position(|tag| tag == b"strh").unwrap() + 8 + 28;
+    let mut saved = Pmm::read(&fs::read(&pmm).unwrap()).unwrap();
+    let req = Request {
+        pmm,
+        out: dir.clone(),
+        frames: vec![0, 4],
+        picture_viewport: Some([0., 0., 160., 90.]),
+    };
+    let files = [dir.join("video-0.png"), dir.join("video-4.png")];
+    for file in &files {
+        fs::write(file, b"keep").unwrap();
+    }
+    for (offset, enabled) in [(1u32, 1), (3, 1), (3, 0)] {
+        bytes[start..start + 4].copy_from_slice(&offset.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        saved.avi.enabled = enabled;
+        fs::write(&req.pmm, saved.write().unwrap()).unwrap();
+        let message = dump::run_mode(&gpu, &req, Mode::Requested(Default::default())).unwrap_err();
+        assert!(message.contains("movie.avi"), "{message}");
+        for file in &files {
+            assert_eq!(fs::read(file).unwrap(), b"keep");
         }
     }
 }

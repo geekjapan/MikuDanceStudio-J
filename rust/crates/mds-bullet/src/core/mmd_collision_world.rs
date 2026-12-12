@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use super::activation::ActivationState;
 use super::axis_sweep::AxisSweep32;
+use super::discrete_collision_world::DynamicsParts;
+use super::discrete_dynamics_world::DynamicsCollision;
 use super::dispatcher::{CollisionDispatcher, DispatcherManifold};
 use super::math::{Transform, Vec3};
 use super::pair_cache::ProxyKey;
@@ -112,6 +114,32 @@ impl MmdCollisionWorld {
     pub(crate) fn perform_discrete_collision_detection(&mut self) {
         self.update_aabbs();
         self.collision.detect(&self.objects);
+    }
+}
+
+impl DynamicsCollision for MmdCollisionWorld {
+    fn objects_mut(&mut self) -> &mut WorldObjects {
+        &mut self.objects
+    }
+
+    fn detect(&mut self) {
+        self.perform_discrete_collision_detection();
+    }
+
+    fn dynamics_parts(&mut self) -> DynamicsParts<'_, impl Iterator<Item = [usize; 2]> + '_> {
+        let (bodies, objects, joints) = self.objects.solver_parts();
+        let sweep = &self.collision.sweep;
+        let pairs = sweep.pairs().iter().map(|pair| {
+            pair.proxies
+                .map(|key| sweep.handle(key).expect("registered sweep proxy").owner)
+        });
+        (
+            bodies,
+            objects,
+            joints,
+            pairs,
+            self.collision.dispatcher.manifolds_mut(),
+        )
     }
 }
 

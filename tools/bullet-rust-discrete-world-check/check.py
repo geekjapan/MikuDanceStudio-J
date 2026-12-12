@@ -20,11 +20,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BASE = 'c8dc8a387a9d37442a84dbd8a3b81c90898b6d6d'
 MODES = ['ascending', 'descending', 'alternating', 'ordinary']
-FOLDERS = ['recipes/bullet275/bullet-src/src', 'rust/crates/mds-bullet/src/core',
+FOLDERS = ['recipes/bullet275/bullet-src/src', 'rust/crates/mds-bullet/src/core', 'rust/crates/mds-bullet-sys/src',
+           'rust/crates/mds-bullet-core/src',
            'rust/crates/mds-bullet/tests', 'rust/crates/mds-bullet-sys/shim',
            'rust/crates/mds-crtmath/src', 'tools/bullet-rust-discrete-world-check',
            'tools/bullet-rust-dbvt-check']
-EXTRA = ['.github/workflows/bullet-discrete-world.yml', 'rust/crates/mds-bullet-sys/build.rs',
+EXTRA = ['.github/workflows/bullet-discrete-world.yml', 'rust/crates/mds-bullet-sys/Cargo.toml',
+         'rust/crates/mds-bullet-core/Cargo.toml',
          'rust/crates/mds-bullet/Cargo.toml', 'rust/Cargo.lock', '.gitattributes', 'rust/.gitattributes']
 
 

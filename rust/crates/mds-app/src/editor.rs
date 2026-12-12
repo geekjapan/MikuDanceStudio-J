@@ -440,6 +440,19 @@ impl Editor {
         self.camera_offset = frame.offset;
     }
 
+    pub fn output_size(&self) -> [u32; 2] {
+        let s = &self.doc.pmm.settings;
+        [s.render_width, s.render_height].map(|v| v.max(1) as u32)
+    }
+
+    pub(crate) fn window_projection(&self, size: [u32; 2]) -> [u32; 2] {
+        if self.doc.edit.viewport.is_some() {
+            self.output_size()
+        } else {
+            size
+        }
+    }
+
     pub fn camera_view(&self, [width, height]: [u32; 2]) -> mds_render::View {
         self.camera
             .view_with_offset(self.camera_offset, width, height)

@@ -1016,7 +1016,8 @@ fn accessory_step(ctx: &mut Ctx, field: u8, delta: f32) {
     let f = usize::from(field);
     let value = match f {
         0..=2 => f64::from(a.state.position[f] + delta),
-        _ => f64::from(a.state.rotation[f - 3] + delta) / std::f64::consts::PI * 180.0,
+        // AccessoryEdit が使う角度変換を逆にたどり、ドラッグ後の f32 をそのまま保存する。
+        _ => f64::from(a.state.rotation[f - 3] + delta) / mds_doc::PI_LIT * 180.0,
     };
     if let Err(e) = ctx.editor.apply(Command::AccessoryEdit { field, value }) {
         *ctx.status = e;

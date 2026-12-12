@@ -424,6 +424,8 @@ fn thirty_fps_timing_flag_is_a_33_ms_frame() {
         (30, 1, true),
         (30000, 1001, true),
         (25, 1, false),
+        (301, 10, true),
+        (3031, 100, false),
         (60, 1, false),
         (24, 1, false),
     ] {
@@ -433,7 +435,9 @@ fn thirty_fps_timing_flag_is_a_33_ms_frame() {
             "{rate}/{scale}"
         );
     }
-    let m = timed(25, 1, 0, 2);
+    let short = timed(25, 1, 0, 2);
+    assert_eq!(short.info().sample_to_time(25), 80);
+    let m = timed(25, 1, 0, 26);
     assert_eq!(
         (m.info().sample_to_time(1), m.info().sample_to_time(25)),
         (40, 1000)
@@ -473,6 +477,28 @@ fn stopped_movie_picks_the_sample_from_the_scene_frame() {
         ..state()
     }; // 500 ms
     assert_eq!(slow.info().select_sample(&mut st), 12);
+}
+
+#[test]
+fn avi_clock_truncates_at_the_two_integer_conversions() {
+    let m = timed(15, 1, 0, 100);
+    assert_eq!(m.info().sample_to_time(1), 66);
+    assert_eq!(m.info().time_to_sample(66), 0);
+    assert_eq!(m.info().time_to_sample(67), 1);
+    for (frame, sample) in [(1, 0), (2, 0), (3, 1), (4, 1), (5, 2), (6, 3)] {
+        let mut st = PlaybackState {
+            current_frame: frame,
+            ..state()
+        };
+        assert_eq!(m.info().select_sample(&mut st), sample, "frame {frame}");
+    }
+    let m = timed(60, 1, 0, 100);
+    assert_eq!(m.info().sample_to_time(1), 16);
+    assert_eq!(m.info().time_to_sample(33), 1);
+    assert_eq!(m.info().time_to_sample(100), 6);
+    let m = timed(30, 1, 0, 90);
+    assert_eq!(m.info().sample_to_time(91), 3000);
+    assert_eq!(m.info().time_to_sample(4000), 90);
 }
 
 #[test]
@@ -528,6 +554,7 @@ fn selected_sample_stays_inside_the_stream() {
     let mut m = m;
     assert!(m.frame(9).is_err() && m.frame(15).is_err());
     assert!(m.frame(10).is_ok() && m.frame(14).is_ok());
+    assert!(matches!(m.into_background(), Err(MovieError::Frame)));
 }
 
 fn vp(l: i32, r: i32, t: i32, b: i32, scale: f32) -> Viewport {

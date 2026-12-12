@@ -6,6 +6,7 @@
 //! origin, bones 5 to 7 with rigid bodies) in the start-up camera (target (0, 10, 0), distance
 //! -45, no rotation), on an 800 x 600 viewport: bone `k` sits at x 400, y about 548 - 24.6 k.
 
+mod drag_precision;
 mod math;
 mod mouse;
 mod replay;

@@ -32,8 +32,24 @@ impl MmdWorld {
         self.collision.create_body(desc, mode)
     }
 
+    /// Returns the current solver slot. Removing a joint can change this index.
     pub fn create_joint(&mut self, desc: JointDesc, uid: i32) -> Result<usize, InvalidArgument> {
         self.collision.create_joint(desc, uid)
+    }
+
+    /// Solver UIDs in Bullet's constraint array order.
+    pub fn joint_uids(&self) -> impl ExactSizeIterator<Item = i32> + '_ {
+        self.collision
+            .objects()
+            .joint_data()
+            .iter()
+            .map(|data| data.mmd_uid.expect("MMD joint UID"))
+    }
+
+    /// Removes the last matching constraint, as in ModelDispose and the physics dialog.
+    /// Returns false if no constraint has this UID.
+    pub fn remove_joint_by_uid(&mut self, uid: i32) -> bool {
+        self.collision.objects_mut().remove_mmd_joint(uid)
     }
 
     pub fn set_gravity(&mut self, gravity: Vec3) -> Result<(), InvalidArgument> {

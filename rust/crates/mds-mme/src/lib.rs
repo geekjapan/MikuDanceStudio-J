@@ -11,6 +11,8 @@ pub mod run;
 pub mod sas;
 mod texfile;
 
+pub use texfile::Radiance;
+
 use std::path::Path;
 
 /// The plan of `effect`, with paths below `root` written as `<root>/...`, on the oracle's

@@ -26,8 +26,7 @@ impl Document {
 
     /// `ApplyCameraReferenceModeChange`: the view offset and the distance
     /// move by the difference of the two reference origins, rotated by the
-    /// camera. The bone matrices are those of the saved pose without physics
-    /// (the frame loop's `matInit` with physics off).
+    /// camera using the anchor points supplied by the caller.
     fn reanchor_camera(&mut self, old: u8, new: u8, anchors: crate::CameraAnchors) {
         let s = &self.pmm.camera_state;
         let (pitch, yaw, roll) = (s[6], s[7], s[8]);

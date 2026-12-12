@@ -3097,7 +3097,7 @@ unsafe extern "C" fn hlsl_ir_constant(
 unsafe extern "C" fn hlsl_ir_string_constant(
     mut node: *const hlsl_ir_node,
 ) -> *mut hlsl_ir_string_constant {
-    if !((*node).r#type.0 == hlsl_ir_node_type::HLSL_IR_STRING_CONSTANT.0) {
+    if !((*crate::required(node)).r#type.0 == hlsl_ir_node_type::HLSL_IR_STRING_CONSTANT.0) {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3285,7 +3285,7 @@ unsafe extern "C" fn hlsl_ir_index(mut node: *const hlsl_ir_node) -> *mut hlsl_i
 unsafe extern "C" fn hlsl_ir_compile(
     mut node: *const hlsl_ir_node,
 ) -> *mut hlsl_ir_compile {
-    if !((*node).r#type.0 == hlsl_ir_node_type::HLSL_IR_COMPILE.0) {
+    if !((*crate::required(node)).r#type.0 == hlsl_ir_node_type::HLSL_IR_COMPILE.0) {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3310,7 +3310,7 @@ unsafe extern "C" fn hlsl_ir_compile(
 unsafe extern "C" fn hlsl_ir_sampler_state(
     mut node: *const hlsl_ir_node,
 ) -> *mut hlsl_ir_sampler_state {
-    if !((*node).r#type.0 == hlsl_ir_node_type::HLSL_IR_SAMPLER_STATE.0) {
+    if !((*crate::required(node)).r#type.0 == hlsl_ir_node_type::HLSL_IR_SAMPLER_STATE.0) {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -6521,7 +6521,7 @@ unsafe extern "C" fn add_binary_logical_expr(
     let mut dimy: ::core::ffi::c_uint = 0;
     if !expr_common_shape(
         ctx,
-        (*arg1).data_type,
+        (*crate::required(arg1)).data_type,
         (*crate::required(arg2)).data_type,
         loc,
         &raw mut r#type,
@@ -6556,7 +6556,7 @@ unsafe extern "C" fn add_binary_shift_expr(
     mut arg2: *mut hlsl_ir_node,
     mut loc: *const vkd3d_shader_location,
 ) -> *mut hlsl_ir_node {
-    let mut base: hlsl_base_type = (*(*arg1).data_type).e.numeric.r#type;
+    let mut base: hlsl_base_type = (*(*crate::required(arg1)).data_type).e.numeric.r#type;
     let mut args: [*mut hlsl_ir_node; 3] = [
         ::core::ptr::null_mut::<hlsl_ir_node>(),
         ::core::ptr::null_mut::<hlsl_ir_node>(),
@@ -6574,7 +6574,7 @@ unsafe extern "C" fn add_binary_shift_expr(
     }
     if !expr_common_shape(
         ctx,
-        (*arg1).data_type,
+        (*crate::required(arg1)).data_type,
         (*crate::required(arg2)).data_type,
         loc,
         &raw mut r#type,
@@ -6929,25 +6929,25 @@ unsafe extern "C" fn resolve_assignment_lhs(
 ) -> *mut hlsl_ir_node {
     let mut width: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
     let mut first_cast: bool = r#true != 0;
-    if hlsl_is_numeric_type((*lhs).data_type) {
-        let mut size: ::core::ffi::c_uint = hlsl_type_component_count((*lhs).data_type);
+    if hlsl_is_numeric_type((*crate::required(lhs)).data_type) {
+        let mut size: ::core::ffi::c_uint = hlsl_type_component_count((*crate::required(lhs)).data_type);
         *writemask = (((1 as ::core::ffi::c_int) << size) - 1 as ::core::ffi::c_int)
             as ::core::ffi::c_uint;
         width = size;
     } else {
         *writemask = 0 as ::core::ffi::c_uint;
     }
-    *lhs_type = (*lhs).data_type;
+    *lhs_type = (*crate::required(lhs)).data_type;
     *matrix_writemask = r#false != 0;
-    while (*lhs).r#type.0 != hlsl_ir_node_type::HLSL_IR_LOAD.0
-        && (*lhs).r#type.0 != hlsl_ir_node_type::HLSL_IR_INDEX.0
+    while (*crate::required(lhs)).r#type.0 != hlsl_ir_node_type::HLSL_IR_LOAD.0
+        && (*crate::required(lhs)).r#type.0 != hlsl_ir_node_type::HLSL_IR_INDEX.0
     {
-        if (*lhs).r#type.0 == hlsl_ir_node_type::HLSL_IR_EXPR.0
+        if (*crate::required(lhs)).r#type.0 == hlsl_ir_node_type::HLSL_IR_EXPR.0
             && (*hlsl_ir_expr(lhs)).op.0 == hlsl_ir_expr_op::HLSL_OP1_CAST.0
         {
             let mut cast: *mut hlsl_ir_node = lhs;
             lhs = (*hlsl_ir_expr(cast)).operands[0usize].node;
-            if hlsl_type_component_count((*lhs).data_type)
+            if hlsl_type_component_count((*crate::required(lhs)).data_type)
                 != hlsl_type_component_count((*cast).data_type)
             {
                 hlsl_fixme_(
@@ -6973,19 +6973,19 @@ unsafe extern "C" fn resolve_assignment_lhs(
                 );
                 return ::core::ptr::null_mut::<hlsl_ir_node>();
             }
-            *lhs_type = (*lhs).data_type;
+            *lhs_type = (*crate::required(lhs)).data_type;
             if (**lhs_type).class.0 == hlsl_type_class::HLSL_CLASS_VECTOR.0
                 || (**lhs_type).class.0 == hlsl_type_class::HLSL_CLASS_MATRIX.0
                     && *matrix_writemask as ::core::ffi::c_int != 0
             {
                 *lhs_type = hlsl_get_vector_type(
                     ctx,
-                    (*(*lhs).data_type).e.numeric.r#type,
+                    (*(*crate::required(lhs)).data_type).e.numeric.r#type,
                     width,
                 );
             }
             first_cast = r#false != 0;
-        } else if (*lhs).r#type.0 == hlsl_ir_node_type::HLSL_IR_SWIZZLE.0 {
+        } else if (*crate::required(lhs)).r#type.0 == hlsl_ir_node_type::HLSL_IR_SWIZZLE.0 {
             let mut swizzle: *mut hlsl_ir_swizzle = hlsl_ir_swizzle(lhs);
             let mut s: uint32_t = 0;
             if *matrix_writemask {
@@ -7016,7 +7016,7 @@ unsafe extern "C" fn resolve_assignment_lhs(
                 {
                     hlsl_fixme_(
                         ctx,
-                        &raw mut (*lhs).loc,
+                        &raw mut (*crate::required(lhs)).loc,
                         b"resolve_assignment_lhs\0".as_ptr()
                             as *const ::core::ffi::c_char,
                         b"Unhandled source of matrix swizzle.\0".as_ptr()
@@ -7033,7 +7033,7 @@ unsafe extern "C" fn resolve_assignment_lhs(
                 ) {
                     hlsl_error_(
                         ctx,
-                        &raw mut (*lhs).loc,
+                        &raw mut (*crate::required(lhs)).loc,
                         vkd3d_shader_error::VKD3D_SHADER_ERROR_HLSL_INVALID_WRITEMASK,
                         b"resolve_assignment_lhs\0".as_ptr()
                             as *const ::core::ffi::c_char,
@@ -7049,7 +7049,7 @@ unsafe extern "C" fn resolve_assignment_lhs(
                 if !invert_swizzle(&raw mut s, writemask, &raw mut width) {
                     hlsl_error_(
                         ctx,
-                        &raw mut (*lhs).loc,
+                        &raw mut (*crate::required(lhs)).loc,
                         vkd3d_shader_error::VKD3D_SHADER_ERROR_HLSL_INVALID_WRITEMASK,
                         b"resolve_assignment_lhs\0".as_ptr()
                             as *const ::core::ffi::c_char,
@@ -7072,7 +7072,7 @@ unsafe extern "C" fn resolve_assignment_lhs(
         } else {
             hlsl_error_(
                 ctx,
-                &raw mut (*lhs).loc,
+                &raw mut (*crate::required(lhs)).loc,
                 vkd3d_shader_error::VKD3D_SHADER_ERROR_HLSL_INVALID_LVALUE,
                 b"resolve_assignment_lhs\0".as_ptr() as *const ::core::ffi::c_char,
                 b"Invalid lvalue.\0".as_ptr() as *const ::core::ffi::c_char,

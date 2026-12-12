@@ -5601,12 +5601,12 @@ pub unsafe extern "C" fn hlsl_block_add_packed_index_offset_append(
     let mut field_idx: ::core::ffi::c_uint = 0;
     let mut offset: ::core::ffi::c_uint = 0;
     let mut size: ::core::ffi::c_uint = 0;
-    match (*r#type).class {
+    match (*crate::required(r#type)).class {
         hlsl_type_class::HLSL_CLASS_VECTOR => {
             c = hlsl_block_add_uint_constant(
                 ctx,
                 block,
-                base_type_get_byte_size((*r#type).e.numeric.r#type),
+                base_type_get_byte_size((*crate::required(r#type)).e.numeric.r#type),
                 loc,
             );
             idx_offset = hlsl_block_add_binary_expr(
@@ -5618,7 +5618,7 @@ pub unsafe extern "C" fn hlsl_block_add_packed_index_offset_append(
             );
         }
         hlsl_type_class::HLSL_CLASS_MATRIX => {
-            size = base_type_get_byte_size((*r#type).e.numeric.r#type)
+            size = base_type_get_byte_size((*crate::required(r#type)).e.numeric.r#type)
                 .wrapping_mul(hlsl_type_minor_size(r#type));
             c = hlsl_block_add_uint_constant(ctx, block, size, loc);
             idx_offset = hlsl_block_add_binary_expr(
@@ -5630,7 +5630,7 @@ pub unsafe extern "C" fn hlsl_block_add_packed_index_offset_append(
             );
         }
         hlsl_type_class::HLSL_CLASS_ARRAY => {
-            size = hlsl_type_get_packed_size((*r#type).e.array.r#type);
+            size = hlsl_type_get_packed_size((*crate::required(r#type)).e.array.r#type);
             c = hlsl_block_add_uint_constant(ctx, block, size, loc);
             idx_offset = hlsl_block_add_binary_expr(
                 ctx,

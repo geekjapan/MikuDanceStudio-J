@@ -15813,8 +15813,8 @@ unsafe extern "C" fn tpf_write_program(
         tpf_dcl_thread_group(tpf, &raw mut (*(*tpf).program).thread_group_size);
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
-        tpf_handle_instruction(tpf, ins);
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        tpf_handle_instruction(tpf, current_instruction);
         ins = vsir_program_iterator_next(&raw mut it);
     }
 }

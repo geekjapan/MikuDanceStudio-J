@@ -28,7 +28,8 @@ type Key = (u64, u32);
 struct Pipelines {
     body: wgpu::RenderPipeline,
     body_two_sided: wgpu::RenderPipeline,
-    edge: wgpu::RenderPipeline,
+    edge_fixed: wgpu::RenderPipeline,
+    edge_effect: wgpu::RenderPipeline,
     /// The ground shadow of the edge hull.
     ground_shadow_edge: wgpu::RenderPipeline,
     accessory: wgpu::RenderPipeline,
@@ -43,7 +44,7 @@ struct Pipelines {
 }
 
 /// Render pipelines in one [`Pipelines`] set.
-const PIPELINES_PER_SET: usize = 9;
+const PIPELINES_PER_SET: usize = 10;
 
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -293,7 +294,7 @@ impl Renderer {
         }
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         self.upload(frame, stage);
-        let encoder = self.encode(target, frame, stage, frame.pixel_offset, sample_count, None);
+        let encoder = self.encode(target, frame, stage, None, sample_count, None);
         self.queue.submit([encoder.finish()]);
         finish(error_scope)
     }
@@ -343,7 +344,7 @@ impl Renderer {
         let mut sum = vec![0f32; (width * height * 4) as usize];
         for sample in frame.samples {
             let shift = sample_shift(frame.pixel_offset, *sample);
-            let mut encoder = self.encode(&target_view, frame, stage, shift, 1, None);
+            let mut encoder = self.encode(&target_view, frame, stage, Some(shift), 1, None);
             encoder.copy_texture_to_buffer(
                 target.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -424,7 +425,7 @@ impl Renderer {
         });
         let view = target.create_view(&Default::default());
         let mut draws = Vec::new();
-        let encoder = self.encode(&view, frame, stage, frame.pixel_offset, 1, Some(&mut draws));
+        let encoder = self.encode(&view, frame, stage, None, 1, Some(&mut draws));
         self.queue.submit([encoder.finish()]);
         finish(scope)?;
         Ok(draws)
@@ -948,6 +949,19 @@ impl Renderer {
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
         let body_layout = (BODY_STRIDE, &body_attrs[..]);
         let opaque = || depth_state(true, Default::default());
+        let edge = |compare| {
+            pipeline(
+                "vs_edge",
+                "fs_edge",
+                (EDGE_STRIDE, &edge_attrs[..]),
+                Some(wgpu::Face::Front),
+                alpha,
+                wgpu::DepthStencilState {
+                    depth_compare: Some(compare),
+                    ..opaque()
+                },
+            )
+        };
         // A ground shadow pixel is blended once however many triangles cover it: the first
         // marks the stencil and the rest fail the test. The shadow writes depth, so the bottom of
         // a model behind its plane is hidden (golden2 `groundshadow-*.png`: the models' last two
@@ -1022,14 +1036,10 @@ impl Renderer {
                 opaque(),
             ),
             body_two_sided: pipeline("vs_main", "fs_main", body_layout, None, alpha, opaque()),
-            edge: pipeline(
-                "vs_edge",
-                "fs_edge",
-                (EDGE_STRIDE, &edge_attrs[..]),
-                Some(wgpu::Face::Front),
-                alpha,
-                opaque(),
-            ),
+            // RenderModelsFixed は輪郭を描く直前だけ LESS に変更する。
+            // RenderModelsEffect は本体の LESSEQUAL を保つ。
+            edge_fixed: edge(wgpu::CompareFunction::Less),
+            edge_effect: edge(wgpu::CompareFunction::LessEqual),
             ground_shadow_edge: pipeline(
                 "vs_ground_shadow_edge",
                 "fs_ground_shadow",
@@ -1057,14 +1067,14 @@ impl Renderer {
         }
     }
 
-    /// Records one render of the (already uploaded) models into `target`, shifted by `shift`
-    /// pixels, and returns the encoder.
+    /// アップロード済みのモデルを描く。個別に描画するサンプルのシフトを
+    /// 指定しなければ、ハードウェアのサンプル配置とフレームのオフセットを使う。
     fn encode(
         &mut self,
         target: &wgpu::TextureView,
         frame: &Frame,
         stage: &Stage,
-        shift: [f32; 2],
+        sample_shift: Option<[f32; 2]>,
         samples: u32,
         mut observer: Option<&mut Vec<Draw>>,
     ) -> wgpu::CommandEncoder {
@@ -1091,8 +1101,13 @@ impl Renderer {
             );
             self.shadow_map_size = stage.shadow_map;
         }
-        self.queue
-            .write_buffer(&self.scene_buf, 0, &scene_data(frame, stage, shift));
+        let shift = sample_shift.unwrap_or(frame.pixel_offset);
+        let separate_samples = sample_shift.is_some() && frame.samples.len() > 1;
+        self.queue.write_buffer(
+            &self.scene_buf,
+            0,
+            &scene_data(frame, stage, shift, separate_samples),
+        );
         let pipelines = &self.pipelines[&samples];
         let targets = self.targets.as_ref().expect("ensured above");
         let [r, g, b, a] = frame.background.map(|c| f64::from(c) / 255.0);
@@ -1234,7 +1249,10 @@ impl Renderer {
                                 &pipelines.body_two_sided
                             }
                             Kind::Body if alpha > 0.0 => &pipelines.body,
-                            Kind::Edge if has_edge => &pipelines.edge,
+                            Kind::Edge if has_edge && stage.self_shadow.is_none() => {
+                                &pipelines.edge_fixed
+                            }
+                            Kind::Edge if has_edge => &pipelines.edge_effect,
                             _ => continue,
                         };
                         pass.set_pipeline(pipeline);
@@ -1392,7 +1410,7 @@ const SHADOW_LIGHT: f32 = 0.2118;
 const GROUND_SHADOW_HEIGHT: f32 = 0.1;
 const SHADOW_ALPHA: f32 = 0.5;
 
-fn scene_data(frame: &Frame, stage: &Stage, shift: [f32; 2]) -> Vec<u8> {
+fn scene_data(frame: &Frame, stage: &Stage, shift: [f32; 2], separate_samples: bool) -> Vec<u8> {
     let view = &frame.view;
     let light = view::normalize(frame.light.direction);
     let mut scene = Vec::new();
@@ -1433,7 +1451,17 @@ fn scene_data(frame: &Frame, stage: &Stage, shift: [f32; 2]) -> Vec<u8> {
         frame.pixel_offset[0] - shift[0],
         frame.pixel_offset[1] - shift[1],
     ];
-    scene.extend([GROUND_SHADOW_HEIGHT, sample[0], sample[1], 0.0]);
+    // 固定機能の透視投影を複数回に分けて描く場合だけ、投影後の頂点位置を
+    // 全サンプルでそろえる。平行投影ではクリップ座標の w は一定。
+    let snap = separate_samples
+        && stage.self_shadow.is_none()
+        && view.view_proj[..3].iter().any(|column| column[3] != 0.0);
+    scene.extend([
+        GROUND_SHADOW_HEIGHT,
+        sample[0],
+        sample[1],
+        f32::from(u8::from(snap)),
+    ]);
     let map_size = stage.shadow_map.texels() as f32;
     match self_shadow_map(stage) {
         Some(s) => {

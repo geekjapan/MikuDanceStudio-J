@@ -1,4 +1,5 @@
 """配布物からの起動検査が、出力欠落や GPU 以外の障害を見落とさないかを調べる。"""
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -17,6 +18,17 @@ class Distribution(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.exe = self.root / "mds-app"
+
+    def test_windows_log_pipe_keeps_japanese_messages(self):
+        output = io.BytesIO()
+        with io.TextIOWrapper(output, encoding="cp1252", write_through=True) as stream, \
+                patch.object(sys, "stdout", stream), \
+                patch.object(sys, "argv", ["smoke.py", "試験.zip", "--target", "windows-x64"]), \
+                patch.object(smoke.release, "unpack", return_value=self.exe), \
+                patch.object(smoke, "prepare"), patch.object(smoke, "diagnostics"), \
+                patch.object(smoke, "render"), patch.object(smoke, "script"):
+            smoke.main()
+            self.assertIn("試験.zip SHA-256、文書", output.getvalue().decode("utf-8"))
 
     def test_only_exact_missing_adapter_message_allows_optional_render(self):
         for code, message, optional, skip in (

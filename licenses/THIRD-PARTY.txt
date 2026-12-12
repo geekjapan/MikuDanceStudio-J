@@ -1,4 +1,4 @@
-License texts of the 263 third-party crates mds-app is built from (crates.tsv). Each text is given once, after the crates and files it comes from.
+License texts of the 258 third-party crates mds-app is built from (crates.tsv). Each text is given once, after the crates and files it comes from.
 
 ==============================================================================
 accesskit 0.25.1 (LICENSE-APACHE)
@@ -198,7 +198,6 @@ END OF TERMS AND CONDITIONS
 ==============================================================================
 accesskit 0.25.1 (LICENSE-MIT)
 adler2 2.0.1 (LICENSE-MIT)
-concurrent-queue 2.5.0 (LICENSE-MIT)
 linux-raw-sys 0.12.1 (LICENSE-MIT)
 linux-raw-sys 0.4.15 (LICENSE-MIT)
 once_cell 1.21.4 (LICENSE-MIT)
@@ -506,13 +505,11 @@ bitflags 2.13.2 (LICENSE-APACHE)
 cc 1.10.0 (LICENSE-APACHE)
 cfg-if 1.0.5 (LICENSE-APACHE)
 cgl 0.3.2 (LICENSE-APACHE)
-concurrent-queue 2.5.0 (LICENSE-APACHE)
 core-foundation 0.9.4 (LICENSE-APACHE)
 core-foundation-sys 0.8.7 (LICENSE-APACHE)
 core-graphics 0.23.2 (LICENSE-APACHE)
 core-graphics-types 0.1.3 (LICENSE-APACHE)
 coreaudio-rs 0.14.2 (LICENSE-APACHE)
-crossbeam-utils 0.8.23 (LICENSE-APACHE)
 either 1.19.0 (LICENSE-APACHE)
 equivalent 1.0.3 (LICENSE-APACHE)
 errno 0.3.14 (LICENSE-APACHE)
@@ -3366,37 +3363,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-crossbeam-utils 0.8.23 (LICENSE-MIT)
-------------------------------------------------------------------------------
-The MIT License (MIT)
-
-Copyright (c) 2019 The Crossbeam Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
 crypto-common 0.2.2 (LICENSE-MIT)
 ------------------------------------------------------------------------------
 Copyright (c) 2021-2026 RustCrypto Developers
@@ -4894,7 +4860,6 @@ SOFTWARE.
 
 ==============================================================================
 getrandom 0.3.4 (LICENSE-APACHE)
-getrandom 0.4.3 (LICENSE-APACHE)
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -5102,36 +5067,6 @@ limitations under the License.
 getrandom 0.3.4 (LICENSE-MIT)
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2025 The rust-random Project Developers
-Copyright (c) 2014 The Rust Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-getrandom 0.4.3 (LICENSE-MIT)
-------------------------------------------------------------------------------
-Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
@@ -11294,11 +11229,9 @@ windows-numerics 0.3.1 (license-apache-2.0)
 windows-result 0.4.1 (license-apache-2.0)
 windows-strings 0.5.1 (license-apache-2.0)
 windows-sys 0.52.0 (license-apache-2.0)
-windows-sys 0.59.0 (license-apache-2.0)
 windows-sys 0.61.2 (license-apache-2.0)
 windows-targets 0.52.6 (license-apache-2.0)
 windows-threading 0.2.1 (license-apache-2.0)
-windows_x86_64_gnu 0.52.6 (license-apache-2.0)
 windows_x86_64_msvc 0.52.6 (license-apache-2.0)
 ------------------------------------------------------------------------------
                                  Apache License
@@ -11515,11 +11448,9 @@ windows-numerics 0.3.1 (license-mit)
 windows-result 0.4.1 (license-mit)
 windows-strings 0.5.1 (license-mit)
 windows-sys 0.52.0 (license-mit)
-windows-sys 0.59.0 (license-mit)
 windows-sys 0.61.2 (license-mit)
 windows-targets 0.52.6 (license-mit)
 windows-threading 0.2.1 (license-mit)
-windows_x86_64_gnu 0.52.6 (license-mit)
 windows_x86_64_msvc 0.52.6 (license-mit)
 ------------------------------------------------------------------------------
     MIT License

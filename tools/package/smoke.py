@@ -164,6 +164,8 @@ def editor(exe, directory):
 
 
 def main():
+    # Windows の CI では、パイプに接続した標準出力が CP1252 になる。
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--target", required=True, choices=release.TARGETS)

@@ -93,7 +93,16 @@ def check_binary(target, name, data):
     elif target.startswith("linux-") and data[:6] == b"\x7fELF\x02\x01" and len(data) >= 64:
         kind, machine = struct.unpack_from("<HH", data, 16)
         expected = 62 if target == "linux-amd64" else 183
-        valid = machine == expected and (kind == 3 or (executable and kind == 2))
+        entry, table = struct.unpack_from("<QQ", data, 24)
+        size, count = struct.unpack_from("<HH", data, 54)
+        if machine == expected and size == 56 and count and 64 <= table <= len(data) - size * count:
+            # 動的リンクの PIE も共有ライブラリも ET_DYN。配布用の実行ファイルには
+            # PT_INTERP とエントリーポイントの両方がある。
+            interp = any(struct.unpack_from("<I", data, table + i * size)[0] == 3 for i in range(count))
+            if executable:
+                valid = kind in (2, 3) and entry != 0 and interp
+            else:
+                valid = kind == 3 and not interp
     elif target == "macos" and len(data) >= 32:
         magic, cpu, kind = struct.unpack_from("<II4xI", data)
         valid = magic == 0xFEEDFACF and cpu == 0x0100000C and kind == (2 if executable else 6)

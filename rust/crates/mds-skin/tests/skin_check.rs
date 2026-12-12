@@ -36,3 +36,19 @@ fn malformed_cases_are_errors() {
         assert!(cases::run(&fixtures(), text).is_err(), "{text}");
     }
 }
+
+#[test]
+fn model_type_comes_from_the_file_header() {
+    let scratch = std::env::temp_dir().join(format!("mds-skin-magic-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    for (name, original, kind) in [
+        ("MODEL.PMD", "chain8.pmd", "pmd"),
+        ("anim.bin", "chain8.pmd", "pmd"),
+        ("model.pmd", "chain8.pmx", "pmx"),
+    ] {
+        std::fs::copy(fixtures().join(original), scratch.join(name)).unwrap();
+        let report = cases::run(&scratch, &format!("model {name}\ncase test\nend")).unwrap();
+        assert!(report.starts_with(&format!("model {name} {kind} vertices ")));
+    }
+    std::fs::remove_dir_all(scratch).unwrap();
+}

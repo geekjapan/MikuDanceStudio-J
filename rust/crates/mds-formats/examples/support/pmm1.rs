@@ -1,6 +1,6 @@
 use mds_formats::key_pool::{Key, KeyPool};
 use mds_formats::pmm::{Pmm, Tail};
-use std::fmt::Write as _;
+use std::io::Write as _;
 
 fn f(v: f32) -> String {
     format!(" {:08x}", v.to_bits())
@@ -14,13 +14,15 @@ fn ns<T: std::fmt::Display>(v: &[T]) -> String {
     v.iter().map(|x| format!(" {x}")).collect()
 }
 
-fn s(raw: &[u8]) -> String {
+fn string_field(out: &mut Vec<u8>, raw: &[u8]) {
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-    format!(" s:{}", String::from_utf8_lossy(&raw[..end]))
+    // The old report prints the bytes up to NUL, including invalid Shift-JIS.
+    out.extend_from_slice(b" s:");
+    out.extend_from_slice(&raw[..end]);
 }
 
 fn track<K: Key>(
-    out: &mut String,
+    out: &mut Vec<u8>,
     heads: &str,
     rows: &str,
     pool: &KeyPool<K>,
@@ -48,8 +50,8 @@ fn track<K: Key>(
 }
 
 /// The text that `tools/pmm1_check/dump.cpp` prints for the same scene.
-pub fn render(p: &Pmm) -> String {
-    let mut o = String::new();
+pub fn render(p: &Pmm) -> Vec<u8> {
+    let mut o = Vec::new();
     let st = &p.settings;
     writeln!(
         o,
@@ -168,16 +170,11 @@ pub fn render(p: &Pmm) -> String {
     )
     .unwrap();
     for a in &p.accessories {
-        writeln!(
-            o,
-            "acc {}{}{}{} {}",
-            a.slot,
-            s(&a.list_name.raw),
-            s(&a.name.raw),
-            s(&a.path.raw),
-            a.order
-        )
-        .unwrap();
+        write!(o, "acc {}", a.slot).unwrap();
+        string_field(&mut o, &a.list_name.raw);
+        string_field(&mut o, &a.name.raw);
+        string_field(&mut o, &a.path.raw);
+        writeln!(o, " {}", a.order).unwrap();
         track(&mut o, "accessorykeys", "ak", &a.keys, |k| {
             format!(
                 " {} {} {}{}{}{} {} {}",
@@ -222,18 +219,13 @@ pub fn render(p: &Pmm) -> String {
         t.play_stop_frame
     )
     .unwrap();
-    writeln!(o, "wave {}{}", p.wave.enabled, s(&p.wave.path.raw)).unwrap();
+    write!(o, "wave {}", p.wave.enabled).unwrap();
+    string_field(&mut o, &p.wave.path.raw);
+    o.push(b'\n');
     for (tag, b) in [("avi", &p.avi), ("picture", &p.picture)] {
-        writeln!(
-            o,
-            "{tag} {} {}{}{} {}",
-            b.offset[0],
-            b.offset[1],
-            f(b.scale),
-            s(&b.path.raw),
-            b.enabled
-        )
-        .unwrap();
+        write!(o, "{tag} {} {}{}", b.offset[0], b.offset[1], f(b.scale)).unwrap();
+        string_field(&mut o, &b.path.raw);
+        writeln!(o, " {}", b.enabled).unwrap();
     }
     let v = &p.view;
     writeln!(
@@ -285,12 +277,12 @@ pub fn render(p: &Pmm) -> String {
         a.max_frame
     )
     .unwrap();
-    o.push_str("registrations");
+    o.extend_from_slice(b"registrations");
     if let Tail::Registrations(rs) = &p.tail {
         for r in rs {
             write!(o, " {}:{}", r.slot, r.selection).unwrap();
         }
     }
-    o.push('\n');
+    o.push(b'\n');
     o
 }

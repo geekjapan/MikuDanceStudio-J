@@ -1425,6 +1425,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mds-image"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "image",
+ "oxideav-hdr",
+]
+
+[[package]]
 name = "mds-kinect"
 version = "0.1.0"
 dependencies = [
@@ -1447,6 +1456,7 @@ dependencies = [
 name = "mds-media"
 version = "0.1.0"
 dependencies = [
+ "mds-image",
  "png",
  "zune-jpeg",
 ]
@@ -1457,6 +1467,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "mds-fx",
+ "mds-image",
 ]
 
 [[package]]
@@ -1469,6 +1480,7 @@ dependencies = [
  "mds-accessory",
  "mds-formats",
  "mds-fx",
+ "mds-image",
  "mds-math",
  "mds-mme",
  "mds-physics",
@@ -1478,7 +1490,6 @@ dependencies = [
  "mds-shader",
  "mds-skin",
  "naga",
- "oxideav-hdr",
  "png",
  "pollster 1.0.1",
  "weezl",

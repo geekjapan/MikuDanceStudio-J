@@ -155,6 +155,8 @@ pub const PI_LIT: f64 = 3.141592025756836;
 pub enum Error {
     /// The PMM or a model file does not parse.
     Format(String),
+    BackgroundMovie(mds_media::movie::MovieError),
+    BackgroundPicture(mds_media::picture::PictureError),
     /// A key-pool operation failed.
     Edit(mds_edit::Error),
     /// The command needs a model, accessory or mode that is not there.
@@ -165,6 +167,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Format(e) => write!(f, "{e}"),
+            Error::BackgroundMovie(e) => e.fmt(f),
+            Error::BackgroundPicture(e) => e.fmt(f),
             Error::Edit(e) => write!(f, "{e:?}"),
             Error::NotApplicable(what) => write!(f, "not applicable: {what}"),
         }

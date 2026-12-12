@@ -344,3 +344,46 @@ fn each_motion_jpeg_sample_reaches_the_editor_at_its_own_rate() {
             .unwrap();
     }
 }
+
+#[test]
+fn picture_reloads_the_same_path_and_reopens_the_saved_scene() {
+    let dir = scratch("picture-reload");
+    let mut e = Editor::open(&scene(&dir, 30)).unwrap();
+    e.doc.edit.viewport = Some(mds_app::viewport::media_viewport([0, 0, 2285, 1284]));
+    let sample = |editor: &Editor| {
+        editor
+            .with_stage(SIZE, &[[0., 0.]], |_, stage| {
+                stage.picture.map(|p| p.image.clone())
+            })
+            .unwrap()
+    };
+    let bytes = |red| {
+        let mut data = b"Pf\n1 1\n-1\n".to_vec();
+        data.extend(f32::to_le_bytes(red));
+        data
+    };
+    let set = |e: &mut Editor, data: Vec<u8>| {
+        fs::write(dir.join("still.pfm"), &data).unwrap();
+        e.apply(mds_doc::Command::LoadBackgroundPicture {
+            path: "still.pfm".into(),
+            data,
+        })
+    };
+    set(&mut e, bytes(0.25)).unwrap();
+    assert_eq!(sample(&e).unwrap().rgba, [64, 64, 64, 255]);
+    set(&mut e, bytes(0.5)).unwrap();
+    assert_eq!(sample(&e).unwrap().rgba, [128, 128, 128, 255]);
+    let reopened = dir.join("reopened.pmm");
+    fs::write(&reopened, e.doc.pmm.write().unwrap()).unwrap();
+    assert_eq!(
+        sample(&Editor::open(&reopened).unwrap()).unwrap().rgba,
+        [128, 128, 128, 255]
+    );
+
+    assert!(set(&mut e, b"Pf\n1 1\n-1\n".to_vec()).is_err());
+    assert!(e.doc.pmm.picture.path.text.is_empty());
+    assert!(sample(&e).is_none());
+    set(&mut e, bytes(1.0)).unwrap();
+    assert_eq!(sample(&e).unwrap().rgba, [255; 4]);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -61,9 +61,16 @@ class Replay(unittest.TestCase):
                 actual.write_bytes(data.read_bytes().replace(b"\n", b"\r\n"))
             self.assertEqual(sum(v["lines"] for v in hosts.verify_actual(self.work, arch).values()),
                              15268)
-            actual.write_bytes(actual.read_bytes()[:-2])
-            with self.assertRaises(ValueError):
-                hosts.verify_actual(self.work, arch)
+            pair = self.work / "gjk-pair-actual.tsv"
+            data = pair.read_bytes()
+            lines = data.splitlines(keepends=True)
+            for label, changed in (("truncated", data[:-2]), ("extra", data + lines[-1]),
+                                   ("duplicate", lines[1] + b"".join(lines[1:])),
+                                   ("reordered", lines[1] + lines[0] + b"".join(lines[2:]))):
+                with self.subTest(arch=arch, change=label):
+                    pair.write_bytes(changed)
+                    with self.assertRaisesRegex(ValueError, "gjk-pair"):
+                        hosts.verify_actual(self.work, arch)
         for x64, arm in zip(hosts.query_paths(self.work, "x64").values(),
                             hosts.query_paths(self.work, "arm64").values()):
             self.assertEqual(x64[0], arm[0])
@@ -164,10 +171,12 @@ class Replay(unittest.TestCase):
     def test_failed_run_removes_old_summary(self):
         report = self.work / "primitives.json"
         report.write_bytes(b"{}")
+        failure = ValueError()
         with patch.object(sys, "argv", ["check.py", "--out-dir", str(self.work)]), \
-                patch.object(check, "stage_traces", side_effect=ValueError):
-            with self.assertRaises(ValueError):
+                patch.object(check, "stage_traces", side_effect=failure):
+            with self.assertRaises(ValueError) as raised:
                 check.main()
+        self.assertIs(raised.exception, failure)
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_mutation_inventory(self):

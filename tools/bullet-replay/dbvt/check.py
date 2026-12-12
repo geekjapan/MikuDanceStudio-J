@@ -191,6 +191,36 @@ def check_archive(folder, key, info, files, commit):
                 raise ValueError(f'元の ZIP と異なります ({key}/{name})')
 
 
+def check_consumers(folder, files):
+    data = json.loads((HERE / 'data/consumer.json').read_bytes())
+    aabb = (HERE / 'data/consumer-aabb.tsv').read_bytes().replace(b'\r\n', b'\n')
+    if digest(aabb) != data['aabb_sha256'] or len(data['captures']) != 4:
+        raise ValueError('旧利用側の数値記録または環境数が異なります')
+    if not folder:
+        return data
+    for target, entry in data['captures'].items():
+        path = folder / f"{entry['artifact']}.zip"
+        if digest(path.read_bytes()) != entry['sha256']:
+            raise ValueError(f'旧利用側の ZIP が異なります ({target})')
+        with ZipFile(path) as z:
+            report = json.loads(z.read('report.json'))
+            if (report['target'] != target or report['compatibility'] != entry['compatibility']
+                    or report['observation'] != 'complete' or not report['source_unchanged']):
+                raise ValueError(f'旧利用側の計測条件が異なります ({target})')
+            for unit in ('btDbvt', 'btDbvtBroadphase', 'mds_bt', 'mds_mmd'):
+                profile = report['profiles'][unit]
+                if any(profile[k] != 'generic' for k in ('Select', 'Intersect', 'Merge')):
+                    raise ValueError(f'旧利用側の計算設定が異なります ({target}/{unit})')
+            if z.read('native-aabb.stdout').splitlines() != aabb.splitlines():
+                raise ValueError(f'旧利用側の境界箱が異なります ({target})')
+            for name, member in [('inputs', 'inputs.tsv'), ('select-generic-reference', 'native-select.stdout'),
+                                 *((f'controlled-{i}', f'native-{i}.tsv') for i in range(3))]:
+                expected = read_data(name, files[name]).splitlines()
+                if z.read(member).splitlines() != expected[:2326]:
+                    raise ValueError(f'旧利用側の記録が異なります ({target}/{name})')
+    return data
+
+
 def check_numeric(folder):
     data = json.loads((NUMERIC / 'provenance.json').read_bytes())
     required = {'inputs.tsv', 'inline-aabb.tsv', 'archive-merge.tsv', 'archive-intersect.tsv', 'select.tsv'}
@@ -298,6 +328,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out-dir', type=Path, required=True)
     parser.add_argument('--archives', type=Path, help='元の ZIP を識別子.zip の名前で置いたディレクトリ')
+    parser.add_argument('--consumer-archives', type=Path, help='利用側の 4 環境の ZIP の保存先')
     args = parser.parse_args()
     out = args.out_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -305,7 +336,9 @@ def main():
     report.unlink(missing_ok=True)
     data = reference(args.archives)
     files = data['files']
-    summary = dict(reference=data['commit'], archives_checked=bool(args.archives),
+    consumer = check_consumers(args.consumer_archives, files)
+    summary = dict(consumer_reference=consumer['commit'], consumer_archives_checked=bool(args.consumer_archives),
+                   reference=data['commit'], archives_checked=bool(args.archives),
                    numeric_artifact=check_numeric(args.archives), platform=sys.platform,
                    arch=platform.machine(), captures={})
     with tempfile.TemporaryDirectory(dir=out) as directory:

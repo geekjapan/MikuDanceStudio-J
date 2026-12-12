@@ -50,3 +50,11 @@ python3 -I -B tools/bullet-replay/dbvt/check.py --out-dir out/dbvt-source --arch
 ```
 
 `--archives` を省略した通常の試験では、GitHub の成果物やネットワーク接続を必要としない。
+
+### 旧 Rust 連携部分から呼び出した DBVT
+
+[4 環境の計測](https://github.com/geekjapan/MikuDanceStudio-J/actions/runs/40419352187)では、Windows も含めて汎用の交差判定と結合、選択を使っていた。当時の Windows ジョブは SSE の期待値と比較したため不合格だった。元の結果と ZIP の識別子は `data/consumer.json` に保存した。
+
+通常の再生では、4 環境で一致した 51 件の境界箱の入力、交差判定、両方向の結合を `data/consumer-aabb.tsv` とビット単位で照合する。旧アプリ用の SSE の検査も継続する。
+
+4 個の ZIP を識別子.zip の名前で保存し、`check.py` に `--consumer-archives 保存先` を渡すと、各環境の計算設定、境界箱、Select、先頭 2,326 操作と割り当て順を固定した 3 通りの木も検査する。アドレスに依存する通常の割り当ての生データはこの 4 個の ZIP 間で比較しない。

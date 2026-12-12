@@ -897,13 +897,17 @@ fn targets(doc: &Document) -> Vec<GlobalTrack> {
     v
 }
 
+impl Panel {
+    pub(super) fn select_only(&mut self, target: GlobalTrack) {
+        self.global_rows = [false; 4];
+        self.accessory_rows.clear();
+        set_global_selected(self, target, true);
+    }
+}
+
 /// Selects one camera-mode row alone.
 fn select_target(ctx: &mut Ctx, g: GlobalTrack) -> Result<(), String> {
-    update(ctx, |p| {
-        p.global_rows = [false; 4];
-        p.accessory_rows.clear();
-        set_global_selected(p, g, true);
-    });
+    update(ctx, |p| p.select_only(g));
     match g {
         GlobalTrack::Accessory(s) => ctx.editor.apply(Command::SelectAccessory(s)),
         _ => Ok(()),

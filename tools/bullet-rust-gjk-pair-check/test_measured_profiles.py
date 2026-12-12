@@ -14,6 +14,32 @@ import measured_profiles
 from test_capture import mutations
 
 
+def current_dynamics_identity(test, path, host, previous):
+    updates = measured_profiles.MMD_DYNAMICS['replacements']
+    if path not in updates:
+        return previous
+    old, new = updates[path]['crlf' if host == 'windows-x64' else 'lf']
+    test.assertEqual(previous, old)
+    return new
+
+
+class MmdDynamicsAdmissionTests(unittest.TestCase):
+    def test_exact_physical_changes_and_rejected_predecessors(self):
+        for host in measured_profiles.HOSTS:
+            key = 'crlf' if host == 'windows-x64' else 'lf'
+            replacements = measured_profiles.MMD_DYNAMICS['replacements']
+            previous = {path: pair[key][0] for path, pair in replacements.items()}
+            current = measured_profiles.apply_mmd_dynamics_admission({**previous, 'other': 'unchanged'}, host)
+            self.assertEqual(current['other'], 'unchanged')
+            for path, pair in replacements.items():
+                raw = (check.ROOT / path).read_bytes().replace(b'\r\n', b'\n')
+                physical = raw.replace(b'\n', b'\r\n') if key == 'crlf' else raw
+                self.assertEqual(current[path], pair[key][1])
+                self.assertEqual(current[path], measured_profiles.sha(physical))
+                with self.assertRaisesRegex(ValueError, 'MMD dynamics old identity'):
+                    measured_profiles.apply_mmd_dynamics_admission({**previous, path: pair[key][1]}, host)
+
+
 class MmdCollisionAdmissionTests(unittest.TestCase):
     def test_verification_git_layer_requires_exact_paths_modes_and_scope(self):
         blobs = measured_profiles.VERIFICATION_BASE_BLOBS
@@ -158,7 +184,7 @@ class DynamicsFormatAdmissionTests(unittest.TestCase):
                 if path in measured_profiles.DYNAMICS_WORLD_C23_REPAIR_REPLACEMENTS:
                     self.assertEqual(identity['new_sha256'], self.manifest['dynamics_world_c23_repair_admission']['hosts'][host]['replacements'][path]['old_sha256'])
                 else:
-                    self.assertEqual(identity['new_sha256'], source[path])
+                    self.assertEqual(current_dynamics_identity(self, path, host, identity['new_sha256']), source[path])
             data = {'source-head.txt': b'1' * 40 + b'\n',
                     'full-rust-result.json': b'{"status":"passed","returncode":0}'}
             data.update({name: json.dumps(command).encode() for name, command in profile['commands'].items()})
@@ -285,8 +311,9 @@ class DynamicsC23RepairAdmissionTests(unittest.TestCase):
                     self.assertEqual(formatting['new_sha256'], measured_profiles.sha(physical))
                     self.assertEqual(source[path], formatting['new_sha256'])
                 else:
-                    self.assertEqual(identity['new_sha256'], measured_profiles.sha(physical))
-                    self.assertEqual(source[path], identity['new_sha256'])
+                    expected = current_dynamics_identity(self, path, host, identity['new_sha256'])
+                    self.assertEqual(expected, measured_profiles.sha(physical))
+                    self.assertEqual(source[path], expected)
 
     def test_closed_schema_scope_and_composed_old_identity_refusals(self):
         key = 'dynamics_world_c23_repair_admission'
@@ -850,7 +877,8 @@ class FiniteMeasurementTests(unittest.TestCase):
                 self.assertEqual(historical, dynamics['old_sha256'])
                 repair = self.manifest['dynamics_world_c23_repair_admission']['hosts']['windows-x64']['replacements'][path]
                 self.assertEqual(dynamics['new_sha256'], repair['old_sha256'])
-                self.assertEqual(repair['new_sha256'], current[path])
+                expected = current_dynamics_identity(self, path, 'windows-x64', repair['new_sha256'])
+                self.assertEqual(expected, current[path])
             else:
                 self.assertEqual(historical, current[path])
             self.assertEqual(current[path], measured_profiles.sha(windows))

@@ -2,11 +2,11 @@
 
 比較元は `52b1d2ed72fe07dc93a8afd43ecf60624bbe265c` に固定した。`tests/*.cpp` のうち `mme_*`、`embedded_mme_resources*`、`bullet_*` を除いた38本と `src/tools/*_test.cpp` の2本が対象。40本には試験用 DLL と x87 の参照実装も含む。ソース数を実行可能な試験数として数えない。
 
-**照合**は対象の振る舞いを Rust で検証するケース、**一部**は残りの観測項目があるケース、**固有**は旧処理系や旧 API に依存するケース、**別作業**は指定した変更を含めて検証するケースを示す。Rust の欄は `rust/crates/` からの相対パス。`app/` は `mds-app/tests/`、`doc/` は `mds-doc/tests/` を表す。
+**照合**は対象の振る舞いを Rust で検証するケース、**一部**は残りの観測項目があるケース、**固有**は旧処理系や旧 API に依存するケースを示す。Rust の欄は `rust/crates/` からの相対パス。`app/` は `mds-app/tests/`、`doc/` は `mds-doc/tests/` を表す。
 
 ## 対応表
 
-40本の内訳は照合20本、一部12本、固有6本、別作業2本。
+40本の内訳は照合22本、一部12本、固有6本。照合した22本の旧ソースは比較元のコミットに保存し、現行版では Cargo で検査する。
 
 | 比較元 | 範囲 | Rust の検証箇所 | 検証できる挙動と残る差 |
 | --- | --- | --- | --- |
@@ -48,8 +48,8 @@
 | `tests/ui_protocol_test.cpp` | 一部 | `app/ui_timeline/main.rs`、`app/app_media/audio.rs` | 3行×3列と空範囲、再生停止・シーク。旧固定長のヒット配列と DirectSound の停止通知プロトコルは対象外。 |
 | `tests/undo_frame_test.cpp` | 照合 | `doc/panel.rs`、`app/ui_model/window.rs` | 空のキー操作でも47フレーム目へ戻り、履歴末尾をまたいで再実行し、同一入力内で登録できる。 |
 | `tests/wave_data_chunk_test.cpp` | 照合 | `mds-media/tests/wav_dump.rs` | PCM 本文の直前で終わる有効なヘッダーと、不完全な `data`・短い長さ・負の長さ。 |
-| `src/tools/frame_dump_args_test.cpp` | 別作業 | `mds-app/src/dump.rs`、`app/frame_dump.rs`、`app/mesh_cli.rs`、`app/trace_cli.rs`、#256 の `app/render_probes.rs` | フレーム指定・重複・上限・出力保護、MSAA・輪郭・影、入力パスの UTF-16 長境界。 |
-| `src/tools/script_parse_test.cpp` | 別作業 | `doc/script.rs`、#253 の `mds-doc/src/script/parse.rs`、`app/script_cli.rs`、`doc/model_dialogs.rs` | スクリプト全体の構文、引用符と行番号、異常時の保存抑止、PMD・PMX の英語名と物理ダイアログ。 |
+| `src/tools/frame_dump_args_test.cpp` | 照合 | `mds-app/src/dump.rs`、`app/frame_dump.rs`、`app/mesh_cli.rs`、`app/trace_cli.rs`、`app/render_probes.rs` | フレーム指定・重複・上限・出力保護、MSAA・輪郭・影、入力パスの UTF-16 長境界。 |
+| `src/tools/script_parse_test.cpp` | 照合 | `doc/script.rs`、`mds-doc/src/script/parse.rs`、`app/script_cli.rs`、`doc/model_dialogs.rs` | スクリプト全体の構文、引用符と行番号、異常時の保存抑止、PMD・PMX の英語名と物理ダイアログ。 |
 
 ## 旧版と異なった動作
 
@@ -105,7 +105,7 @@ cargo test --locked -p mds-skin --test pmd_skinning
 cargo test --locked -p mds-mmert --test host
 ```
 
-今回の Linux 検証では上の14クレートで953件成功、失敗0件。既定で除外される `full_sweep` と `a_file_over_one_gibibyte_reads_back` の2件はこの集計に含めない。続けて物理キー選択と反転貼り付けに各1件を加え、該当する2本のテストバイナリの50件全てが成功した。`mds-mmert` の `host` は別に5件成功。再実行分を重複計上しない合計は960件となる。変更した8クレートの Clippy とワークスペースの整形検査も通過した。
+初回の Linux 検証では上の14クレートで953件成功、失敗0件。既定で除外される `full_sweep` と `a_file_over_one_gibibyte_reads_back` の2件はこの集計に含めない。続けて物理キー選択と反転貼り付けに各1件を加え、該当する2本のテストバイナリの50件全てが成功した。`mds-mmert` の `host` は別に5件成功。再実行分を重複計上しない合計は960件となる。変更した8クレートの Clippy とワークスペースの整形検査も通過した。
 
 同時押しの追加比較では、旧版で Ctrl+Shift+Z と Enter が復元後の 47 フレームに登録されることを確認した。Ctrl+Shift+V と F については、旧版が貼り付けと別フレームへの貼り付けをこの順に指示した（`WM_COMMAND` の 421、250）。Rust では 8 本を貼り付けた後に次のダイアログが開いた。クリップボードが空の Ctrl+V と Ctrl+C は、旧版の V、C の順で処理すると Rust の登録は 0 本になった。Rust ではキーの到着順を両方試した。修正前に失敗した 4 件を含め、修正後の `cargo test --locked -p mds-app --test ui_model --test ui_timeline` は 91 件成功。P と F の同時押しでは旧版の実際の再生処理と確認画面で、再生開始時も `408`、`250` の順で指示され、コピー済み 8 本で `paste to difference flame` が開くことを確認した。Rust で再生開始・停止時の両順、OK と取り消しを試験した。メニューによる貼り付けと録画中の F は引き続き抑止する。ボーンとアクセサリのどちらも確認前に貼り付けない。
 
@@ -170,13 +170,17 @@ ctest --test-dir out/ci/build -C Release --output-on-failure
 
 表示用の三角形は中心の深度が遠い順に描く。旧 D3D9 の画素単位の深度判定とは重なり方に差が出る。軸は編集画面のみに描き、フレーム出力には含めない。
 
-## 別の変更に依存する項目
+## スクリプトと描画の追加検査
 
-ここでの比較元には次の変更が揃っていない。下記は確認した版での対応先であり、上の Rust 試験コマンドの集計には含めない。
+#253 のスクリプト解析と #256 の描画計測を含む。リポジトリ直下から実行する。描画試験には GPU またはソフトウェアアダプターが必要になる。
 
-- #253 は `09697f61b3e3b970cbdb2f3d32cc095e57051051` の構文検査とスクリプト実行、および PMX ダイアログを参照。統合後は `cargo test --locked -p mds-doc --test script --test model_dialogs` と `cargo test --locked -p mds-app --test script_cli --test ui_dialog` で追試できる。
-- #256 は `5f46acd9aa269e7c790c8242441e5af101e0581d` の描画計測を参照。祖先の `3b12134211adc2ebbbb32c1582e513e115a0e325` を独立に実行し、`golden2` の MSAA・輪郭・影9件と UTF-16 の長さ境界を照合した。統合後は `cargo test --locked -p mds-app --test render_probes` を使う。
-- #257 は `c9f60edfd5efea449cbe35a17c8d51894dfada85` の `tools/oracle/math.md` と `tests/fixtures/rust/camera-reload/README.md` を参照。UCRT のホスト計算、Windows DLL の計測、カメラ再読込の出力を区別している。
+```sh
+cd rust
+cargo test --locked -p mds-doc --test script --test model_dialogs
+cargo test --locked -p mds-app --test script_cli --test ui_dialog --test render_probes -- --test-threads=1
+```
+
+#257 の UCRT のホスト計算、Windows DLL の計測、カメラ再読込の比較は `tools/oracle/math.md` と `tests/fixtures/rust/camera-reload/README.md` を参照する。
 
 ## 残っている検証と製品上の課題
 

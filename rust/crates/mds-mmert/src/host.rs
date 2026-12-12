@@ -206,7 +206,7 @@ struct Standard {
 enum StandardPass {
     Scene,
     Background,
-    Foreground,
+    Foreground { offscreen: bool },
     Offscreen,
     ShadowMap,
 }
@@ -259,6 +259,9 @@ pub struct Host {
     pub playing: bool,
     last_light_view_projection: Mat,
     target: Option<Target>,
+    /// GUI の AA 設定。ダンプの標準描画は従来の 4 倍を保つ。
+    pub window_samples: Option<u32>,
+    resolved: Option<wgpu::Texture>,
     carriers: Vec<bool>,
 }
 
@@ -530,6 +533,8 @@ impl Host {
             playing: false,
             last_light_view_projection: [0.0; 16],
             target: None,
+            window_samples: None,
+            resolved: None,
             carriers: Vec::new(),
         }
     }
@@ -636,7 +641,28 @@ impl Host {
     /// on the runtime's device, opaque.
     pub fn output_into(&mut self, gpu: &Gpu, dst: &wgpu::Texture) -> Result<(), String> {
         let target = self.target.as_ref().ok_or("no frame drawn")?;
-        let src = target.color.create_view(&Default::default());
+        let color = &target.color;
+        let src = if color.sample_count() > 1 {
+            let resolved = self.resolved.get_or_insert_with(|| {
+                gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("window resolve"),
+                    size: color.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: color.format(),
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            });
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            crate::resource::resolve(&mut enc, color, resolved);
+            gpu.queue.submit([enc.finish()]);
+            resolved.create_view(&Default::default())
+        } else {
+            color.create_view(&Default::default())
+        };
         let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
         blit.run(gpu, &src, dst, BlitMode::Opaque, None);
         Ok(())
@@ -706,6 +732,13 @@ impl Host {
             Ok(effect) => {
                 if effect.sas.has_errors {
                     report.load_failure(file, &effect.sas.log, optional);
+                } else if first && !effect.sas.log.is_empty() {
+                    report.log.push(
+                        effect
+                            .sas
+                            .log
+                            .replace(&effect.sas.path, &file.to_string_lossy()),
+                    );
                 }
                 if let Some(e) = &effect.hlsl_error {
                     report.load_failure(file, e, optional);
@@ -932,12 +965,18 @@ impl Host {
             .inverse()
             .map_or([0.0; 16], |(inv, _)| mul(&inv.0, &lvp));
         scene.light_view_projection = Some(lvp);
-        if self
-            .target
-            .as_ref()
-            .is_none_or(|t| (t.color.width(), t.color.height()) != f.size)
-        {
-            self.target = Some(Target::new(gpu, f.size));
+        let samples = self.window_samples.unwrap_or(1);
+        if self.target.as_ref().is_none_or(|t| {
+            (t.color.width(), t.color.height()) != f.size || t.color.sample_count() != samples
+        }) {
+            self.resolved = None;
+            self.target = Some(Target::with_formats(
+                gpu,
+                f.size,
+                crate::exec::MAIN_COLOR,
+                crate::exec::MAIN_DEPTH,
+                samples,
+            ));
         }
         let n_models = f.pmm.models.len();
         let poses = self.poses(f);
@@ -1168,6 +1207,9 @@ impl Host {
                         &base,
                         Some(owner),
                     ));
+                    if let Some(created) = &self.effects[c].effect.created[r] {
+                        created.resolve_turn(gpu);
+                    }
                 }
             }
         }
@@ -1406,7 +1448,9 @@ impl Host {
                     }
                 }
             }
-            StandardPass::Foreground
+            StandardPass::Foreground {
+                offscreen: turn.is_some(),
+            }
         } else if turn.is_some() {
             StandardPass::Offscreen
         } else {
@@ -1689,7 +1733,14 @@ impl Host {
             &view,
             &frame,
             &stage,
-            STANDARD_SAMPLES,
+            if matches!(
+                pass,
+                StandardPass::Offscreen | StandardPass::Foreground { offscreen: true }
+            ) {
+                target.base.color.sample_count()
+            } else {
+                self.window_samples.unwrap_or(STANDARD_SAMPLES)
+            },
             StandardDraw {
                 models: &model_masks,
                 accessories: &accessory_masks,
@@ -1697,7 +1748,7 @@ impl Host {
             },
         )?;
         let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
-        let stencil = (pass == StandardPass::Foreground
+        let stencil = (matches!(pass, StandardPass::Foreground { .. })
             && target.base.depth.format().has_stencil_aspect())
         .then_some(&target.base.depth);
         blit.run(gpu, &view, &target.base.color, BlitMode::Over, stencil);
@@ -1786,8 +1837,15 @@ struct Blit {
     shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    pipelines:
-        HashMap<(wgpu::TextureFormat, BlitMode, Option<wgpu::TextureFormat>), wgpu::RenderPipeline>,
+    pipelines: HashMap<
+        (
+            wgpu::TextureFormat,
+            BlitMode,
+            Option<wgpu::TextureFormat>,
+            u32,
+        ),
+        wgpu::RenderPipeline,
+    >,
 }
 
 const BLIT: &str = "
@@ -1852,14 +1910,19 @@ impl Blit {
         let depth = mode == BlitMode::Depth;
         let over = mode == BlitMode::Over;
         let format = dst.format();
-        let blendable = format
-            .guaranteed_format_features(gpu.features)
+        let blendable = gpu
+            .format_features(format)
             .flags
             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
         let (shader, layout) = (&self.shader, &self.pipeline_layout);
         let pipeline = self
             .pipelines
-            .entry((format, mode, stencil.map(wgpu::Texture::format)))
+            .entry((
+                format,
+                mode,
+                stencil.map(wgpu::Texture::format),
+                dst.sample_count(),
+            ))
             .or_insert_with(|| {
                 let targets = [Some(wgpu::ColorTargetState {
                     format,
@@ -1903,7 +1966,10 @@ impl Blit {
                         },
                         primitive: Default::default(),
                         depth_stencil,
-                        multisample: Default::default(),
+                        multisample: wgpu::MultisampleState {
+                            count: dst.sample_count(),
+                            ..Default::default()
+                        },
                         fragment: Some(wgpu::FragmentState {
                             module: shader,
                             entry_point: Some(match mode {

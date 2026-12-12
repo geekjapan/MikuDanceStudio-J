@@ -96,6 +96,7 @@ def verify(directory, name):
     file = directory / (name + ".exe")
     image = Image(file.read_bytes())
     sites, hardware = roots(directory, image, name)
+    cursor = hardware[0] if hardware else None
     pending = set(sites)
     edges = defaultdict(list)
     fp = []
@@ -114,12 +115,15 @@ def verify(directory, name):
             require(code == image.read(rva, len(code)), "命令列と実行ファイルが異なる")
             pending.discard(rva)
             if inside:
+                require(rva == cursor, "逆数の計測区間に命令の欠落または重複がある")
+                cursor += len(code)
                 fp.append(mnemonic.decode("ascii"))
             if branch:
                 target = int(arg, 16) - image.base if re.fullmatch(rb"(?:0x)?[0-9a-f]{6,}", arg) else None
                 edges[image.function(rva)].append((rva, target))
     require(not pending, "演算位置と命令境界が一致しない")
     if hardware:
+        require(cursor == hardware[1], "逆数の計測区間が最後の命令境界で終わらない")
         counts = Counter(fp)
         require([counts[k] for k in ("rcpss", "mulss", "addss", "subss")] == [1, 17, 13, 1],
                 "逆数の計測区間の演算が変化した")

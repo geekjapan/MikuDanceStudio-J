@@ -15,6 +15,33 @@ fn picture(r: &mut Rig, pointer: [f32; 2]) -> Picture {
 }
 
 fn picture_with_window(r: &mut Rig, pointer: [f32; 2], covered: bool) -> Picture {
+    // 旧試験で採取した座標と投影倍率を維持する。余白ありの配置は別途確認する。
+    r.e.doc.pmm.settings.render_width = 784;
+    r.e.doc.pmm.settings.render_height = 560;
+    draw_picture(r, pointer, covered)
+}
+
+#[test]
+fn letterboxed_tools_follow_the_picture_instead_of_the_panel_edge() {
+    let mut r = Rig::new(chain_pmd());
+    r.select(&[0]);
+    r.e.doc.pmm.settings.render_width = 640;
+    r.e.doc.pmm.settings.render_height = 360;
+    draw_picture(&mut r, [320., 250.], false);
+    let v = r.e.doc.edit.viewport.unwrap();
+    let bottom = v.hide_bottom as f32;
+    let right = v.hide_left as f32;
+    assert!(bottom < 550.);
+    let axis = draw_picture(&mut r, [right - 69., bottom - 65.], false);
+    assert_eq!(r.state().hovered, 10);
+    assert_eq!(axis.axes.len(), 1);
+    assert!(draw_picture(&mut r, [right - 69., bottom + 10.], false)
+        .axes
+        .is_empty());
+    assert_eq!(r.state().hovered, 0);
+}
+
+fn draw_picture(r: &mut Rig, pointer: [f32; 2], covered: bool) -> Picture {
     let input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(
             egui::Pos2::ZERO,

@@ -268,6 +268,42 @@ class HelperTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(len(check.read_data(key, info)), info['bytes'])
 
+    def test_consumer_archives_and_numeric_data(self):
+        data = check.check_consumers(None, {})
+        self.assertEqual({k for k, v in data['captures'].items() if v['compatibility'] == 'FAIL'},
+                         {'x86_64-pc-windows-msvc'})
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            entry = next(iter(data['captures'].values()))
+            (folder / f"{entry['artifact']}.zip").write_bytes(b'broken')
+            with self.assertRaisesRegex(ValueError, 'ZIP'):
+                check.check_consumers(folder, {})
+        data['aabb_sha256'] = '0' * 64
+        with patch.object(json, 'loads', return_value=data), self.assertRaisesRegex(ValueError, '数値記録'):
+            check.check_consumers(None, {})
+
+    def test_windows_report_rejects_incomplete_or_changed_evidence(self):
+        data = json.loads((check.NUMERIC / 'provenance.json').read_bytes())
+        units = ('btDbvt', 'btDbvtBroadphase', 'btCompoundShape', 'btCompoundCollisionAlgorithm',
+                 'scene_create', 'probe')
+        report = dict(identity=dict(GITHUB_SHA=data['checkout'], GITHUB_RUN_ID=str(data['run_id'])),
+                      observation='complete', compatibility='PASS',
+                      comparisons=dict(select=True, inline_aabb=True, archive_merge=True, archive_intersect=True),
+                      archives_before=dict.fromkeys('abcd'), archives_after=dict.fromkeys('abcd'),
+                      profiles={u: dict(Select='sse', Intersect='sse', Merge='sse') for u in units})
+        check.check_windows_report(report, data)
+        for edit in (lambda r: r['identity'].update(GITHUB_SHA='bad'),
+                     lambda r: r.update(observation='incomplete'),
+                     lambda r: r['comparisons'].pop('select'),
+                     lambda r: r['comparisons'].update(archive_merge=False),
+                     lambda r: r['archives_after'].update(b='changed'),
+                     lambda r: r['profiles'].pop('probe'),
+                     lambda r: r['profiles']['btDbvt'].update(Select='generic')):
+            changed = json.loads(json.dumps(report))
+            edit(changed)
+            with self.assertRaises(ValueError):
+                check.check_windows_report(changed, data)
+
     def test_windows_numeric_source(self):
         self.assertEqual(check.check_numeric(None), 12716603181)
         data = json.loads((check.NUMERIC / 'provenance.json').read_bytes())

@@ -26,6 +26,8 @@ fn rotation_readout(radians: f32) -> f64 {
     f64::from(radians / mds_doc::PI_LIT as f32 * 180.0)
 }
 
+pub(super) const PANEL: super::Panel = super::Panel::new(3, "ctl:488", "ctl:489");
+
 const ACTIONS: &[Action] = &[
     Action::inline("ctl:471"),
     Action::run("ctl:472", load, true),
@@ -44,33 +46,12 @@ const ACTIONS: &[Action] = &[
     Action::inline("ctl:485"),
     Action::run("ctl:486", toggle_shadow, true),
     Action::run("ctl:487", register, true),
-    Action::run("ctl:488", collapse, false),
-    Action::run("ctl:489", expand, false),
+    Action::run(PANEL.collapse, |c| PANEL.set(c, false), false),
+    Action::run(PANEL.expand, |c| PANEL.set(c, true), false),
 ];
 
 pub fn actions() -> &'static [Action] {
     ACTIONS
-}
-
-/// `PanelExpanded(UiPanel::Accessory)`: UI state of the window, never saved
-/// (`src/window/command_panel_toggles.cpp:377`).
-fn expanded_id() -> egui::Id {
-    egui::Id::unique("accessory-panel-expanded")
-}
-
-fn set_expanded(ctx: &mut Ctx, on: bool) -> Result<(), String> {
-    if let Some(egui) = &ctx.egui {
-        egui.data_mut(|d| d.insert_temp(expanded_id(), on));
-    }
-    Ok(())
-}
-
-fn collapse(ctx: &mut Ctx) -> Result<(), String> {
-    set_expanded(ctx, false)
-}
-
-fn expand(ctx: &mut Ctx) -> Result<(), String> {
-    set_expanded(ctx, true)
 }
 
 /// The accessory the combo has selected (`SelectedAccessorySlot`).
@@ -237,18 +218,6 @@ fn register(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
-    let expanded = ui.data(|d| d.get_temp(expanded_id())).unwrap_or(true);
-    ui.horizontal(|ui| {
-        if expanded {
-            button(ui, ctx, "ctl:488", "-");
-        } else {
-            button(ui, ctx, "ctl:489", "+");
-        }
-        ui.label("アクセサリ");
-    });
-    if !expanded {
-        return;
-    }
     let mut accessories: Vec<(u8, u8, String)> = ctx
         .editor
         .doc

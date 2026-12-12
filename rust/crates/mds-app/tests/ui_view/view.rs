@@ -113,6 +113,39 @@ fn the_fps_radio_stores_its_limit() {
     }
 }
 
+#[test]
+fn display_wait_uses_the_remaining_frame_time_even_during_playback() {
+    for (id, waits) in [
+        ("menu:234", [1, 0, 0, 0, 0]),
+        ("menu:235", [33, 28, 17, 13, 0]),
+        ("menu:236", [16, 11, 0, 0, 0]),
+    ] {
+        let mut rig = Rig::new();
+        rig.editor.options.stop_frame = 120;
+        rig.editor.pump(100).unwrap();
+        rig.editor.toggle_play(100).unwrap();
+        rig.run(id).unwrap();
+        for (elapsed, wait) in [0, 5, 16, 20, 34].into_iter().zip(waits) {
+            assert_eq!(rig.editor.display_wait_ms(100 + elapsed), wait, "{id}");
+        }
+        rig.editor.pump(1100).unwrap();
+        assert_eq!(rig.editor.shown_frame(), 30);
+        rig.editor.toggle_play(1100).unwrap();
+        assert_eq!(rig.editor.display_wait_ms(1100), waits[0]);
+    }
+}
+
+#[test]
+fn an_invalid_pmm_limit_uses_the_startup_display_rate() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.editor.display_wait_ms(0), 0);
+    rig.editor.pump(100).unwrap();
+    for limit in [0.0, -1.0, f32::NAN, f32::MIN_POSITIVE] {
+        rig.editor.apply(Command::SetFpsLimit(limit)).unwrap();
+        assert_eq!(rig.editor.display_wait_ms(100), 16);
+    }
+}
+
 /// The PMM values `ProcessLoaded` (pmm_load_v2.cpp:2098) reads into the flags: here the
 /// fixtures' view block, which differs from the start-up scene's in `fps_limit`.
 #[test]

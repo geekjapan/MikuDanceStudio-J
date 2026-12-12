@@ -320,6 +320,39 @@ fn a_host_drawn_model_hides_an_effect_model_behind_it() {
     }
     // The camera's distance axis: B moved along it shrinks when it moves away.
     let none = Assignment::default();
+    // 同じ描画番号なら最初の slot の形状に最後の slot の割り当てが掛かる。
+    let at_front = pose(sa, Mat4::IDENTITY);
+    let outside = Mat4::translation(0.0, -1000.0, 0.0);
+    let repeated = draw_scene(
+        &gpu,
+        &vk,
+        &mut host,
+        &pmm,
+        &[
+            at_front.clone(),
+            pose(sb, Mat4::translation(1.0, 0.0, 10.0)),
+        ],
+        &[none.clone(), effect("objects.fx")],
+    );
+    let hidden = draw_scene(
+        &gpu,
+        &vk,
+        &mut host,
+        &pmm,
+        &[pose(sa, outside), pose(sb, Mat4::IDENTITY)],
+        &[none.clone(), effect("objects.fx")],
+    );
+    assert_eq!(covered(&hidden), 0);
+    pmm.models[1].selection.combo_index = 2;
+    let first_effect = draw_scene(
+        &gpu,
+        &vk,
+        &mut host,
+        &pmm,
+        &[at_front, pose(sb, outside)],
+        &[effect("objects.fx"), none.clone()],
+    );
+    assert!(covered(&repeated) > 1000 && repeated == first_effect);
     let mut only_b = |z: f32| {
         let poses = [
             pose(sa, Mat4::translation(0.0, -1000.0, 0.0)),
@@ -643,6 +676,25 @@ Material B { 0;1;0;1;; 1; 0;0;0;; 0;0;0;; }
         shown: false,
         ..Assignment::default()
     };
+    // FindAccessoryByOrder は先頭の形状を使い、同番号なら後の割り当てを参照する。
+    let repeated = draw_scene(
+        &gpu,
+        &vk,
+        &mut layered,
+        &pmm,
+        &[],
+        &[absent.clone(), effect("objects.fx")],
+    );
+    pmm.accessories[1].order = 1;
+    let first_effect = draw_scene(
+        &gpu,
+        &vk,
+        &mut layered,
+        &pmm,
+        &[],
+        &[effect("objects.fx"), absent.clone()],
+    );
+    assert!(covered(&repeated) > 100 && repeated == first_effect);
     let behind = draw_scene(
         &gpu,
         &vk,

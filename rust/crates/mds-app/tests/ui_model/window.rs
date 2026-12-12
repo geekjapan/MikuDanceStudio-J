@@ -272,3 +272,53 @@ fn shift_does_not_block_edit_modes_and_modifiers_do_not_block_select_all() {
         }
     }
 }
+
+#[test]
+fn paste_prompt_follows_play_and_stop_in_both_key_orders() {
+    use mds_app::ui::edit;
+    use mds_doc::{Command, SelectAll};
+    for playing in [false, true] {
+        for reverse in [false, true] {
+            for accept in [false, true] {
+                let mut e = editor();
+                load_model(&mut e, "chain8.pmx");
+                e.apply(Command::SelectAll(SelectAll::Bone)).unwrap();
+                e.apply(Command::Copy).unwrap();
+                assert_eq!(e.doc.edit.model_clipboard.bones.len(), 8);
+                frame(&mut e, 31);
+                e.apply(Command::SelectBones(vec![1])).unwrap();
+                if playing {
+                    e.toggle_play(0).unwrap();
+                }
+                let mut events = [Key::P, Key::F].map(|k| press(k, Modifiers::NONE));
+                if reverse {
+                    events.reverse();
+                }
+                pass(&mut e, events.into(), |ui, c| {
+                    c.egui = Some(ui.ctx().clone());
+                    mds_app::ui::keys(ui, c);
+                    assert!(c.status.is_empty(), "{}", c.status);
+                    assert_eq!(c.editor.playing(), !playing);
+                    assert!(edit::current(ui.ctx()).is_some_and(|v| v.message.is_some()));
+                    let before = c.editor.doc.save().unwrap();
+                    if accept {
+                        edit::submit(c).unwrap();
+                    } else {
+                        edit::close(ui.ctx());
+                        assert!(c.editor.doc.save().unwrap() == before);
+                    }
+                    assert!(edit::current(ui.ctx()).is_none());
+                });
+                if accept && !playing {
+                    assert!(!e
+                        .doc
+                        .selected_model()
+                        .unwrap()
+                        .bone_keys
+                        .records()
+                        .is_empty());
+                }
+            }
+        }
+    }
+}

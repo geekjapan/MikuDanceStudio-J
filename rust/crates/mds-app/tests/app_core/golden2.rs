@@ -330,14 +330,31 @@ fn cpp_frame_dump_starts_at_the_loaded_view_and_obeys_the_follow_camera_switch()
             .unwrap();
         assert!(run.success());
         let saved = out.join(format!("groundshadow-{frame}.png"));
-        let want = direct_with_view(
-            &gpu,
-            &pmm,
-            frame,
-            ShadowMapSize::default(),
-            camera.view(W, H),
-            light,
-        );
+        // 旧版の PmdEdgeDistance はモデルの注視点に追従せず、パネルのカメラ位置を読む。
+        let mut view = camera.view(W, H);
+        if !camera_mode && !follow {
+            view = view.with_edge_origin(authored.target);
+            let probe = dir.join("model.edge.txt");
+            let run = Command::new(env!("CARGO_BIN_EXE_mds-app"))
+                .arg("--mds-edge-probe")
+                .arg(&path)
+                .arg(&probe)
+                .arg("30")
+                .status()
+                .unwrap();
+            assert!(run.success());
+            // 同じ PMM で旧 x64 版から採取。両モデルの輪郭幅と距離を独立に照合する。
+            let report = std::fs::read_to_string(probe).unwrap();
+            let edges: Vec<_> = report
+                .lines()
+                .filter(|l| l.starts_with("30 edge "))
+                .collect();
+            assert_eq!(edges.len(), 2);
+            for edge in edges {
+                assert!(edge.ends_with(" 4.67711782 1 0.00399893569"), "{edge}");
+            }
+        }
+        let want = direct_with_view(&gpu, &pmm, frame, ShadowMapSize::default(), view, light);
         assert!(
             read_png(&saved) == want,
             "frame {frame}, camera {camera_mode}, follow {follow}"

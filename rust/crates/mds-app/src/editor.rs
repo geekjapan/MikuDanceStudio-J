@@ -153,11 +153,7 @@ impl Editor {
         running: bool,
         dir: PathBuf,
     ) -> Result<Editor, String> {
-        let read = |p: &str| read_model(&dir, p);
-        let physics = match running {
-            true => PhysicsScene::open_running(&doc.pmm, read)?,
-            false => PhysicsScene::open(&doc.pmm, read)?,
-        };
+        let physics = Self::document_world(&doc, running)?;
         let mut doc = doc;
         let frame =
             doc.prepare_camera_frame(mds_doc::camera_anchors(&doc, &physics.scene.models), false);
@@ -498,15 +494,19 @@ impl Editor {
         Ok(())
     }
 
-    fn new_world(&self, doc: &Document) -> Result<PhysicsScene, String> {
-        let mut physics = PhysicsScene::open_running_with(&doc.pmm, |i, source| {
-            match &doc.models[i] {
+    fn document_world(doc: &Document, running: bool) -> Result<PhysicsScene, String> {
+        PhysicsScene::open_with(&doc.pmm, running, |i, source| {
+            match doc.models.get(i).ok_or("missing document model")? {
                 ModelFile::Pmd(p) => mds_pose::model::Model::from_pmd(source.slot, p),
                 ModelFile::Pmx(p) => mds_pose::model::Model::from_pmx(source.slot, p),
                 ModelFile::Missing => Err("model file not found".into()),
             }
             .map_err(|e| format!("{}: {e}", source.path.text))
-        })?;
+        })
+    }
+
+    fn new_world(&self, doc: &Document) -> Result<PhysicsScene, String> {
+        let mut physics = Self::document_world(doc, true)?;
         self.reapply_physics_menus(&mut physics)?;
         Ok(physics)
     }
@@ -514,7 +514,7 @@ impl Editor {
     fn install_world(&mut self, physics: PhysicsScene) {
         self.playback = None;
         self.physics = physics;
-        // open_running_with は全モデルのキーを適用し、次の更新での安定化を予約済み。
+        // open_with は全モデルのキーを適用し、次の更新での安定化を予約済み。
         self.keys_stale = false;
         self.doc.edit.physics_reset_pending = false;
         self.physics_opens += 1;

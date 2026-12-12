@@ -569,3 +569,38 @@ fn script_failure_is_latched_but_keeps_the_native_dump_and_bound_parameters() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 旧版の 2×1 の描画先を 3 要素の配列へ読み出した値。赤のビット位置が
+/// 異なる 2 形式で、両画素の RGBA と余りのゼロが一致する。
+#[test]
+fn texture_value_preserves_both_ten_bit_orders_and_zero_fills_the_tail() {
+    let Some(dir) = control_scene("texture-value") else {
+        return;
+    };
+    stage("post", &dir, Path::new(""));
+    let fx = dir.join("mmegold/post.fx");
+    let expected = "0.748778105 0.49755621 0.247311831 0.666666687";
+    for format in ["A2R10G10B10", "A2B10G10R10"] {
+        fs::write(
+            &fx,
+            include_str!("texture-value.fx").replace("A2R10G10B10", format),
+        )
+        .unwrap();
+        let result = run(&dir.join("post.pmm"), &dir, &["0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let probe = fs::read_to_string(dir.join("post-0.mme.txt")).unwrap();
+        assert_eq!(
+            probe
+                .lines()
+                .find(|l| l.starts_with("param Samples "))
+                .unwrap(),
+            format!("param Samples TEXTUREVALUE 1 3 1x4x3 {expected} {expected} 0 0 0 0"),
+            "{format}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

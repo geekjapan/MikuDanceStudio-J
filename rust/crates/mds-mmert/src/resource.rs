@@ -156,7 +156,9 @@ pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
     let usage = if render {
         COLOR_USAGE
     } else {
-        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
+        wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC
     };
     let pixels = match r
         .resource_file
@@ -213,6 +215,123 @@ pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
         depth_format: depth.as_ref().map_or(0, |d| d.1),
         depth: depth.map(|d| d.0),
     }))
+}
+
+/// レベル 0 の先頭から count 画素分を読み取り、行末のパディングを除く。
+pub(crate) fn read_pixels(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    count: usize,
+) -> Result<Vec<u8>, String> {
+    let fmt = texture.format();
+    if texture.dimension() != wgpu::TextureDimension::D2
+        || texture.depth_or_array_layers() != 1
+        || fmt.is_compressed()
+        || fmt.is_depth_stencil_format()
+    {
+        return Err(format!("not a 2D color texture: {fmt:?}"));
+    }
+    let bytes = fmt
+        .block_copy_size(None)
+        .ok_or_else(|| format!("texture format: {fmt:?}"))?;
+    let count = count.min(texture.width() as usize * texture.height() as usize);
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let w = texture.width().min(count as u32);
+    let h = (count as u32).div_ceil(w);
+    let row = w * bytes;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(padded) * u64::from(h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit([enc.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    gpu.wait()?;
+    rx.recv()
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let mapped = buf
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(count * bytes as usize);
+    for pixels in mapped.chunks_exact(padded as usize) {
+        out.extend_from_slice(&pixels[..row as usize]);
+    }
+    out.truncate(count * bytes as usize);
+    Ok(out)
+}
+
+/// ConsumeTextureValue。読み出せない形式、配列の余りはゼロのままにする。
+pub(crate) fn texture_values(gpu: &Gpu, texture: &wgpu::Texture, d3d: u32, values: &mut [f32]) {
+    let size = match (d3d, texture.format()) {
+        (20..=22, wgpu::TextureFormat::Bgra8Unorm)
+        | (32, wgpu::TextureFormat::Rgba8Unorm)
+        | (31 | 35, wgpu::TextureFormat::Rgb10a2Unorm) => 4,
+        (28, wgpu::TextureFormat::R8Unorm) => 1,
+        (113 | 116, wgpu::TextureFormat::Rgba16Float) => 8,
+        (116, wgpu::TextureFormat::Rgba32Float) => 16,
+        _ => return,
+    };
+    let Ok(data) = read_pixels(gpu, texture, values.len() / 4) else {
+        return;
+    };
+    for (src, dst) in data.chunks_exact(size).zip(values.chunks_exact_mut(4)) {
+        let pixel = match size {
+            1 => [0.0, 0.0, 0.0, f32::from(src[0]) / 255.0],
+            4 if matches!(d3d, 31 | 35) => rgb10a2(u32::from_le_bytes(src.try_into().unwrap())),
+            4 => {
+                let mut rgba: [u8; 4] = src.try_into().unwrap();
+                if d3d != 32 {
+                    rgba.swap(0, 2);
+                    if d3d != fmt::A8R8G8B8 {
+                        rgba[3] = 0;
+                    }
+                }
+                rgba.map(|x| f32::from(x) / 255.0)
+            }
+            8 => std::array::from_fn(|i| {
+                half::f16::from_le_bytes(src[2 * i..][..2].try_into().unwrap()).to_f32()
+            }),
+            _ => std::array::from_fn(|i| f32::from_le_bytes(src[4 * i..][..4].try_into().unwrap())),
+        };
+        dst.copy_from_slice(&pixel);
+    }
+}
+
+// wgpu の Rgb10a2Unorm は常に赤が下位。A2R10G10B10 の DDS だけ転送前に入れ替える。
+fn rgb10a2(pixel: u32) -> [f32; 4] {
+    let component = |shift: u32| ((pixel >> shift) & 1023) as f32 / 1023.0;
+    [
+        component(0),
+        component(10),
+        component(20),
+        (pixel >> 30) as f32 / 3.0,
+    ]
 }
 
 enum Texels {
@@ -362,8 +481,16 @@ fn decode(b: &[u8], d3d: u32) -> Option<Texels> {
                 return None;
             }
             // A8R8G8B8 in memory is B, G, R, A: the Bgra8Unorm layout.
-            let n = (w * h * 4) as usize;
-            return Some(Texels::Raw(w, h, data.get(..n)?.to_vec()));
+            let n = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+            let mut bytes = data.get(..n)?.to_vec();
+            if d3d == 35 {
+                for pixel in bytes.chunks_exact_mut(4) {
+                    let p = u32::from_le_bytes(pixel.try_into().unwrap());
+                    let swapped = (p & 0xc00ffc00) | ((p & 1023) << 20) | ((p >> 20) & 1023);
+                    pixel.copy_from_slice(&swapped.to_le_bytes());
+                }
+            }
+            return Some(Texels::Raw(w, h, bytes));
         }
         let block = |bytes: u32| ((w.div_ceil(4)) * (h.div_ceil(4)) * bytes) as usize;
         let n = match d3d {

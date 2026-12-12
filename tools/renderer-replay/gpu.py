@@ -266,7 +266,8 @@ def variant_report(directory, device):
     require(re.findall(r"^SAMPLE_ADAPTER (.+)\|selfshadow_30$", stderr, re.M) == [device],
             "床の変形時の GPU が違う")
     require(len(re.findall(r"^test selfshadow_30 \.\.\. (ok|FAILED)$", stdout, re.M)) == 1 and
-            "15 filtered out" in stdout and "SKIP" not in stdout + stderr, "床の変形が未実行")
+            re.findall(r"(\d+) filtered out;", stdout) == [str(len(CONTRACT["calls"]) - 1)] and
+            "SKIP" not in stdout + stderr, "床の変形が未実行")
     expected = 101 if "... FAILED" in stdout else 0
     args = receipt(directory, "golden2", expected)
     binary = receipt(directory.parent / "observed", "golden2", 101)[0]

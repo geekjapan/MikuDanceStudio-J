@@ -117,9 +117,10 @@ jobs:
           $script = Join-Path $fixtures 'camera-drag/view.txt'
           $env:MDS_CAMERA_DRAG_PMM_DIR = Join-Path $env:RUNNER_TEMP 'camera-drag-pmm'
           New-Item -ItemType Directory -Force $env:MDS_CAMERA_DRAG_PMM_DIR | Out-Null
-          $p = Start-Process (Join-Path $exeDir 'MikuDanceStudio.exe') -WorkingDirectory $exeDir -Wait -PassThru `
+          $log = Join-Path $env:GITHUB_WORKSPACE 'out/ci/build/camera-drag.log'
+          $p = Start-Process (Join-Path $exeDir 'MikuDanceStudio.exe') -WorkingDirectory $exeDir -Wait -PassThru -RedirectStandardError $log `
             -ArgumentList @('--mds-script', "`"$script`"", "`"$env:MDS_CAMERA_DRAG_PMM_DIR`"")
-          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if ($p.ExitCode -ne 0) { Get-Content $log; exit $p.ExitCode }
           Set-Location rust
           cargo +1.95.0 test --locked -p mds-doc --test camera_drag
       - name: Run Release regressions
@@ -135,6 +136,8 @@ jobs:
           path: |
             out/ci/build/test-results.xml
             out/ci/build/Testing/Temporary/*.log
+            out/ci/build/camera-drag.log
+            ${{ runner.temp }}/camera-drag-pmm/*.pmm
           if-no-files-found: warn
       - name: Verify native camera evidence
         if: always()

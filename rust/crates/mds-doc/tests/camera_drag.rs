@@ -4,7 +4,8 @@ use mds_formats::pmm::Pmm;
 use std::path::Path;
 
 const SCRIPT: &str = include_str!("../../../../tests/fixtures/rust/camera-drag/view.txt");
-// C++ のドラッグ関数を Wine 上で実行した camera_state。行列演算は Microsoft の d3dx9_43.dll。
+// C++ のドラッグ処理と SetupFrameWorldTransform の親カメラ書き戻しを Wine 上で実行した camera_state。
+// 行列演算には Microsoft の d3dx9_43.dll を使用。
 // Windows ビルドでは、同じ入力で MikuDanceStudio.exe が保存した PMM 全体も比較する。
 const STATES: &str = include_str!("../../../../tests/fixtures/rust/camera-drag/state.txt");
 

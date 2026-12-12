@@ -320,3 +320,23 @@ fn numeric_overflow_does_not_apply_an_earlier_field() {
         assert_eq!(rig.editor.doc.save().unwrap(), before);
     }
 }
+
+#[test]
+fn one_undo_restores_all_the_bone_numeric_fields() {
+    let mut rig = Rig::open("swing600.pmm");
+    rig.editor.apply(Command::SelectBones(vec![1])).unwrap();
+    let before = rig.editor.doc.pmm.models[0].bone_pose[1].clone();
+    rig.answer("menu:300", &["3", "-4", "5", "10", "20", "30"])
+        .unwrap();
+    let after = rig.editor.doc.pmm.models[0].bone_pose[1].clone();
+    assert_eq!(after.translation, [3., -4., 5.]);
+    assert_ne!(after.rotation, before.rotation);
+    rig.editor.apply(Command::Undo).unwrap();
+    let undone = &rig.editor.doc.pmm.models[0].bone_pose[1];
+    assert_eq!(undone.translation, before.translation);
+    assert_eq!(undone.rotation, before.rotation);
+    rig.editor.apply(Command::Redo).unwrap();
+    let redone = &rig.editor.doc.pmm.models[0].bone_pose[1];
+    assert_eq!(redone.translation, after.translation);
+    assert_eq!(redone.rotation, after.rotation);
+}

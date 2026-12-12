@@ -1357,21 +1357,32 @@ fn bone_numeric_body(ui: &mut egui::Ui, _: &mut Ctx, f: &mut Form, en: bool) -> 
 /// edited mark (`SetBonePose`). A rotation box left alone keeps the stored quaternion.
 fn ok_bone_numeric(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
     check_numeric(f)?;
-    let bone = f.f[6] as usize;
+    apply_bone_fields(ctx, f.f[6] as usize, std::array::from_fn(|i| edited(f, i)))
+}
+
+pub(super) fn apply_bone_fields(
+    ctx: &mut Ctx,
+    bone: usize,
+    values: [Option<f64>; 6],
+) -> Result<(), String> {
     let pose = ctx
         .editor
         .doc
         .selected_model()
         .and_then(|m| m.bone_pose.get(bone))
         .ok_or("no such bone")?;
-    let at = |i: usize| edited(f, i).map_or(f.f[i], |v| v as f32);
-    let rotation = match (3..6).any(|i| edited(f, i).is_some()) {
-        false => pose.rotation,
-        true => quaternion_of([0, 1, 2].map(|i| edited(f, 3 + i).unwrap_or(f64::from(f.f[3 + i])))),
+    let translation = std::array::from_fn(|i| values[i].map_or(pose.translation[i], |v| v as f32));
+    let rotation = if values[3..].iter().any(Option::is_some) {
+        let degrees = euler_degrees(pose.rotation);
+        quaternion_of(std::array::from_fn(|i| {
+            values[3 + i].unwrap_or(f64::from(degrees[i]))
+        }))
+    } else {
+        pose.rotation
     };
     ctx.editor.apply(Command::SetBonePose {
         bone: bone as u32,
-        translation: [at(0), at(1), at(2)],
+        translation,
         rotation,
     })
 }

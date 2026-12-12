@@ -356,7 +356,7 @@ fn mul_div(a: i32, b: u64, c: u64) -> i32 {
 }
 
 /// How the frame is chosen: the state `AviBgOverlayRefresh` reads.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PlaybackState {
     /// `PlaybackActive() != 0`.
     pub playback_active: bool,

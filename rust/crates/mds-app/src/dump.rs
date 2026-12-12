@@ -20,7 +20,7 @@
 //! it), with the camera and light tracks in playback mode and `TIME` the frame's time.
 
 mod probe;
-pub use probe::run_msaa_probe;
+pub use probe::{run_msaa_probe, run_probe, Probe};
 mod trace;
 pub use trace::run_trace;
 
@@ -107,6 +107,24 @@ pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
     run_mode(gpu, request, Mode::Continuous)
 }
 
+// The native CLI opens a scene in the running application. A selected
+// model with combo index zero switches to camera mode and refreshes the
+// tracks at the saved frame before frame-step playback is armed.
+fn open_for_playback(path: &Path) -> Result<mds_doc::Document, String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut doc = mds_doc::Document::startup();
+    doc.load_scene(&bytes, |name| scene::read_model(dir, name).ok())
+        .map_err(|e| e.to_string())?;
+    if doc.pmm.timeline.current_frame < 0 {
+        return Err("negative current frame".into());
+    }
+    if doc.pmm.models.is_empty() {
+        return Err("the PMM loaded no model".into());
+    }
+    Ok(doc)
+}
+
 pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> {
     let shadow_map = match mode {
         Mode::Continuous => ShadowMapSize::default(),
@@ -120,10 +138,10 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
             size
         }
     };
-    let mut doc = file::read(&request.pmm)?;
-    if matches!(mode, Mode::Requested(_)) && doc.pmm.models.is_empty() {
-        return Err("the PMM loaded no model".into());
-    }
+    let mut doc = match mode {
+        Mode::Requested(_) => open_for_playback(&request.pmm)?,
+        Mode::Continuous => file::read(&request.pmm)?,
+    };
     let [l, t, r, b] = request
         .picture_viewport
         .unwrap_or([0.0, 0.0, WIDTH as f32, HEIGHT as f32]);

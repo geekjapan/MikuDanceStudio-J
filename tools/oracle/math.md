@@ -62,8 +62,50 @@ out\math_vectors.exe crt --no-fma3 > out\crt-digests-nofma3.txt
 - `crt` はホスト版と同じ `--func`、`--blocks`、`--threads` を受け付ける。
   全範囲は各関数 4096 行。ファイル名にかかわらず `# fma3_enabled=` で実際の設定を確認する。
 - コンパイラの行は Rust 版が `# compiler=`、旧版が `# msc_ver=` を記録する。
-  テストは既存の i9-12900K の記録または AMD EPYC 7763 での旧 C++ の出力に照合する。
-  CPU ごとに逆数の近似などが異なるため、新しい環境で差が出たらそのホストで旧版も測定する。
+  どの CPU と実行環境の記録を使うかは、下記の区別に従う。
+
+## D3DX の CPU 差と実行環境の差を分けて検証する
+
+`tests/fixtures/rust/math/d3dx-vectors.txt` は Intel i9-12900K の Windows で旧 C++ が採取した全 428 件。
+同じ版を AMD EPYC 7763 の Wine 9.0 と Microsoft の `d3dx9_43.dll` で測定した結果から、
+出力が異なる 126 行の変更欄だけを `d3dx-epyc7763-wine.txt` に保存した。入力と戻り値は共通。
+テストは両者を合成して旧 C++ の Wine 出力を復元し、先頭 4 行を外して残りを LF で結合した本文の
+SHA-256 が `9f6adae3b0cfd93859f6fcd52f5d52be4d992be933322eba2480f833b9d09631` と一致することを確認する。
+
+- `multiply`、`inverse`、`quatMultiply`、`vec3Normalize`、`quatNormalize` の 124 行は
+  CPU ごとに演算の結果が異なる。5 関数を通して 1 つの CPU の記録に固定して全行を照合する。
+- `quatToAxisAngle` は `msvcrt.dll` の `acosf` で得た値の 2 倍が角度になる。
+  0 番と 29 番の角度は Windows と Wine で 1 ULP 異なる。Windows では Windows の旧記録を、
+  Linux で `MDS_MATH_VECTORS` に Wine 起動用ラッパーを指定したときは Wine の旧記録を使う。
+- それ以外の行、全入力、戻り値、件数、終端も完全一致が条件。新しい環境で差が出たら
+  エラーに示される行を同じホスト上で採取した旧版の出力と比較する。
+  `mds-math` の単体試験は、従来通り全件を Intel Windows の固定値と照合する。
+
+差分の採取には、下記の手順で固定版から作った旧 `math_vectors.exe` と Microsoft の
+`d3dx9_43.dll` を `out/old` に用意して、AMD EPYC 7763 と Wine 9.0 で次を実行する。
+比較先を上書きしないように新しいファイルを `out` に出す。
+
+```sh
+wine64_bin=$(command -v wine64 || printf %s /usr/lib/wine/wine64)
+WINEDLLOVERRIDES="d3dx9_43=n" "$wine64_bin" out/old/math_vectors.exe d3dx >out/old-wine.txt
+python3 - out/old-wine.txt out/changed-fields.txt <<'PY'
+from pathlib import Path
+import sys
+native = Path("tests/fixtures/rust/math/d3dx-vectors.txt").read_bytes().splitlines()[4:]
+wine = Path(sys.argv[1]).read_bytes().splitlines()[4:]
+rows = []
+for a, b in zip(native, wine, strict=True):
+    if a == b:
+        continue
+    tag, name, index, *fields = b.split()
+    assert tag == b"d3dx" and a.split()[:3] == [tag, name, index]
+    changed = [y for x, y in zip(a.split()[3:], fields, strict=True) if x != y]
+    assert all(y.startswith((b"det=", b"out=", b"angle=")) for y in changed)
+    rows.append(b" ".join([name, index, *changed]))
+Path(sys.argv[2]).write_bytes(b"\n".join(rows) + b"\n")
+PY
+cmp out/changed-fields.txt tests/fixtures/rust/math/d3dx-epyc7763-wine.txt
+```
 
 ## Windows で同じ入力を旧版に渡す
 

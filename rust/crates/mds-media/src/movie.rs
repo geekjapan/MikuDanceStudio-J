@@ -373,12 +373,16 @@ pub struct PlaybackState {
 impl MovieInfo {
     /// `AVIStreamSampleToTime` と同じく、`start` を引かずにミリ秒に変換する。
     pub fn sample_to_time(&self, sample: i32) -> i32 {
+        let sample = sample.max(self.start).min(self.end);
         avi_units(sample, 1000 * u64::from(self.scale), u64::from(self.rate))
     }
 
     /// `AVIStreamTimeToSample` に対応する指定時刻のサンプル番号。
     pub fn time_to_sample(&self, ms: i32) -> i32 {
+        // 時刻換算では終端の番号を返せる。表示可能な最終サンプルは select_sample で決める。
         avi_units(ms, u64::from(self.rate), 1000 * u64::from(self.scale))
+            .max(self.start)
+            .min(self.end)
     }
 
     /// The sample `AviBgOverlayRefresh` asks for (0x416A83..0x416B27),
@@ -408,8 +412,7 @@ impl MovieInfo {
 }
 
 impl<R: Read + Seek> Movie<R> {
-    /// `LoadAviFile` after the path is resolved: opens, checks, selects the
-    /// stream and decodes frame 0 as the C++ does for the header.
+    /// 対象ストリームを選び、その先頭のサンプルをデコードする。
     pub fn open(mut src: R) -> Result<Self, MovieError> {
         let (v, frames) = scan(&mut src)?;
         let start = v.start as i32;
@@ -431,6 +434,15 @@ impl<R: Read + Seek> Movie<R> {
         };
         movie.frame(start)?;
         Ok(movie)
+    }
+
+    /// `LoadAviFile` は開始位置にかかわらずサンプル 0 からヘッダーを読む。
+    /// 0 から始まる場合、そのデコードは既に `open` で済んでいる。
+    pub fn into_background(self) -> Result<Self, MovieError> {
+        if self.info.start != 0 {
+            return Err(MovieError::Frame);
+        }
+        Ok(self)
     }
 
     pub fn info(&self) -> &MovieInfo {

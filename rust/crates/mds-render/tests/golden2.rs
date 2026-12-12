@@ -203,7 +203,7 @@ fn picture_rect(pmm: &Pmm, image: &Image) -> [f32; 4] {
         pmm.picture.scale,
         pmm.picture.offset,
         [v[6], v[7], v[8], v[9]],
-        pmm.settings.render_width as u32,
+        mds_render::picture::OVERLAY_WIDTH,
     )
     .rect
 }

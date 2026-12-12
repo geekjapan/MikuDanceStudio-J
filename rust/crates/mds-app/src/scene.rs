@@ -100,7 +100,7 @@ struct MovieFrames {
 
 impl BackgroundMovie {
     fn open(path: &Path) -> Result<Self, MovieError> {
-        let stream = Movie::open_path(path)?;
+        let stream = Movie::open_path(path)?.into_background()?;
         Ok(Self(RefCell::new(MovieFrames { stream, last: None })))
     }
 
@@ -372,7 +372,7 @@ impl Assets {
                 media.scale,
                 media.offset,
                 viewport,
-                pmm.settings.render_width as u32,
+                mds_render::picture::OVERLAY_WIDTH,
             )
             .rect
         };

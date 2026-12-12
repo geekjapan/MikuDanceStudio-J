@@ -104,7 +104,8 @@ pub fn media_viewport([left, top, right, bottom]: [i32; 4]) -> mds_media::backgr
         hide_right: left,
         hide_top: top,
         hide_bottom: bottom,
-        view_scale: (f64::from(right - left) * 1.2 / 1280.0) as f32,
+        view_scale: (f64::from(right - left) * 1.2 / f64::from(mds_render::picture::OVERLAY_WIDTH))
+            as f32,
     }
 }
 

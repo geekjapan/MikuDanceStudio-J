@@ -72,11 +72,17 @@ fn transform(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
     })
 }
 
-fn native_expected(d: &Document, selected: usize, s: [f32; 9]) -> Option<([f32; 3], Mat4)> {
+fn camera_values(text: &str) -> [f32; 25] {
+    let mut words = text.split_whitespace();
+    let values = std::array::from_fn(|_| words.next().unwrap().parse().unwrap());
+    assert!(words.next().is_none());
+    values
+}
+
+fn recorded_expected(d: &Document, selected: usize, s: [f32; 9]) -> ([f32; 3], Mat4) {
     use std::fmt::Write;
-    use std::io::Write as _;
-    use std::process::{Command as Process, Stdio};
-    let exe = std::env::var_os("MDS_CAMERA_RELOAD_ORACLE")?;
+    const MODELS: &str = include_str!("../../../../tests/fixtures/rust/camera-reload/models.txt");
+    const CASES: &str = include_str!("../../../../tests/fixtures/rust/camera-reload/cases.tsv");
     let a = &d.pmm.appearance;
     let mut input = format!(
         "{} {} {selected} {} {}\n",
@@ -88,6 +94,7 @@ fn native_expected(d: &Document, selected: usize, s: [f32; 9]) -> Option<([f32; 
     for v in s {
         write!(input, "{v} ").unwrap();
     }
+    let model_start = input.len();
     for i in 0..d.models.len() {
         let p = pose(d, i);
         write!(
@@ -104,6 +111,33 @@ fn native_expected(d: &Document, selected: usize, s: [f32; 9]) -> Option<([f32; 
             }
         }
     }
+    // 固定 C++ 版で採取した全モデルとカメラ入力が一致する行だけを使う。
+    let models = MODELS
+        .lines()
+        .position(|line| line == input[model_start..].trim_end())
+        .expect("旧版の比較データにないモデル姿勢");
+    let key = format!(
+        "{models} {}",
+        input[..model_start].trim_end().replace('\n', " ")
+    );
+    let recorded = CASES
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(case, _)| *case == key)
+        .unwrap_or_else(|| panic!("旧版の比較データにないカメラ入力 {key}"));
+    let frozen = camera_values(recorded.1);
+    let values = native_expected(&input).unwrap_or(frozen);
+    assert!(close(&values, &frozen), "{key}: {values:?} != {frozen:?}");
+    (
+        values[3..6].try_into().unwrap(),
+        Mat4(values[9..].try_into().unwrap()),
+    )
+}
+
+fn native_expected(input: &str) -> Option<[f32; 25]> {
+    use std::io::Write;
+    use std::process::{Command as Process, Stdio};
+    let exe = std::env::var_os("MDS_CAMERA_RELOAD_ORACLE")?;
     let mut child = Process::new(exe)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -123,21 +157,12 @@ fn native_expected(d: &Document, selected: usize, s: [f32; 9]) -> Option<([f32; 
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         let case = CASE.fetch_add(1, Ordering::Relaxed);
-        std::fs::write(dir.join(format!("{case}.input.txt")), &input).unwrap();
+        std::fs::write(dir.join(format!("{case}.input.txt")), input).unwrap();
         std::fs::write(dir.join(format!("{case}.output.txt")), &out.stdout).unwrap();
         std::fs::write(dir.join(format!("{case}.stderr.txt")), &out.stderr).unwrap();
     }
     assert!(out.status.success(), "native camera oracle failed");
-    let values: Vec<f32> = String::from_utf8(out.stdout)
-        .unwrap()
-        .split_whitespace()
-        .map(|v| v.parse().unwrap())
-        .collect();
-    assert_eq!(values.len(), 25);
-    Some((
-        values[3..6].try_into().unwrap(),
-        Mat4(values[9..].try_into().unwrap()),
-    ))
+    Some(camera_values(std::str::from_utf8(&out.stdout).unwrap()))
 }
 
 fn expected(d: &Document, selected: usize, reload: bool) -> ([f32; 3], Mat4) {
@@ -149,9 +174,7 @@ fn expected(d: &Document, selected: usize, reload: bool) -> ([f32; 3], Mat4) {
         s[3..5].fill(0.0);
         s[5] = k.distance;
     }
-    if let Some(native) = native_expected(d, selected, s) {
-        return native;
-    }
+    let (offset, recorded_basis) = recorded_expected(d, selected, s);
     let parent = d.pmm.appearance.camera_parent_model >= 0;
     let p = pose(d, selected);
     let point = |b: &mds_pose::model::Bone| transform(&b.mat_init, b.position);
@@ -184,14 +207,18 @@ fn expected(d: &Document, selected: usize, reload: bool) -> ([f32; 3], Mat4) {
     let r = Mat4::multiply(&basis, &r);
     let delta = std::array::from_fn(|i| target[i] - reference[i]);
     let delta = transform(&r, delta);
-    let out = std::array::from_fn(|i| {
+    let out: [f32; 3] = std::array::from_fn(|i| {
         if parent {
             delta[i] + s[i]
         } else {
             delta[i] + s[3 + i]
         }
     });
-    (out, basis)
+    assert!(close(&out, &offset));
+    if parent {
+        assert!(close(&basis.0, &recorded_basis.0));
+    }
+    (offset, recorded_basis)
 }
 
 #[test]

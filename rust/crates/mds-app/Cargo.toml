@@ -29,6 +29,7 @@ mds-scene = { path = "../mds-scene" }
 mds-vsq = { path = "../mds-vsq" }
 # Shift-JIS for the names the physics model dialog writes.
 encoding_rs = "0.8"
+sha2 = "0.11"
 # The window: eframe on wgpu without its default backends (no GL, no WebGPU), so Cargo.lock keeps
 # the one wgpu 30.0.1 and feature set of mds-render.
 eframe = { version = "=0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts", "x11", "wayland"] }

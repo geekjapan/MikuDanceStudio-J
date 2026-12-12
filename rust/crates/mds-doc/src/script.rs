@@ -642,14 +642,18 @@ impl<H: Host> Runner<H> {
                     "off" => Ok(false),
                     _ => Err(format!("bad check box {w}")),
                 };
-                Command::ScaleFrames(mds_ops::RangeScale {
+                let p = mds_ops::RangeScale {
                     start: atol(from, 8) as i32,
                     end: atol(to, 8) as i32,
                     scale: atof(rate, 8),
                     bones: check(bone)?,
                     morphs: check(morph)?,
                     display: check(display)?,
-                })
+                };
+                if self.doc.borrow().selected_model().is_some() && p.validate().is_err() {
+                    return Ok(Vec::new());
+                }
+                Command::ScaleFrames(p)
             }
             ["camera", "reference", m] => Command::SetCameraReference(atol(m, 8) as u8),
             ["delete", "model"] => {

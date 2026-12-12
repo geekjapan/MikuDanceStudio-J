@@ -1594,9 +1594,6 @@ fn ok_scale(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
     let read = |i: usize| window_text(&f.t[i], 8);
     let (start, end) = (atol(read(0)) as i32, atol(read(1)) as i32);
     let scale = atof(read(2));
-    if end.wrapping_sub(start) <= 0 || scale < 0.000_009_999_999_7 || scale == 1.0 {
-        return Ok(());
-    }
     let p = mds_ops::RangeScale {
         start,
         end,
@@ -1605,6 +1602,9 @@ fn ok_scale(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
         morphs: f.c[1],
         display: f.c[2],
     };
+    if p.validate().is_err() {
+        return Ok(());
+    }
     ctx.editor.apply(Command::ScaleFrames(p))
 }
 

@@ -1403,8 +1403,12 @@ fn picture(ui: &mut egui::Ui, ctx: &mut Ctx) {
 
     let size = [(r - l) as u32, (b - t) as u32];
     if let Some(viewport) = ctx.viewport.as_deref_mut() {
-        let aa = super::view::options(ui.ctx(), ctx.editor).antialias;
-        match viewport.show_with_antialias(ctx.editor, size, aa) {
+        let options = super::view::options(ui.ctx(), ctx.editor);
+        let models = crate::viewport::ModelDisplay {
+            transparent: options.transparent_models,
+            hidden: options.hide_models,
+        };
+        match viewport.show_with_models(ctx.editor, size, options.antialias, models) {
             Ok(texture) => {
                 let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                 ui.painter().image(texture, rect, uv, Color32::WHITE);

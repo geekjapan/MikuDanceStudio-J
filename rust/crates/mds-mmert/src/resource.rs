@@ -642,6 +642,30 @@ mod tests {
     }
 
     #[test]
+    fn radiance_uses_the_file_orientation_and_cumulative_exposure() {
+        // D3DX9 で同じ 2 行の向きと露出を変えて LockRect した値。
+        let rows = [
+            2, 2, 0, 8, 8, 30, 45, 60, 75, 90, 105, 120, 135, 136, 65, 136, 88, 136, 130, 2, 2, 0,
+            8, 136, 110, 136, 55, 136, 200, 136, 129,
+        ];
+        let decode = |header: &str| decode_hdr(&[header.as_bytes(), &rows].concat());
+        assert!(decode("#?RADIANCE\n\n-Y 2 +X 8\n").is_err());
+        let flipped = decode("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n+Y 2 -X 8\n").unwrap();
+        assert_eq!(flipped[(0, 0)][0], 0.86328125);
+        assert_eq!(flipped[(0, 1)][0], 2.1171875);
+        assert_eq!(flipped[(7, 1)][0], 0.4765625);
+        let exposed =
+            decode("#?RADIANCE\nEXPOSURE=2\nEXPOSURE=3\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 8\n")
+                .unwrap();
+        assert_eq!(
+            exposed[(0, 0)].0,
+            [0.079427086, 0.17057292, 0.23046875, 1.0]
+        );
+        let xyze = decode("#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 2 +X 8\n").unwrap();
+        assert_eq!(xyze[(0, 0)].0, [0.4765625, 1.0234375, 1.3828125, 1.0]);
+    }
+
+    #[test]
     fn legacy_rgbe_consumes_a_probe_pixel_per_row() {
         // 先頭画素、旧形式の連長符号、次の行の境界を別々に確認する。
         let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n".to_vec();

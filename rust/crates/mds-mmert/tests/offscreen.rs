@@ -399,3 +399,49 @@ fn hidden_materials_keep_their_effect_across_target_and_visibility_changes() {
         assert_eq!(row_text(&rule, &original, 0), expected);
     }
 }
+
+/// tests/mme_buffer_pass_test.cpp の既知の 2 画素と、描画先に依存しない
+/// VIEWPORTPIXELSIZE。ホストが先に深度を 0 にしていても中央を緑で更新する。
+#[test]
+fn draw_buffer_respects_the_hosts_scissor_and_the_turn_size() {
+    let Some(gpu) = common::gpu() else { return };
+    let Some(vk) = vkd3d() else { return };
+    let ((), errors) = gpu.scoped(|| {
+        let mut effect = Effect::load(&gpu, &vk, &data().join("buffer.fx"), &data(), MAIN).unwrap();
+        let view_size = effect.sas.fx.param_by_name("ViewSize").unwrap();
+        for (viewport, extent) in [
+            ((1024, 512), (256, 128)),
+            ((640, 360), (160, 90)),
+            ((64, 64), (64, 64)),
+        ] {
+            let target = Target::new(&gpu, extent);
+            target.clear_turn(&gpu, Some(0xffff0000), 0.0, true);
+            let mut scene = Scene::default_view(viewport.0, viewport.1);
+            scene.scissor = Some([16, 16, 48, 48]);
+            let input = DrawInput {
+                scene: &scene,
+                geometry: None,
+                draw_type: DRAW_OBJECT,
+                controls: None,
+                owner: None,
+                offscreen_owner: None,
+            };
+            let report = effect.draw(&gpu, &target, &input);
+            assert_eq!((report.draws, report.drawn), (1, 1), "{:?}", report.skipped);
+            assert_eq!(
+                effect.values[view_size][..2],
+                [viewport.0 as f32, viewport.1 as f32]
+            );
+            let pixels = target.read(&gpu).unwrap();
+            for y in 0..extent.1 {
+                for x in 0..extent.0 {
+                    let off = ((y * extent.0 + x) * 4) as usize;
+                    let inside = (16..48).contains(&x) && (16..48).contains(&y);
+                    let expected = if inside { [0, 255, 0] } else { [255, 0, 0] };
+                    assert_eq!(pixels[off..off + 3], expected, "{extent:?} ({x},{y})");
+                }
+            }
+        }
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+}

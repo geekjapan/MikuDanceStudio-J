@@ -62,6 +62,12 @@ and `spv/include/` SPIRV tree (73 files) include conditional, unused, C++, gramm
 and `vk_video/` child inputs. This intentionally conservative inventory rejects
 changes to shipped files even when the current target does not use them.
 
+統合版では過去の `source_files` を保持し、現行の `build.sh` と3パッチの
+SHA-256 を `producer_contract` で検証する。0002 と 0003 で変わる手書きの
+6ファイルは、検証済みのビルド記録があり、差分の全パスと各 SHA-256 が
+`patched_sources` と完全に一致した場合だけ受け入れる。旧カタログとの差分は
+記録に残り、`identical_source_profile` は偽となる。
+
 The producer receipt binds the reviewed recipe hash, archive hashes, patches,
 ordered stages, frozen manifest, and physical ordered include roots to a strict
 relative mapping under `record/work`. The collector checks every transported

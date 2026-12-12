@@ -207,8 +207,6 @@ def source_identity(source, reference, receipt=None, *, build_record=None):
                     for name in reference['external_headers']), 'unclassified external reference input')
     require(not missing, f'missing required producer inputs: {missing}')
     require(not identity['unclassified_inputs'], f'unclassified producer inputs: {identity["unclassified_inputs"]}')
-    require(not identity['handwritten_source_differences'],
-            f'non-generated reference source differs: {identity["handwritten_source_differences"]}')
     require(not identity['external_header_differences'],
             f'external producer headers differ: {identity["external_header_differences"]}')
     require(tuple(reference['local_include_roots']) == LOCAL_INCLUDE_ROOTS,
@@ -217,6 +215,11 @@ def source_identity(source, reference, receipt=None, *, build_record=None):
     if build_record is not None:
         producer_identity(build_record, reference, source, identity)
         expected_recipe['compile_recipes_sha256'] = reference['finite_record_compile_recipe']['compile_recipes_sha256']
+    # Only a verified producer may differ from the historical catalog, and
+    # every changed handwritten input must match the reviewed patch output.
+    patched = reference['producer_contract'].get('patched_sources', {}) if build_record is not None else {}
+    changed = {name: identity['files'][name] for name in identity['handwritten_source_differences']}
+    require(changed == patched, f'non-generated reference source differs: {sorted(changed)}')
     identity['include_recipe'] = include_recipe((source / 'Makefile').read_text())
     require(identity['include_recipe'] == expected_recipe, 'producer include recipe differs')
     identity['literal_include_graph'] = literal_include_graph(source, reference['production_units'])
@@ -364,7 +367,10 @@ def check(args):
         require(sha(Path(__file__).with_name('shader_matrix.py')) == reference['matrix_sha256'], 'matrix reference differs')
         result['reference'] = reference
         result['reference_manifest_sha256'] = sha(reference_path)
-        require(sha(Path(__file__).parent.parent / 'vkd3d/patches/0001-vpos-vface-io.patch') == reference['patch_sha256'], 'native patch reference differs')
+        patch_dir = Path(__file__).parent.parent / 'vkd3d/patches'
+        require(sha(patch_dir / '0001-vpos-vface-io.patch') == reference['patch_sha256'], 'native patch reference differs')
+        for name, digest in reference['producer_contract']['patches'].items():
+            require(sha(patch_dir / name) == digest, 'native patch reference differs: ' + name)
         record = args.build_record
         if record is None:
             source_identity(args.source, reference, result.setdefault('source', {}))

@@ -1563,14 +1563,24 @@
   },
   "producer_contract": {
     "schema": "mds-vkd3d-fresh-producer-v1",
-    "recipe_sha256": "5d0b14c53e86988b6fe91b48deffa523f761ccd45c7da3ac2e78de8b621a3bb5",
+    "recipe_sha256": "1d9362c4bdfa056e393c0d532b9682328b398f4697df5e0f3ad1c282ca8505d8",
     "archives": {
       "vkd3d-2.1.tar.xz": "7510146aff2adfb4ae07ab890701a607e5ff7c66e57100cfc9f630ec92eeda6a",
       "vulkan-headers.tar.gz": "437925ada160d86ed763d29dcb9318c1bb0d024d7deaf77bc7c170b8eb6b6f10",
       "spirv-headers.tar.gz": "a96f8b4f2dfb18f7432e5c523e220ab0075372a9509e0c25fbff21c76af0de7c"
     },
     "patches": {
-      "0001-vpos-vface-io.patch": "08266707781812c410e732d349cc17adf41092c1e0eea041b75ce75126d82212"
+      "0001-vpos-vface-io.patch": "08266707781812c410e732d349cc17adf41092c1e0eea041b75ce75126d82212",
+      "0002-fold-zero-pow.patch": "58ffb737100818f8a9397114905dfc625f0285f5fdd377ad9fbe5a490b2d7bf5",
+      "0003-debug-byte.patch": "023badfdcf37576858c7fa78932e40894f77b53e914e3c33ce196f1ac9efc5d3"
+    },
+    "patched_sources": {
+      "libs/vkd3d-common/debug.c": "bbb9d6f1f5ec0c5a9d20a4d9b1468b322bf34a758d1e3881b99448c18779998a",
+      "libs/vkd3d-shader/hlsl.c": "aac2aeeb3b06c04f2075ca47d209bf9b894333cff93d2213a224adaa696f9959",
+      "libs/vkd3d-shader/hlsl.h": "12295d9e53f600930d79cf58c9d28fb37cf2370246d153c54429c5911cf05574",
+      "libs/vkd3d-shader/hlsl.y": "83cfecf844eadaef4903f37cdbb09a81d6078a0c3db71806add94fb6988165da",
+      "libs/vkd3d-shader/hlsl_codegen.c": "a30f322e20f88db45133fd397348c9ac6ee32c0400d9d383c110855974efec32",
+      "libs/vkd3d-shader/hlsl_constant_ops.c": "a06d20506f99526380cb839f374267bca2259d0d5b0dda996fc5285b4b2859af"
     }
   },
   "finite_record_compile_recipe": {

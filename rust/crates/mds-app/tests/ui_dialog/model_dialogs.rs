@@ -841,3 +841,38 @@ fn the_physics_dialog_writes_the_names_in_shift_jis() {
     let joint = &p.joints.as_ref().unwrap()[0].name;
     assert_eq!(joint.raw[..6], [0x8a, 0xd6, 0x90, 0xdf, b'?', 0]);
 }
+
+#[test]
+fn the_physics_window_can_move_off_the_preview_without_changing_the_model() {
+    use egui::{Event, Id, Modifiers, PointerButton};
+    let mut rig = lips();
+    let saved = rig.saved();
+    rig.run("menu:262").unwrap();
+    let rect = |r: &Rig| {
+        r.egui.memory(|m| {
+            m.area_rect(Id::unique(("mds.dialog.window", "IDD_PHYSICS_MODEL")))
+                .unwrap()
+        })
+    };
+    let click = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for _ in 0..3 {
+        rig.draw(vec![]);
+    }
+    let initial = rect(&rig);
+    let p = initial.center_top() + egui::vec2(0., 15.);
+    let q = p - egui::vec2(420., 180.);
+    rig.draw(vec![Event::PointerMoved(p)]);
+    rig.draw(vec![click(p, true)]);
+    rig.draw(vec![Event::PointerMoved(q)]);
+    rig.draw(vec![click(q, false)]);
+    rig.draw(vec![]);
+    let moved = rect(&rig);
+    assert!(moved.right() < initial.left(), "{initial:?} {moved:?}");
+    assert!(rig.editor.doc.edit.physics_scratch.is_some());
+    assert_eq!(saved, rig.saved());
+}

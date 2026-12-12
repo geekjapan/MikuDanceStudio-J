@@ -21,6 +21,11 @@ use std::path::Path;
 /// The labels of the edits 478 to 485, in order: position X, Y, Z, rotation X, Y, Z (degrees), scale, opacity.
 const EDIT_LABELS: [&str; 8] = ["X", "Y", "Z", "X", "Y", "Z", "拡大", "不透明度"];
 
+// ModeAngleAdjust の表示は、除算と乗算をそれぞれ単精度で丸める。
+fn rotation_readout(radians: f32) -> f64 {
+    f64::from(radians / mds_doc::PI_LIT as f32 * 180.0)
+}
+
 const ACTIONS: &[Action] = &[
     Action::inline("ctl:471"),
     Action::run("ctl:472", load, true),
@@ -283,9 +288,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
             state.position[0].into(),
             state.position[1].into(),
             state.position[2].into(),
-            f64::from(state.rotation[0]).to_degrees(),
-            f64::from(state.rotation[1]).to_degrees(),
-            f64::from(state.rotation[2]).to_degrees(),
+            rotation_readout(state.rotation[0]),
+            rotation_readout(state.rotation[1]),
+            rotation_readout(state.rotation[2]),
             state.scale.into(),
             opacity_of(state.opacity_visible).into(),
         ];
@@ -304,7 +309,11 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                     ui.label(*label);
                     let mut v = value;
                     let drag = egui::DragValue::new(&mut v).speed(if i == 7 { 0.01 } else { 0.1 });
-                    let drag = if i == 7 { drag.range(0.0..=1.0) } else { drag };
+                    let drag = match i {
+                        3..=5 => drag.fixed_decimals(4),
+                        7 => drag.range(0.0..=1.0),
+                        _ => drag,
+                    };
                     if ui.add(drag).changed() {
                         errors.extend(set_field(ctx, i as u8, v).err());
                     }
@@ -387,3 +396,15 @@ fn parent_row(ui: &mut egui::Ui, ctx: &mut Ctx, model: i32, bone: i32, errors: &
 }
 
 pub fn pass(_ui: &mut egui::Ui, _ctx: &mut Ctx) {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn accessory_rotation_matches_the_x64_drag_readout() {
+        // tests/drag_precision_test.cpp の EDIT 481 の表示。
+        assert_eq!(
+            format!("{:.4}", super::rotation_readout(1000.0)),
+            "57295.7891"
+        );
+    }
+}

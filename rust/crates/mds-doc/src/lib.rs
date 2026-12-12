@@ -149,7 +149,7 @@ use std::fmt;
 pub(crate) const POST_PROCESS_SHADOW_MODE: u8 = 1;
 
 /// `kPiLit` of the edit handlers (3.141592025756836, the float pi).
-pub(crate) const PI_LIT: f64 = 3.141592025756836;
+pub const PI_LIT: f64 = 3.141592025756836;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {

@@ -354,6 +354,7 @@ impl Editor {
                 | SetPanelExpanded { .. }
                 | ToggleDisplayGroup(_)
                 | SetEditMode(_)
+                | SetViewOption { .. }
                 | SelectAllBones
                 | SelectUnregisteredBones
                 | CopyBonePose

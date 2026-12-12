@@ -3,11 +3,9 @@
 //! boxes (551, 552, 557), the frame volume slider 534, and the V, Shift+V, Alt+Enter and Esc keys
 //! (`src/app/key_ladder.cpp:68` and `:79`, `src/app/pump_edit_keys.cpp:298`).
 //!
-//! The display options live in egui's memory as a [`ViewOptions`] (see [`options`]).
-//! The viewport uses the AA switch. Grid, axes, info overlay and wire frame are pending,
-//! and the window shell shows one window. The ones the PMM stores are seeded from it whenever a
-//! document is opened; the menus here do not write them back (`Command::SetViewOption` and
-//! `SetFpsLimit` exist), so a save does not keep them.
+//! PMM に保存する表示フラグはメニューとパネルで同じ文書コマンドを使う。
+//! 画面固有の設定は egui のメモリに保持する。
+//! ビューポートのアンチエイリアスはメニュー 277 で切り替える。
 //!
 //! Through document commands: the output size dialog (212, `ScreenSizeDlgProc`,
 //! `command_file_menu.cpp:436`; a [`super::edit::Form`] that stays open while the size is refused),
@@ -127,6 +125,17 @@ fn update<R>(ctx: &mut Ctx, f: impl FnOnce(&mut ViewOptions) -> R) -> Result<R, 
 }
 
 macro_rules! flip {
+    ($field:ident, $option:ident) => {
+        |c: &mut Ctx| {
+            let egui = c.egui.as_ref().ok_or("no window")?;
+            let on = !options(egui, c.editor).$field;
+            c.editor.apply(Command::SetViewOption {
+                option: mds_doc::ViewOption::$option,
+                on,
+            })?;
+            update(c, |o| o.$field = on)
+        }
+    };
     ($field:ident) => {
         |c: &mut Ctx| update(c, |o| o.$field = !o.$field)
     };
@@ -139,13 +148,17 @@ macro_rules! fps {
 }
 
 const ACTIONS: &[Action] = &[
-    Action::run("menu:211", flip!(info), false),
-    Action::run("ctl:551", flip!(info), false),
-    Action::run("menu:215", flip!(axes), false),
-    Action::run("ctl:557", flip!(axes), false),
-    Action::run("menu:221", flip!(ground_shadow), false),
-    Action::run("menu:254", flip!(ground_shadow_transparent), false),
-    Action::run("menu:279", flip!(self_shadow), false),
+    Action::run("menu:211", flip!(info, Information), false),
+    Action::run("ctl:551", flip!(info, Information), false),
+    Action::run("menu:215", flip!(axes, CoordinateAxis), false),
+    Action::run("ctl:557", flip!(axes, CoordinateAxis), false),
+    Action::run("menu:221", flip!(ground_shadow, GroundShadow), false),
+    Action::run(
+        "menu:254",
+        flip!(ground_shadow_transparent, GroundShadowTransparency),
+        false,
+    ),
+    Action::run("menu:279", flip!(self_shadow, SelfShadow), false),
     Action::run("menu:248", open_shadow_color, false),
     Action::run("menu:212", screen_size, true),
     Action::run("menu:247", toggle_follow_camera, true),

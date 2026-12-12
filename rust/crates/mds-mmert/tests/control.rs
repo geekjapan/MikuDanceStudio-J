@@ -44,3 +44,44 @@ fn control_objects_read_morphs_bones_and_defaults() {
     resolve(&sas, &mut values, &alone, None, None);
     assert_eq!(values[param("Bone")], IDENTITY);
 }
+
+/// 旧版で検査用に割り当てた非単位の world を、実際に world が変わる
+/// アクセサリで再現し、(self) と (OffscreenOwner) の行列を区別する。
+#[test]
+fn each_child_resolves_its_own_offscreen_owner() {
+    let root = Path::new(".");
+    let file = root.join("child.fx");
+    let source = br#"
+        float4x4 Self : CONTROLOBJECT < string name="(self)"; >;
+        float4x4 Owner : CONTROLOBJECT < string name="(OffscreenOwner)"; >;
+        technique T { pass P {} }
+    "#;
+    let fx = mds_fx::Effect::parse_bytes(&file, source).unwrap();
+    let loc = Location {
+        root,
+        dir: String::new(),
+        backbuffer: BACKBUFFER,
+    };
+    let sas = parse(mds_mme::fx::Fx::new(&fx), "child.fx", &loc).unwrap();
+    let get = |name| sas.fx.param_by_name(name).unwrap();
+    let objects = [11.0, 22.0, 33.0, 44.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let mut obj = Object::model(&format!("{i}.x"), i as i32);
+            obj.model = false;
+            obj.world[12] = x;
+            obj
+        })
+        .collect();
+    let controls = Controls { objects };
+    let read = |owner, parent| {
+        let mut values = sas.fx.params.iter().map(initial).collect::<Vec<_>>();
+        resolve(&sas, &mut values, &controls, Some(owner), parent);
+        (values[get("Self")][12], values[get("Owner")][12])
+    };
+    for (index, x) in [11.0, 22.0, 33.0].into_iter().enumerate() {
+        assert_eq!(read(index, None).0, x);
+        assert_eq!(read(3, Some(index)), (44.0, x));
+    }
+}

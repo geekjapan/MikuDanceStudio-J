@@ -14,6 +14,7 @@
 mod probe;
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use mds_doc::{Document, ModelFile};
@@ -78,6 +79,8 @@ pub struct Mme {
     pub offscreen: Offscreen,
     /// The MME log (the log window, 40002).
     pub log: RefCell<Vec<String>>,
+    /// ウィンドウで確認待ちの MikuMikuEffect の診断。
+    pub(crate) warnings: RefCell<VecDeque<String>>,
     /// The device, the compiler and the loaded effects, built at the first MME frame.
     runtime: RefCell<Option<Runtime>>,
     /// 診断時にモデルと一緒に読み込み、EMM によって描画対象から外れた効果。
@@ -100,6 +103,21 @@ struct Runtime {
     host: Host,
     /// Built on a caller's device ([`Mme::render_into`]), not on one of its own.
     shared: bool,
+    last_warnings: Vec<String>,
+}
+
+// リソースの作成は失敗後も再試行する。連続する同一の警告は一度だけ確認する。
+fn queue_warnings(
+    pending: &mut VecDeque<String>,
+    previous: &mut Vec<String>,
+    current: Vec<String>,
+) {
+    for message in &current {
+        if !previous.contains(message) && !pending.contains(message) {
+            pending.push_back(message.clone());
+        }
+    }
+    *previous = current;
 }
 
 /// The objects of a document as the EMM sees them: the models, then the accessories.
@@ -170,6 +188,7 @@ impl Mme {
             dir: dir.to_path_buf(),
             offscreen: Offscreen::new(),
             log: RefCell::new(Vec::new()),
+            warnings: RefCell::default(),
             runtime: RefCell::new(None),
             initial_effects: Vec::new(),
             diagnostic_dir: None,
@@ -299,8 +318,9 @@ impl Mme {
             let vk = self.compiler()?;
             for previous in report.replaced {
                 let file = self.assigned_file(&previous.file);
-                match mds_mmert::Effect::inspect_file(&file, size, &vk) {
+                match mds_mmert::Effect::inspect_for_output(&file, size, &vk) {
                     Ok(sas) => self.initial_effects.push((previous.file, sas)),
+                    Err(mds_mmert::LoadError::Dialog(message)) => return Err(message),
                     Err(_) if previous.subset => (),
                     Err(e) => {
                         return Err(format!(
@@ -389,15 +409,29 @@ impl Mme {
         }
         let vk = self.compiler()?;
         let mut visited = std::collections::HashSet::new();
-        // サブセットのコンパイル失敗はダイアログにならない。欠損は EMM 読込時に検査済み。
-        for assignment in &self.assignments {
-            if assignment.effect.is_empty() {
+        // 同じ FX が両方にある場合はファイル単位のエラーも扱う全体割り当てを先に見る。
+        // 材質だけのコンパイル失敗は無視するが、シェーダー診断は旧版でも表示される。
+        let whole = self.assignments.iter().map(|a| (&a.effect, false));
+        let subsets = self
+            .assignments
+            .iter()
+            .flat_map(|a| a.subsets.values().map(|p| (p, true)));
+        for (path, subset) in whole.chain(subsets) {
+            if path.is_empty() {
                 continue;
             }
-            let file = self.assigned_file(&assignment.effect);
+            let file = self.assigned_file(path);
             if visited.insert(file.clone()) {
-                mds_mmert::Effect::validate_file(&file, backbuffer, &vk)
-                    .map_err(|e| format!("Failed to load effect file: {}: {e}", file.display()))?;
+                match mds_mmert::Effect::inspect_for_output(&file, backbuffer, &vk) {
+                    Err(mds_mmert::LoadError::Dialog(message)) => return Err(message),
+                    Err(e) if !subset => {
+                        return Err(format!(
+                            "Failed to load effect file: {}: {e}",
+                            file.display()
+                        ))
+                    }
+                    _ => (),
+                }
             }
         }
         Ok(())
@@ -438,6 +472,7 @@ impl Mme {
     /// Every effect and mesh again at the next frame (Reload All, 40004).
     pub fn unload(&self) {
         *self.runtime.borrow_mut() = None;
+        self.warnings.borrow_mut().clear();
         self.failed.set(false);
     }
 
@@ -467,7 +502,7 @@ impl Mme {
         stop_on_dialog: bool,
     ) -> Result<Vec<u8>, String> {
         let mut slot = self.runtime.borrow_mut();
-        let rt = self.runtime_on(&mut slot, doc, view, None)?;
+        let rt = self.runtime_on(&mut slot, doc, view.size, None)?;
         let dialog = self.frame(rt, doc, physics, view, stage);
         if let (true, Some(error)) = (stop_on_dialog, dialog) {
             return Err(error);
@@ -511,10 +546,30 @@ impl Mme {
         stage: Stage<'_>,
     ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
-        let rt = self.runtime_on(&mut slot, doc, view, Some(device))?;
+        let rt = self.runtime_on(&mut slot, doc, view.size, Some(device))?;
         self.frame(rt, doc, physics, view, stage);
         let Runtime { gpu, host, .. } = rt;
         host.output_into(gpu, texture)
+    }
+
+    /// 初期化が失敗したフレーム以降も、旧版と同じく成功するまで試す。
+    /// 成功してもエフェクトは再読み込みまで無効のままにする。
+    pub(crate) fn retry_failed_device(
+        &self,
+        doc: &Document,
+        size: [u32; 2],
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        if self.failed.get() {
+            // エラーは runtime_on が記録する。画面は通常描画を続ける。
+            let _ = self.runtime_on(
+                &mut self.runtime.borrow_mut(),
+                doc,
+                size,
+                Some((device, queue)),
+            );
+        }
     }
 
     /// The runtime, started at the first frame (and on `device` when it runs on another one).
@@ -522,7 +577,7 @@ impl Mme {
         &self,
         slot: &'a mut Option<Runtime>,
         doc: &Document,
-        view: &View,
+        size: [u32; 2],
         device: Option<(&wgpu::Device, &wgpu::Queue)>,
     ) -> Result<&'a mut Runtime, String> {
         // Devices of two wgpu instances can compare equal, so the runtime also starts again
@@ -533,7 +588,7 @@ impl Mme {
             *slot = None;
         }
         if slot.is_none() {
-            let started = self.start(doc, view.size, device).inspect_err(|e| {
+            let started = self.start(doc, size, device).inspect_err(|e| {
                 self.failed.set(true);
                 self.log.borrow_mut().push(e.clone());
             });
@@ -570,6 +625,13 @@ impl Mme {
         let (report, errors) = gpu.scoped(|| host.render_with_stage(gpu, vk, &f, stage));
         let mut l = self.log.borrow_mut();
         l.extend(report.log);
+        if rt.shared {
+            queue_warnings(
+                &mut self.warnings.borrow_mut(),
+                &mut rt.last_warnings,
+                report.warnings,
+            );
+        }
         if !report.skipped.is_empty() {
             l.push(format!("skipped draws: {:?}", report.skipped));
         }
@@ -622,6 +684,7 @@ impl Mme {
             vk,
             host,
             shared: device.is_some(),
+            last_warnings: Vec::new(),
         })
     }
 }
@@ -675,6 +738,30 @@ fn shared_toon(name: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_keep_pending_warnings_in_order_and_report_a_new_failure_after_recovery() {
+        let mme = Mme::none(Path::new("."));
+        let mut last = Vec::new();
+        let mut frame = |messages: &[&str]| {
+            let current = messages.iter().map(|s| s.to_string()).collect();
+            queue_warnings(&mut mme.warnings.borrow_mut(), &mut last, current);
+        };
+        frame(&["A", "B"]);
+        frame(&["B", "A"]);
+        assert_eq!(mme.warnings.borrow_mut().pop_front().as_deref(), Some("A"));
+        frame(&["A", "C"]);
+        frame(&["B", "C"]);
+        assert_eq!(mme.warnings.borrow_mut().pop_front().as_deref(), Some("B"));
+        assert_eq!(mme.warnings.borrow_mut().pop_front().as_deref(), Some("C"));
+        frame(&["C"]);
+        assert!(mme.warnings.borrow().is_empty());
+        frame(&[]);
+        frame(&["C"]);
+        assert_eq!(mme.warnings.borrow().len(), 1);
+        mme.unload();
+        assert!(mme.warnings.borrow().is_empty());
+    }
 
     #[test]
     fn effect_paths_and_texture_reader_match_windows_case() {

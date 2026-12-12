@@ -226,6 +226,13 @@ fn header(b: &[u8]) -> Option<Header> {
             u32le(b, 84)? // a FourCC or a D3DFORMAT number
         } else {
             match (u32le(b, 88)?, u32le(b, 104)?) {
+                (32, 0xc0000000) if u32le(b, 96)? == 0x000ffc00 => {
+                    match (u32le(b, 92)?, u32le(b, 100)?) {
+                        (0x000003ff, 0x3ff00000) => 31,
+                        (0x3ff00000, 0x000003ff) => 35,
+                        _ => return None,
+                    }
+                }
                 (32, 0) => fmt::X8R8G8B8,
                 (32, _) => fmt::A8R8G8B8,
                 _ => return None,

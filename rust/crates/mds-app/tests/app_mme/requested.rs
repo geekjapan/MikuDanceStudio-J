@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const FLAGS: [&str; 2] = ["--mds-frame-dump", "--mds-frame-dump-4096"];
+const DIAGNOSTICS: [&str; 3] = [FLAGS[0], FLAGS[1], "--mds-mme-dump"];
 
 fn scene(name: &str) -> Option<PathBuf> {
     if mds_render::Gpu::new().expect("device").is_none() {
@@ -67,7 +68,7 @@ fn mapping_dialog_keeps_existing_png_and_trace() {
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         assert!(String::from_utf8_lossy(&result.stderr).contains(error));
         assert_eq!(fs::read(&dest).unwrap(), b"keep");
-        for flag in FLAGS {
+        for flag in DIAGNOSTICS {
             let run = render(&dir, flag, "anime", &["0"]);
             let stderr = String::from_utf8_lossy(&run.stderr);
             assert_eq!(run.status.code(), Some(1), "{stderr}");
@@ -159,6 +160,7 @@ fn failed_effect_load_keeps_every_requested_output() {
     fs::write(dir.join("mmegold/broken.png"), b"bad image").unwrap();
     for frame in [0, 3] {
         fs::write(dir.join(format!("anime-{frame}.png")), b"keep").unwrap();
+        fs::write(dir.join(format!("anime-{frame}.mme.txt")), b"keep").unwrap();
     }
     fs::write(dir.join("mmegold/broken.gif"), b"bad GIF").unwrap();
     let bad_gif = good.replace("blink.gif", "broken.gif");
@@ -178,16 +180,18 @@ fn failed_effect_load_keeps_every_requested_output() {
         let output = trace(&dir, &dest);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_eq!(fs::read(&dest).unwrap(), b"keep");
-        for flag in FLAGS {
+        for flag in DIAGNOSTICS {
             let result = render(&dir, flag, "anime", &["0", "3"]);
             let log = String::from_utf8_lossy(&result.stderr);
             assert_eq!(result.status.code(), Some(1), "{log}");
             assert!(log.contains("Failed to load effect file"), "{log}");
             for frame in [0, 3] {
-                assert_eq!(
-                    fs::read(dir.join(format!("anime-{frame}.png"))).unwrap(),
-                    b"keep"
-                );
+                for suffix in ["png", "mme.txt"] {
+                    assert_eq!(
+                        fs::read(dir.join(format!("anime-{frame}.{suffix}"))).unwrap(),
+                        b"keep"
+                    );
+                }
             }
         }
     }

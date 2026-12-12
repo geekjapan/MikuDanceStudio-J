@@ -163,12 +163,7 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
         Mode::Requested(_) | Mode::Mme => open_for_playback(&request.pmm)?,
         Mode::Continuous => file::read(&request.pmm)?,
     };
-    let pmm = if matches!(mode, Mode::Mme) {
-        std::path::absolute(&request.pmm).map_err(|e| e.to_string())?
-    } else {
-        request.pmm.clone()
-    };
-    let (mut mme, dialog) = Mme::autoload_report(&doc, Some(&pmm));
+    let (mut mme, dialog) = Mme::autoload_report(&doc, Some(&request.pmm));
     if let (true, Some(message)) = (native, dialog) {
         return Err(message);
     }

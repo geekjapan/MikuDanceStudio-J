@@ -42,8 +42,9 @@ def canonical_command(command, root, output):
 MANIFEST_PATH = 'tools/bullet-rust-gjk-pair-check/measured-profiles.json'
 SUPPLEMENTAL_SHA256 = '9ef6deafdf627e0e8df714ae0038af947127768ca9f5eb2e46d24a27d022c12c'
 MACOS_SUPPLEMENTAL_SHA256 = '2e189e3049060b4409f692d3cc94bb4f99cd24651b17fa941cecc7c5caff72a0'
+LINUX_X64_SUPPLEMENTAL_SHA256 = '2aa28be9449395ecb82d0a6dfcd5466974c6df6372576d0e044a5fd5f3137935'
 MACOS_CAPTURE_HEAD = '10bfc00bf80178818ca42cf316ed366a4fe435cf'
-MACOS_CAPTURE_PROTECTED_SHA256 = '1e930187f12f91991098407bc79a1555735230a20c14272b3f62286fe87f8368'
+CAPTURE_PROTECTED_SHA256 = '1e930187f12f91991098407bc79a1555735230a20c14272b3f62286fe87f8368'
 MACOS_CAPTURE_VERIFICATION_SHA256 = 'e5194fbae277658529c65e7a5bb8f91aa6306f6ca105fc263a06c62952e39819'
 BRIDGE_SHA256 = 'f210f29ada5dfc664dc70bd738e561f84ce9c11c0db239674596fb557f5c6c63'
 REGISTRATION_FORMAT = {
@@ -302,8 +303,9 @@ def load_manifest(path):
     for host in HOSTS:
         approved_source_map(manifest, host)
     supplemental = manifest['supplemental_measurements']
-    schema(isinstance(supplemental, list) and len(supplemental) == 2, 'two supplemental measurements')
-    for host, measurement in zip(['linux-arm64', 'macos-arm64'], supplemental):
+    hosts = ['linux-arm64', 'macos-arm64', 'linux-x64', 'linux-x64']
+    schema(isinstance(supplemental, list) and len(supplemental) == len(hosts), 'supplemental measurements')
+    for host, measurement in zip(hosts, supplemental):
         fields(measurement, MEASUREMENT_FIELDS | {'host', 'captured_verification_sha256'}, 'supplemental measurement')
         schema(measurement['host'] == host, 'ordered supplemental host')
         captured = measurement['captured_verification_sha256']
@@ -313,31 +315,34 @@ def load_manifest(path):
             schema(measurement['evidence_head'] == MACOS_CAPTURE_HEAD, 'macOS captured source generation')
             schema(source_map_digest(captured) == MACOS_CAPTURE_VERIFICATION_SHA256,
                    'immutable macOS captured verification')
-            protected = macos_capture_protected_source_map(manifest)
+        if host in ('macos-arm64', 'linux-x64'):
+            protected = capture_protected_source_map(manifest, host)
         else:
             protected = bridge_protected_source_map(manifest, host)
         validate_measurement(measurement, source_map_digest({**protected, **captured}),
                              MEASUREMENT_FIELDS | {'host', 'captured_verification_sha256'})
     schema(source_map_digest(supplemental[:1]) == SUPPLEMENTAL_SHA256, 'immutable supplemental projection')
     schema(source_map_digest(supplemental[1]) == MACOS_SUPPLEMENTAL_SHA256, 'immutable macOS supplemental projection')
+    schema(source_map_digest(supplemental[2:]) == LINUX_X64_SUPPLEMENTAL_SHA256,
+           'immutable Linux x64 supplemental projection')
     return manifest
 
 
-def macos_capture_protected_source_map(manifest):
-    # Reconstruct the fixed 10bf generation without current verification or later admissions.
-    protected = bridge_protected_source_map(manifest, 'macos-arm64')
+def capture_protected_source_map(manifest, host):
+    # These captures share the 472 LF sources before the MMD dynamics changes.
+    protected = bridge_protected_source_map(manifest, host)
     protected[REGISTRATION_FORMAT['path']] = REGISTRATION_FORMAT['new_sha256']
     for name in ['broadphase_source_admission', 'discrete_world_source_admission',
                  'dynamics_world_source_admission', 'dynamics_world_format_admission',
                  'dynamics_world_c23_repair_admission', 'dynamics_world_c23_test_format_admission',
                  'mmd_collision_world_source_admission']:
-        delta = manifest[name]['hosts']['macos-arm64']
+        delta = manifest[name]['hosts'][host]
         protected.update({path: identity['new_sha256'] for path, identity in delta['replacements'].items()})
         protected.update(delta.get('additions', {}))
-    protected = apply_mmd_collision_format_admission(protected, 'macos-arm64')
-    hash_map(protected, 472, 'macOS captured protected source')
-    schema(source_map_digest(protected) == MACOS_CAPTURE_PROTECTED_SHA256,
-           'immutable macOS captured protected source')
+    protected = apply_mmd_collision_format_admission(protected, host)
+    hash_map(protected, 472, 'captured protected source')
+    schema(source_map_digest(protected) == CAPTURE_PROTECTED_SHA256,
+           'immutable captured protected source')
     return protected
 
 

@@ -876,3 +876,123 @@ fn the_physics_window_can_move_off_the_preview_without_changing_the_model() {
     assert!(rig.editor.doc.edit.physics_scratch.is_some());
     assert_eq!(saved, rig.saved());
 }
+
+/// pmd_load.cpp 538, 610 の既定値を英名・物理編集に使い、保存した PMD も再読込する。
+#[test]
+fn enhance_a_pmd_ending_at_the_bone_frames() {
+    let mut source = pmd(&lips()).clone();
+    source.extension = None;
+    source.trailing.clear();
+    let mut rig = Rig::new(Editor::new(Document::startup(), None).unwrap());
+    rig.with(|c| model_panel::load(c, "minimal.pmd", source.write().unwrap()))
+        .unwrap();
+    rig.run("menu:259").unwrap();
+    assert_eq!(rig.field(2), source.bones[0].name.text);
+    rig.type_into(2, "Root");
+    rig.ok().unwrap();
+    rig.run("menu:262").unwrap();
+    rig.with(|c| dialog::physics_press(c, 685)).unwrap();
+    rig.run("menu:262").unwrap();
+    assert_eq!(rig.with(|c| dialog::physics_records(c)), Some((1, 0)));
+    rig.ok().unwrap();
+    let bytes = rig.editor.doc.save_pmd("enhanced.pmd").unwrap();
+    let saved = mds_formats::pmd::Pmd::read(&bytes)
+        .unwrap()
+        .extension
+        .unwrap();
+    assert_eq!(saved.english_flag, 1);
+    assert_eq!(saved.english.unwrap().bone_names[0].text, "Root");
+    assert_eq!(saved.toon_textures[9].text, "toon10.bmp");
+    let physics = saved.physics.unwrap();
+    assert_eq!(physics.rigids.len(), 1);
+    assert!(physics.joints.unwrap().is_empty());
+}
+
+#[test]
+fn physics_disables_the_play_button_until_closed() {
+    let mut rig = lips();
+    for ok in [false, true] {
+        rig.run("menu:262").unwrap();
+        assert!(!rig.with(|c| c.enabled("ctl:408")));
+        assert!(rig.with(|c| c.enabled("key:P")));
+        if ok {
+            rig.ok().unwrap();
+        } else {
+            rig.cancel();
+        }
+        assert!(rig.with(|c| c.enabled("ctl:408")));
+    }
+}
+
+#[test]
+fn save_enhanced_adds_missing_sections_without_replacing_custom_toon_names() {
+    let mut source = pmd(&lips()).clone();
+    let ext = source.extension.as_mut().unwrap();
+    ext.english = None;
+    ext.english_flag = 0;
+    ext.physics = None;
+    let mut rig = Rig::new(Editor::new(Document::startup(), None).unwrap());
+    rig.with(|c| model_panel::load(c, "short.pmd", source.write().unwrap()))
+        .unwrap();
+    let bytes = rig.editor.doc.save_pmd("out.pmd").unwrap();
+    let saved = mds_formats::pmd::Pmd::read(&bytes)
+        .unwrap()
+        .extension
+        .unwrap();
+    assert_eq!(saved.english.unwrap().name.text, source.name.text);
+    assert_eq!(saved.toon_textures, source.extension.unwrap().toon_textures);
+    let physics = saved.physics.unwrap();
+    assert!(physics.rigids.is_empty());
+    assert!(physics.joints.unwrap().is_empty());
+}
+
+#[test]
+fn only_ok_asks_about_enhanced_models_on_exit() {
+    use mds_app::{
+        file::Prompt,
+        ui::{file, help},
+    };
+    for menu in ["menu:259", "menu:262"] {
+        let mut rig = lips();
+        rig.run(menu).unwrap();
+        rig.cancel();
+        assert!(!rig.editor.doc.edit.enhanced_model_dirty);
+        assert_eq!(rig.with(|c| file::confirmation(c, Prompt::Quit)), None);
+        rig.run(menu).unwrap();
+        rig.ok().unwrap();
+        assert!(!rig.editor.modified);
+        assert!(rig
+            .with(|c| file::confirmation(c, Prompt::Quit))
+            .unwrap()
+            .1
+            .contains("拡張モデル保存"));
+        assert_eq!(rig.with(|c| file::confirmation(c, Prompt::Open)), None);
+        rig.editor.doc.save_pmd("saved.pmd").unwrap();
+        rig.editor.modified = true;
+        help::set_english(&rig.egui, true);
+        assert!(rig
+            .with(|c| file::confirmation(c, Prompt::Quit))
+            .unwrap()
+            .1
+            .contains("save enhanced model"));
+        rig.editor.apply(Command::NewScene).unwrap();
+        assert_eq!(rig.with(|c| file::confirmation(c, Prompt::Quit)), None);
+    }
+}
+
+#[test]
+fn opening_again_keeps_the_active_dialog_and_scratch_records() {
+    let mut rig = lips();
+    rig.run("menu:262").unwrap();
+    rig.with(|c| dialog::physics_press(c, 685)).unwrap();
+    let records = rig.with(|c| dialog::physics_records(c));
+    rig.run("menu:259").unwrap();
+    rig.type_into(2, "Keep");
+    rig.run("menu:262").unwrap();
+    assert_eq!(rig.shown(), Some("IDD_ENGLISH_NAMES"));
+    assert_eq!(rig.field(2), "Keep");
+    assert_eq!(rig.with(|c| dialog::physics_records(c)), records);
+    rig.cancel();
+    assert_eq!(rig.shown(), Some("IDD_PHYSICS_MODEL"));
+    rig.cancel();
+}

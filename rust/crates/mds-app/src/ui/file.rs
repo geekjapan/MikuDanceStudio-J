@@ -318,9 +318,39 @@ fn remember_folder(kind: &'static str, path: &Path) {
     });
 }
 
+/// 読込と拡張モデル保存で DirModel を共有する。
+pub fn model_folder() -> PathBuf {
+    if let Some(dir) = STATE.with_borrow(|s| s.folders.get("model").filter(|_| s.remember).cloned())
+    {
+        return dir;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+        .join("UserFile")
+        .join("Model")
+}
+
+pub(super) fn remember_model(path: &Path) {
+    remember_folder("model", path);
+}
+
+/// WM_CLOSE はシーンの変更より拡張モデルの確認を優先する。
+pub fn confirmation(ctx: &Ctx, prompt: Prompt) -> Option<(&'static str, &'static str)> {
+    if prompt == Prompt::Quit && ctx.editor.doc.edit.enhanced_model_dirty {
+        return Some(if english(ctx) {
+            ("quit","There is a enhanced model not preserved by 'save enhanced model'.\n\nDo you realy quit?")
+        } else {
+            ("終了","'拡張モデル保存'していない拡張編集したモデルがあります\n\n終了してよろしいですか？")
+        });
+    }
+    prompt.text_in(ctx.editor.modified, english(ctx))
+}
+
 /// The OK/Cancel box of `prompt`; `true` when there is none or OK was chosen.
 fn confirm(ctx: &Ctx, prompt: Prompt) -> bool {
-    match prompt.text_in(ctx.editor.modified, english(ctx)) {
+    match confirmation(ctx, prompt) {
         Some((caption, text)) => ask(ctx, caption, text),
         None => true,
     }

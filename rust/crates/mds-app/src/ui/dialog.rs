@@ -1163,10 +1163,10 @@ fn open_english_names(ctx: &mut Ctx) -> Result<(), String> {
         .egui
         .as_ref()
         .is_some_and(|e| is_open(e, "IDD_ENGLISH_NAMES"));
-    open_for_model(ctx, "IDD_ENGLISH_NAMES")?;
     if open {
         return Ok(());
     }
+    open_for_model(ctx, "IDD_ENGLISH_NAMES")?;
     ctx.editor.apply(Command::SetEditMode(0))?;
     let bones = ctx
         .editor
@@ -1186,19 +1186,13 @@ fn open_toon(ctx: &mut Ctx) -> Result<(), String> {
 
 /// Menu 262.
 fn open_physics_model(ctx: &mut Ctx) -> Result<(), String> {
-    let open = ctx.egui.as_ref().is_some_and(|e| is_open(e, PHYSICS_MODEL));
-    // `InitPhysicsModelDialog` copies the model's records for the dialog and the viewport; the
-    // copy is made only once the dialog really opens.
-    let copy = if open {
-        None
-    } else {
-        Some(physics_source(ctx)?)
-    };
-    open_for_model(ctx, PHYSICS_MODEL)?;
-    if copy.is_some() {
-        ctx.editor.doc.edit.physics_scratch = copy;
-        ctx.editor.doc.edit.physics_sources = None;
+    if ctx.egui.as_ref().is_some_and(|e| is_open(e, PHYSICS_MODEL)) {
+        return Ok(());
     }
+    let copy = physics_source(ctx)?;
+    open_for_model(ctx, PHYSICS_MODEL)?;
+    ctx.editor.doc.edit.physics_scratch = Some(copy);
+    ctx.editor.doc.edit.physics_sources = None;
     if let Ok((egui, _, form)) = open_form(ctx) {
         publish_record(&egui, PHYSICS_MODEL, &form);
     }
@@ -2381,7 +2375,8 @@ fn names_commit_all(ctx: &mut Ctx, f: &Form) {
 
 /// The reminder after OK of the dialogs that edit a model for "save enhanced model"
 /// (`kMsgEnhanceModelJp` and the English text).
-fn preserve_notice(ctx: &Ctx) -> &'static str {
+fn preserve_notice(ctx: &mut Ctx) -> &'static str {
+    ctx.editor.doc.edit.enhanced_model_dirty = true;
     tr(
         en_ui(ctx),
         "編集結果は'拡張モデル保存'で新しいモデルとして保存して下さい",

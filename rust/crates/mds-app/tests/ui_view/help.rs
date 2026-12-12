@@ -219,3 +219,54 @@ fn save_enhanced_model_needs_a_window_for_its_dialog() {
     rig.egui = None;
     assert_eq!(rig.run("menu:263"), Err("no window".into()));
 }
+
+#[test]
+fn failed_enhanced_save_keeps_the_old_model_path() {
+    let mut rig = pmd_rig();
+    let path = rig.editor.doc.pmm.models[0].path.text.clone();
+    assert!(rig
+        .with_ctx(|c| help::save_enhanced(c, &std::env::temp_dir()))
+        .is_err());
+    assert_eq!(rig.editor.doc.pmm.models[0].path.text, path);
+}
+
+#[test]
+fn enhanced_model_dialog_remembers_the_model_directory_only_when_checked() {
+    use mds_app::ui::file;
+    let mut rig = pmd_rig();
+    let default = file::model_folder();
+    assert!(default.ends_with("UserFile/Model"));
+    let target = temp("folder.pmd");
+    rig.with_ctx(|c| help::save_enhanced(c, &target)).unwrap();
+    assert_eq!(file::model_folder(), default);
+    rig.run("menu:301").unwrap();
+    rig.with_ctx(|c| help::save_enhanced(c, &target)).unwrap();
+    assert_eq!(file::model_folder(), target.parent().unwrap());
+    rig.run("menu:301").unwrap();
+    assert_eq!(file::model_folder(), default);
+    std::fs::remove_file(target).unwrap();
+}
+
+#[test]
+fn enhance_submenu_is_only_enabled_for_a_selected_pmd() {
+    let check = |rig: &mut Rig, expected: bool| {
+        for menu in ["menu:259", "menu:261", "menu:262", "menu:263"] {
+            assert_eq!(rig.with_ctx(|ctx| ctx.enabled(menu)), expected, "{menu}");
+        }
+    };
+    let mut rig = Rig::new();
+    check(&mut rig, false);
+    rig.editor
+        .apply(mds_doc::Command::LoadModel {
+            path: "chain8.pmx".into(),
+            data: std::fs::read(fixtures().join("chain8.pmx")).unwrap(),
+        })
+        .unwrap();
+    check(&mut rig, false);
+    let mut rig = pmd_rig();
+    check(&mut rig, true);
+    rig.editor
+        .apply(mds_doc::Command::SelectCameraMode)
+        .unwrap();
+    check(&mut rig, false);
+}

@@ -57,9 +57,17 @@ def instrument():
     run(['clang++', *flags, source, '-o', work / 'macro'])
     macros = run([work / 'macro'])
     (log / 'macros.txt').write_bytes(macros)
-    require(all(key in macros for key in (b'pointer_bits=64', b'scalar_bytes=4', b'BT_NO_PROFILE=1',
-                                          b'MDS_BT_SYSTEM_MATH=<undefined>', b'sinf=mds_crt_sinf')),
-            '旧版の浮動小数点と数学関数の条件')
+    lines = macros.decode().splitlines()
+    require([line.split('=', 1)[0] for line in lines] == evidence.MACROS, '旧版の ABI マクロ名が異なる')
+    undefined = '<undefined>'
+    expected = {
+        'BT_USE_SSE': '', 'BT_USE_DOUBLE_PRECISION': undefined, 'BT_NO_PROFILE': '1',
+        'WIN32': undefined, '_MSC_VER': undefined, '_M_X64': undefined,
+        '__x86_64__': '1', '__aarch64__': undefined, 'MDS_BT_SYSTEM_MATH': undefined,
+        'sinf': 'mds_crt_sinf', 'cosf': 'mds_crt_cosf', 'atan2f': 'mds_crt_atan2f',
+        'pointer_bits': '64', 'scalar_bytes': '4',
+    }
+    require(dict(line.split('=', 1) for line in lines) == expected, '旧版の ABI と数学関数の条件')
 
 
 def binary(tag):
@@ -83,14 +91,27 @@ def binary(tag):
     exe = work / tag
     deps = [] if broad else [scratch / 'libmds_crtmath.a', '-ldl', '-lpthread', '-lm']
     run(['clang++', obj, *overrides, library, *deps, f'-Wl,-Map,{mapping}', '-o', exe])
+    link_map = mapping.read_bytes()
+    loaded = link_map.decode().splitlines()
+    require(all(f'LOAD {p}' in loaded for p in (obj, *overrides)), '観測用のオブジェクトが選択されていない')
+    save(log / f'{tag}-build.json', {
+        'executable': digest(exe.read_bytes()), 'link_map': digest(link_map),
+        'archive': digest(library.read_bytes()), 'consumer': digest(source.read_bytes()),
+        'objects': {p.name: digest(p.read_bytes()) for p in (obj, *overrides)},
+    })
     if broad:
-        require(all(f'libBullet.a({s}.o)' in mapping.read_text() for s in ('btDbvt', 'btDbvtBroadphase')),
+        require(all(f'{library}({s}.o)' in link_map.decode() for s in ('btDbvt', 'btDbvtBroadphase')),
                 'DBVT 実体の選択')
-    else:
-        selected = evidence.selected_members(mapping.read_bytes(), 'Linux', str(library))
-        require(selected and set(selected) <= {item[2] for item in members['objects']},
-                '選択されたメンバーが旧アーカイブに存在しない')
-        save(log / f'{tag}-selected.json', sorted(selected))
+        return
+    selected = evidence.selected_members(link_map, 'Linux', str(library))
+    require(selected and set(selected) <= {item[2] for item in members['objects']},
+            '選択されたメンバーが旧アーカイブに存在しない')
+    save(log / f'{tag}-selected.json', sorted(selected))
+    if tag == 'observed':
+        original = set(json.loads((log / 'native-selected.json').read_bytes()))
+        replaced = {p.name.removeprefix('observed-') for p in overrides}
+        require(selected <= original and original - selected == replaced,
+                '元のメンバーから観測対象だけが置き換わっていない')
 
 
 def ranked_input(inputs, records):

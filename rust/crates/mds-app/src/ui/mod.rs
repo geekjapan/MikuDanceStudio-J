@@ -258,12 +258,20 @@ pub fn split_tab_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     if !raw.focused && raw.viewport().focused != Some(true) {
         return;
     }
-    if let Some(mut events) = pending {
+    // 同じバッチで復帰した場合、focused には復帰後の状態だけが残る。
+    let mut start = 0;
+    if let Some(lost) = raw
+        .events
+        .iter()
+        .rposition(|e| matches!(e, Event::WindowFocused(false)))
+    {
+        start = lost + 1;
+    } else if let Some(mut events) = pending {
         events.append(&mut raw.events);
         raw.events = events;
     }
     let mut last = None;
-    for (i, e) in raw.events.iter().enumerate() {
+    for (i, e) in raw.events.iter().enumerate().skip(start) {
         let tab = match e {
             Event::Key {
                 key, pressed: true, ..

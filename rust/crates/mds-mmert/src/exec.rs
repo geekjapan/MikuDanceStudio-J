@@ -15,6 +15,8 @@
 //!   placeholder (D3D9 reads undefined texels).
 //! - Blending is turned off on formats wgpu cannot blend (32-bit float).
 
+mod fixed;
+
 use std::collections::HashMap;
 
 use mds_mme::run::S_OK;
@@ -171,6 +173,51 @@ pub struct Program {
     layout: wgpu::PipelineLayout,
     attributes: Vec<wgpu::VertexAttribute>,
     states: PassStates,
+    fixed: Option<Box<fixed::Pass>>,
+}
+
+struct PassSources {
+    vertex: Option<mds_fx::Entry>,
+    pixel: Option<mds_fx::Entry>,
+    fixed: Option<Box<fixed::Pass>>,
+}
+
+impl PassSources {
+    /// D3DX の NULL はシェーダーの解除。数値の 0 など別の型はコンパイルエラー。
+    fn read(fx: &mds_mme::fx::Fx, pass: &mds_fx::ast::Pass) -> Result<Self, String> {
+        use mds_fx::ast::{StateValue, Value};
+        let entry = |state: &str| match pass.state(state) {
+            None => Ok(None),
+            Some(StateValue::Value(Value::Ident(n))) if n.eq_ignore_ascii_case("null") => Ok(None),
+            Some(StateValue::Compile(c)) => Ok(Some(mds_fx::Entry {
+                profile: c.profile.clone(),
+                function: c.function.clone(),
+                args: c.args.clone(),
+                args_text: c.args_text.clone(),
+            })),
+            Some(_) => Err(format!(
+                "invalid {state} assignment in pass at line {}",
+                pass.line
+            )),
+        };
+        let vertex = entry("VertexShader")?;
+        let pixel = entry("PixelShader")?;
+        let fixed = if vertex.is_none() || pixel.is_none() {
+            Some(Box::new(fixed::Pass::read(
+                fx,
+                &pass.states,
+                vertex.is_none(),
+                pixel.is_none(),
+            )?))
+        } else {
+            None
+        };
+        Ok(Self {
+            vertex,
+            pixel,
+            fixed,
+        })
+    }
 }
 
 /// A loaded effect: the plan of `mds-mme`, the wgpu objects of its resources, the programs of
@@ -230,7 +277,10 @@ impl std::fmt::Display for LoadError {
     }
 }
 
-type ShaderCache = HashMap<(mds_fx::Entry, Stage), Result<std::sync::Arc<Shader>, String>>;
+type ShaderCache = HashMap<
+    (mds_fx::Entry, Stage, Option<state::AlphaTest>),
+    Result<std::sync::Arc<Shader>, String>,
+>;
 
 /// One `ANIMATEDTEXTURE` (`MmeAnimeRegisterParsed`): the decoded file and its texture.
 pub struct AnimeTexture {
@@ -356,6 +406,9 @@ impl Effect {
             .replace('\\', "/");
         let dir = rel.rsplit_once('/').map_or("", |(d, _)| d).to_string();
         let fx = mds_fx::Effect::parse_file(path).map_err(|e| LoadError::Parse(e.to_string()))?;
+        if fx.ast.techniques.is_empty() {
+            return Err(LoadError::Rejected("ID3DXEffectCompiler: There were no techniques\nID3DXEffectCompiler: Compilation failed\n".into()));
+        }
         let loc = Location {
             root,
             dir,
@@ -415,6 +468,9 @@ impl Effect {
         let (fx, sas) = parsed?;
         if sas.has_errors {
             return Err(LoadError::Rejected(sas.log));
+        }
+        for pass in fx.ast.techniques.iter().flat_map(|t| &t.passes) {
+            PassSources::read(&sas.fx, pass).map_err(LoadError::Rejected)?;
         }
         for r in &sas.resources {
             if let (SEM_ANIMATED, Some(file)) = (r.semantic, &r.resource_file) {
@@ -499,23 +555,6 @@ impl Effect {
         Ok(e)
     }
 
-    /// The `compile` entry of a pass state (`VertexShader`/`PixelShader`).
-    fn entry(&self, tech: usize, pass: usize, state: &str) -> Option<mds_fx::Entry> {
-        let t = &self.sas.techniques[tech];
-        let ast_pass = &self.fx.ast.techniques[t.fx].passes[t.passes[pass].fx];
-        ast_pass.states.iter().rev().find_map(|s| match &s.value {
-            mds_fx::ast::StateValue::Compile(c) if s.name.eq_ignore_ascii_case(state) => {
-                Some(mds_fx::Entry {
-                    profile: c.profile.clone(),
-                    function: c.function.clone(),
-                    args: c.args.clone(),
-                    args_text: c.args_text.clone(),
-                })
-            }
-            _ => None,
-        })
-    }
-
     fn program(
         &self,
         gpu: &Gpu,
@@ -529,21 +568,36 @@ impl Effect {
         if !t.passes[pass].shader_mix_ok {
             return Err("shader models mixed (the original refuses the pass)".into());
         }
-        let mut get = |state: &str, stage: Stage| -> Result<std::sync::Arc<Shader>, String> {
-            let entry = self
-                .entry(tech, pass, state)
-                .ok_or_else(|| format!("no {state} (fixed-function passes are not ported)"))?;
+        let ast_pass = &self.fx.ast.techniques[t.fx].passes[t.passes[pass].fx];
+        let PassSources {
+            vertex,
+            pixel,
+            mut fixed,
+        } = PassSources::read(&self.sas.fx, ast_pass).inspect_err(|err| {
+            hlsl_error.get_or_insert_with(|| err.clone());
+        })?;
+        let mut get = |entry: mds_fx::Entry, stage: Stage, alpha: Option<state::AlphaTest>| {
             cache
-                .entry((entry.clone(), stage))
+                .entry((entry.clone(), stage, alpha))
                 .or_insert_with(|| {
-                    shader::compile_for_effect(vk, &self.fx, &entry, stage, hlsl_error)
+                    shader::compile_for_effect(vk, &self.fx, &entry, stage, alpha, hlsl_error)
                         .map(std::sync::Arc::new)
                         .map_err(|e| format!("{} {}: {e}", entry.profile, entry.function))
                 })
                 .clone()
         };
-        let vs = get("VertexShader", Stage::Vertex)?;
-        let ps = get("PixelShader", Stage::Fragment)?;
+        let vs = match vertex {
+            Some(e) => get(e, Stage::Vertex, None)?,
+            None => std::sync::Arc::new(fixed::vertex()),
+        };
+        let ps = match pixel {
+            Some(e) => get(e, Stage::Fragment, fixed.as_ref().map(|p| p.alpha))?,
+            None => {
+                let pass = fixed.as_mut().unwrap();
+                pass.create_samplers(gpu, &ast_pass.states);
+                std::sync::Arc::new(fixed::fragment(&vs, pass.samplers.len()))
+            }
+        };
         let provided: Vec<u32> = vs.outputs.iter().map(|l| l.location).collect();
         if let Some(l) = ps.inputs.iter().find(|l| !provided.contains(&l.location)) {
             return Err(format!(
@@ -632,10 +686,9 @@ impl Effect {
                 }
             })
             .collect();
-        let t = &self.sas.techniques[tech];
-        let ast_pass = &self.fx.ast.techniques[t.fx].passes[t.passes[pass].fx];
         Ok(Program {
-            states: PassStates::read(&ast_pass.states),
+            states: PassStates::read(&ast_pass.states, fixed.is_some()),
+            fixed,
             vs,
             ps,
             vs_module,
@@ -728,7 +781,8 @@ impl Effect {
                     layout: Some(&p.layout),
                     vertex: wgpu::VertexState {
                         module: &p.vs_module,
-                        entry_point: Some(&p.vs.entry),
+                        // naga は UV1 など末尾が数字の関数名を変更する。各モジュールの唯一のエントリーを使う。
+                        entry_point: None,
                         compilation_options: Default::default(),
                         buffers: &buffers,
                     },
@@ -745,7 +799,7 @@ impl Effect {
                     multisample: Default::default(),
                     fragment: Some(wgpu::FragmentState {
                         module: &p.ps_module,
-                        entry_point: Some(&p.ps.entry),
+                        entry_point: None,
                         compilation_options: Default::default(),
                         targets: &targets[..n],
                     }),
@@ -832,9 +886,11 @@ impl Effect {
         program: (usize, usize),
         stage: Stage,
         attached: &[usize],
-        material: Option<&model::Material>,
-        draw_type: u8,
+        draw: &Draw,
+        fixed: Option<&fixed::Values>,
     ) -> wgpu::BindGroup {
+        let material = draw.material;
+        let draw_type = draw.draw_type;
         enum Res {
             Buffer(wgpu::Buffer),
             View(wgpu::TextureView),
@@ -848,6 +904,13 @@ impl Effect {
         };
         for slot in &slots {
             let res = match slot {
+                Slot::Uniform { .. } if let Some(bytes) = fixed.and_then(|f| f.uniform(stage)) => {
+                    Res::Buffer(model::buffer(
+                        &gpu.device,
+                        wgpu::BufferUsages::UNIFORM,
+                        bytes,
+                    ))
+                }
                 Slot::Uniform { cb, rows } => {
                     let p = self.programs[program.0][program.1].as_ref().unwrap();
                     let s = if stage == Stage::Vertex { &p.vs } else { &p.ps };
@@ -890,6 +953,12 @@ impl Effect {
                         &bytes,
                     ))
                 }
+                Slot::Sampler { reg, .. }
+                    if stage == Stage::Fragment && fixed.is_some_and(|f| f.pixel.is_some()) =>
+                {
+                    let p = self.programs[program.0][program.1].as_ref().unwrap();
+                    Res::Sampler(p.fixed.as_ref().unwrap().samplers[*reg as usize].clone())
+                }
                 Slot::Sampler { reg, comparison } => {
                     let p = self.programs[program.0][program.1].as_ref().unwrap();
                     let s = if stage == Stage::Vertex { &p.vs } else { &p.ps };
@@ -909,12 +978,23 @@ impl Effect {
                 Slot::Texture { reg, dim, .. } => {
                     let p = self.programs[program.0][program.1].as_ref().unwrap();
                     let s = if stage == Stage::Vertex { &p.vs } else { &p.ps };
-                    let param = self
-                        .sampler_param(s, *reg)
-                        .and_then(|g| state::sampler(self.sampler_state(g), false, false).0)
-                        .and_then(|name| self.sas.fx.param_by_name(&name));
-                    let semantic =
-                        param.and_then(|p| material_texture_slot(&self.sas.fx.params[p].semantic));
+                    let (param, semantic) = if let Some(f) =
+                        fixed.filter(|f| stage == Stage::Fragment && f.pixel.is_some())
+                    {
+                        match f.textures[*reg as usize] {
+                            fixed::Texture::Material(n) => (None, Some(n)),
+                            fixed::Texture::Parameter(n) => (Some(n), None),
+                            fixed::Texture::None => (None, None),
+                        }
+                    } else {
+                        let param = self
+                            .sampler_param(s, *reg)
+                            .and_then(|g| state::sampler(self.sampler_state(g), false, false).0)
+                            .and_then(|name| self.sas.fx.param_by_name(&name));
+                        let semantic = param
+                            .and_then(|p| material_texture_slot(&self.sas.fx.params[p].semantic));
+                        (param, semantic)
+                    };
                     if let Some(material_slot) = semantic {
                         let texture = material.and_then(|m| match material_slot {
                             0 if draw_type <= bind::DRAW_OBJECT => m.textures.texture.as_ref(),
@@ -1434,9 +1514,9 @@ impl Run<'_> {
 
     fn gpu_draw(&mut self, buffer: bool, pass: usize) -> Result<(), String> {
         let tech = self.tech;
-        if let Err(e) = &self.effect.programs[tech][pass] {
-            return Err(e.clone());
-        }
+        let program = self.effect.programs[tech][pass]
+            .as_ref()
+            .map_err(Clone::clone)?;
         let geometry = if buffer {
             None
         } else {
@@ -1446,8 +1526,12 @@ impl Run<'_> {
         if geometry.is_some() && material.is_none_or(|m| m.count == 0) {
             return Err("empty subset".into());
         }
+        let fixed_scene = program
+            .fixed
+            .as_ref()
+            .and_then(|_| fixed::affine_scene(self.input.scene));
         let draw = Draw {
-            scene: self.input.scene,
+            scene: fixed_scene.as_ref().unwrap_or(self.input.scene),
             material,
             draw_type: self.input.draw_type,
             subsets: self.input.geometry.map_or(0, |(m, _)| m.materials.len()),
@@ -1456,17 +1540,28 @@ impl Run<'_> {
 
         let colors = self.dev.colors();
         let depth = self.dev.depth_view(self.gpu);
-        let program = self.effect.programs[tech][pass].as_ref().unwrap();
         let edge = self.input.draw_type == bind::DRAW_EDGE;
         let projected = self.input.draw_type == bind::DRAW_SHADOW;
         let zplot = self.input.draw_type == bind::DRAW_ZPLOT;
         let hull = (edge || projected) && geometry.is_some_and(|(m, _)| m.edge_vertices.is_some());
+        let fixed = program
+            .fixed
+            .as_ref()
+            .map(|f| f.values(&self.effect.values, &draw, buffer, self.dev.vp, &program.ps));
+        let fixed_vertex = program.fixed.as_ref().is_some_and(|f| f.vertex);
         // 旧版の zplot の両面判定は輪郭ビットで、通常の両面描画ビットとは別。
-        let cull = if buffer {
+        let cull = if buffer && !fixed_vertex {
             1
         } else {
             program.states.cull.unwrap_or(
-                if projected || (zplot && material.is_some_and(|m| m.edge)) {
+                if projected
+                    || (zplot && material.is_some_and(|m| m.edge))
+                    || (fixed.is_some()
+                        && !buffer
+                        && !edge
+                        && !zplot
+                        && material.is_some_and(|m| m.double_sided))
+                {
                     1
                 } else if edge {
                     2
@@ -1501,24 +1596,16 @@ impl Run<'_> {
             .flatten()
             .filter_map(|&i| self.dev.surfaces[i].resource)
             .collect();
-        let groups = [
+        let groups = [Stage::Vertex, Stage::Fragment].map(|stage| {
             self.effect.bind_group(
                 self.gpu,
                 (tech, pass),
-                Stage::Vertex,
+                stage,
                 &attached,
-                material,
-                self.input.draw_type,
-            ),
-            self.effect.bind_group(
-                self.gpu,
-                (tech, pass),
-                Stage::Fragment,
-                &attached,
-                material,
-                self.input.draw_type,
-            ),
-        ];
+                &draw,
+                fixed.as_ref(),
+            )
+        });
         let vp = self.dev.vp;
         let quad;
         let (vertices, indices, range) = match geometry {
@@ -1598,7 +1685,7 @@ impl Run<'_> {
         rp.set_bind_group(0, &groups[0], &[]);
         rp.set_bind_group(1, &groups[1], &[]);
         // Draw=Buffer の頂点や UV は変えず、D3D9 の整数画素中心を wgpu に合わせる。
-        let [dx, dy] = if buffer || projected || edge || zplot {
+        let [dx, dy] = if buffer || projected || edge || zplot || fixed.is_some() {
             mds_render::PIXEL_OFFSET_D3D9
         } else {
             [0.0; 2]

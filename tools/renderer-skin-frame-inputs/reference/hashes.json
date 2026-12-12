@@ -1,0 +1,12 @@
+{
+  "inputs": {
+    "skin.pmm": "bd58864a8dcf6aac20b65a62b8cba5c0c7e245a133e1b675d2ed3ee177599c66",
+    "skin_tex.bmp": "708f3534771b0d9c5b190205ccc6b6dac70ead99618dbc86c253761274f24260",
+    "skin_tex.pmx": "4fc6322df25582ce85d9926915d87d90de6323a5d71ca81991e88f6c51f5a488"
+  },
+  "reference": {
+    "cases.txt": "64365f52df3419dbb3622f93b0a8c28a8e3b73e22cef90aa13603cd0db494c9a",
+    "counts.txt": "871670f9977444b4fe7c5104f300f366992d5eba34f5cc111cf412000a4eac46",
+    "cpp-frames.stdout": "98063679cc8ba29712e382a3761fd473496da2d1f0535a9f0f9aee2a3284f2ea"
+  }
+}

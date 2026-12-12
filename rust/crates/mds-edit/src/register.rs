@@ -3,10 +3,12 @@
 //! paste handler (`frame_clipboard.cpp`).
 
 use crate::link::{
-    attach, full, locate, rebuild_interpolation, reset_interpolation, scan_free, slot, Link, Spot,
+    attach, full, links, locate, rebuild_interpolation, reset_interpolation, scan_free, slot, Link,
+    Spot,
 };
 use crate::{BoneExtra, Error, Extra, Result, Rig, Tracks};
 use mds_formats::key_pool::KeyPool;
+use mds_formats::pmm::BoneKey;
 use mds_math::{Quat, Vec3};
 
 /// A bone key as the clipboard or a VMD record carries it
@@ -166,12 +168,23 @@ fn put<K: Link>(
     head: u32,
     frame: u32,
     alloc: impl FnOnce(&KeyPool<K>) -> Option<u32>,
+    mut capture: impl FnMut(&KeyPool<K>, u32),
 ) -> Result<Put> {
     let spot = locate(pool, head, frame)?;
     if let Spot::Exact(i) = spot {
+        capture(pool, i);
         return Ok(Put::Exact(i));
     }
     let fresh = alloc(pool).ok_or_else(|| full(pool, name))?;
+    match spot {
+        Spot::Before(cur) => {
+            capture(pool, links(pool, cur)?.1);
+            capture(pool, cur);
+        }
+        Spot::After(cur) => capture(pool, cur),
+        Spot::Exact(_) => unreachable!(),
+    }
+    capture(pool, fresh);
     attach(pool, rig, spot, fresh, frame)?;
     Ok(match spot {
         Spot::After(_) => Put::Append(fresh),
@@ -194,6 +207,19 @@ impl Tracks {
         clip: &BoneClip,
         frame_offset: i32,
         target: BoneTarget,
+    ) -> Result<()> {
+        self.register_bone_key_recording(rig, extra, clip, frame_offset, target, |_, _| {})
+    }
+
+    /// レコードと前後のリンクを書き換える直前に、元のキーを記録する。
+    pub fn register_bone_key_recording(
+        &mut self,
+        rig: &Rig,
+        extra: &Extra,
+        clip: &BoneClip,
+        frame_offset: i32,
+        target: BoneTarget,
+        capture: impl FnMut(&KeyPool<BoneKey>, u32),
     ) -> Result<()> {
         let frame = (frame_offset as u32).wrapping_add(clip.frame);
         let bone = match target {
@@ -225,9 +251,15 @@ impl Tracks {
         }
         let write_position = rig.bones[bone].writes_position;
         let cursor = &mut self.search_cursor;
-        let placed = put(&mut self.bone, rig, "bone", bone as u32, frame, |p| {
-            p.allocate_from_cursor(cursor)
-        })?;
+        let placed = put(
+            &mut self.bone,
+            rig,
+            "bone",
+            bone as u32,
+            frame,
+            |p| p.allocate_from_cursor(cursor),
+            capture,
+        )?;
         let (Put::Exact(at) | Put::Append(at) | Put::Insert(at)) = placed;
         let k = slot(&mut self.bone, rig, at)?;
         k.rotation = rotation;
@@ -264,9 +296,15 @@ impl Tracks {
             return Ok(());
         };
         let cursor = &mut self.search_cursor;
-        let placed = put(&mut self.morph, rig, "morph", morph as u32, frame, |p| {
-            p.allocate_from_cursor(cursor)
-        })?;
+        let placed = put(
+            &mut self.morph,
+            rig,
+            "morph",
+            morph as u32,
+            frame,
+            |p| p.allocate_from_cursor(cursor),
+            |_, _| {},
+        )?;
         let (Put::Exact(at) | Put::Append(at) | Put::Insert(at)) = placed;
         let k = slot(&mut self.morph, rig, at)?;
         k.value = clip.value;
@@ -286,9 +324,15 @@ impl Tracks {
     ) -> Result<()> {
         let frame = (frame_offset.wrapping_add(clip.frame)) as u32;
         let cursor = &mut self.search_cursor;
-        let placed = put(&mut self.display, rig, "display", 0, frame, |p| {
-            p.allocate_from_cursor(cursor)
-        })?;
+        let placed = put(
+            &mut self.display,
+            rig,
+            "display",
+            0,
+            frame,
+            |p| p.allocate_from_cursor(cursor),
+            |_, _| {},
+        )?;
         let (Put::Exact(at) | Put::Append(at) | Put::Insert(at)) = placed;
         let k = slot(&mut self.display, rig, at)?;
         k.visible = clip.visible;
@@ -338,6 +382,7 @@ impl Tracks {
             morph as u32,
             frame,
             scan_free,
+            |_, _| {},
         )?;
         let (Put::Exact(at) | Put::Append(at) | Put::Insert(at)) = placed;
         let k = slot(&mut self.morph, rig, at)?;
@@ -352,7 +397,15 @@ impl Tracks {
     /// `RegisterDisplayKeyCurrent` (VA 0x49F480): the model's display, IK
     /// and selector state at `frame`.
     pub fn register_display_current(&mut self, rig: &Rig, frame: u32) -> Result<()> {
-        let placed = put(&mut self.display, rig, "display", 0, frame, scan_free)?;
+        let placed = put(
+            &mut self.display,
+            rig,
+            "display",
+            0,
+            frame,
+            scan_free,
+            |_, _| {},
+        )?;
         let (Put::Exact(at) | Put::Append(at) | Put::Insert(at)) = placed;
         let k = slot(&mut self.display, rig, at)?;
         k.visible = rig.load_complete;
@@ -384,9 +437,21 @@ impl Tracks {
         bone: usize,
         frame: u32,
     ) -> Result<()> {
+        self.register_bone_pose_recording(rig, extra, bone, frame, |_, _| {})
+    }
+
+    /// ポーズの登録で変更するキーを、登録先の探索と同じ順で記録する。
+    pub fn register_bone_pose_recording(
+        &mut self,
+        rig: &mut Rig,
+        extra: &mut Extra,
+        bone: usize,
+        frame: u32,
+        capture: impl FnMut(&KeyPool<BoneKey>, u32),
+    ) -> Result<()> {
         let (checkbox, mode) = (extra.physics_checkbox, extra.physics_mode);
         let physics = extra.bones.get_mut(bone).map(|e| (e, checkbox, mode));
-        if let Some((rotation, translation)) = self.bone_pose(rig, physics, bone, frame)? {
+        if let Some((rotation, translation)) = self.bone_pose(rig, physics, bone, frame, capture)? {
             rig.bones[bone].rotation = rotation;
             rig.bones[bone].translation = translation;
         }
@@ -402,6 +467,7 @@ impl Tracks {
         physics: Option<(&mut BoneExtra, bool, i32)>,
         bone: usize,
         frame: u32,
+        capture: impl FnMut(&KeyPool<BoneKey>, u32),
     ) -> Result<Option<([f32; 4], [f32; 3])>> {
         let info = rig.bones.get(bone).ok_or(Error::Corrupt)?;
         let physics = match (info.rigid_body, physics) {
@@ -410,9 +476,15 @@ impl Tracks {
             (true, Some(p)) => Some(p),
         };
         let cursor = &mut self.search_cursor;
-        let placed = put(&mut self.bone, rig, "bone", bone as u32, frame, |p| {
-            p.allocate_from_cursor(cursor)
-        })?;
+        let placed = put(
+            &mut self.bone,
+            rig,
+            "bone",
+            bone as u32,
+            frame,
+            |p| p.allocate_from_cursor(cursor),
+            capture,
+        )?;
         let (Put::Exact(at) | Put::Append(at) | Put::Insert(at)) = placed;
         let k = slot(&mut self.bone, rig, at)?;
         let mut posed = None;

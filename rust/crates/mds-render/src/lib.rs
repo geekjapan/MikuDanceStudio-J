@@ -54,6 +54,7 @@ mod accessory;
 mod mesh;
 pub mod picture;
 mod png;
+pub mod probe;
 mod renderer;
 pub mod scene;
 mod texture;
@@ -62,7 +63,7 @@ mod view;
 pub use accessory::{AccessoryDraw, AccessoryMesh};
 use mds_formats::pmx::Pmx;
 pub use mesh::{Mesh, Pose};
-pub use renderer::Renderer;
+pub use renderer::{ModelResource, ModelUploadError, Renderer};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use texture::Image;
 pub use view::{Camera, CameraFrame, Light, View};
@@ -174,6 +175,8 @@ pub struct Stage<'a> {
     pub accessories: &'a [AccessoryDraw<'a>],
     /// The background picture, drawn behind everything.
     pub picture: Option<Picture<'a>>,
+    /// 背景画像の上、グリッドとモデルの下に重ねる AVI の表示フレーム。
+    pub movie: Option<Picture<'a>>,
     /// The self-shadow map's size.
     pub shadow_map: ShadowMapSize,
     /// The ground grid and the axes (the PMM view flag `ground_grid`): gray lines 5 units apart
@@ -187,8 +190,8 @@ pub struct Stage<'a> {
 }
 
 /// The size of the self-shadow map, square. The app's default is 2048 (the render target of the
-/// `shadow` lines of the golden2 probes); its shadow panel also offers 4096, which no golden image
-/// covers.
+/// `shadow` lines of the golden2 probes); its shadow panel also offers 4096, captured in the
+/// `selfshadow4096` golden images.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowMapSize {
     #[default]
@@ -227,6 +230,7 @@ impl Stage<'_> {
             }),
             accessories: &[],
             picture: None,
+            movie: None,
             shadow_map: ShadowMapSize::default(),
             grid: false,
             shadow_map_display: None,

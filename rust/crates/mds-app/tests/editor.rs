@@ -168,3 +168,97 @@ fn seeks_keep_the_world_and_two_runs_agree() {
     assert!(a == b, "two runs differ");
     eprintln!("{} trace lines, identical in two runs", a.lines().count());
 }
+
+/// tests/model_lifetime_test.cpp と tests/physics_scene_dispose_test.cpp の
+/// 途中失敗と再初期化を、モデルの読込・シーンの差し替えで観測する。
+#[test]
+fn partial_model_load_and_repeated_scene_replacement_leave_no_stale_bodies() {
+    fn snapshot(editor: &Editor) -> String {
+        let mut out = String::new();
+        editor
+            .physics
+            .write_frame(&mut out, editor.current_frame())
+            .unwrap();
+        out
+    }
+
+    let mut editor = Editor::empty();
+    let empty = snapshot(&editor);
+    let fresh = snapshot(&open("swing600-golden.pmm"));
+    assert!(fresh.contains(" rigid "));
+    let data = std::fs::read(dir().join("chain8.pmx")).unwrap();
+    for size in [0, 8, data.len() / 2] {
+        editor.adopt(open("swing600-golden.pmm")).unwrap();
+        assert_eq!(snapshot(&editor), fresh);
+        let before = editor.doc.save().unwrap();
+        let opens = editor.physics_opens;
+        let result = editor.apply(Command::LoadModel {
+            path: "chain8.pmx".into(),
+            data: data[..size].to_vec(),
+        });
+        assert!(result.is_err(), "accepted {size} bytes");
+        assert_eq!(editor.physics_opens, opens);
+        assert_eq!(snapshot(&editor), fresh);
+        assert!(editor.doc.save().unwrap() == before);
+        editor.seek(37).unwrap();
+        editor.reset_physics();
+        for _ in 0..2 {
+            editor.adopt(Editor::empty()).unwrap();
+            assert_eq!(snapshot(&editor), empty);
+            assert!(editor.physics.body_poses().unwrap().is_empty());
+            assert!(editor.doc.pmm.models.is_empty());
+        }
+    }
+}
+
+#[test]
+fn display_keys_keep_each_visible_mesh_with_its_own_pose() {
+    use mds_formats::pmm::Pmm;
+    let mut pmm =
+        Pmm::read(&std::fs::read(dir().join("golden2/perspective.pmm")).unwrap()).unwrap();
+    for (i, m) in pmm.models.iter_mut().enumerate() {
+        let mut key = m.display_keys.heads()[0].clone();
+        key.next = 7;
+        m.display_keys.heads_mut()[0] = key.clone();
+        key.frame = 10;
+        key.visible = u8::from(i == 1);
+        key.next = 3;
+        m.display_keys.insert(7, key.clone()).unwrap();
+        key.frame = 30;
+        key.previous = 7;
+        key.next = 0;
+        key.visible = 0;
+        m.display_keys.insert(3, key).unwrap();
+    }
+    let doc = Document::load(&pmm.write().unwrap(), |p| std::fs::read(dir().join(p)).ok()).unwrap();
+    let mut editor = Editor::new(doc, Some(dir().join("visibility.pmm"))).unwrap();
+    let meshes = |e: &Editor| {
+        e.with_stage([640, 360], &[[0.0; 2]], |frame, _| {
+            frame
+                .models
+                .iter()
+                .map(|(m, _)| std::ptr::from_ref(*m))
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    editor.seek(0).unwrap();
+    let all = meshes(&editor);
+    assert_eq!(all.len(), 3);
+    for (frame, count) in [(9, 3), (10, 1), (29, 1), (30, 0), (31, 0), (0, 3)] {
+        editor.seek(frame).unwrap();
+        let drawn = meshes(&editor);
+        assert_eq!(drawn.len(), count, "{frame}");
+        if count == 1 {
+            assert_eq!(drawn[0], all[1]);
+        }
+    }
+    // 再生中は文書の保存値とは別に、表示中のモデルをスロットで探す。
+    editor.physics.scene.models.reverse();
+    let slot = editor.doc.pmm.models[2].slot;
+    for m in &mut editor.physics.scene.models {
+        m.visible = if m.slot == slot { 2 } else { 0 };
+    }
+    assert_eq!(meshes(&editor), [all[2]]);
+    assert_eq!(editor.physics.scene.models.len(), 3);
+}

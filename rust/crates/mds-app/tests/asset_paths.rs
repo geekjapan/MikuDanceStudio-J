@@ -278,3 +278,104 @@ fn material_paths_keep_symlink_parent_semantics() {
     assert!(errors.iter().any(|(name, _)| name == &absolute));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn trace_uses_the_executable_and_project_not_the_launch_directory() {
+    use std::fs;
+    let dir = scratch("foreign-cwd");
+    let app = dir.join("application");
+    let project = dir.join("project");
+    let cwd = dir.join("other");
+    for folder in [&app, &project, &cwd] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let binary = Path::new(env!("CARGO_BIN_EXE_mds-app"));
+    let copy = app.join(binary.file_name().unwrap());
+    if fs::hard_link(binary, &copy).is_err() {
+        fs::copy(binary, &copy).unwrap();
+    }
+    let bytes = fs::read(fixtures().join("chain8.pmx")).unwrap();
+    let pmm = project.join("project.pmm");
+    let trace = cwd.join("frame.bin");
+    let save = |name: &str| {
+        let mut doc = Document::startup();
+        doc.apply(Command::LoadModel {
+            path: name.into(),
+            data: bytes.clone(),
+        })
+        .unwrap();
+        file::write(&doc, &pmm).unwrap();
+    };
+    let run_path = |input: &Path, success: bool| {
+        fs::write(&trace, b"keep").unwrap();
+        let result = std::process::Command::new(&copy)
+            .current_dir(&cwd)
+            .arg("--mds-trace")
+            .arg(input)
+            .arg(&trace)
+            .arg("2")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.success(), success, "{result:?}");
+        let data = fs::read(&trace).unwrap();
+        assert_eq!(data == b"keep", !success);
+        data
+    };
+
+    let run = |success| run_path(&pmm, success);
+    save("chain8.pmx");
+    fs::write(app.join("chain8.pmx"), &bytes).unwrap();
+    fs::write(cwd.join("chain8.pmx"), b"wrong model").unwrap();
+    fs::write(project.join("chain8.pmx"), b"wrong model").unwrap();
+    let expected = run(true);
+    fs::write(cwd.join("chain8.pmx"), &bytes).unwrap();
+    fs::write(project.join("chain8.pmx"), &bytes).unwrap();
+    fs::write(app.join("chain8.pmx"), b"bad application model").unwrap();
+    run(false);
+    fs::write(app.join("chain8.pmx"), &bytes).unwrap();
+    for folder in [&cwd, &project] {
+        fs::write(folder.join("chain8.fx"), b"float nope(;").unwrap();
+    }
+    assert_eq!(run(true), expected);
+
+    // UserFile 以下は移動前の PC のパスよりも、現在の実行ファイル側を優先する。
+    save(r"C:\Old\UserFile\Model\chain8.pmx");
+    for root in [&app, &project] {
+        fs::create_dir_all(root.join("UserFile/Model")).unwrap();
+    }
+    let local = app.join("UserFile/Model/chain8.pmx");
+    let moved = project.join("UserFile/Model/chain8.pmx");
+    fs::write(&local, &bytes).unwrap();
+    fs::write(&moved, b"bad project model").unwrap();
+    assert_eq!(run(true), expected);
+    fs::remove_file(local).unwrap();
+    run(false);
+    fs::write(&moved, &bytes).unwrap();
+    assert_eq!(run(true), expected);
+
+    // PMM 自体が UserFile 配下なら、そのツリーのモデルが元の絶対名よりも優先される。
+    let original = dir.join("old/UserFile/Model/chain8.pmx");
+    fs::create_dir_all(original.parent().unwrap()).unwrap();
+    fs::write(&original, b"bad original").unwrap();
+    save(original.to_str().unwrap());
+    let nested = project.join("UserFile/Project/scene.pmm");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::copy(&pmm, &nested).unwrap();
+    run(false);
+    assert_eq!(run_path(&nested, true), expected);
+    fs::write(&original, &bytes).unwrap();
+    fs::write(&moved, b"bad relocated file").unwrap();
+    assert_eq!(run(true), expected);
+    run_path(&nested, false);
+    #[cfg(windows)]
+    for _ in 0..3 {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match fs::remove_dir_all(&dir) {
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result.unwrap(),
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -1,5 +1,5 @@
 //! The `viewport` area: the picture ([`crate::viewport`]), the camera navigation of
-//! [`crate::navigation`] with the model-mode branches of `ConsumeRightButtonDrag` and
+//! [`mds_doc::Document::viewport_drag`] for `ConsumeRightButtonDrag` and
 //! `ConsumeMiddleButtonPan` (`src/app/pump_navigation.cpp:316`, `:367`), the view buttons 402 to
 //! 407, and the left-button tools of `MouseInteractionBegin` (`src/app/frame_modes.cpp:460`):
 //! bone picking and box selection, the rotate and move gizmos, the corner tool rows, the view
@@ -34,6 +34,7 @@ use crate::actions::Action;
 use crate::editor::Editor;
 use crate::navigation::{self, KeyState, Modifiers, ViewButton, WHEEL_DELTA};
 use egui::{Color32, Event, MouseWheelUnit, PointerButton, Rect, Sense, Stroke, Vec2};
+use mds_doc::navigation::DragButton;
 use mds_doc::CameraControls as Camera;
 use mds_doc::{Command, ModelFile, PhysicsField};
 use mds_math::{Mat4, Quat, Vec3};
@@ -100,10 +101,14 @@ fn view(ctx: &mut Ctx, b: ViewButton) -> Result<(), String> {
 
 /// `ConsumeNumpadViewPresets` runs in the stopped branch of the pump only.
 fn numpad(ctx: &mut Ctx, digit: u8) -> Result<(), String> {
-    let focus = ctx.egui.as_ref().is_none_or(|egui| {
-        egui.input(|i| i.viewport().focused.unwrap_or(true)) && !egui.egui_wants_keyboard_input()
-    });
-    if focus && !ctx.editor.playing() && (camera_mode(ctx.editor) || !bone_edit_path(ctx.editor)) {
+    let focus = ctx
+        .egui
+        .as_ref()
+        .is_none_or(|egui| super::viewport_active(egui) && !egui.egui_wants_keyboard_input());
+    if focus
+        && !ctx.editor.playing()
+        && (camera_mode(ctx.editor) || !ctx.editor.doc.camera_follows_selected_model(false))
+    {
         ctx.editor.apply(Command::NumpadViewPreset(digit))?;
     }
     Ok(())
@@ -202,29 +207,14 @@ fn edit_camera(ctx: &mut Ctx, edit: impl FnOnce(&mut Camera)) {
     }
 }
 
-/// The model-mode view offset moved by `(dx, dy)` (`ViewOffsetX` and `ViewOffsetY`, the pans of
-/// `pump_navigation.cpp:330`, `:376` and `frame_modes.cpp:530`).
-fn pan(ctx: &mut Ctx, dx: f32, dy: f32) {
-    let s = &ctx.editor.doc.pmm.camera_state;
-    apply_or_report(ctx, Command::SetViewOffset([s[3] + dx, s[4] + dy]));
-}
-
-/// The model-mode right drag without Shift (`pump_navigation.cpp:335` to `:342`): Ctrl moves
-/// `CameraDistance`, else the drag turns `CameraYaw` and `CameraPitch`. The view camera turns
-/// with the state and keeps its target.
-fn middle_drag(ctx: &mut Ctx, dx: i32, dy: i32, m: Modifiers) {
-    let parent = ctx.editor.doc.pmm.appearance.camera_parent_model >= 0;
-    edit_camera(ctx, |camera| {
-        if parent {
-            navigation::parent_middle_drag(camera, dx, dy, m);
-        } else {
-            navigation::middle_drag(camera, dx, dy, m);
-        }
-    });
-}
-
-fn orbit(ctx: &mut Ctx, dx: i32, dy: i32, m: Modifiers) {
-    edit_camera(ctx, |camera| navigation::right_drag(camera, dx, dy, m));
+fn view_drag(ctx: &mut Ctx, button: DragButton, dx: i32, dy: i32, m: Modifiers) {
+    if let Some(cmd) = ctx
+        .editor
+        .doc
+        .viewport_drag(button, dx, dy, m, ctx.editor.playing())
+    {
+        apply_or_report(ctx, cmd);
+    }
 }
 
 // ---- the selected model ----------------------------------------------------------------------
@@ -946,27 +936,6 @@ pub fn camera_turn(camera: &mut Camera, axis: usize, p: &Pointer) {
     camera.rotation[axis] += (p.cur[1] - p.prev[1]) as f32 * tool_scale(p, [0.2, 0.002, 0.02]);
 }
 
-/// `DragScale` (`frame_modes.cpp:87`).
-fn drag_scale(m: Modifiers) -> f32 {
-    if m.shift {
-        0.5
-    } else if m.ctrl {
-        0.005
-    } else {
-        0.05
-    }
-}
-
-/// `BoneEditPathActive` (`pump_navigation.cpp:110`): the camera follows the selected model, so a
-/// model-mode right or middle drag only refreshes the readouts.
-fn bone_edit_path(editor: &Editor) -> bool {
-    let a = &editor.doc.pmm.appearance;
-    a.camera_parent_model >= 0
-        && a.camera_parent_model == i32::from(editor.doc.pmm.selected_model_slot)
-        && a.follow_camera != 0
-        && !editor.playing()
-}
-
 // ---- one pass ------------------------------------------------------------------------------------
 
 /// The mouse of one pass over the viewport; the buttons as `PollKey` reads them.
@@ -1048,7 +1017,8 @@ fn accessory_step(ctx: &mut Ctx, field: u8, delta: f32) {
     let f = usize::from(field);
     let value = match f {
         0..=2 => f64::from(a.state.position[f] + delta),
-        _ => f64::from(a.state.rotation[f - 3] + delta) / std::f64::consts::PI * 180.0,
+        // AccessoryEdit が使う角度変換を逆にたどり、ドラッグ後の f32 をそのまま保存する。
+        _ => f64::from(a.state.rotation[f - 3] + delta) / mds_doc::PI_LIT * 180.0,
     };
     if let Err(e) = ctx.editor.apply(Command::AccessoryEdit { field, value }) {
         *ctx.status = e;
@@ -1133,38 +1103,32 @@ pub fn input(ctx: &mut Ctx, i: &Input) {
         }
         match s.view_tool {
             1 => edit_camera(ctx, |camera| camera.distance -= dy as f32 * 0.1),
-            2 if camera_mode => middle_drag(ctx, dx, dy, m),
-            2 => pan(ctx, -(dx as f32) * drag_scale(m), dy as f32 * drag_scale(m)),
+            2 => view_drag(ctx, DragButton::Middle, dx, dy, m),
             _ => {}
         }
     }
 
     // ConsumeRightButtonDrag, ConsumeMiddleButtonPan and the wheel.
     let [px, py] = i.pixels;
-    let model_path = !camera_mode && bone_edit_path(ctx.editor);
-    if i.right == KeyState::Held && !model_path {
-        if camera_mode {
-            edit_camera(ctx, |camera| navigation::right_drag(camera, px, py, m));
-        } else if i.shift {
-            pan(ctx, -(px as f32) * 0.1, py as f32 * 0.1);
-        } else {
-            orbit(ctx, px, py, m);
+    if i.right == KeyState::Held {
+        view_drag(ctx, DragButton::Right, px, py, m);
+        if camera_mode && s.coordinate != 2 {
+            super::timeline::update(ctx, |p| {
+                if !p.global_rows[0] {
+                    p.select_only(mds_doc::GlobalTrack::Camera);
+                }
+            });
         }
     }
     if i.middle == KeyState::Held {
-        if camera_mode {
-            middle_drag(ctx, px, py, m);
-        } else {
-            let k = drag_scale(m);
-            pan(ctx, -(px as f32) * k, py as f32 * k);
-        }
+        view_drag(ctx, DragButton::Middle, px, py, m);
     }
     if i.wheel != 0.0 {
         if camera_mode && ctx.editor.doc.pmm.appearance.camera_parent_model >= 0 {
             edit_camera(ctx, |camera| {
                 camera.target[2] += f32::from(i.wheel.round() as i16) * 0.05
             });
-        } else if !model_path {
+        } else if camera_mode || !ctx.editor.doc.camera_follows_selected_model(playing) {
             edit_camera(ctx, |camera| {
                 navigation::wheel(camera, i.wheel.round() as i16)
             });

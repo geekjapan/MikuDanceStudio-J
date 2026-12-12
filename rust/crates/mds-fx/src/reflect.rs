@@ -7,6 +7,7 @@
 use std::fmt::Write;
 
 use crate::ast::{Annotation, Global, Value};
+use crate::numeric::fold;
 use crate::Effect;
 
 pub const CLASS_SCALAR: u8 = 0;
@@ -40,6 +41,17 @@ pub struct Shape {
 pub fn shape(ty: &str, column_major: bool) -> Option<Shape> {
     let ty = ty.trim();
     let (class, ty_id, rows, columns) = match ty {
+        "vector" => (CLASS_VECTOR, TYPE_FLOAT, 1, 4),
+        "matrix" => (
+            if column_major {
+                CLASS_MATRIX_COLUMNS
+            } else {
+                CLASS_MATRIX_ROWS
+            },
+            TYPE_FLOAT,
+            4,
+            4,
+        ),
         "string" => (CLASS_OBJECT, TYPE_STRING, 0, 0),
         "texture" => (CLASS_OBJECT, TYPE_TEXTURE, 0, 0),
         "texture2D" => (CLASS_OBJECT, TYPE_TEXTURE2D, 0, 0),
@@ -49,7 +61,7 @@ pub fn shape(ty: &str, column_major: bool) -> Option<Shape> {
                 ty.split_at(ty.find(|c: char| c.is_ascii_digit()).unwrap_or(ty.len()));
             let ty_id = match base {
                 "bool" => TYPE_BOOL,
-                "int" => TYPE_INT,
+                "int" | "uint" | "dword" => TYPE_INT,
                 "float" | "half" | "double" => TYPE_FLOAT,
                 _ => return None,
             };
@@ -129,92 +141,14 @@ fn is_column_major(modifiers: &[String]) -> bool {
 }
 
 /// D3DX reports `float2 K[6][9]` as one array of 54 elements. `None` when a dimension is not
-/// an integer literal.
+/// an integer constant.
 fn elements(array: &[String]) -> Option<u32> {
     if array.is_empty() {
         return Some(0);
     }
     array
         .iter()
-        .try_fold(1u32, |n, d| n.checked_mul(d.trim().parse().ok()?))
-}
-
-#[derive(Clone, Copy)]
-enum Num {
-    Int(i64),
-    Float(f32),
-}
-
-impl Num {
-    fn float(self) -> f32 {
-        match self {
-            Num::Int(i) => i as f32,
-            Num::Float(f) => f,
-        }
-    }
-
-    fn apply(self, op: &str, rhs: Num) -> Option<Num> {
-        if let (Num::Int(a), Num::Int(b)) = (self, rhs) {
-            return Some(Num::Int(match op {
-                "+" => a.checked_add(b)?,
-                "-" => a.checked_sub(b)?,
-                "*" => a.checked_mul(b)?,
-                _ => a.checked_div(b)?,
-            }));
-        }
-        let (a, b) = (self.float(), rhs.float());
-        Some(Num::Float(match op {
-            "+" => a + b,
-            "-" => a - b,
-            "*" => a * b,
-            _ => a / b,
-        }))
-    }
-}
-
-/// Folds an `Expr` of numbers, `+ - * /`, and parentheses the way D3DX folds an annotation
-/// initializer: integers stay integers until a float joins them, floats are 32-bit.
-fn fold(expr: &str) -> Option<Num> {
-    fn sum(t: &mut std::iter::Peekable<std::str::SplitWhitespace>) -> Option<Num> {
-        let mut acc = product(t)?;
-        while let Some(&op @ ("+" | "-")) = t.peek() {
-            t.next();
-            acc = acc.apply(op, product(t)?)?;
-        }
-        Some(acc)
-    }
-    fn product(t: &mut std::iter::Peekable<std::str::SplitWhitespace>) -> Option<Num> {
-        let mut acc = unary(t)?;
-        while let Some(&op @ ("*" | "/")) = t.peek() {
-            t.next();
-            acc = acc.apply(op, unary(t)?)?;
-        }
-        Some(acc)
-    }
-    fn unary(t: &mut std::iter::Peekable<std::str::SplitWhitespace>) -> Option<Num> {
-        let tok = t.next()?;
-        match tok {
-            "-" => Some(match unary(t)? {
-                Num::Int(i) => Num::Int(i.checked_neg()?),
-                Num::Float(f) => Num::Float(-f),
-            }),
-            "+" => unary(t),
-            "(" => {
-                let v = sum(t)?;
-                (t.next()? == ")").then_some(v)
-            }
-            _ => {
-                let lit = tok.trim_end_matches(['f', 'F', 'h', 'H']);
-                match lit.parse::<i64>() {
-                    Ok(i) if lit.len() == tok.len() => Some(Num::Int(i)),
-                    _ => lit.parse::<f32>().ok().map(Num::Float),
-                }
-            }
-        }
-    }
-    let mut t = expr.split_whitespace().peekable();
-    let v = sum(&mut t)?;
-    t.next().is_none().then_some(v)
+        .try_fold(1u32, |n, d| n.checked_mul(fold(d)?.int().try_into().ok()?))
 }
 
 /// The scalar components of `v`, as fx_reflect prints them: float bits, ints, and bools as 0/1.
@@ -223,15 +157,14 @@ fn components(v: &Value, ty: Option<Shape>, out: &mut Vec<String>) -> bool {
     let as_float = ty.is_some_and(|s| s.ty == TYPE_FLOAT);
     match v {
         Value::Int(n) if as_float => out.push(format!("\"0x{:08x}\"", (*n as f32).to_bits())),
-        Value::Int(n) => out.push(n.to_string()),
+        Value::Int(n) => out.push((*n as i32).to_string()),
         Value::Float(f) if as_float => out.push(format!("\"0x{:08x}\"", (*f as f32).to_bits())),
         Value::Float(f) => out.push((*f as i64).to_string()),
         Value::Bool(b) => out.push(u8::from(*b).to_string()),
         Value::Vector(items) => return items.iter().all(|i| components(i, ty, out)),
         Value::Expr(text) => match fold(text) {
             Some(n) if as_float => out.push(format!("\"0x{:08x}\"", n.float().to_bits())),
-            Some(Num::Int(i)) => out.push(i.to_string()),
-            Some(Num::Float(f)) => out.push((f as i64).to_string()),
+            Some(n) => out.push(n.int().to_string()),
             None => return false,
         },
         _ => return false,

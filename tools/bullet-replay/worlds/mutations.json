@@ -1,0 +1,688 @@
+{
+  "dbvt-broadphase": {
+    "budget": {
+      "file": "dbvt_broadphase.rs",
+      "first": 159,
+      "hits": 10,
+      "new": "0",
+      "old": "self.cache.pairs().len() * 10 / 100",
+      "sha256": "7996849fd8c76b68b0587fb3e0616f58e5b899eb61c7ca7889f236112dd9ec99",
+      "watched": [
+        3,
+        7
+      ]
+    },
+    "cleanup-leaf": {
+      "file": "dbvt_broadphase.rs",
+      "first": 102,
+      "hits": 1,
+      "new": "self.proxy(key).requested",
+      "old": "self.sets[usize::from(self.proxy(key).stage == FIXED)].volume(key)",
+      "sha256": "aeeb89269618ba2eabf7746189c8091474658cbff2a6551d94cbb12d2424f44e",
+      "watched": [
+        7
+      ]
+    },
+    "containment": {
+      "file": "dbvt.rs",
+      "first": 28,
+      "hits": 11,
+      "new": "if false && self.node(n).volume.contains(*volume) {",
+      "old": "if self.node(n).volume.contains(*volume) {",
+      "sha256": "70f68539b26de00e5aae841c521c0b3b383fa83cd74ff3801b2bbc1393e1ba41",
+      "watched": [
+        3,
+        6
+      ]
+    },
+    "cursor": {
+      "file": "dbvt_broadphase.rs",
+      "first": 128,
+      "hits": 29,
+      "new": "0",
+      "old": "(self.counters.cid + count) % self.cache.pairs().len()",
+      "sha256": "3f3976989730c65544a545d294ce982b226a15ae88f96637c3abfad7dceb7d77",
+      "watched": [
+        3
+      ]
+    },
+    "filter": {
+      "file": "dbvt_broadphase.rs",
+      "first": 15,
+      "hits": 14,
+      "new": "group: -1,\n            mask: -1,",
+      "old": "group,\n            mask,",
+      "sha256": "b801e2d014d4862f67f3aa22652050f814e36fb3845289044998701eeb4452cd",
+      "watched": [
+        7
+      ]
+    },
+    "live-reset": {
+      "file": "dbvt_broadphase.rs",
+      "first": 5,
+      "hits": 4,
+      "new": "if self.sets.iter().any(|tree| tree.leaf_count() > 0) { self.counters.gid = 0; }\n        if self.sets.iter().all(|tree| tree.leaf_count() == 0) {",
+      "old": "if self.sets.iter().all(|tree| tree.leaf_count() == 0) {",
+      "sha256": "d9a5eb4281cbc3da76939a26ed839e096602e46040de5a2844073fb2d8cf2193",
+      "watched": [
+        3
+      ]
+    },
+    "margin": {
+      "file": "dbvt_broadphase.rs",
+      "first": 16,
+      "hits": 24,
+      "new": "Some(0.0)",
+      "old": "Some(0.05)",
+      "sha256": "320181f0f830790b8cb016f3a2a4f3a1c84d48c959e6134faa13bc011b4fcc17",
+      "watched": [
+        6
+      ]
+    },
+    "migration": {
+      "file": "dbvt_broadphase.rs",
+      "first": 20,
+      "hits": 11,
+      "new": "let expanded = self.sets[0].volume(key);\n                self.sets[0].remove(key);\n                self.sets[1].insert(key, expanded);",
+      "old": "self.sets[0].remove(key);\n                self.sets[1].insert(key, self.proxy(key).requested);",
+      "sha256": "5941e6584fd81385c8cdfe1e8ccf13b3ce8ca0fb454f5324f7c45af3866ba87f",
+      "watched": [
+        6
+      ]
+    },
+    "order": {
+      "file": "dbvt.rs",
+      "first": 122,
+      "hits": 11,
+      "new": "Kind::Branch(c) => stack.extend(c.into_iter().rev()),",
+      "old": "Kind::Branch(c) => stack.extend(c),",
+      "sha256": "26ba04d616e1451f3596dda67aa0db22206a497fe099af5191071d83eccdbc9f",
+      "watched": [
+        7
+      ]
+    },
+    "query-side": {
+      "file": "dbvt_broadphase.rs",
+      "first": 14,
+      "hits": 64,
+      "new": "for tree in &sets[1..] {",
+      "old": "for tree in sets {",
+      "sha256": "b6039bb805a99a87d90334bb7beb65f1954566de5ecc15b458739302e6b8c481",
+      "watched": [
+        3,
+        7
+      ]
+    },
+    "reactivation": {
+      "file": "dbvt_broadphase.rs",
+      "first": 44,
+      "hits": 22,
+      "new": "self.sets[0].insert(key, requested);\n            collide = false;",
+      "old": "self.sets[0].insert(key, requested);\n            collide = true;",
+      "sha256": "fb78c09a2dee04e47c15e11d083d91ae6ced3bbafc98465afcdd5ed782677a88",
+      "watched": [
+        3,
+        7
+      ]
+    },
+    "release": {
+      "file": "dbvt_broadphase.rs",
+      "first": 92,
+      "hits": 20,
+      "new": "self.cache.remove_proxy(key, &self.states, |_| {});\n        let _ = release;",
+      "old": "self.cache.remove_proxy(key, &self.states, release);",
+      "sha256": "7ba90d628835a2d3dde97e0954625502b915faf8c027c54fd3e0aaf4f8857902",
+      "watched": [
+        9,
+        10
+      ]
+    },
+    "sign": {
+      "file": "dbvt_broadphase.rs",
+      "first": 50,
+      "hits": 9,
+      "new": "if delta.0[i] > 0.0",
+      "old": "if delta.0[i] < 0.0",
+      "sha256": "d6ec5193220cbbbf074ddf89c80e46fec12999af2fb5a8d2badc4fb1663b770a",
+      "watched": [
+        6
+      ]
+    },
+    "stage": {
+      "file": "dbvt_broadphase.rs",
+      "first": 28,
+      "hits": 13,
+      "new": "if self.proxy(key).requested == requested { return; }\n        let old = self.proxy(key).requested;",
+      "old": "let old = self.proxy(key).requested;",
+      "sha256": "87133d5dadc1621be3779c97c308819f56f36fde020176378ef60e5d0af40ab2",
+      "watched": [
+        5
+      ]
+    },
+    "teleport": {
+      "file": "dbvt_broadphase.rs",
+      "first": 19,
+      "hits": 23,
+      "new": "let mut padded = requested; padded.min = padded.min.sub(Vec3([0.05; 3])); self.sets[0].update(key, padded);",
+      "old": "self.sets[0].update(key, requested);",
+      "sha256": "69e4ea5f34b750d056cc3ed273befbca57ee1af5f8bb992d08fac49132d7af5e",
+      "watched": [
+        6
+      ]
+    }
+  },
+  "discrete-world": {
+    "default-force": {
+      "file": "discrete_collision_world.rs",
+      "first": 0,
+      "hits": 558,
+      "new": "force_update_all_aabbs: false,",
+      "old": "force_update_all_aabbs: true,",
+      "sha256": "9fc93ec8b63776d7588de9647e11a37261d46256c81024b15c2fea826baaa759",
+      "watched": [
+        "header"
+      ]
+    },
+    "expanded-registration": {
+      "file": "discrete_collision_world.rs",
+      "first": 5,
+      "hits": 508,
+      "new": "create_proxy(Aabb { min: min.sub(Vec3([0.02; 3])), max: max.add(Vec3([0.02; 3])) }, i, group, mask)",
+      "old": "create_proxy(Aabb { min, max }, i, group, mask)",
+      "sha256": "fc882a57499055c11294fe3646483b6d54683b1cd5abbd3651bcd1cb65c5ded2",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "force-disable": {
+      "file": "discrete_collision_world.rs",
+      "first": 406,
+      "hits": 8,
+      "new": ".force_activation_state(ActivationState::DisableSimulation)",
+      "old": ".set_activation_state(ActivationState::DisableSimulation)",
+      "sha256": "a13393647e3073a53f612b8c6cd6b9f3e73f6ea2e8b912bcffa07e2d0e2e05bb",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "ignore-inactive": {
+      "file": "discrete_collision_world.rs",
+      "first": 189,
+      "hits": 28,
+      "new": "true",
+      "old": "self.force_update_all_aabbs || self.objects.objects()[i].activation.is_active()",
+      "sha256": "0dc9da7975c3c49714ad9d9be9519abdf00217a6b0fceb5c5a805723f3365547",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "inclusive-huge-boundary": {
+      "file": "discrete_collision_world.rs",
+      "first": 398,
+      "hits": 12,
+      "new": "max.sub(min).length2() <= 1e12",
+      "old": "max.sub(min).length2() < 1e12",
+      "sha256": "df2e91480087d1d97d3e229aa872d46bb501059254f0bee95a29196ff07f4c7e",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "interpolation-bound": {
+      "file": "discrete_collision_world.rs",
+      "first": 150,
+      "hits": 7,
+      "new": "let (min, max) = self.objects.data()[i].shape.aabb(self.objects.bodies()[i].snapshot().interpolation_world);\n        let threshold = Vec3([0.02; 3]);",
+      "old": "let threshold = Vec3([0.02; 3]);",
+      "sha256": "8d8a4fbdc7bbcfd85592bd0cd616b98cd9e50322bfb60b480375a3c0e12b381d",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "kinematic-huge-exemption": {
+      "file": "discrete_collision_world.rs",
+      "first": 446,
+      "hits": 12,
+      "new": "collision_flags & 3 != 0",
+      "old": "collision_flags & 1 != 0",
+      "sha256": "72eb2b9ddbe42f75af53d404df77d4a0d26ffac04c3652e3c5a9ddc02f3e07c8",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "motion-bound": {
+      "file": "discrete_collision_world.rs",
+      "first": 152,
+      "hits": 7,
+      "new": "let (min, max) = self.objects.data()[i].shape.aabb(self.objects.data()[i].motion.get_world_transform());\n        let threshold = Vec3([0.02; 3]);",
+      "old": "let threshold = Vec3([0.02; 3]);",
+      "sha256": "dfc6c44f5a65a0d4fe8d8233e8e3524bf7099a4eac9f4c2515516c6339b3f454",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "non-static-only": {
+      "file": "discrete_collision_world.rs",
+      "first": 171,
+      "hits": 22,
+      "new": "for i in self.objects.non_static().to_vec() {",
+      "old": "for i in 0..self.proxy_by_body.len() {",
+      "sha256": "46861fba20a8dcd5bae2dc6df3dd016fa82db383cbe23bb372a53c21cd15ebf2",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "omit-dispatch": {
+      "file": "discrete_collision_world.rs",
+      "first": 8,
+      "hits": 128,
+      "new": "let _ = (algorithm, keys, &owners, &views);",
+      "old": "dispatcher.near_pair(algorithm, keys.map(|key| owners[&key.0]), &views);",
+      "sha256": "0d8d12191f190a0dd46f7b44d3e7d4e1ba27ffe0858354a80f667f4534313e18",
+      "watched": [
+        "events",
+        "pairs",
+        "manifolds"
+      ]
+    },
+    "omit-linear-preclean": {
+      "file": "discrete_collision_world.rs",
+      "first": 706,
+      "hits": 1,
+      "new": "",
+      "old": "            self.broadphase.for_each_algorithm(|keys, algorithm| {\n                if keys.contains(&key) {\n                    if let Some(live) = *algorithm {\n                        self.dispatcher.release(live);\n                        *algorithm = None;\n                    }\n                }\n            });",
+      "sha256": "218b1c0474a90c5bf48226b6c731be0a00338a3030a9f0ca943f6401abf81013",
+      "watched": [
+        "events",
+        "pairs",
+        "manifolds"
+      ]
+    },
+    "omit-pair-calculation": {
+      "file": "discrete_collision_world.rs",
+      "first": 691,
+      "hits": 16,
+      "new": "",
+      "old": "broadphase.calculate_overlapping_pairs(|key| dispatcher.release(key));",
+      "sha256": "8720c55f2a8f42f8a175ea39824bd4cab67d1374f66271445769506b47e108e2",
+      "watched": [
+        "events",
+        "pairs",
+        "manifolds"
+      ]
+    },
+    "one-sided-margin": {
+      "file": "discrete_collision_world.rs",
+      "first": 7,
+      "hits": 208,
+      "new": "let min = min;",
+      "old": "let min = min.sub(threshold);",
+      "sha256": "9265c6f1a6f51ac37113124dc2b2dee34b5ae0512afc8ee2b6bd06cf2f952f38",
+      "watched": [
+        "bodies"
+      ]
+    },
+    "recreate-dispatcher": {
+      "file": "discrete_collision_world.rs",
+      "first": 9,
+      "hits": 127,
+      "new": "broadphase.for_each_algorithm(|_, slot| { if let Some(key) = slot.take() { dispatcher.release(key); } });\n        *dispatcher = CollisionDispatcher::new();\n        broadphase.calculate_overlapping_pairs(|key| dispatcher.release(key));",
+      "old": "broadphase.calculate_overlapping_pairs(|key| dispatcher.release(key));",
+      "sha256": "5a09e815c4eaf7d08e134c6119b84317c77a2c9d642ca4ea8e3cbebb8616eead",
+      "watched": [
+        "events",
+        "pairs",
+        "manifolds"
+      ]
+    },
+    "reverse-dispatch-order": {
+      "file": "discrete_collision_world.rs",
+      "first": 670,
+      "hits": 37,
+      "new": "        let mut ordered = Vec::new();\n        broadphase.for_each_algorithm(|keys, slot| ordered.push((keys, slot.take())));\n        ordered.reverse();\n        for (keys, slot) in &mut ordered {\n            dispatcher.near_pair(slot, keys.map(|key| owners[&key.0]), &views);\n        }\n        broadphase.for_each_algorithm(|keys, slot| {\n            *slot = ordered.iter().find(|entry| entry.0 == keys).unwrap().1;\n        });",
+      "old": "        broadphase.for_each_algorithm(|keys, algorithm| {\n            dispatcher.near_pair(algorithm, keys.map(|key| owners[&key.0]), &views);\n        });",
+      "sha256": "bb1a16f8cfff88003dd99c9d028cdd9df0bbf71d790bdf688c7ca627a4c9d1cf",
+      "watched": [
+        "events",
+        "pairs",
+        "manifolds"
+      ]
+    },
+    "reverse-owner-order": {
+      "file": "discrete_collision_world.rs",
+      "first": 8,
+      "hits": 78,
+      "new": "dispatcher.near_pair(algorithm, [owners[&keys[1].0], owners[&keys[0].0]], &views);",
+      "old": "dispatcher.near_pair(algorithm, keys.map(|key| owners[&key.0]), &views);",
+      "sha256": "cea906079c98df1099c3cacd3e9b1329cc8836dae6e58735091a156edefd8b87",
+      "watched": [
+        "events",
+        "pairs",
+        "manifolds"
+      ]
+    },
+    "zero-margin": {
+      "file": "discrete_collision_world.rs",
+      "first": 7,
+      "hits": 210,
+      "new": "let threshold = Vec3([0.0; 3]);",
+      "old": "let threshold = Vec3([0.02; 3]);",
+      "sha256": "9b5d2e2d838141dd2d1bd6b6e364ba28c0cc577fcd26fe7fdea507e5d84a30ec",
+      "watched": [
+        "bodies"
+      ]
+    }
+  },
+  "dynamics-world": {
+    "contact-only-union": {
+      "file": "discrete_dynamics_world.rs",
+      "first": 210,
+      "hits": 1,
+      "new": "self.islands.calculate(objects, pairs.filter(|pair| manifolds.iter().any(|m| !m.manifold.contacts().is_empty() && (m.bodies == *pair || m.bodies == [pair[1], pair[0]]))), &constraints);",
+      "old": "self.islands.calculate(objects, pairs, &constraints);",
+      "sha256": "34737e1881d2da9fe4990dcb59ae7786c2cb7f727d7fe2d7dd601a869ab21227",
+      "watched": [
+        "schedule"
+      ]
+    },
+    "executed-return": {
+      "file": "discrete_dynamics_world.rs",
+      "first": 3,
+      "hits": 5,
+      "new": "Ok(step.executed)",
+      "old": "Ok(step.requested)",
+      "sha256": "55b3eb9389c46389e9d0053751dcc598fc4ac8c98ac7da75b4461dd3a7d28582",
+      "watched": [
+        "result"
+      ]
+    },
+    "force-clear": {
+      "file": "discrete_dynamics_world.rs",
+      "first": 10,
+      "hits": 57,
+      "new": "let _ = objects;",
+      "old": "objects.clear_forces();",
+      "sha256": "ff32589953a07a834ce197fd8e4e3fb872cb97944448af45f597fbfd65542d5c",
+      "watched": [
+        "dynamics"
+      ]
+    },
+    "missing-impulse-writeback": {
+      "file": "solver.rs",
+      "first": 19,
+      "hits": 64,
+      "new": "let saved: Vec<_> = manifolds.iter().map(|m| m.points.iter().map(|p| p.applied_impulse).collect::<Vec<_>>()).collect();\n    solver.writeback(bodies, manifolds);\n    for (m, saved) in manifolds.iter_mut().zip(saved) { for (p, value) in m.points.iter_mut().zip(saved) { p.applied_impulse = value; } }",
+      "old": "solver.writeback(bodies, manifolds);",
+      "sha256": "62f123a179bf771b3059d1600365cca239141ddaa72aac3a7c6a8eb7e9dc18ab",
+      "watched": [
+        "contacts"
+      ]
+    },
+    "pair-owner": {
+      "file": "discrete_collision_world.rs",
+      "first": 78,
+      "hits": 12,
+      "new": "pair.proxies.map(|_| 0)",
+      "old": "pair.proxies.map(|key| broadphase.owner(key))",
+      "sha256": "7b65b7a274d5bc656d8af0710d274b43615d0323ac021e0226db98de2038128f",
+      "watched": [
+        "schedule"
+      ]
+    },
+    "substep-gravity": {
+      "file": "discrete_dynamics_world.rs",
+      "first": 10,
+      "hits": 53,
+      "new": "for _ in 0..step.executed {\n                collision.objects_mut().apply_gravity();",
+      "old": "for _ in 0..step.executed {",
+      "sha256": "0bfc8ef2698e52b6387faf0d31a5f43da584da84960fa03ae22827ac3441634c",
+      "watched": [
+        "dynamics"
+      ]
+    },
+    "workspace-group-reset": {
+      "file": "discrete_dynamics_world.rs",
+      "first": 78,
+      "hits": 11,
+      "new": "if island.manifolds.iter().all(|&index| island_manifolds[index].bodies.iter().all(|&body| !bodies[body].snapshot().is_kinematic)) && constraints.iter().all(|&index| joints[index].bodies.iter().all(|&body| !bodies[body].snapshot().is_kinematic)) { *workspace = SolverWorkspace::default(); }\n                        result = solve_group(",
+      "old": "result = solve_group(",
+      "sha256": "85f4a1a1814b141e6b4eb2bc582fb633903decfbd2ac39ca021041c78d352a19",
+      "watched": [
+        "workspace"
+      ]
+    },
+    "workspace-step-reset": {
+      "file": "discrete_dynamics_world.rs",
+      "first": 90,
+      "hits": 4,
+      "new": "self.solver = SolverWorkspace::default();\n        let workspace = &mut self.solver;",
+      "old": "let workspace = &mut self.solver;",
+      "sha256": "3b092c62eb678df742ff7a1cda87fc08cf727106ab265b2001a92a593666b7db",
+      "watched": [
+        "workspace"
+      ]
+    },
+    "wrong-com": {
+      "file": "world_objects.rs",
+      "first": 10,
+      "hits": 84,
+      "new": "self.bodies[i].set_world_transform(predicted);",
+      "old": "self.bodies[i].set_center_of_mass_transform(predicted);",
+      "sha256": "5cf4bb1f4b81e87fafdda0540f0fa5359c9b4bd86afedf7a3222f33a905f7fa0",
+      "watched": [
+        "dynamics"
+      ]
+    },
+    "zero-step-sync": {
+      "file": "discrete_dynamics_world.rs",
+      "first": 200,
+      "hits": 2,
+      "new": "if step.executed == 0 && step.remainder < 0.0 {",
+      "old": "if step.executed == 0 {",
+      "sha256": "78f0b573b21950734f8bf2a083e7a044bf56d07aac502d2beca684e0ef80c7d7",
+      "watched": [
+        "bodies",
+        "result"
+      ]
+    }
+  },
+  "mmd-collision": {
+    "deferred-release": {
+      "file": "mmd_collision_world.rs",
+      "first": 11,
+      "hits": 22,
+      "new": "crate::observer::defer(key.0);",
+      "old": "dispatcher.release(key);",
+      "sha256": "b64696c349e6a85f7e8c7991a48129a997a86038de29cdbc4abda798cdf9f463",
+      "watched": [
+        "events"
+      ]
+    },
+    "expanded-registration": {
+      "file": "mmd_collision_world.rs",
+      "first": 5,
+      "hits": 177,
+      "new": "self.sweep.add(min.sub(Vec3([0.02; 3])), max.add(Vec3([0.02; 3])), i, group, mask, 0)",
+      "old": "self.sweep.add(min, max, i, group, mask, 0)",
+      "sha256": "80fd9ee1d47b05c4e15a6bc46735222dadac15d79cda06d1b393d1b92e1f3ee4",
+      "watched": [
+        "sap"
+      ]
+    },
+    "force-disable": {
+      "file": "mmd_collision_world.rs",
+      "first": 485,
+      "hits": 8,
+      "new": ".force_activation_state(ActivationState::DisableSimulation)",
+      "old": ".set_activation_state(ActivationState::DisableSimulation)",
+      "sha256": "31c84368f729d193a9591cceb76addb627be70e0d9677b5a70f208530355f91f",
+      "watched": [
+        "activation"
+      ]
+    },
+    "ground-filter": {
+      "file": "mmd_collision_world.rs",
+      "first": 0,
+      "hits": 557,
+      "new": "let [group, mask] = if i == 0 { [1, -1] } else { objects.data()[i].filter };",
+      "old": "let [group, mask] = objects.data()[i].filter;",
+      "sha256": "6e221a569e82449c38301c4bc610cdf7cc45613f610c3843afa8dabcd5aa3b3b",
+      "watched": [
+        "filter"
+      ]
+    },
+    "ground-restitution": {
+      "file": "mmd_collision_world.rs",
+      "first": 0,
+      "hits": 557,
+      "new": "        let mut objects = objects;\n        objects.solver_parts().0[0].set_restitution(0.0);\n        collision.register(&objects, 0);",
+      "old": "        collision.register(&objects, 0);",
+      "sha256": "fe1756807b96ff7c1a01aea9403c9517e85e82f096dfd7bfebcf09d597b6a383",
+      "watched": [
+        "restitution"
+      ]
+    },
+    "inclusive-huge-boundary": {
+      "file": "mmd_collision_world.rs",
+      "first": 482,
+      "hits": 16,
+      "new": "max.sub(min).length2() <= 1e12",
+      "old": "max.sub(min).length2() < 1e12",
+      "sha256": "89678c376e2f5bc4fba848a75ddadd91f176ed2328e604a02e2ca2b7a22bff8f",
+      "watched": [
+        "sap"
+      ]
+    },
+    "joint-collision-suppression": {
+      "file": "mmd_collision_world.rs",
+      "first": 383,
+      "hits": 12,
+      "new": "{ let _ = uid; self.objects.create_joint(desc, None) }",
+      "old": "self.objects.create_joint(desc, Some(uid))",
+      "sha256": "cc4a7ac5c8a3cd896fad501b710e054b660cde5b6dec441e06e6ba49a9260d5b",
+      "watched": [
+        "manifold-bodies"
+      ]
+    },
+    "kinematic-huge-exemption": {
+      "file": "mmd_collision_world.rs",
+      "first": 510,
+      "hits": 16,
+      "new": "collision_flags & 3 != 0",
+      "old": "collision_flags & 1 != 0",
+      "sha256": "2d699a22a8adc44b9af2d09800bb769b8b9497dfc4b5ce5b0666a4446120b383",
+      "watched": [
+        "sap"
+      ]
+    },
+    "mode-zero-dynamic": {
+      "file": "mmd_collision_world.rs",
+      "first": 224,
+      "hits": 125,
+      "new": "self.objects.create_mmd_body(desc, mode.max(1))?",
+      "old": "self.objects.create_mmd_body(desc, mode)?",
+      "sha256": "81d6c5a20c195dab4c71b6b9fc37d5adaf6948a5f473f70a40664791e1203aaa",
+      "watched": [
+        "mass-flags"
+      ]
+    },
+    "motion-bound": {
+      "file": "mmd_collision_world.rs",
+      "first": 11,
+      "hits": 50,
+      "new": "let (min, max) = objects.data()[i].shape.aabb(objects.data()[i].motion.get_world_transform());\n        let threshold = Vec3([0.02; 3]);",
+      "old": "let threshold = Vec3([0.02; 3]);",
+      "sha256": "fa44d20399b3a963264e309d32e7e2f32e4a2500d2df21fb2f713f7de976506c",
+      "watched": [
+        "sap"
+      ]
+    },
+    "motion-moves-current": {
+      "file": "mmd_collision_world.rs",
+      "first": 345,
+      "hits": 6,
+      "new": "{ self.objects.set_motion_state(body, world)?; self.objects.reseat(body, world) }",
+      "old": "self.objects.set_motion_state(body, world)",
+      "sha256": "9460184729bee70041924e811c54e9235369de411f41a9a9ecd64cbebc237cba",
+      "watched": [
+        "current-transform"
+      ]
+    },
+    "omit-preclean": {
+      "file": "mmd_collision_world.rs",
+      "first": 611,
+      "hits": 1,
+      "new": "if false && keys.contains(&key) {",
+      "old": "if keys.contains(&key) {",
+      "sha256": "8f5c3f0f7ce30df6b9b7361466efbdbddbbb462910a05de870d472560196f096",
+      "watched": [
+        "events"
+      ]
+    },
+    "recreate-dispatcher": {
+      "file": "mmd_collision_world.rs",
+      "first": 9,
+      "hits": 253,
+      "new": "        self.sweep.for_each_algorithm(|_, slot| { if let Some(key) = slot.take() { self.dispatcher.release(key); } });\n        self.dispatcher = CollisionDispatcher::new();\n        self.sweep.calculate_overlapping_pairs();",
+      "old": "        self.sweep.calculate_overlapping_pairs();",
+      "sha256": "4d1c9481d88dd5a74bd2b48cb78bb7ef8736bf2f33be8e522ef4c553e63d7cee",
+      "watched": [
+        "events"
+      ]
+    },
+    "reseat-keeps-interpolation-velocity": {
+      "file": "mmd_collision_world.rs",
+      "first": 347,
+      "hits": 6,
+      "new": "{\n            let i = self.objects.index(body)?;\n            let before = self.objects.bodies()[i].snapshot();\n            self.objects.reseat(body, world)?;\n            self.objects.solver_parts().0[i].set_interpolation_velocities(before.interpolation_linear_velocity, before.interpolation_angular_velocity);\n            Ok(())\n        }",
+      "old": "self.objects.reseat(body, world)",
+      "sha256": "91e3e6a00b92329f88fa75904a989c8369cb78aac3d89c3fa47c2d87c8d90639",
+      "watched": [
+        "interpolation-velocity"
+      ]
+    },
+    "reverse-dispatch-order": {
+      "file": "mmd_collision_world.rs",
+      "first": 7,
+      "hits": 248,
+      "new": "        let mut ordered = Vec::new();\n        self.sweep.for_each_algorithm(|keys, slot| ordered.push((keys, slot.take())));\n        ordered.reverse();\n        for (keys, slot) in &mut ordered {\n            dispatcher.near_pair(slot, keys.map(|key| owners[&key.0]), &views);\n        }\n        self.sweep.for_each_algorithm(|keys, slot| {\n            *slot = ordered.iter().find(|entry| entry.0 == keys).unwrap().1;\n        });",
+      "old": "        self.sweep.for_each_algorithm(|keys, algorithm| {\n            dispatcher.near_pair(algorithm, keys.map(|key| owners[&key.0]), &views);\n        });",
+      "sha256": "13ed19e577219e7e8555982679b5aa67ff86d886d6eeb5581d1957bee9db1c48",
+      "watched": [
+        "dispatch-order"
+      ]
+    },
+    "reverse-owner-order": {
+      "file": "mmd_collision_world.rs",
+      "first": 7,
+      "hits": 271,
+      "new": "[owners[&keys[1].0], owners[&keys[0].0]]",
+      "old": "keys.map(|key| owners[&key.0])",
+      "sha256": "abf2bca8f3fc856cd9188b2e0e473c9bc81e2bcb3b9789c218ac5a20dc38d15e",
+      "watched": [
+        "manifold-bodies"
+      ]
+    },
+    "stop-clears-interpolation-velocity": {
+      "file": "mmd_collision_world.rs",
+      "first": 350,
+      "hits": 6,
+      "new": "{\n            self.objects.stop_at(body, origin)?;\n            let i = self.objects.index(body)?;\n            self.objects.solver_parts().0[i].set_interpolation_velocities(Vec3::ZERO, Vec3::ZERO);\n            Ok(())\n        }",
+      "old": "self.objects.stop_at(body, origin)",
+      "sha256": "acd692731cf8c032dca37c7d1e92432d577456ce7358e98373bb65153753d394",
+      "watched": [
+        "interpolation-velocity"
+      ]
+    },
+    "zero-margin": {
+      "file": "mmd_collision_world.rs",
+      "first": 7,
+      "hits": 353,
+      "new": "let threshold = Vec3([0.0; 3]);",
+      "old": "let threshold = Vec3([0.02; 3]);",
+      "sha256": "11e4e7ba2b01b818e417487c4538c2a851f026c8c3b7e3a1cdec92ddd976aab6",
+      "watched": [
+        "sap"
+      ]
+    }
+  }
+}

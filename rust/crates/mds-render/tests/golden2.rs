@@ -500,13 +500,13 @@ fn accessory_30() {
 }
 
 #[test]
-#[ignore = "within 4 is 0.99927, max 107: the edge hull and the body of a translucent face meet in a 23 px sliver (depth rounding), and the translucent faces' edges"]
+#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 130 画素（許容 20）、最大 47"]
 fn skin_0() {
     gate("skin", 0);
 }
 
 #[test]
-#[ignore = "within 4 is 0.99889: the translucent faces and their edges"]
+#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 211 画素（許容 20）、最大 47"]
 fn skin_30() {
     gate("skin", 30);
 }

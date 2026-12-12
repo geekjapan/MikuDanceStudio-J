@@ -15,7 +15,8 @@ struct Scene {
     // The ground shadow color and alpha.
     ground_shadow: vec4<f32>,
     // x: the height the ground shadow is lifted to; yz: the multisample position this
-    // render stands for, in pixels from the pixel center (y down); w unused.
+    // render stands for, in pixels from the pixel center (y down).
+    // w は固定機能の透視投影で複数の描画に共通の頂点位置を使うときに 1。
     ground_shadow_plane: vec4<f32>,
     // Self-shadow: the light view projection of a scene point (`view::self_shadow_matrices`).
     light_view_proj: mat4x4<f32>,
@@ -76,10 +77,27 @@ fn shifted(clip: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(clip.x + scene.screen.z * clip.w, clip.y + scene.screen.w * clip.w, clip.z, clip.w);
 }
 
+// D3D9 の MSAA では一度の投影で全サンプルの被覆と深度が決まる。
+// 個別描画では View::clip と同じ順で積和を取り、シフトの前に本体と
+// 輪郭の XY を同じ 1/256 画素単位にそろえる。Z と W は丸めない。
+fn model_clip(p: vec3<f32>) -> vec4<f32> {
+    let m = scene.view_proj;
+    if scene.ground_shadow_plane.w == 0.0 {
+        return shifted(m * vec4<f32>(p, 1.0));
+    }
+    let c = m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3];
+    if c.w <= 0.0 || c.z < 0.0 {
+        return shifted(c);
+    }
+    let scale = scene.screen.xy * (256.0 * 0.5);
+    let xy = round((c.xy / c.w) * scale) / scale * c.w;
+    return shifted(vec4<f32>(xy, c.zw));
+}
+
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
     var o: VsOut;
-    o.clip = shifted(scene.view_proj * vec4<f32>(v.position, 1.0));
+    o.clip = model_clip(v.position);
     o.world = v.position;
     o.normal = v.normal;
     o.uv = v.uv;
@@ -315,7 +333,7 @@ fn fs_picture(i: PictureOut) -> @location(0) vec4<f32> {
 @vertex
 fn vs_edge(v: EdgeIn) -> EdgeOut {
     var o: EdgeOut;
-    o.clip = shifted(scene.view_proj * vec4<f32>(v.position, 1.0));
+    o.clip = model_clip(v.position);
     o.color = v.color;
     return o;
 }

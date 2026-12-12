@@ -17,6 +17,7 @@ import _build
 
 DATA = HERE / 'data'
 MANIFEST_SHA256 = '129e134dd484017c5ea4524ce7271240733f9967240a037fd3a2ac09826b6590'
+MUTATIONS_SHA256 = '5e8c6dcef4f53f362f35e5c486d16be6da53fd5bc73addc6c846076358c051be'
 MODES = ('ascending', 'descending', 'alternating', 'ordinary')
 POLICIES = ('generic-reference', 'mmd-win64-sse')
 
@@ -72,27 +73,28 @@ def execute(exe, name, policy, data):
     return result.stdout
 
 
-def compare(expected, actual):
+def compare(expected, actual, context=''):
     if expected == actual:
         return
     offset = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
                   min(len(expected), len(actual)))
     line = expected.count(b'\n', 0, offset) + 1
-    raise ValueError(f'出力 {line} 行目、先頭から {offset} バイト後に差異 '
+    raise ValueError(f'{context}出力 {line} 行目、先頭から {offset} バイト後に差異 '
                      f'旧版 {expected[offset:offset+48]!r} Rust {actual[offset:offset+48]!r}')
 
 
 def rejection_checks(exe, name, commands):
     """実際の Rust 入力処理に不正な命令と空の木の偽の再利用ノードを渡す。"""
     first = commands.partition(b'\n')[0] + b'\n'
-    cases = [('unknown', b'?\n', b'unknown ')]
+    reason = b'unknown operation' if name == 'dbvt-broadphase' else b'unknown command ?'
+    cases = [('unknown', b'?\n', reason)]
     if name == 'dbvt-broadphase':
         cases.append(('cached-node', b'B 0 1 0 -\n', b'native cached-free coverage'))
     elif name != 'mmd-collision':
         cases.append(('cached-node', b'BIND 0 1 0 0\n', b'native cached-free coverage'))
     for label, suffix, reason in cases:
         result = run(exe, name, POLICIES[0], first + suffix)
-        require(result.returncode != 0 and reason in result.stderr,
+        require(result.returncode > 0 and reason in result.stderr,
                 f'不正入力を所定の理由で拒否しなかった {name} {label} {result.stderr[:300]!r}')
     return [label for label, _, _ in cases]
 
@@ -115,12 +117,62 @@ def replay(exe, name, suite, report, out):
             result.update(output_sha256=digest(actual), output_bytes=len(actual))
             if actual != expected:
                 (out / 'actual.txt').write_bytes(actual)
-            compare(expected, actual)
+            compare(expected, actual, f'{name} {policy} {mode} ')
             print('一致', name, policy, mode, len(actual), flush=True)
     report['rejected'] = rejection_checks(exe, name, commands)
 
 
-def check(folder, out, report):
+def mutation_index():
+    raw = (HERE / 'mutations.json').read_bytes()
+    require(digest(raw) == MUTATIONS_SHA256, '異常対照の目録が異なる')
+    return json.loads(raw)
+
+
+def validate_mutation(output, clean_hash, expected_hash):
+    observed = digest(output)
+    require(observed != clean_hash, '異常対照が通常出力と同じ')
+    require(observed == expected_hash, '異常対照の出力が旧検査で確認した差異と異なる')
+    return observed
+
+
+def mutation_checks(folder, reference, report):
+    """旧版が確認した 60 件の観測差を、実際のソース変更と再コンパイルで再現する。"""
+    inventory = mutation_index()
+    report.update(mutations_sha256=MUTATIONS_SHA256, mutation_baselines={}, mutations={})
+    core = folder / 'core'
+    clean = {path.name: path.read_bytes() for path in core.glob('*.rs')}
+    for name, changes in inventory.items():
+        suite = reference['suites'][name]
+        commands = read_fixture(name, suite, 'commands.txt')
+        # 旧検査と同じ最適化設定で、変更前のソースも同じホストで再コンパイルする。
+        optimize = name != 'dbvt-broadphase'
+        baseline = _build.compile_runner(folder, optimize=optimize)
+        ordinary = execute(baseline, name, POLICIES[0], commands)
+        compare(read_fixture(name, suite, 'expected.xz'), ordinary, f'{name} 異常対照の基準 ')
+        original_hash = digest(ordinary)
+        report['mutation_baselines'][name] = {'optimized': optimize, 'output_sha256': original_hash}
+        results = report['mutations'][name] = {}
+        for label, change in changes.items():
+            filename = change['file']
+            path = core / filename
+            original = clean[filename]
+            require(all((core / p).read_bytes() == data for p, data in clean.items()),
+                    f'対照の変更が混在 {label}')
+            replacement = _build.replace_once(original.decode(), change['old'], change['new']).encode()
+            result = results[label] = {'file': filename, 'source_sha256': digest(replacement),
+                                       'legacy_first': change['first'], 'legacy_hits': change['hits'],
+                                       'legacy_fields': change['watched']}
+            try:
+                path.write_bytes(replacement)
+                exe = _build.compile_runner(folder, optimize=optimize)
+                raw = execute(exe, name, POLICIES[0], commands)
+                result['output_sha256'] = validate_mutation(raw, original_hash, change['sha256'])
+            finally:
+                path.write_bytes(original)
+            print('異常対照一致', name, label, result['output_sha256'], flush=True)
+
+
+def check(folder, out, report, mutations):
     reference = manifest()
     report.update(source=reference['source'], reference_policy=reference['policy'],
                   manifest_sha256=MANIFEST_SHA256, platform=platform.platform(),
@@ -129,9 +181,12 @@ def check(folder, out, report):
     report['source_files'] = _build.source_files()
     report['compiled_sources'] = _build.prepare(folder)
     exe = _build.compile_runner(folder)
+    report['runner_sha256'] = digest(exe.read_bytes())
     for name, suite in reference['suites'].items():
         report['suites'][name] = {}
         replay(exe, name, suite, report['suites'][name], out)
+    if mutations:
+        mutation_checks(folder, reference, report)
     require(report['source_files'] == _build.source_files(), '実行中に検査対象ソースが変化した')
 
 
@@ -141,6 +196,7 @@ def main():
     sys.stderr.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out-dir', type=Path, required=True, help='検証結果を保存する新規ディレクトリ')
+    parser.add_argument('--mutations', action='store_true', help='Rust 異常対照 60 件を再ビルドして照合')
     args = parser.parse_args()
     out = args.out_dir.resolve()
     if out.exists():
@@ -149,7 +205,7 @@ def main():
     report = {'status': 'FAIL'}
     try:
         with TemporaryDirectory(dir=out) as directory:
-            check(Path(directory), out, report)
+            check(Path(directory), out, report, args.mutations)
         report['status'] = 'PASS'
     except (ValueError, OSError, lzma.LZMAError, subprocess.SubprocessError) as error:
         report['error'] = str(error)

@@ -56,7 +56,7 @@ class ReplayTests(unittest.TestCase):
                 check.execute(None, 'test', 'generic-reference', b'')
 
     def test_non_specific_rejection_is_an_error(self):
-        for code, stderr in ((0, b'unknown command'), (-1, b'crash')):
+        for code, stderr in ((0, b'unknown command ?'), (1, b'unknown input'), (-1, b'unknown command ?')):
             result = subprocess.CompletedProcess([], code, stderr=stderr)
             with patch.object(check, 'run', return_value=result), self.assertRaises(ValueError):
                 check.rejection_checks(None, 'mmd-collision', b'H test public\n')
@@ -65,6 +65,18 @@ class ReplayTests(unittest.TestCase):
         for text in ('new', 'old old'):
             with self.assertRaises(ValueError):
                 check._build.replace_once(text, 'old', 'new')
+
+    def test_control_needs_the_specific_difference(self):
+        normal = check.digest(b'ordinary')
+        expected = check.digest(b'known malfunction')
+        self.assertEqual(check.validate_mutation(b'known malfunction', normal, expected), expected)
+        for raw in (b'ordinary', b'other difference', b'known malfunctio'):
+            with self.assertRaises(ValueError):
+                check.validate_mutation(raw, normal, expected)
+
+    def test_control_inventory(self):
+        expected = {'dbvt-broadphase': 15, 'discrete-world': 17, 'dynamics-world': 10, 'mmd-collision': 18}
+        self.assertEqual({k: len(v) for k, v in check.mutation_index().items()}, expected)
 
     def test_output_directory_must_be_new(self):
         with TemporaryDirectory() as directory:

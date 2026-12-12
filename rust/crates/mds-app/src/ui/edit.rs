@@ -445,6 +445,10 @@ fn numeric_input(ctx: &mut Ctx) -> Result<(), String> {
 const PI_LIT: f64 = 3.141592025756836;
 
 fn commit_numeric_input(ctx: &mut Ctx, fields: &[Field]) -> Result<(), String> {
+    // ボーンの各欄は別々に確定するので、先に全欄を検査する。
+    if fields.iter().any(|f| f.edited() && !f.float().is_finite()) {
+        return Err("numeric input out of range".into());
+    }
     if camera_mode(ctx) {
         let s = ctx.editor.doc.pmm.camera_state;
         let flip = ctx.editor.doc.pmm.appearance.camera_parent_model >= 0;

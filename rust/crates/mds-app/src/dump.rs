@@ -18,6 +18,8 @@
 
 mod probe;
 pub use probe::{run_msaa_probe, run_probe, Probe};
+mod mesh;
+pub use mesh::run_mesh;
 mod trace;
 pub use trace::run_trace;
 

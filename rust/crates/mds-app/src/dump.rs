@@ -223,10 +223,44 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
     Ok(())
 }
 
-/// A native diagnostic cannot answer the PMM loader's request for a
-/// replacement accessory. Check the loaded meshes before starting playback.
+/// RestoreSceneMedia opens WAV only when enabled, and tries every nonempty
+/// AVI and picture path before it reads the display flags. A headless
+/// diagnostic cannot dismiss a loader dialog.
+fn checked_media(
+    doc: &mds_doc::Document,
+    dir: &Path,
+) -> Result<Option<std::sync::Arc<mds_render::Image>>, String> {
+    use mds_media::wav::{Error, Reject, Wave};
+
+    let pmm = &doc.pmm;
+    if pmm.wave.enabled != 0 {
+        let path = scene::resolve(dir, &pmm.wave.path.text);
+        if let Err(e @ (Error::Io(_) | Error::Reject(Reject::NotPcm))) = Wave::load(&path) {
+            return Err(format!("{}: {e}", path.display()));
+        }
+    }
+    if !pmm.avi.path.text.is_empty() {
+        let path = scene::resolve(dir, &pmm.avi.path.text);
+        let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        mds_media::movie::Movie::open(file)
+            .map_err(|e| format!("{}: {}", path.display(), e.message(true)))?;
+    }
+    let picture = &pmm.picture;
+    if picture.path.text.is_empty() {
+        return Ok(None);
+    }
+    let path = scene::resolve(dir, &picture.path.text);
+    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let image = mds_render::Image::decode(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((picture.enabled != 0).then(|| std::sync::Arc::new(image)))
+}
+
 fn checked_assets(doc: &mds_doc::Document, dir: &Path) -> Result<Assets, String> {
-    let assets = Assets::load(doc, dir)?;
+    let assets = Assets {
+        meshes: scene::meshes(doc, dir)?,
+        accessories: Assets::load_accessories(doc, dir),
+        picture: checked_media(doc, dir)?,
+    };
     if let Some(i) = assets.accessories.iter().position(Option::is_none) {
         return Err(format!(
             "could not load accessory: {}",

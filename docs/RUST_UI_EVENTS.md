@@ -45,3 +45,9 @@ ctest --test-dir out/ci/build -C Release --output-on-failure --no-tests=error -R
 旧版は Linux x86_64 上で MinGW x64、Wine と Xvfb を使って実行した。入力の 2 本は必要な旧ソースをリンクし、未使用の参照には到達したら異常終了する処理を置いた。ダイアログの追加測定ではタイムラインの描画更新を計数に置き換えた。いずれも実際の Win32 コントロールを使用した。
 
 旧版の背景試験は非前面または最小化を確認してから入力状態を注入する。Rust では `RawInput.focused`、`ViewportInfo.focused`、`ViewportInfo.minimized` に状態を与える。通常のホストで二つのフォーカス値が独立に変化するか、OS が最小化中に物理キーを配信するかは測っていない。プロセス外の入力取得、グローバルフック、OS の権限追加は行わない。ウィンドウハンドルや配列のアドレスは Rust 側の比較対象に含めない。
+
+## 数値の入力と同時に届く Tab
+
+`rapid_text_and_tabs_stay_in_their_fields` は、再生開始欄の全選択後に `15`、Tab、`158`、Shift+Tab を同じ `RawInput` に入れる。表示が一時的に遅れたときも、開始欄は 15、終了欄は 158、最後のフォーカスは開始欄になる。ウィンドウで確認するときは再生開始欄をクリックして Ctrl+A を押し、同じ順で入力する。
+
+`queued_edit_precedes_new_input_and_expires_on_focus_loss` は、Tab の後の貼り付けが次の文字より先に適用されることと、ウィンドウからフォーカスが離れた時点で待機中の操作を破棄することを確認する。

@@ -32,7 +32,8 @@ impl Document {
         if self.edit.viewport.is_none() {
             return Err(not("no viewport for MediaAspect"));
         }
-        match mds_media::movie::Movie::open(std::io::Cursor::new(data)) {
+        use mds_media::movie::Movie;
+        match Movie::open(std::io::Cursor::new(data)).and_then(Movie::into_background) {
             Err(e) => {
                 self.pmm.avi.path = fixed("");
                 self.pmm.avi.enabled = 0;

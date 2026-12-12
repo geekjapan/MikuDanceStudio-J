@@ -491,9 +491,28 @@ impl Mme {
         view: &View,
         texture: &wgpu::Texture,
     ) -> Result<(), String> {
+        self.render_into_with_stage(
+            (device, queue),
+            doc,
+            physics,
+            view,
+            texture,
+            stage_at(&doc.pmm, view.frame),
+        )
+    }
+
+    pub(crate) fn render_into_with_stage(
+        &self,
+        device: (&wgpu::Device, &wgpu::Queue),
+        doc: &Document,
+        physics: &PhysicsScene,
+        view: &View,
+        texture: &wgpu::Texture,
+        stage: Stage<'_>,
+    ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
-        let rt = self.runtime_on(&mut slot, doc, view, Some((device, queue)))?;
-        self.frame(rt, doc, physics, view, stage_at(&doc.pmm, view.frame));
+        let rt = self.runtime_on(&mut slot, doc, view, Some(device))?;
+        self.frame(rt, doc, physics, view, stage);
         let Runtime { gpu, host, .. } = rt;
         host.output_into(gpu, texture)
     }

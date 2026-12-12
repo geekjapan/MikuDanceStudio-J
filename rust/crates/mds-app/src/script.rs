@@ -198,6 +198,7 @@ impl Host for Session {
             };
             self.answers.pop_front().map(Some).ok_or_else(|| mds_doc::Error::Format(format!("unexpected open file dialog for {name}")))
         }).map_err(|e| e.to_string())?;
+        crate::scene::checked_media(&doc, &self.root)?;
         if doc.pmm.settings.options[0] != 0 {
             let frame = f64::from(doc.pmm.timeline.current_frame);
             if let Some(light) = mds_scene::track::evaluate_light(
@@ -320,6 +321,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
     )
 }
 
+// 対話欄に収まらない値は、ハンドラーが切り詰める前に実行中の行で止める。
+fn check_dialog(step: &Step<'_>, out: &Path) -> Result<(), String> {
+    let args = &step.args;
+    let too_long = |path: &Path| path.to_string_lossy().encode_utf16().count() >= 256;
+    match step.name {
+        "bias" | "shift lip" | "register blink" | "multiply camera" | "multiply bone"
+        | "multiply morph" | "scale range" => {
+            if let Some(v) = args.iter().find(|v| v.len() > 7) {
+                return Err(format!("\"{v}\" is longer than 7 characters"));
+            }
+        }
+        "toon" if encoding_rs::SHIFT_JIS.encode(&args[1]).0.len() > 99 => {
+            return Err(format!("\"{}\" is longer than 99 characters", args[1]));
+        }
+        "save pmm" | "save pmd" | "save vpd" | "save vmd" if too_long(&out.join(&args[0])) => {
+            return Err("the output path is longer than the handler's buffer".into());
+        }
+        name if name.starts_with("load ") || matches!(name, "drop" | "answer file") => {
+            let path = args[0]
+                .strip_prefix("out/")
+                .map_or_else(|| PathBuf::from(&args[0]), |p| out.join(p));
+            if too_long(&path) {
+                return Err("the path is longer than the handler's buffer".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
     let mut read = |name: &str| std::fs::read(resolve(root, out, name)).ok();
     let mut doc = Document::startup();
@@ -348,6 +379,7 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
         let a = &step.args;
         let n = |i: usize| a[i].parse::<u32>().map_err(|e| e.to_string());
         let result = (|| {
+            check_dialog(step, out)?;
             let session = &mut runner.doc;
             let editor = &mut session.editor;
             match step.name {

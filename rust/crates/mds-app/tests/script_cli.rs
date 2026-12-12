@@ -304,3 +304,111 @@ fn script_drag_uses_the_hidden_window_coordinates() {
     assert_eq!(checked, 12);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn script_controls_follow_the_active_panel() {
+    let dir = std::env::temp_dir().join(format!("mds-script-controls-{}", std::process::id()));
+    let exe = stage(&dir.join("input"), "script");
+    let script = dir.join("input.txt");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    // 旧 Windows 版で同じ操作をしたときの PMM。ボーンとカメラは座標欄を共用する。
+    let empty = "6ef6a1e3963ce966f528d60ee5b7184d383a46aecba8c7484c52ccb0918c78db";
+    let model = "41d8061fd9d6435eca59e78cf9fea9620a99d20e10d1158fe79b011ab59b7f5a";
+    let bone = "2324d75e275c305acb6cd41cfa200a6bd2fa959368b3a6fa9c3fc9fd452f2e9e";
+    for (commands, digest) in [
+        ("register bone", empty),
+        ("register accessory", empty),
+        ("load model chain8.pmx\ncamera distance 23", model),
+        ("load model chain8.pmx\nframe 10\nselect bone センター\ncamera position 1 2 3\ncamera rotation 10 20 30\nregister bone", bone),
+        ("load model chain8.pmx\nframe 10\nselect bone センター\nbone position 1 2 3\nbone rotation 10 20 30\nregister bone", bone),
+    ] {
+        fs::write(&script, format!("{commands}\nsave pmm got.pmm\n")).unwrap();
+        let result = invoke(&exe, &script, &out);
+        assert!(result.status.success(), "{commands}: {}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(hash(&fs::read(out.join("got.pmm")).unwrap()), digest, "{commands}");
+        fs::remove_file(out.join("got.pmm")).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn disabled_controls_and_oversized_dialog_inputs_stop_before_saving() {
+    let dir = std::env::temp_dir().join(format!("mds-script-dialogs-{}", std::process::id()));
+    let exe = stage(&dir.join("input"), "script");
+    let script = dir.join("input.txt");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    for (commands, message) in [
+        ("paste", "control 421 is disabled"),
+        ("copy\npaste", "control 421 is disabled"),
+        ("paste reverse", "control 422 is disabled"),
+        ("save pmd refused test.pmd", "the handler showed no box"),
+        ("shadow mode 3", "the self-shadow mode is 0, 1, or 2"),
+        ("shadow mode 01", "the self-shadow mode is 0, 1, or 2"),
+        ("bias 1.234567 -2 0.25", "longer than 7 characters"),
+        (
+            "scale range 0 300 1.234567 on on on",
+            "longer than 7 characters",
+        ),
+        (
+            "multiply camera 1.234567 1 1 0 0.5 -2 1 10 1 0 1 -5 0.5 0 1 5",
+            "longer than 7 characters",
+        ),
+        (
+            &format!("save pmm {}.pmm", "a".repeat(240)),
+            "the output path is longer than the handler's buffer",
+        ),
+    ] {
+        fs::write(&script, format!("{commands}\nsave pmm got.pmm\n")).unwrap();
+        let result = invoke(&exe, &script, &out);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{commands}: {stderr}");
+        assert!(stderr.contains(message), "{commands}: {stderr}");
+        assert!(entries(&out).is_empty(), "{commands}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn script_reports_missing_project_media_and_unreadable_wave_files() {
+    let dir = std::env::temp_dir().join(format!("mds-script-media-{}", std::process::id()));
+    let input = dir.join("input");
+    let exe = stage(&input, "script4");
+    let script = dir.join("input.txt");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(input.join("invalid.wav"), b"this is not an MMD file!").unwrap();
+    let check = |command: &str, message: &str| {
+        fs::write(&script, format!("{command}\nsave pmm got.pmm\n")).unwrap();
+        let result = invoke(&exe, &script, &out);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{command}: {stderr}");
+        assert!(stderr.contains(message), "{command}: {stderr}");
+        assert!(entries(&out).is_empty(), "{command}");
+    };
+    check("load wav invalid.wav", "WAVE(PCM)");
+    for (source, file, label) in [
+        (
+            "script/expected/accessory/accessory.pmm",
+            "tone.wav",
+            "WAVE",
+        ),
+        (
+            "script4/expected/background/loaded.pmm",
+            "raw24_bottomup.avi",
+            "AVI",
+        ),
+        ("script4/expected/background/loaded.pmm", "toonx.bmp", "BMP"),
+    ] {
+        let mut bytes = fs::read(fixtures().join(source)).unwrap();
+        let pos = bytes
+            .windows(file.len())
+            .position(|s| s == file.as_bytes())
+            .unwrap();
+        bytes[pos] = b'Z';
+        fs::write(input.join("missing.pmm"), bytes).unwrap();
+        check("load pmm missing.pmm", label);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -45,7 +45,7 @@ pub fn run_mesh(args: &[String]) -> Result<(), String> {
         target.push(".txt");
         jobs.push((path, out.join(target)));
     }
-    file::read(&pmm)?;
+    super::trace::read_project(&pmm)?;
     for (path, target) in jobs {
         let text = dump::describe(&path).map_err(|e| e.to_string())?;
         file::write_atomic(&target, |writer| {

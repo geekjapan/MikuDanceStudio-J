@@ -38,8 +38,8 @@
 //!
 //! # Not ported
 //!
-//! - Texture shaders (`Function`/`Target`; `mds-mme` does not model them), the effect cache and
-//!   context (`effect_engine.cpp`, `mme_context.cpp`).
+//! - エフェクトのキャッシュとコンテキスト。
+//! - テクスチャー生成関数の外部バインドと tx_1_0 固有の命令制限。
 //! - メイン画面の通常の `Draw=Geometry` は画素中心を補正しない。
 //! - 自動 mip は 2D 描画先に対応する。オフスクリーンの `AntiAlias` は 4 倍 MSAA を
 //!   解決できる描画形式で有効になる。
@@ -57,6 +57,7 @@ pub mod scene;
 pub mod shader;
 mod state;
 mod target;
+mod texture_shader;
 
 pub use bind::Scene;
 pub use exec::{Device, DrawInput, Effect, LoadError, Program, Run, RunState, Target};

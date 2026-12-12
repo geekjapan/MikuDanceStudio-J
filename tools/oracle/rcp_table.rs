@@ -1,7 +1,11 @@
 //! Measures the host CPU's scalar SSE reciprocal estimates. Build on x86-64 with
 //! `rustc --edition 2021 -O tools/oracle/rcp_table.rs`. The frozen Intel tables
 //! used by the renderer are deliberately independent of this measurement.
-use std::arch::x86_64::{__cpuid, _mm_cvtss_f32, _mm_rcp_ss, _mm_rsqrt_ss, _mm_set_ss};
+mod cli_number;
+mod cpu_brand;
+use cli_number::number;
+use cpu_brand::cpu_brand;
+use std::arch::x86_64::{_mm_cvtss_f32, _mm_rcp_ss, _mm_rsqrt_ss, _mm_set_ss};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
@@ -71,21 +75,6 @@ impl Instruction {
             }
         }
     }
-}
-
-fn cpu_brand() -> String {
-    if __cpuid(0x8000_0000).eax < 0x8000_0004 {
-        return "unknown".into();
-    }
-    let mut brand = Vec::with_capacity(48);
-    for leaf in 0x8000_0002..=0x8000_0004 {
-        let r = __cpuid(leaf);
-        for word in [r.eax, r.ebx, r.ecx, r.edx] {
-            brand.extend_from_slice(&word.to_le_bytes());
-        }
-    }
-    let end = brand.iter().position(|&b| b == 0).unwrap_or(brand.len());
-    String::from_utf8_lossy(&brand[..end]).into_owned()
 }
 
 fn header(out: &mut impl Write, mode: &str) -> io::Result<()> {
@@ -178,21 +167,6 @@ fn table(out: &mut impl Write, threads: usize) -> io::Result<bool> {
     }
     writeln!(out, "# end table")?;
     Ok(valid)
-}
-
-// The original passes no end pointer. Use the host C runtime so signs,
-// numeric prefixes, overflow and the width of unsigned long match the capture.
-fn number(arg: &str, base: i32) -> u32 {
-    unsafe extern "C" {
-        fn strtoul(
-            s: *const std::ffi::c_char,
-            end: *mut *mut std::ffi::c_char,
-            base: i32,
-        ) -> std::ffi::c_ulong;
-    }
-    let s = std::ffi::CString::new(arg).expect("command-line argument contains no NUL");
-    // SAFETY: s remains NUL-terminated and live, and a null end pointer is permitted.
-    unsafe { strtoul(s.as_ptr(), std::ptr::null_mut(), base) as u32 }
 }
 
 fn run(args: &[String]) -> io::Result<ExitCode> {

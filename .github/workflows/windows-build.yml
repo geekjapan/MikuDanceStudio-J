@@ -97,13 +97,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup run 1.95.0 rustc -Vv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compare Rust camera refresh with the production C++ body
+      - name: Rust の数学検証ツールを D3DX9 と UCRT の取得値に照合
+        run: rustup run 1.95.0 python -I tools/oracle/test_math_oracles.py
+      - name: カメラ再読み込みを旧 C++ 版の記録と D3DX9 の実行結果に照合
         working-directory: rust
         env:
-          MDS_CAMERA_RELOAD_ORACLE: ${{ github.workspace }}/out/ci/build/Release/camera_reload_oracle.exe
+          MDS_CAMERA_RELOAD_ORACLE: ${{ github.workspace }}/out/ci/build/camera_reload_oracle.exe
           MDS_CAMERA_RELOAD_LOG_DIR: ${{ github.workspace }}/out/ci/build/camera-reload-comparisons
         run: |
-          rustup show active-toolchain
+          $build = Join-Path $env:GITHUB_WORKSPACE 'out/ci/build'
+          $sources = New-Item -ItemType Directory -Force (Join-Path $build 'camera-reload-sources')
+          $manifest = [ordered]@{}
+          foreach ($path in @('../tools/oracle/camera_reload.rs', '../tools/oracle/d3dx.rs',
+                              '../tests/fixtures/rust/camera-reload/models.txt',
+                              '../tests/fixtures/rust/camera-reload/cases.tsv')) {
+            $file = Copy-Item $path -Destination $sources.FullName -PassThru -ErrorAction Stop
+            $manifest[$file.Name] = (Get-FileHash $file.FullName -Algorithm SHA256).Hash
+          }
+          $manifest | ConvertTo-Json | Set-Content (Join-Path $build 'camera_reload_manifest.json')
+          rustc +1.95.0 --edition=2021 -O (Join-Path $sources.FullName 'camera_reload.rs') -o $env:MDS_CAMERA_RELOAD_ORACLE
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo +1.95.0 test --locked -p mds-doc --test camera_reload 2>&1 |
             Tee-Object -FilePath ../out/ci/build/camera-reload-comparison.log
@@ -125,26 +137,27 @@ jobs:
             out/ci/build/test-results.xml
             out/ci/build/Testing/Temporary/*.log
           if-no-files-found: warn
-      - name: Verify native camera evidence
+      - name: カメラの検証に使ったソースと入出力を確認
         if: always()
         run: |
           $build = Join-Path $env:GITHUB_WORKSPACE 'out/ci/build'
           $manifest = Get-Content (Join-Path $build 'camera_reload_manifest.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+          $sources = Join-Path $build 'camera-reload-sources'
           foreach ($entry in $manifest.PSObject.Properties) {
-            $hash = (Get-FileHash (Join-Path $build $entry.Name) -Algorithm SHA256 -ErrorAction Stop).Hash
+            $hash = (Get-FileHash (Join-Path $sources $entry.Name) -Algorithm SHA256 -ErrorAction Stop).Hash
             if ($hash -ne $entry.Value) { throw "Camera evidence hash mismatch: $($entry.Name)" }
           }
           Get-Item (Join-Path $build 'camera-reload-comparison.log') -ErrorAction Stop | Out-Null
-          $cases = @(Get-ChildItem (Join-Path $build 'camera-reload-comparisons') -Filter '*.output.txt' -ErrorAction Stop)
-          if ($cases.Count -eq 0) { throw 'No native camera comparisons retained' }
-      - name: Preserve native camera provenance and comparisons
+          python -I tools/oracle/camera_cases.py (Join-Path $build 'camera-reload-comparisons') (Join-Path $build 'camera-reload-results')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: カメラの比較に使った資料を保存
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: camera-reload-${{ matrix.arch }}
           path: |
-            out/ci/build/camera_reload_source.cpp
-            out/ci/build/camera_reload_body.inc
+            out/ci/build/camera-reload-sources/
+            out/ci/build/camera-reload-results/
             out/ci/build/camera_reload_manifest.json
             out/ci/build/camera-reload-comparison.log
             out/ci/build/camera-reload-comparisons/

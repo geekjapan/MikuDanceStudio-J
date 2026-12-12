@@ -633,6 +633,26 @@ class MeasuredProfileTests(unittest.TestCase):
             self.assertEqual(mutations.classify(SimpleNamespace(returncode=0, stdout=broken, stderr=''))['status'], 'validation-gap')
 
 
+class LinuxX64SupplementalTests(unittest.TestCase):
+    def test_two_exact_kernels_reject_changed_provenance_or_sources(self):
+        path = measured_profiles.HERE / 'measured-profiles.json'
+        manifest = measured_profiles.load_manifest(path)
+        captures = manifest['supplemental_measurements'][2:]
+        self.assertEqual([m['artifact_id'] for m in captures], [16603491213, 16603476115])
+        for i, record in enumerate(captures, 2):
+            text = record['compiler_provenance']
+            self.assertIs(measured_profiles.select_measurement(manifest, 'linux-x64', text), record)
+            for changed in [text.replace('7.0.0-', '7.0.1-'), text.replace('clang', 'clang-new'),
+                            text.replace('1.95.0', '1.95.1')]:
+                with self.assertRaisesRegex(ValueError, 'compiler or toolchain'):
+                    measured_profiles.select_measurement(manifest, 'linux-x64', changed)
+            for field in ['capture_source_map_sha256', 'source_before_sha256', 'zip_sha256']:
+                changed = copy.deepcopy(manifest)
+                changed['supplemental_measurements'][i][field] = '0' * 64
+                with self.assertRaisesRegex(ValueError, 'schema'):
+                    measured_profiles.load_manifest(SimpleNamespace(read_text=lambda: json.dumps(changed)))
+
+
 class MacosSupplementalMeasurementTests(unittest.TestCase):
     def setUp(self):
         self.manifest = measured_profiles.load_manifest(measured_profiles.HERE / 'measured-profiles.json')
@@ -705,7 +725,7 @@ class MacosSupplementalMeasurementTests(unittest.TestCase):
                 self.load_changed(change)
 
     def test_fixed_capture_maps_preserve_history_and_ignore_current_generation(self):
-        protected = measured_profiles.macos_capture_protected_source_map(self.manifest)
+        protected = measured_profiles.capture_protected_source_map(self.manifest, 'macos-arm64')
         self.assertEqual(len(protected), 472)
         self.assertEqual(measured_profiles.source_map_digest(protected),
                          '1e930187f12f91991098407bc79a1555735230a20c14272b3f62286fe87f8368')
@@ -722,11 +742,11 @@ class MacosSupplementalMeasurementTests(unittest.TestCase):
         changed['future_source_admission'] = {'anything': '0' * 64}
         with patch.object(measured_profiles, 'approved_source_map', side_effect=AssertionError('current source used')), \
                 patch.object(measured_profiles, 'current_verification_map', side_effect=AssertionError('current verification used')):
-            self.assertEqual(measured_profiles.macos_capture_protected_source_map(changed), protected)
+            self.assertEqual(measured_profiles.capture_protected_source_map(changed, 'macos-arm64'), protected)
         path = next(iter(changed['mmd_collision_world_source_admission']['hosts']['macos-arm64']['additions']))
         changed['mmd_collision_world_source_admission']['hosts']['macos-arm64']['additions'][path] = '0' * 64
-        with self.assertRaisesRegex(ValueError, 'immutable macOS captured protected source'):
-            measured_profiles.macos_capture_protected_source_map(changed)
+        with self.assertRaisesRegex(ValueError, 'immutable captured protected source'):
+            measured_profiles.capture_protected_source_map(changed, 'macos-arm64')
         with patch.object(measured_profiles, 'current_verification_map',
                           side_effect=lambda manifest, host: {path: '1' * 64 for path in manifest['verification_sha256'][host]}):
             self.assertEqual(measured_profiles.load_manifest(measured_profiles.HERE / 'measured-profiles.json'), self.manifest)

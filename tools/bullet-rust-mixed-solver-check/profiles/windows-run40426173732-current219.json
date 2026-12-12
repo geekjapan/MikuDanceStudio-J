@@ -14090,5 +14090,19 @@
       "status": "MEASURED_SOURCE_ADMISSION_ONLY_NOT_FULL_GATE_ACCEPTANCE",
       "limit": "Admits only these observed producer hashes with the existing exact capture gate. This is not a new passing producer run or acceptance of dispatcher behavior outside this compilation closure."
     }
+  ],
+  "measured_banners": [
+    {
+      "name": "windows-msvc-19.44.35230-run48942975296-rust1.95",
+      "text": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35230 for x64\nCopyright (C) Microsoft Corporation.  All rights reserved.\n\n",
+      "sha256": "77e9729399e83edb5f84f52b45d967a5c742bf0b5a84d475676291d8b6dad58b",
+      "run": 48942975296,
+      "job": 150532101248,
+      "head": "394c8210562648ee7d563ab42c1b5f7c518d388a",
+      "artifact": 16604295399,
+      "zip_sha256": "8c1eef3f7aabff286d75e2215fea815bcc95bb200e55e4f73d4334e28441209a",
+      "source_manifest_raw_sha256": "6420088cafc4ea15fa7cdd0a6fe11b09ba9cf4da698ede2448a56942a68e0206",
+      "commands_raw_sha256": "9d300f5055bc94b92e068787f5da54bc8498779b8ce71dab4f5718bee17d390f"
+    }
   ]
 }

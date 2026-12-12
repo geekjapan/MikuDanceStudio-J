@@ -166,6 +166,23 @@ struct Standard {
     scratch: Option<wgpu::Texture>,
 }
 
+/// 読み込み時のダイアログと、描画を継続できる診断を区別する。
+#[derive(Default)]
+pub struct FrameReport {
+    pub log: Vec<String>,
+    pub dialog: Option<String>,
+    pub skipped: Vec<String>,
+}
+
+impl FrameReport {
+    fn load_failure(&mut self, file: &Path, reason: &str) {
+        let message = format!("{}: {reason}", file.display());
+        self.dialog
+            .get_or_insert_with(|| format!("Failed to load effect file: {message}"));
+        self.log.push(message);
+    }
+}
+
 pub struct Host {
     /// The back buffer `ViewportRatio` targets are sized against.
     pub backbuffer: (u32, u32),
@@ -387,7 +404,7 @@ impl Host {
         vk: &Vkd3d,
         file: &Path,
         owner: usize,
-        log: &mut Vec<String>,
+        report: &mut FrameReport,
     ) -> Option<usize> {
         if let Some(i) = self.effects.iter().position(|l| l.file == file) {
             return Some(i);
@@ -395,11 +412,16 @@ impl Host {
         // The effect's includes and textures may sit anywhere above it (`..\ray.conf`), so the
         // root it resolves below is the file system's.
         let root = file.ancestors().last().unwrap_or(Path::new("/"));
-        log.push(format!("Loading effect file: {}", file.display()));
+        report
+            .log
+            .push(format!("Loading effect file: {}", file.display()));
         match Effect::load(gpu, vk, file, root, self.backbuffer) {
             Ok(effect) => {
                 if effect.sas.has_errors {
-                    log.push(effect.sas.log.clone());
+                    report.load_failure(file, &effect.sas.log);
+                }
+                if let Some(e) = &effect.hlsl_error {
+                    report.load_failure(file, e);
                 }
                 self.effects.push(Loaded {
                     file: file.to_path_buf(),
@@ -410,7 +432,7 @@ impl Host {
                 Some(self.effects.len() - 1)
             }
             Err(e) => {
-                log.push(format!("{}: {e}", file.display()));
+                report.load_failure(file, &e.to_string());
                 None
             }
         }
@@ -527,7 +549,10 @@ impl Host {
         f: &Frame,
         log: &mut Vec<String>,
     ) -> Vec<String> {
-        self.render_with_stage(gpu, vk, f, mds_render::scene::stage_at(f.pmm, f.frame), log)
+        let report =
+            self.render_with_stage(gpu, vk, f, mds_render::scene::stage_at(f.pmm, f.frame));
+        log.extend(report.log);
+        report.skipped
     }
 
     /// 再生開始時やカメラ追従を切ったモデル操作時は保存位置の影設定で描画する。
@@ -537,12 +562,13 @@ impl Host {
         vk: &Vkd3d,
         f: &Frame,
         stage: Stage<'_>,
-        log: &mut Vec<String>,
-    ) -> Vec<String> {
+    ) -> FrameReport {
+        let mut report = FrameReport::default();
         let Some((mut scene, frame_world, inverse)) =
             scene(f.camera, f.view_offset, f.light, f.frame, f.elapsed, f.size)
         else {
-            return vec!["camera matrix".into()];
+            report.skipped.push("camera matrix".into());
+            return report;
         };
         let [r, g, b, a] = mds_render::scene::clear_color(f.pmm);
         scene.background = u32::from_be_bytes([a, r, g, b]);
@@ -572,7 +598,7 @@ impl Host {
             let files = std::iter::once(&a.effect).chain(a.subsets.values());
             for p in files.filter(|p| !p.is_empty()) {
                 let file = (f.resolve)(p);
-                if let Some(e) = self.effect_for(gpu, vk, &file, o, log) {
+                if let Some(e) = self.effect_for(gpu, vk, &file, o, &mut report) {
                     if !assigned.contains(&(o, e)) {
                         assigned.push((o, e));
                     }
@@ -652,7 +678,7 @@ impl Host {
                     let draws = (0..model.materials.len())
                         .map(|s| turn_draw(res, &obj, Some(s as i32)))
                         .collect();
-                    plans.push(self.plan(gpu, vk, o, draws, log));
+                    plans.push(self.plan(gpu, vk, o, draws, &mut report));
                 }
                 skipped.extend(self.draw_plans(gpu, &turn, &plans, &drawn, &base, Some(owner)));
             }
@@ -680,7 +706,7 @@ impl Host {
                     }
                 })
                 .collect();
-            plans.push(self.plan(gpu, vk, o, draws, log));
+            plans.push(self.plan(gpu, vk, o, draws, &mut report));
         }
         if posts.is_empty() {
             skipped.extend(self.draw_plans(gpu, &target, &plans, &drawn, &base, None));
@@ -751,7 +777,8 @@ impl Host {
         }
         self.target = Some(target);
         self.carriers = carriers;
-        skipped
+        report.skipped = skipped;
+        report
     }
 
     /// The plan of object `o` from what each of its subsets draws: a subset whose effect does
@@ -763,7 +790,7 @@ impl Host {
         vk: &Vkd3d,
         o: usize,
         draws: Vec<TurnDraw>,
-        log: &mut Vec<String>,
+        report: &mut FrameReport,
     ) -> Plan {
         let n = draws.len();
         let mut plan = Plan {
@@ -775,7 +802,7 @@ impl Host {
             match d {
                 TurnDraw::Hide => {}
                 TurnDraw::Host => plan.host[s] = true,
-                TurnDraw::Effect(file) => match self.effect_for(gpu, vk, &file, o, log) {
+                TurnDraw::Effect(file) => match self.effect_for(gpu, vk, &file, o, report) {
                     Some(e) if self.has_technique(e, o, s) => {
                         match plan.effects.iter_mut().find(|(x, _)| *x == e) {
                             Some((_, mask)) => mask[s] = true,

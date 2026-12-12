@@ -207,7 +207,6 @@ pub enum SolveEvent {
 pub struct GroupSolver<'a, 's> {
     pub bodies: SolverBodies<'a>,
     selection: GroupSelection<'s>,
-    iterations: u32,
     pub joint_rows: Vec<SolverRow>,
     pub normals: Vec<NormalRow>,
     pub frictions: Vec<FrictionRow>,
@@ -257,23 +256,6 @@ impl<'a, 's> GroupSolver<'a, 's> {
         dt: f32,
         mode: SolverMode,
     ) -> Result<Self, UninitializedSolverSlot> {
-        Self::setup_with_iterations(
-            workspace, objects, bodies, joints, manifolds, selection, dt, mode, 10,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn setup_with_iterations(
-        workspace: &'a mut SolverWorkspace,
-        objects: &'a mut [IslandObject],
-        bodies: &[RigidBody],
-        joints: &mut [Joint],
-        manifolds: &mut [ContactManifold<'_>],
-        selection: GroupSelection<'s>,
-        dt: f32,
-        mode: SolverMode,
-        iterations: u32,
-    ) -> Result<Self, UninitializedSolverSlot> {
         assert_eq!(workspace.live_len, 0, "unfinished solver group");
         if !selection.joints.is_empty() || !selection.manifolds.is_empty() {
             workspace.append(SolverBody::FIXED);
@@ -281,7 +263,6 @@ impl<'a, 's> GroupSolver<'a, 's> {
         let mut solver = Self {
             bodies: SolverBodies { workspace, objects },
             selection,
-            iterations,
             joint_rows: Vec::new(),
             normals: Vec::new(),
             frictions: Vec::new(),
@@ -302,7 +283,7 @@ impl<'a, 's> GroupSolver<'a, 's> {
                 JointStep {
                     fps: 1.0 / dt,
                     erp: 0.2,
-                    iterations,
+                    iterations: 10,
                 },
                 &mut joint.state,
             );
@@ -383,7 +364,7 @@ impl<'a, 's> GroupSolver<'a, 's> {
         joints: &[Joint],
         mut observe: impl FnMut(&Self, SolveEvent),
     ) -> Result<(), UninitializedSolverSlot> {
-        for iteration in 0..self.iterations as usize {
+        for iteration in 0..10 {
             for index in 0..self.joint_rows.len() {
                 observe(
                     self,

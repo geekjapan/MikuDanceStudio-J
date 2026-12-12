@@ -27,6 +27,10 @@ rustup run 1.95.0 python3 -I -O tools/bullet-replay/solver/test_check.py -v
 この 2 コマンドは検査自体の試験。記録の不足、異常終了、検出できない変異、負のゼロ、NaN の位置や符号、
 入力ファイルの差し替え、既存出力の保護などを扱う。`-O` でも判定を有効にするため、Python の `assert` に依存しない。
 
+通常の再生には [Bullet 診断](../../../rust/crates/mds-bullet/tests/diagnostics/README.md) も含む。
+`rust/diagnostics.rs` は旧試験と同じ 7 反復の専用コピーで 4 条件の出力を比較する。
+他の再生は従来の 10 反復を使う。
+
 ## 旧試験との対応
 
 旧ディレクトリ名は `tools/bullet-rust-` と `-check` の間を示す。表の件数は Linux x64 で採取した実数。

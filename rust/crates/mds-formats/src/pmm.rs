@@ -985,11 +985,20 @@ impl Pmm {
         data: &[u8],
         model_file: impl FnMut(u8, &[u8; 20], &FixedSjis<256>) -> Option<crate::pmd::Pmd>,
     ) -> Result<Self> {
+        Self::read_with_shadow_ambient(data, model_file, 0.0)
+    }
+
+    /// 0001 の末尾が省略されている場合、実行中のアプリの地面影の明るさを引き継ぐ。
+    pub fn read_with_shadow_ambient(
+        data: &[u8],
+        model_file: impl FnMut(u8, &[u8; 20], &FixedSjis<256>) -> Option<crate::pmd::Pmd>,
+        shadow_ambient: f32,
+    ) -> Result<Self> {
         let r = &mut Reader::new(data);
         let header = r.array::<30>()?;
         match header_version(r, &header)? {
             Version::V2 => Self::read(data),
-            Version::V1 => crate::pmm_v1::read(r, model_file),
+            Version::V1 => crate::pmm_v1::read(r, model_file, shadow_ambient),
         }
     }
 

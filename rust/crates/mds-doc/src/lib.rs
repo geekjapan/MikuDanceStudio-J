@@ -136,7 +136,7 @@ pub use accessory::vac_mesh_name;
 pub use global::{GlobalClipboard, GlobalTrack};
 pub use model::ModelClipboard;
 pub use panel::{ModelFlag, ViewOption};
-pub use pmd_edit::EnglishName;
+pub use pmd_edit::{EnglishName, EnglishNames};
 
 use mds_formats::pmd::Pmd;
 use mds_formats::pmm::Pmm;
@@ -617,8 +617,8 @@ pub enum Command {
     /// the model directory; that check is the caller's.
     SetToonFileNames(Vec<String>),
     /// The OK of the physics model dialog (menu 262, `CommitPhysicsEdits`,
-    /// `physics_model_dialog.cpp` 1129-1295) on the selected PMD: the rigid
-    /// bodies and joints as the dialog left them, in file form.
+    /// `physics_model_dialog.cpp` 1129-1295). Positions are bone-relative
+    /// in the dialog and converted back to absolute positions for a PMX.
     SetPhysicsModel {
         rigids: Vec<mds_formats::pmd::Rigid>,
         joints: Vec<mds_formats::pmd::Joint>,
@@ -927,6 +927,9 @@ pub struct EditState {
     /// (`%3.2f` sizes and positions, `%5.4f` joint positions), and clears
     /// it when it closes.
     pub physics_scratch: Option<(Vec<mds_formats::pmd::Rigid>, Vec<mds_formats::pmd::Joint>)>,
+    /// Original PMX rows after dialog deletions. The editable lists omit the
+    /// English names and joint kind, which stay on the original rows.
+    pub physics_sources: Option<[Vec<usize>; 2]>,
     /// `AccessoryApplyGate`: 630 or 632 of the outside-parent dialog ran.
     pub outside_parent_applied: bool,
 }
@@ -959,17 +962,66 @@ pub(crate) fn not(what: &'static str) -> Error {
     Error::NotApplicable(what)
 }
 
+/// プロジェクト読込中のモデル選択とアクセサリ選択。ファイルに現れる順に処理する。
+pub enum ProjectAsset<'a> {
+    MissingLegacyModel(&'a [u8; 20]),
+    Accessory(&'a mds_formats::pmm::Accessory),
+}
+
 impl Document {
     /// Loads a PMM and the model files it names, with the edit state of a
     /// start-up ([`EditState::startup`]). `read` maps a model path as stored
     /// in the PMM to the file bytes; a path it cannot read gives
     /// [`ModelFile::Missing`]. [`Document::load_scene`] is "open project",
     /// which keeps the check boxes of the document it replaces.
-    pub fn load(
+    pub fn load(data: &[u8], read: impl FnMut(&str) -> Option<Vec<u8>>) -> Result<Document, Error> {
+        Self::load_with_assets(data, read, 1.0, |_| Ok(None))
+    }
+
+    fn load_with_assets(
         data: &[u8],
         mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+        shadow_ambient: f32,
+        mut replacement: impl FnMut(ProjectAsset<'_>) -> Result<Option<String>, Error>,
     ) -> Result<Document, Error> {
-        let mut pmm = Pmm::read(data).map_err(|e| Error::Format(e.to_string()))?;
+        let mut replacements = Vec::new();
+        let mut load_error = None;
+        let parsed = Pmm::read_with_shadow_ambient(
+            data,
+            |slot, name, path| {
+                if let Some(pmd) = read(&path.text).and_then(|bytes| Pmd::read(&bytes).ok()) {
+                    return Some(pmd);
+                }
+                let path = match replacement(ProjectAsset::MissingLegacyModel(name)) {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return None,
+                    Err(error) => {
+                        load_error = Some(error);
+                        return None;
+                    }
+                };
+                let pmd = Pmd::read(&read(&path)?).ok()?;
+                replacements.push((slot, path));
+                Some(pmd)
+            },
+            shadow_ambient,
+        );
+        if let Some(error) = load_error {
+            return Err(error);
+        }
+        let mut pmm = parsed.map_err(|e| Error::Format(e.to_string()))?;
+        for (slot, path) in replacements {
+            if let Some(model) = pmm.models.iter_mut().find(|m| m.slot == slot) {
+                model.path = accessory::fixed(&path);
+            }
+        }
+        // LoadAccessoryObject opens each file in the order of records in the project.
+        for a in &mut pmm.accessories {
+            if let Some(path) = replacement(ProjectAsset::Accessory(a))? {
+                a.path = accessory::fixed(&path);
+            }
+            accessory::record_name(a);
+        }
         // The combo rows stay in place; the accessories move to their rows
         // ([`order`]).
         let rows: Vec<_> = pmm
@@ -980,7 +1032,6 @@ impl Document {
         pmm.accessories.sort_by_key(|a| a.order);
         for (a, r) in pmm.accessories.iter_mut().zip(rows) {
             a.list_name = r;
-            accessory::record_name(a);
         }
         let mut models = Vec::with_capacity(pmm.models.len());
         for m in &pmm.models {
@@ -1034,7 +1085,22 @@ impl Document {
         data: &[u8],
         read: impl FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<(), Error> {
-        let mut d = Document::load(data, read)?;
+        self.load_scene_with_assets(data, read, |_| Ok(None))
+    }
+
+    /// 読み込むプロジェクトに現れる順にモデル・アクセサリの代替パスを受け取る。
+    pub fn load_scene_with_assets(
+        &mut self,
+        data: &[u8],
+        read: impl FnMut(&str) -> Option<Vec<u8>>,
+        replacement: impl FnMut(ProjectAsset<'_>) -> Result<Option<String>, Error>,
+    ) -> Result<(), Error> {
+        let mut d = Document::load_with_assets(
+            data,
+            read,
+            self.pmm.physics.projected_shadow_ambient,
+            replacement,
+        )?;
         // The display groups come from the model file; the saved flags are
         // kept (as `b == 1`) only when the counts agree.
         for (m, f) in d.pmm.models.iter_mut().zip(&d.models) {

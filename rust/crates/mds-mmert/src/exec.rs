@@ -1509,6 +1509,16 @@ impl Run<'_> {
             0.0,
             1.0,
         );
+        // SasDefaultDrawBufferPass はホストの深度テストを無効にするが、
+        // シザー矩形の外は描かない。小さい中間ターゲットでは描画面の範囲で切る。
+        if let Some([left, top, right, bottom]) = self.input.scene.scissor {
+            let right = right.min(vp.x + vp.width);
+            let bottom = bottom.min(vp.y + vp.height);
+            if left >= right || top >= bottom {
+                return Ok(());
+            }
+            rp.set_scissor_rect(left, top, right - left, bottom - top);
+        }
         rp.set_vertex_buffer(0, vertices.slice(..));
         match indices {
             Some(ib) => {

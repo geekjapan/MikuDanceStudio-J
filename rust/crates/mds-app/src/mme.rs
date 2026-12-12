@@ -270,7 +270,7 @@ impl Mme {
             let vk = self.compiler()?;
             for previous in report.replaced {
                 let file = self.assigned_file(&previous.file);
-                match mds_mmert::Effect::inspect_file(&file, size, &vk) {
+                match mds_mmert::Effect::inspect_for_output(&file, size, &vk) {
                     Ok(sas) => self.initial_effects.push((previous.file, sas)),
                     Err(mds_mmert::LoadError::Dialog(message)) => return Err(message),
                     Err(_) if previous.subset => (),
@@ -374,7 +374,7 @@ impl Mme {
             }
             let file = self.assigned_file(path);
             if visited.insert(file.clone()) {
-                match mds_mmert::Effect::validate_file(&file, backbuffer, &vk) {
+                match mds_mmert::Effect::inspect_for_output(&file, backbuffer, &vk) {
                     Err(mds_mmert::LoadError::Dialog(message)) => return Err(message),
                     Err(e) if !subset => {
                         return Err(format!(

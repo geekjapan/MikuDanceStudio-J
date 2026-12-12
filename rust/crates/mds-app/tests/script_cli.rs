@@ -454,3 +454,33 @@ fn script_messages_follow_the_language_in_mmconfig() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn script_uses_the_handler_and_copy_paths_for_a_repeated_vsq_extension() {
+    let dir = std::env::temp_dir().join(format!("mds-script-vsq-path-{}", std::process::id()));
+    let input = dir.join("input");
+    let exe = stage(&input, "script3");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    let script = dir.join("runner.txt");
+    fs::copy(input.join("basic.vsq"), input.join("song.vsq.vsq")).unwrap();
+    fs::write(
+        &script,
+        "load model lips.pmd\nload lip sync song.vsq.vsq\nsave pmm menu.pmm\n",
+    )
+    .unwrap();
+    let result = invoke(&exe, &script, &out);
+    assert!(result.status.success(), "{result:?}");
+    let expected = fixtures().join("script3/expected/lipsync");
+    assert_eq!(
+        fs::read(input.join("song.txt.vsq")).unwrap(),
+        fs::read(expected.join("basic.txt")).unwrap(),
+    );
+    assert!(!out.join("song.vsq.txt").exists());
+    assert!(!out.join("song.txt.vsq").exists());
+    assert_eq!(
+        fs::read(out.join("menu.pmm")).unwrap(),
+        fs::read(expected.join("menu.pmm")).unwrap(),
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

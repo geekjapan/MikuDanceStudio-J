@@ -1034,7 +1034,12 @@ impl Document {
             a.list_name = r;
         }
         let mut models = Vec::with_capacity(pmm.models.len());
-        for m in &pmm.models {
+        for m in &mut pmm.models {
+            // 旧 PMM 読込では 1 だけが表示。保存時は編集後の非ゼロを 1 にする。
+            m.selection.load_complete = u8::from(m.selection.load_complete == 1);
+            for key in m.display_keys.values_mut() {
+                key.visible = u8::from(key.visible == 1);
+            }
             let path = m.path.text.as_str();
             models.push(match read(path) {
                 None => ModelFile::Missing,

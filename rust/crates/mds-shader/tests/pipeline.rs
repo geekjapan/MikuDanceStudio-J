@@ -61,6 +61,50 @@ fn point_size_removal_leaves_a_module_naga_validates() {
 }
 
 #[test]
+fn legacy_sqrt_preserves_literal_errors_and_unrelated_instructions() {
+    let vk = vkd3d();
+    for profile in ["ps_2_0", "ps_3_0"] {
+        let shader = |expr: &str| {
+            let src = format!(
+                "float x; float4 PS() : COLOR {{ return {expr}; }}
+                 technique T {{ pass P {{ PixelShader = compile {profile} PS(); }} }}"
+            );
+            let fx = Effect::parse_bytes(Path::new("rsq.fx"), src.as_bytes()).unwrap();
+            let entry = fx.entries().pop().unwrap();
+            mds_shader::compile(&vk, &fx, &entry, "rsq")
+        };
+        let dynamic = shader("float4(sqrt(x), rsqrt(x), sqrt(-x), 1)");
+        assert_eq!(
+            dynamic.status,
+            mds_shader::Status::Ok,
+            "{:?}",
+            dynamic.error
+        );
+        let wgsl = dynamic.outputs.unwrap().wgsl.unwrap();
+        assert!(wgsl.contains("inverseSqrt(abs("), "{profile}: {wgsl}");
+
+        for expr in ["sqrt(-0.25)", "rsqrt(-0.25)"] {
+            let result = shader(expr);
+            assert_eq!(result.status, mds_shader::Status::Fail, "{profile} {expr}");
+            assert!(result.error.unwrap().starts_with("E5027"));
+        }
+
+        // vkd3d は奇数べきも Log2 に変換する。絶対値を取ると負の底の符号が失われる。
+        let result = shader("float4(pow(x, 3), log2(x), exp2(x), 1)");
+        let raw = vk
+            .compile_hlsl(
+                &result.source,
+                "rsq",
+                profile,
+                &result.entry_point,
+                Target::SpirvBinary,
+            )
+            .unwrap();
+        assert_eq!(result.spirv.unwrap(), spirv_fix::words(&raw).unwrap());
+    }
+}
+
+#[test]
 fn ctab_names_of_buffer_shadow_ps() {
     let vk = vkd3d();
     let fx = effect("skin_effect_sm3.fx");
@@ -131,4 +175,53 @@ fn compile_reports_vkd3d_errors() {
         .unwrap_err();
     assert!(e.code < 0);
     assert!(e.summary().starts_with('E'), "{}", e.summary());
+}
+
+#[test]
+fn disassemble_lists_every_pass_in_d3d_assembly() {
+    let vk = vkd3d();
+    let fx = effect("skin_effect_sm3.fx");
+    let text = mds_shader::disassemble(&vk, &fx, "sm3").unwrap();
+    let passes: usize = fx.ast.techniques.iter().map(|t| t.passes.len()).sum();
+    let count = |prefix: &str| text.lines().filter(|l| l.starts_with(prefix)).count();
+    assert_eq!(count("  pass "), passes);
+    assert_eq!(count("technique "), fx.ast.techniques.len());
+    // Each shader state is followed by its program: the version token, then instructions.
+    let states = text.lines().filter(|l| l.contains(" = compile ")).count();
+    assert!(states >= 2 * passes, "{states} shader states");
+    let versions = text
+        .lines()
+        .filter(|l| matches!(l.trim(), "vs_3_0" | "ps_3_0"))
+        .count();
+    assert_eq!(versions, states, "{text}");
+    assert!(!text.contains("// error"), "{text}");
+    assert!(text.contains("mov "), "{text}");
+}
+
+#[test]
+fn disassemble_file_rejects_entry_compile_errors() {
+    let vk = vkd3d();
+    let path =
+        std::env::temp_dir().join(format!("mds-disassemble-invalid-{}.fx", std::process::id()));
+    std::fs::write(&path, "float4 main() : COLOR { return nope; } technique T { pass P { PixelShader = compile ps_3_0 main(); } }").unwrap();
+    assert!(Effect::parse_file(&path).is_ok());
+    let result = mds_shader::disassemble_file(&vk, &path);
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        result.is_err(),
+        "compiler failure returned a listing: {result:?}"
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("E5005"), "{error}");
+}
+
+#[test]
+fn disassemble_file_rejects_parse_errors() {
+    let vk = vkd3d();
+    let path =
+        std::env::temp_dir().join(format!("mds-disassemble-parse-{}.fx", std::process::id()));
+    std::fs::write(&path, "technique T { pass P {").unwrap();
+    let result = mds_shader::disassemble_file(&vk, &path);
+    std::fs::remove_file(&path).unwrap();
+    assert!(result.is_err(), "{result:?}");
 }

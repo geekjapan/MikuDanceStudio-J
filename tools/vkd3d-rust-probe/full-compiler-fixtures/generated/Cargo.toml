@@ -18,5 +18,3 @@ crate-type = ["staticlib", "rlib"]
 c2rust-bitfields = "0.22.1"
 memoffset = "0.5"
 libc = "0.2"
-
-

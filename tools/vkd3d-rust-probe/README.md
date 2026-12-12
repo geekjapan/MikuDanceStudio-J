@@ -1,8 +1,8 @@
 # vkd3d C2Rust feasibility probe
 
-This is an isolated migration experiment, not a production shader backend.
-The [hosted continuation](HOSTED.md) describes the bounded GitHub Actions
-all-unit compile/link/comparison experiment, its status rules, and its unexecuted hosted gates.
+現在の [Linux x86-64 の検証](HOSTED.md) では、リポジトリ内の Rust ソースを直接ビルドする。
+以下は旧 C2Rust 試作版の記録である。
+
 The generated Rust is derived from vkd3d and remains LGPL-2.1-or-later;
 the script restores copyright/license comments and copies `LICENSE`.
 Generated parser skeleton notices and exceptions must also be retained.

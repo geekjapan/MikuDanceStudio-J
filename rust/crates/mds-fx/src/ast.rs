@@ -121,6 +121,16 @@ pub struct Pass {
     pub line: u32,
 }
 
+impl Pass {
+    /// 同じ状態を再代入すると、先の compile も NULL で解除できる。
+    pub fn state(&self, name: &str) -> Option<&StateValue> {
+        self.states
+            .iter()
+            .rfind(|s| s.index.is_none() && s.name.eq_ignore_ascii_case(name))
+            .map(|s| &s.value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Technique {
     pub name: Option<String>,

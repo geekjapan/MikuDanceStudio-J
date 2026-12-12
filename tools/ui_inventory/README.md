@@ -14,16 +14,41 @@ passes. A row for a function the operator dropped (for example 3D Vision, 2026-1
 
 ```sh
 python3 tools/ui_inventory/generate.py            # rewrite inventory.tsv and the counts below
-python3 tools/ui_inventory/generate.py --check    # fail when either differs from the C++ sources
+python3 tools/ui_inventory/generate.py --check    # verify the reference, resources, rows and counts
 python3 tools/ui_inventory/generate.py --progress # rust cells filled per area
 python3 tools/ui_inventory/test_generate.py       # self-check of --check
 ```
 
-`--check` ignores the `rust` column, so slices fill it by hand and regeneration keeps it (matched by
-`id`). A C++ change that moves a handler, renames a label or adds a menu item makes `--check` fail
-until the TSV is regenerated; the diff then shows what changed for the UI slices. The script uses
-only the standard library and reads `res/`, `include/`, `src/` and `third_party/mmeffect/`; it never writes outside this
-directory.
+通常の検査と再生成には Python 3、rustup、Rust 1.95.0、ホストのリンカーを使う。
+`generate.py` が `reference.tsv` とメニュー・ダイアログの UTF-16 リソース 2 件を
+SHA-256 で検証し、一時ディレクトリで `inventory.rs` をビルドする。
+リソースの変更は空白だけでも検出する。旧 C++ のソースや Git 履歴は不要。
+
+`--check` は先頭 6 列を行順も含めて照合し、README の集計も検査する。
+再生成は `rust` 列を ID ごとに引き継ぐ。`--progress` は現在の TSV だけを集計する。
+Rust 側のアクション登録は `cd rust && cargo test --locked -p mds-app --test ui_coverage` で確認する。
+
+## 旧版から基準を再採取する
+
+`reference.tsv` は旧抽出器の `build_rows()` が返した各行の先頭 6 列である。
+以下の手順は履歴を持つリポジトリのルートで実行する。現在の一覧や Rust の実装から基準を作らない。
+
+```sh
+set -eu
+base=a6f2dfd97e473e893e8488f9b2eb09b679842463
+tmp=$(mktemp -d)
+git archive "$base" tools/ui_inventory/generate.py include src res/templates third_party/mmeffect > "$tmp/source.tar"
+tar -xf "$tmp/source.tar" -C "$tmp"
+(
+    cd "$tmp/tools/ui_inventory"
+    python3 -c 'import generate as g, sys
+for row in g.build_rows():
+    sys.stdout.buffer.write(("\t".join(row[:6]) + "\n").encode("utf-8"))'
+) > "$tmp/reference.tsv"
+cmp "$tmp/reference.tsv" tools/ui_inventory/reference.tsv
+```
+
+以下のソース名、行番号、抽出規則はこの旧版を指す。
 
 ## Columns
 

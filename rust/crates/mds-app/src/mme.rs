@@ -549,7 +549,7 @@ impl Mme {
         texture: &wgpu::Texture,
     ) -> Result<(), String> {
         self.render_into_with_stage(
-            (device, queue),
+            &Gpu::from_device(device, queue, "window"),
             doc,
             physics,
             view,
@@ -560,7 +560,7 @@ impl Mme {
 
     pub(crate) fn render_into_with_stage(
         &self,
-        device: (&wgpu::Device, &wgpu::Queue),
+        device: &Gpu,
         doc: &Document,
         physics: &PhysicsScene,
         view: &View,
@@ -576,21 +576,10 @@ impl Mme {
 
     /// 初期化が失敗したフレーム以降も、旧版と同じく成功するまで試す。
     /// 成功してもエフェクトは再読み込みまで無効のままにする。
-    pub(crate) fn retry_failed_device(
-        &self,
-        doc: &Document,
-        size: [u32; 2],
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) {
+    pub(crate) fn retry_failed_device(&self, doc: &Document, size: [u32; 2], device: &Gpu) {
         if self.failed.get() {
             // エラーは runtime_on が記録する。画面は通常描画を続ける。
-            let _ = self.runtime_on(
-                &mut self.runtime.borrow_mut(),
-                doc,
-                size,
-                Some((device, queue)),
-            );
+            let _ = self.runtime_on(&mut self.runtime.borrow_mut(), doc, size, Some(device));
         }
     }
 
@@ -600,12 +589,12 @@ impl Mme {
         slot: &'a mut Option<Runtime>,
         doc: &Document,
         size: [u32; 2],
-        device: Option<(&wgpu::Device, &wgpu::Queue)>,
+        device: Option<&Gpu>,
     ) -> Result<&'a mut Runtime, String> {
         // Devices of two wgpu instances can compare equal, so the runtime also starts again
         // when it moves between its own device and a caller's.
         if slot.as_ref().is_some_and(|rt| {
-            rt.shared != device.is_some() || device.is_some_and(|(d, _)| rt.gpu.device != *d)
+            rt.shared != device.is_some() || device.is_some_and(|gpu| rt.gpu.device != gpu.device)
         }) {
             *slot = None;
         }
@@ -669,10 +658,10 @@ impl Mme {
         &self,
         doc: &Document,
         size: [u32; 2],
-        device: Option<(&wgpu::Device, &wgpu::Queue)>,
+        device: Option<&Gpu>,
     ) -> Result<Runtime, String> {
         let gpu = match device {
-            Some((d, q)) => Gpu::from_device(d, q, "window"),
+            Some(gpu) => gpu.clone(),
             None => Gpu::new()?.ok_or("MME: no wgpu adapter")?,
         };
         let vk = self.compiler()?;

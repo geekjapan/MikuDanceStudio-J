@@ -42,6 +42,7 @@ impl Stage {
 /// One resource the shader binds, in its group.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slot {
+    ClipOffset,
     /// Constant buffer `cbN` (N 0 float, 1 int, 2 bool registers) of `rows` vec4s.
     Uniform {
         cb: u32,
@@ -61,6 +62,7 @@ pub enum Slot {
 impl Slot {
     pub fn binding(&self) -> u32 {
         match self {
+            Slot::ClipOffset => 3,
             Slot::Uniform { cb, .. } => *cb,
             Slot::Sampler { reg, .. } => 4 + 2 * reg,
             Slot::Texture { reg, .. } => 5 + 2 * reg,
@@ -392,6 +394,83 @@ fn widen_varyings(module: &mut naga::Module, epi: usize, stage: Stage) -> Result
     Ok(())
 }
 
+/// Draw=Buffer の VS 入力を保ち、透視除算前に半画素分ずらす。
+fn shift_clip_position(module: &mut naga::Module, epi: usize) -> Result<(), String> {
+    use naga::{BinaryOperator, Expression as E, Statement as S};
+
+    let f = &mut module.entry_points[epi].function;
+    let result = f.result.as_ref().ok_or("vertex shader has no output")?;
+    let pos =
+        |b: &Option<Binding>| matches!(b, Some(Binding::BuiltIn(naga::BuiltIn::Position { .. })));
+    let (member, ty) = if pos(&result.binding) {
+        (None, result.ty)
+    } else if let TypeInner::Struct { members, .. } = &module.types[result.ty].inner {
+        let i = members
+            .iter()
+            .position(|m| pos(&m.binding))
+            .ok_or("vertex output has no position")?;
+        (Some(i), members[i].ty)
+    } else {
+        return Err("vertex output has no position".into());
+    };
+    let offset = module.global_variables.append(
+        naga::GlobalVariable {
+            name: Some("clip_offset".into()),
+            space: naga::AddressSpace::Uniform,
+            binding: Some(naga::ResourceBinding {
+                group: Stage::Vertex.group(),
+                binding: Slot::ClipOffset.binding(),
+            }),
+            ty,
+            init: None,
+            memory_decorations: Default::default(),
+        },
+        Default::default(),
+    );
+    let pointer = f
+        .expressions
+        .append(E::GlobalVariable(offset), Default::default());
+    let body = std::mem::take(&mut f.body);
+    for (statement, span) in body.span_into_iter() {
+        let S::Return { value: Some(value) } = statement else {
+            f.body.push(statement, span);
+            continue;
+        };
+        let mut compose = f.expressions[value].clone();
+        let position = match (&compose, member) {
+            (E::Compose { components, .. }, Some(i)) => components[i],
+            (_, None) => value,
+            _ => return Err("vertex result is not a composed struct".into()),
+        };
+        let mut expr = |e| f.expressions.append(e, span);
+        let shift = expr(E::Load { pointer });
+        let w = expr(E::AccessIndex {
+            base: position,
+            index: 3,
+        });
+        let delta = expr(E::Binary {
+            op: BinaryOperator::Multiply,
+            left: shift,
+            right: w,
+        });
+        let adjusted = expr(E::Binary {
+            op: BinaryOperator::Add,
+            left: position,
+            right: delta,
+        });
+        let value = if let (E::Compose { components, .. }, Some(i)) = (&mut compose, member) {
+            components[i] = adjusted;
+            expr(compose)
+        } else {
+            adjusted
+        };
+        f.body
+            .push(S::Emit(naga::Range::new_from_bounds(shift, value)), span);
+        f.body.push(S::Return { value: Some(value) }, span);
+    }
+    Ok(())
+}
+
 /// The register a vkd3d resource name stands for: `cb0_0` is (`c`, 0), `s3` and `t3` are
 /// (`s`, 3) and (`t`, 3).
 fn register_of(name: &str) -> Option<(char, u32)> {
@@ -421,7 +500,7 @@ fn view_dim(dim: naga::ImageDimension, arrayed: bool) -> wgpu::TextureViewDimens
 
 /// Compiles `entry` of `fx` for `stage` and rewrites it as the module doc says.
 pub fn compile(vk: &Vkd3d, fx: &Effect, entry: &Entry, stage: Stage) -> Result<Shader, String> {
-    compile_for_effect(vk, fx, entry, stage, &mut None)
+    compile_for_effect(vk, fx, entry, stage, false, &mut None)
 }
 
 // HLSL のコンパイル失敗はエフェクト読み込み時のダイアログになる。
@@ -431,6 +510,7 @@ pub(crate) fn compile_for_effect(
     fx: &Effect,
     entry: &Entry,
     stage: Stage,
+    buffer: bool,
     hlsl_error: &mut Option<String>,
 ) -> Result<Shader, String> {
     let name = format!("{}_{}", entry.profile, entry.function);
@@ -585,6 +665,10 @@ pub(crate) fn compile_for_effect(
     }
 
     widen_varyings(&mut module, epi, stage)?;
+    if buffer {
+        shift_clip_position(&mut module, epi)?;
+        slots.push(Slot::ClipOffset);
+    }
     if stage == Stage::Fragment {
         for l in &mut inputs {
             l.components = 4;

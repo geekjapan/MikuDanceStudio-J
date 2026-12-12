@@ -16,6 +16,20 @@ use physics_dialog::PhysicsDialog;
 use std::borrow::BorrowMut;
 use std::collections::BTreeMap;
 
+/// ViewDrag sends both endpoints through MAKELPARAM. HandleMouseMove
+/// sign-corrects only coordinates above 60000, not the whole high half.
+fn drag_delta(origin: i32, delta: i32) -> i32 {
+    let decode = |v: i32| {
+        let v = v & 0xffff;
+        if v > 60_000 {
+            v - 65_536
+        } else {
+            v
+        }
+    };
+    decode(origin.wrapping_add(delta)) - decode(origin)
+}
+
 /// A file a save step wrote.
 #[derive(Clone, Debug)]
 pub struct Saved {
@@ -671,7 +685,14 @@ impl<H: Host> Runner<H> {
                     _ => return Err(format!("bad view drag modifier {modifier}")),
                 };
                 let pixels = |v: &str| v.parse::<i32>().map_err(|_| format!("bad pixel delta {v}"));
-                let (dx, dy) = (pixels(dx)?, pixels(dy)?);
+                // Use the measured Win32 script window centre when no host supplies a viewport.
+                let (x, y) = self.doc.edit.viewport.map_or((1265, 515), |v| {
+                    (
+                        v.hide_right.midpoint(v.hide_left),
+                        v.hide_top.midpoint(v.hide_bottom),
+                    )
+                });
+                let (dx, dy) = (drag_delta(x, pixels(dx)?), drag_delta(y, pixels(dy)?));
                 // ViewDrag advances one frame each on press, hold and release.
                 self.frame(read)?;
                 if let Some(cmd) = self

@@ -11,6 +11,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("--mds-msaa-probe") => dump::run_msaa_probe(&args[1..]),
+        Some("--mds-edge-probe") => dump::run_probe(&args[1..], dump::Probe::Edge),
+        Some("--mds-ground-probe") => dump::run_probe(&args[1..], dump::Probe::Ground),
         Some("--mds-trace") => dump::run_trace(&args[1..]),
         Some("--frame-dump") => frame_dump(&args[1..], dump::Mode::Continuous),
         Some("--mds-frame-dump") => {

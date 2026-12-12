@@ -3,11 +3,10 @@
 //! boxes (551, 552, 557), the frame volume slider 534, and the V, Shift+V, Alt+Enter and Esc keys
 //! (`src/app/key_ladder.cpp:68` and `:79`, `src/app/pump_edit_keys.cpp:298`).
 //!
-//! The display options live in egui's memory as a [`ViewOptions`] (see [`options`]).
-//! The viewport uses the AA switch. Grid, axes, info overlay and wire frame are pending,
-//! and the window shell shows one window. The ones the PMM stores are seeded from it whenever a
-//! document is opened; the menus here do not write them back (`Command::SetViewOption` and
-//! `SetFpsLimit` exist), so a save does not keep them.
+//! 表示上限は PMM の値を参照し、メニューからも同じ値を変更する。
+//! PMM に保存する表示フラグはメニューとパネルで同じ文書コマンドを使う。
+//! 画面固有の設定は egui のメモリに保持する。
+//! ビューポートのアンチエイリアスはメニュー 277 で切り替える。
 //!
 //! Through document commands: the output size dialog (212, `ScreenSizeDlgProc`,
 //! `command_file_menu.cpp:436`; a [`super::edit::Form`] that stays open while the size is refused),
@@ -88,7 +87,6 @@ impl ViewOptions {
         o.ground_shadow = p.view.ground_shadow != 0;
         o.ground_shadow_transparent = p.physics.projected_shadow_blend != 0;
         o.self_shadow = p.self_shadow_mode != 0;
-        o.fps_limit = p.view.fps_limit;
         o
     }
 }
@@ -118,7 +116,10 @@ fn with<R>(egui: &egui::Context, editor: &Editor, f: impl FnOnce(&mut ViewOption
 
 /// The current options: what the window shell and the renderer read.
 pub fn options(egui: &egui::Context, editor: &Editor) -> ViewOptions {
-    with(egui, editor, |o| o.clone())
+    ViewOptions {
+        fps_limit: editor.doc.pmm.view.fps_limit,
+        ..with(egui, editor, |o| o.clone())
+    }
 }
 
 fn update<R>(ctx: &mut Ctx, f: impl FnOnce(&mut ViewOptions) -> R) -> Result<R, String> {
@@ -127,6 +128,17 @@ fn update<R>(ctx: &mut Ctx, f: impl FnOnce(&mut ViewOptions) -> R) -> Result<R, 
 }
 
 macro_rules! flip {
+    ($field:ident, $option:ident) => {
+        |c: &mut Ctx| {
+            let egui = c.egui.as_ref().ok_or("no window")?;
+            let on = !options(egui, c.editor).$field;
+            c.editor.apply(Command::SetViewOption {
+                option: mds_doc::ViewOption::$option,
+                on,
+            })?;
+            update(c, |o| o.$field = on)
+        }
+    };
     ($field:ident) => {
         |c: &mut Ctx| update(c, |o| o.$field = !o.$field)
     };
@@ -134,18 +146,22 @@ macro_rules! flip {
 
 macro_rules! fps {
     ($limit:expr) => {
-        |c: &mut Ctx| update(c, |o| o.fps_limit = $limit)
+        |c: &mut Ctx| c.editor.apply(Command::SetFpsLimit($limit))
     };
 }
 
 const ACTIONS: &[Action] = &[
-    Action::run("menu:211", flip!(info), false),
-    Action::run("ctl:551", flip!(info), false),
-    Action::run("menu:215", flip!(axes), false),
-    Action::run("ctl:557", flip!(axes), false),
-    Action::run("menu:221", flip!(ground_shadow), false),
-    Action::run("menu:254", flip!(ground_shadow_transparent), false),
-    Action::run("menu:279", flip!(self_shadow), false),
+    Action::run("menu:211", flip!(info, Information), false),
+    Action::run("ctl:551", flip!(info, Information), false),
+    Action::run("menu:215", flip!(axes, CoordinateAxis), false),
+    Action::run("ctl:557", flip!(axes, CoordinateAxis), false),
+    Action::run("menu:221", flip!(ground_shadow, GroundShadow), false),
+    Action::run(
+        "menu:254",
+        flip!(ground_shadow_transparent, GroundShadowTransparency),
+        false,
+    ),
+    Action::run("menu:279", flip!(self_shadow, SelfShadow), false),
     Action::run("menu:248", open_shadow_color, false),
     Action::run("menu:212", screen_size, true),
     Action::run("menu:247", toggle_follow_camera, true),

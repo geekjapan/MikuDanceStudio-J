@@ -342,6 +342,7 @@ impl Editor {
             SelectModel(_)
                 | SelectCameraMode
                 | SetFrame(_)
+                | SetFpsLimit(_)
                 | StepFrame { .. }
                 | FinishPlayback { .. }
                 | SelectBones(_)
@@ -353,6 +354,7 @@ impl Editor {
                 | SelectAccessory(_)
                 | ToggleDisplayGroup(_)
                 | SetEditMode(_)
+                | SetViewOption { .. }
                 | SelectAllBones
                 | SelectUnregisteredBones
                 | CopyBonePose
@@ -773,6 +775,25 @@ impl Editor {
                         .collect()
                 });
         }
+    }
+
+    /// WinMain が次の画面更新まで待つミリ秒数。録画は出力側の時刻で進む。
+    pub fn display_wait_ms(&self, now_ms: u64) -> u64 {
+        let Some(last) = self.last_pump_ms else {
+            return 0;
+        };
+        if self.recording.is_some() {
+            return 0;
+        }
+        let limit = self.doc.pmm.view.fps_limit;
+        // 不正な PMM で待ち時間が無限にならないよう、起動時の上限に戻す。
+        let fps = if limit.is_finite() && limit >= 1.0 {
+            limit
+        } else {
+            60.0
+        };
+        let elapsed = now_ms.saturating_sub(last) as f32 * 0.001;
+        ((1.0 / fps - elapsed) * 1000.0) as u64
     }
 
     /// One window pass at wall-clock `now_ms`; see the module doc.

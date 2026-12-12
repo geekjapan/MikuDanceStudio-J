@@ -29,7 +29,7 @@
 //! but does not put it on the model (the C++ writes `trans` and `rotQuat` of the standard bones
 //! without an undo entry or the edited mark, which [`Command::DragBonePose`] sets), and
 //! `DisableKinect`'s `SeekModelFrame` has nothing to undo while no pose is written. The `.oni`
-//! file's 30 fps cap (`fpsLimit`) is not set: nothing in the app reads the limit.
+//! file's temporary 30 fps override is not set.
 //!
 //! The device path is unverified: no Kinect, no DLL, and the window handle and Direct3D 9 device
 //! `OpenNIInit` takes are null (the window has no D3D9 device; [`Ctx`] has no window handle).

@@ -106,6 +106,43 @@ fn the_fps_radio_stores_its_limit() {
     ] {
         rig.run(id).unwrap();
         assert_eq!(rig.options().fps_limit, limit, "{id}");
+        let saved = rig.editor.doc.save().unwrap();
+        let pmm = mds_formats::pmm::Pmm::read(&saved).unwrap();
+        assert_eq!(pmm.view.fps_limit, limit, "{id}");
+        assert!(!rig.editor.modified);
+    }
+}
+
+#[test]
+fn display_wait_uses_the_remaining_frame_time_even_during_playback() {
+    for (id, waits) in [
+        ("menu:234", [1, 0, 0, 0, 0]),
+        ("menu:235", [33, 28, 17, 13, 0]),
+        ("menu:236", [16, 11, 0, 0, 0]),
+    ] {
+        let mut rig = Rig::new();
+        rig.editor.options.stop_frame = 120;
+        rig.editor.pump(100).unwrap();
+        rig.editor.toggle_play(100).unwrap();
+        rig.run(id).unwrap();
+        for (elapsed, wait) in [0, 5, 16, 20, 34].into_iter().zip(waits) {
+            assert_eq!(rig.editor.display_wait_ms(100 + elapsed), wait, "{id}");
+        }
+        rig.editor.pump(1100).unwrap();
+        assert_eq!(rig.editor.shown_frame(), 30);
+        rig.editor.toggle_play(1100).unwrap();
+        assert_eq!(rig.editor.display_wait_ms(1100), waits[0]);
+    }
+}
+
+#[test]
+fn an_invalid_pmm_limit_uses_the_startup_display_rate() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.editor.display_wait_ms(0), 0);
+    rig.editor.pump(100).unwrap();
+    for limit in [0.0, -1.0, f32::NAN, f32::MIN_POSITIVE] {
+        rig.editor.apply(Command::SetFpsLimit(limit)).unwrap();
+        assert_eq!(rig.editor.display_wait_ms(100), 16);
     }
 }
 
@@ -398,6 +435,70 @@ fn every_row_of_the_area_has_an_action() {
             Some(Handler::Run(_))
         ));
     }
+}
+
+#[test]
+fn view_switches_survive_save_and_reach_the_stage() {
+    let path = std::env::temp_dir().join(format!("mds-view-{}.pmm", std::process::id()));
+    for (ids, field, _) in SWITCHES {
+        for id in *ids {
+            if !matches!(
+                *id,
+                "menu:211"
+                    | "ctl:551"
+                    | "menu:215"
+                    | "ctl:557"
+                    | "menu:221"
+                    | "menu:254"
+                    | "menu:279"
+            ) {
+                continue;
+            }
+            let mut rig = Rig::new();
+            for _ in 0..2 {
+                let before = field(&rig.options());
+                rig.run(id).unwrap();
+                let after = rig.options();
+                assert_eq!(field(&after), !before, "{id}");
+                rig.editor.mme.switches.auto_save = false;
+                rig.editor.save_as(&path).unwrap();
+                rig.editor = mds_app::editor::Editor::open(&path).unwrap();
+                let p = &rig.editor.doc.pmm;
+                let values = [
+                    p.view.fps_overlay,
+                    p.view.ground_grid,
+                    p.view.ground_shadow,
+                    p.physics.projected_shadow_blend,
+                    p.self_shadow_mode,
+                ];
+                assert_eq!(
+                    values,
+                    [
+                        after.info,
+                        after.axes,
+                        after.ground_shadow,
+                        after.ground_shadow_transparent,
+                        after.self_shadow
+                    ]
+                    .map(u8::from),
+                    "{id}"
+                );
+                rig.editor
+                    .with_stage([640, 360], &[[0.0, 0.0]], |_, stage| {
+                        assert_eq!(stage.grid, after.axes, "{id}");
+                        assert_eq!(stage.ground_shadow.is_some(), after.ground_shadow, "{id}");
+                        if let Some(shadow) = stage.ground_shadow {
+                            assert_eq!(shadow.translucent, after.ground_shadow_transparent, "{id}");
+                        }
+                        if !after.self_shadow {
+                            assert!(stage.self_shadow.is_none());
+                        }
+                    })
+                    .unwrap();
+            }
+        }
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

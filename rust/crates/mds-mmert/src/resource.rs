@@ -511,7 +511,6 @@ fn upload_file(gpu: &Gpu, tex: &wgpu::Texture, pixels: Texels) {
                 image::Rgba32FImage::from_raw(w, h, pixels).expect("one RGBA texel per pixel")
             };
             for mip in 0..tex.mip_level_count() {
-                let (mw, mh) = level.dimensions();
                 if tex.format() == wgpu::TextureFormat::Rgba16Float {
                     let packed: Vec<_> = level
                         .as_raw()
@@ -523,14 +522,7 @@ fn upload_file(gpu: &Gpu, tex: &wgpu::Texture, pixels: Texels) {
                     write_plane(mip, level.as_raw().as_bytes());
                 }
                 if mip + 1 < tex.mip_level_count() {
-                    let (nw, nh) = ((mw / 2).max(1), (mh / 2).max(1));
-                    level = image::Rgba32FImage::from_fn(nw, nh, |x, y| {
-                        // D3DX9 は左上から 2×2 ごとに平均し、奇数サイズの端を切り捨てる。
-                        let center =
-                            |i: u32, size: u32| ((2 * i) as f32 + 0.5).min((size - 1) as f32);
-                        image::imageops::interpolate_bilinear(&level, center(x, mw), center(y, mh))
-                            .expect("valid texel center")
-                    });
+                    level = hdr_mip(&level);
                 }
             }
         }
@@ -543,6 +535,18 @@ fn upload_file(gpu: &Gpu, tex: &wgpu::Texture, pixels: Texels) {
         }
         _ => {}
     }
+}
+
+// D3DX9 は左上から 2×2 ずつ加算してから 4 で割る。奇数サイズの端は切り捨てる。
+// 幅か高さが 1 なら同じ画素を使い、EXPOSURE=0 の無限大に重み 0 を掛けない。
+fn hdr_mip(src: &image::Rgba32FImage) -> image::Rgba32FImage {
+    let (w, h) = src.dimensions();
+    image::Rgba32FImage::from_fn((w / 2).max(1), (h / 2).max(1), |x, y| {
+        let (x, y) = (2 * x, 2 * y);
+        let (right, bottom) = ((x + 1).min(w - 1), (y + 1).min(h - 1));
+        let [a, b, c, d] = [(x, y), (right, y), (x, bottom), (right, bottom)].map(|p| src[p]);
+        image::Rgba(std::array::from_fn(|i| (a[i] + b[i] + c[i] + d[i]) * 0.25))
+    })
 }
 
 // D3DX_DEFAULT stretches a file texture with the wrap-addressed triangle filter.
@@ -669,6 +673,27 @@ mod tests {
         assert_eq!(dim[(0, 0)][0], 0.031770837);
         let xyze = decode("#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 2 +X 8\n").unwrap();
         assert_eq!(xyze[(0, 0)].0, [0.4765625, 1.0234375, 1.3828125, 1.0]);
+    }
+
+    #[test]
+    fn radiance_mips_preserve_infinite_channels() {
+        // D3DX9 の LockRect では 4 画素の和が f32 の範囲を超える赤と緑だけが無限大になる。
+        let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n".to_vec();
+        hdr.extend([2, 2, 0, 8, 136, 255, 136, 200, 136, 127, 136, 255]);
+        let mut level = decode_hdr(&hdr).unwrap();
+        for width in [4, 2, 1] {
+            level = hdr_mip(&level);
+            assert_eq!(level.dimensions(), (width, 1));
+            assert_eq!(
+                level[(0, 0)].0,
+                [
+                    f32::INFINITY,
+                    f32::INFINITY,
+                    f32::from_bits(0x7e7f0000),
+                    1.0
+                ]
+            );
+        }
     }
 
     #[test]

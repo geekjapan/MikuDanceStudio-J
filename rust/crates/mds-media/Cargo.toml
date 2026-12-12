@@ -1,0 +1,12 @@
+[package]
+name = "mds-media"
+description = "WAV loading and the timeline waveform, the background movie and picture loaders (port of the C++ media code), and an AVI writer for recording"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mds-image = { path = "../mds-image" }
+png = "0.18"
+zune-jpeg = "0.5"

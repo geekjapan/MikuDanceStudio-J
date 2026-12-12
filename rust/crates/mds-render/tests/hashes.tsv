@@ -1,0 +1,5 @@
+# model<TAB>adapter (name|backend)<TAB>FNV-1a 64 of the RGBA8 pixels
+chain8.pmx	Apple M4 Pro|Metal	2590a10f369757c5
+chain8_ik.pmx	Apple M4 Pro|Metal	2590a10f369757c5
+cube-synthetic	Apple M4 Pro|Metal	38b05cecbb4d87b7
+morph4.pmx	Apple M4 Pro|Metal	7360b56839ae18e5

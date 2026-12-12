@@ -25,7 +25,9 @@ __pycache__/
 
 # IDE / editor
 .vs/
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
 .idea/
 *.user
 
@@ -47,24 +49,12 @@ _smoke_*.txt
 
 
 .ida-mcp
+# Code intelligence: commit graphify-out graph/report; keep local caches out
+graphify-out/cache/
+graphify-out/.graphify_root
 
-# Local real-material captures contain external model and texture bytes.
-/exports/rhi-real-dx11-*/
+# Rust workspace build output
+rust/target/
 
-# Local agent state (project instructions remain tracked).
-/.claude/
-/.zcode/
-
-# Generated GPU captures, external scene/texture bytes and investigation logs.
-/exports/*
-!/exports/MikuMikuDance.def
-!/exports/README.md
-
-# Accidental in-source CMake/CTest outputs.
-/CMakeFiles/
-/CMakeCache.txt
-/Testing/
-*.ilk
-*.exp
-*.pch
-*.ipch
+# Agent worktrees (tools/orchestrate/new-slice.sh)
+.claude/worktrees/

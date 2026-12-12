@@ -1,0 +1,21 @@
+[package]
+name = "mds-doc"
+description = "The editable document: a PMM, the model files it names, undo history, and every key-editing command of the C++ application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+encoding_rs = "0.8"
+mds-accessory = { path = "../mds-accessory" }
+mds-edit = { path = "../mds-edit" }
+mds-formats = { path = "../mds-formats" }
+mds-kinect = { path = "../mds-kinect" }
+mds-math = { path = "../mds-math" }
+mds-media = { path = "../mds-media" }
+mds-ops = { path = "../mds-ops" }
+mds-physics = { path = "../mds-physics" }
+mds-pose = { path = "../mds-pose" }
+mds-scene = { path = "../mds-scene" }
+mds-vsq = { path = "../mds-vsq" }

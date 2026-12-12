@@ -79,18 +79,6 @@ HRESULT __cdecl MmeHostDrawPrimitive(IDirect3DDevice9* device,
                                        D3DPRIMITIVETYPE type,
                                        unsigned int start_vertex,
                                        unsigned int primitive_count);
-#ifdef MIKUDANCESTUDIO_DIAG
-struct MmeHostDrawSnapshotProbe {
-    unsigned int pending = 0;
-    int effectEnabled = 0;
-    int bindingReady = 0;
-    int bindingActive = 0;
-    int endSceneFired = 0;
-    int effectsDisabled = 0;
-    int lineDisposition = 0;
-};
-MmeHostDrawSnapshotProbe __cdecl MmeHostProbeDrawSnapshot();
-#endif
 HRESULT __cdecl MmeHostDrawIndexedPrimitive(IDirect3DDevice9* device,
                                               D3DPRIMITIVETYPE type,
                                               int base_vertex_index,
@@ -127,9 +115,6 @@ void __cdecl MmeHostRecordTextureFile(const wchar_t* path,
 // 效果引擎已初始化且未被禁用（宿主用于 Accessory 手动 DrawSubset 路径等
 // 需要“绕开 ID3DXMesh 内部绘制”的决策点）。仅当标准效果已注册后可能为 1。
 int __cdecl MmeHostEffectsActive(void);
-// CPU policy query: bridge initialization and the user's effect toggle are
-// different states. No device state or resource is read.
-int __cdecl MmeHostEffectsEnabled(void);
 
 #ifdef __cplusplus
 }

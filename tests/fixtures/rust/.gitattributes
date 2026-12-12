@@ -1,0 +1,4 @@
+# Fixtures are byte-exact; pose.vpd must keep its CRLF line endings.
+* -text
+# 旧版の EMM 出力は CRLF と末尾の空行を含めて照合する。
+script*/expected/**/*.emm whitespace=cr-at-eol,-blank-at-eof

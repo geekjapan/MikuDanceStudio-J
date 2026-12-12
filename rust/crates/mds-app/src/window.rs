@@ -1,0 +1,276 @@
+//! The window shell on eframe: each pass runs every area's `pass`, the key chords, one
+//! [`Editor::pump`], then draws the areas where [`ui::AREAS`] places them. The labels are
+//! Japanese, so the window installs one CJK font of the system ([`CJK_FONTS`]) at start, and it
+//! opens the sound output there (`mds_app::audio::open_device`).
+
+use eframe::{egui, egui_wgpu};
+use mds_app::editor::Editor;
+use mds_app::ui::{self, Ctx, Place, AREAS};
+use mds_app::viewport::{media_viewport, WindowViewport};
+use std::path::PathBuf;
+use std::time::Instant;
+
+pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
+    let editor = match &pmm {
+        Some(path) => Editor::startup(path)?,
+        None => Editor::empty(),
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("MikuDanceStudio")
+            .with_position([0.0, 0.0])
+            .with_inner_size([1280.0, 720.0]),
+        wgpu_options: egui_wgpu::WgpuConfiguration {
+            wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(mme_device()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        "MikuDanceStudio",
+        options,
+        Box::new(move |cc| {
+            install_cjk_font(&cc.egui_ctx);
+            if let Some(root) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(PathBuf::from))
+            {
+                ui::help::set_english(&cc.egui_ctx, ui::help::startup_english(&root));
+            }
+            // The passes run on this thread, which owns the sound (`mds_app::audio`).
+            #[cfg(feature = "audio")]
+            if let Err(e) = mds_app::audio::open_device() {
+                eprintln!("mds-app: no sound: {e}");
+            }
+            let state = cc.wgpu_render_state.as_ref().ok_or("no wgpu renderer")?;
+            let max = state.adapter.limits().max_texture_dimension_2d as i32;
+            let mut viewport = WindowViewport::new(state)?;
+            let screenshot = Screenshot::from_env();
+            let (editor, status) = ui::file::prepare_startup(
+                editor,
+                screenshot.is_none().then_some(&cc.egui_ctx),
+                &mut viewport,
+            );
+            if screenshot.is_some() && pmm.is_some() && editor.path.is_none() {
+                return Err(status.into());
+            }
+            Ok(Box::new(App {
+                max_texture_size: [max; 2],
+                viewport,
+                view_rect: None,
+                status,
+                editor,
+                clock: Instant::now(),
+                screenshot,
+            }))
+        }),
+    )
+    .map_err(|e| e.to_string());
+    mds_app::audio::close_device();
+    result
+}
+
+/// The features `mds-mmert` uses when the device has them (`mds_mmert::Gpu`), so the effects
+/// draw on the window's device as on their own.
+const MME_FEATURES: wgpu::Features = wgpu::Features::FLOAT32_FILTERABLE
+    .union(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    .union(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    .union(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
+
+/// eframe's device, with the [`MME_FEATURES`] the adapter has.
+fn mme_device() -> egui_wgpu::WgpuSetupCreateNew {
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    let base = setup.device_descriptor.clone();
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut d = base(adapter);
+        d.required_features |= adapter.features() & MME_FEATURES;
+        d
+    });
+    setup
+}
+
+/// System fonts with the Japanese glyphs, by platform, first found wins: file and face index.
+const CJK_FONTS: &[(&str, u32)] = &[
+    ("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", 0),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+    ("/Library/Fonts/Arial Unicode.ttf", 0),
+    ("C:\\Windows\\Fonts\\meiryo.ttc", 0),
+    ("C:\\Windows\\Fonts\\YuGothM.ttc", 0),
+    ("C:\\Windows\\Fonts\\msgothic.ttc", 0),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 0),
+    (
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        0,
+    ),
+    ("/usr/share/fonts/truetype/fonts-japanese-gothic.ttf", 0),
+];
+
+/// The first of [`CJK_FONTS`] as the fallback of egui's own fonts, which keep the Latin text;
+/// with none, egui's fonts alone and a warning.
+fn install_cjk_font(ctx: &egui::Context) {
+    use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+    let Some((path, data, index)) = CJK_FONTS
+        .iter()
+        .find_map(|&(p, i)| Some((p, std::fs::read(p).ok()?, i)))
+    else {
+        eprintln!("mds-app: no CJK font found; Japanese labels will not show");
+        return;
+    };
+    let families = [egui::FontFamily::Proportional, egui::FontFamily::Monospace]
+        .map(|family| InsertFontFamily {
+            family,
+            priority: FontPriority::Lowest,
+        })
+        .to_vec();
+    let data = egui::FontData::from_blob(std::sync::Arc::new(data), index);
+    ctx.add_font(FontInsert::new(path, data, families));
+}
+
+struct App {
+    editor: Editor,
+    /// The device's largest texture, which bounds the render size (menu 212).
+    max_texture_size: [i32; 2],
+    viewport: WindowViewport,
+    /// The central panel of the last pass in window pixels, `[left, top, right, bottom]`.
+    view_rect: Option<[i32; 4]>,
+    clock: Instant,
+    status: String,
+    screenshot: Option<Screenshot>,
+}
+
+/// `MDS_APP_SCREENSHOT=<png>`: play from the start; after [`Screenshot::AFTER_MS`], with
+/// `MDS_APP_SAVE_AS=<pmm>` set, stop and save the scene there (through Ctrl+S, which playback
+/// refuses); then write the window's own pixels to the PNG and quit (a capture where screen
+/// recording is not allowed).
+struct Screenshot {
+    png: PathBuf,
+    save_as: Option<PathBuf>,
+    started: bool,
+}
+
+impl Screenshot {
+    const AFTER_MS: u64 = 4000;
+
+    fn from_env() -> Option<Screenshot> {
+        Some(Screenshot {
+            png: std::env::var_os("MDS_APP_SCREENSHOT")?.into(),
+            save_as: std::env::var_os("MDS_APP_SAVE_AS").map(PathBuf::from),
+            started: false,
+        })
+    }
+
+    fn pass(&mut self, ui: &egui::Ui, ctx: &mut Ctx) -> bool {
+        if !self.started {
+            self.started = true;
+            ctx.run("ctl:408");
+        }
+        if ctx.now_ms < Self::AFTER_MS {
+            return false;
+        }
+        if let Some(path) = &self.save_as {
+            if ctx.editor.playing() {
+                ctx.run("ctl:408");
+            }
+            ctx.editor.path = Some(path.clone());
+            ctx.run("key:Ctrl+S");
+            eprintln!("mds-app: {}", ctx.status);
+        }
+        let png = self.png.clone();
+        ui.ctx().request_screenshot(move |image| {
+            let [w, h] = image.size.map(|n| n as u32);
+            let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+            let code = match std::fs::write(&png, mds_render::encode_png(w, h, &rgba)) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("mds-app: {}: {e}", png.display());
+                    1
+                }
+            };
+            mds_app::audio::close_device();
+            std::process::exit(code);
+        });
+        true
+    }
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        ui::split_tab_input(ctx, raw);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Set every pass: opening a scene builds a new document.
+        self.editor.doc.edit.max_texture_size = Some(self.max_texture_size);
+        self.editor.doc.edit.viewport = self.view_rect.map(media_viewport);
+        let mut ctx = Ctx {
+            editor: &mut self.editor,
+            now_ms: self.clock.elapsed().as_millis() as u64,
+            egui: Some(ui.ctx().clone()),
+            viewport: Some(&mut self.viewport),
+            status: &mut self.status,
+        };
+        if self
+            .screenshot
+            .as_mut()
+            .is_some_and(|s| s.pass(ui, &mut ctx))
+        {
+            self.screenshot = None;
+        }
+        for area in &AREAS {
+            (area.pass)(ui, &mut ctx);
+        }
+        ui::keys(ui, &mut ctx);
+        // Gate A of the physics (`Editor::low_power`): any input is a window message.
+        let english = ui::dialog::current(ui.ctx()) == Some("IDD_ENGLISH_NAMES");
+        ctx.editor.low_power = ui::view::options(ui.ctx(), ctx.editor).low_power && !english;
+        if ui.input(|i| !i.events.is_empty()) {
+            ctx.editor.message();
+        }
+        if let Err(e) = ctx.editor.pump(ctx.now_ms) {
+            *ctx.status = e;
+        }
+
+        egui::Panel::top("menu").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                for area in &AREAS {
+                    if let Place::Menu(title) = area.place {
+                        ui.menu_button(title, |ui| (area.show)(ui, &mut ctx));
+                    }
+                }
+            });
+        });
+        egui::Panel::bottom("bottom").show(ui, |ui| {
+            for area in AREAS.iter().filter(|a| a.place == Place::Bottom) {
+                ui.horizontal(|ui| (area.show)(ui, &mut ctx));
+            }
+            ui.label(ctx.status.as_str());
+        });
+        let side: Vec<_> = AREAS
+            .iter()
+            .filter(|a| a.place == Place::Side && !(a.actions)().is_empty())
+            .collect();
+        if !side.is_empty() {
+            egui::Panel::right("side").show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for area in side {
+                        egui::CollapsingHeader::new(area.name)
+                            .default_open(true)
+                            .show(ui, |ui| (area.show)(ui, &mut ctx));
+                    }
+                });
+            });
+        }
+        let central = egui::CentralPanel::default().show(ui, |ui| {
+            for place in [Place::Viewport, Place::Dialog] {
+                for area in AREAS.iter().filter(|a| a.place == place) {
+                    (area.show)(ui, &mut ctx);
+                }
+            }
+        });
+        let (r, ppp) = (central.response.rect, ui.ctx().pixels_per_point());
+        self.view_rect = Some([r.min.x, r.min.y, r.max.x, r.max.y].map(|v| (v * ppp) as i32));
+        // The C++ frame loop runs every pass: physics settles and plays without input.
+        ui.ctx().request_repaint();
+    }
+}

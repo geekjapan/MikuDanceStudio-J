@@ -1,0 +1,143 @@
+name: Windows build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            platform: x64
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Test scheduled-task exit boundary (stand-in scheduler)
+        run: python -I tools/windows/test_runtask.py
+      - name: Test DirectX response diagnostics and execution guards
+        run: ./tools/ci/test-directx-runtime.ps1
+      - name: Select fresh job-owned Conan cache
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'mds-conan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}'
+          "CONAN_HOME=$cache" >> $env:GITHUB_ENV
+      - name: Install Conan
+        run: python -m pip install conan==2.27.1
+      - name: Build vendored Bullet and configure dependencies
+        run: |
+          if (Test-Path $env:CONAN_HOME) { throw "Conan cache already exists" }
+          conan profile detect --force
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $common = @('--profile:all', 'profiles/x64', '-s', 'compiler.cppstd=17', '-s', 'build_type=Release', '--build=missing', '--lockfile=')
+          conan create recipes/bullet275 @common
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          conan install . @common --output-folder=out/ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Set up pinned Rust for Windows checks
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup run 1.95.0 rustc -Vv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure Release
+        run: >-
+          cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A ${{ matrix.platform }}
+          -DCMAKE_TOOLCHAIN_FILE="$env:GITHUB_WORKSPACE/out/ci/build/generators/conan_toolchain.cmake"
+          -DBUILD_TESTING=ON -DMIKUDANCESTUDIO_DIAG=OFF
+      - name: Build Release
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        run: cmake --build out/ci/build --config Release --parallel 4
+      - name: Install legacy DirectX test runtime
+        run: |
+          . ./tools/ci/install-directx-runtime.ps1
+          Install-DirectXRuntime -OutputDirectory (Join-Path $env:RUNNER_TEMP 'directx-diagnostic')
+      - name: D3DX9 検証ツールの引数と異常時の終了コードを確認
+        run: ./tools/oracle/fx/test-args.ps1 -Bin out/ci/build/Release
+      - name: Preserve DirectX response diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: directx-diagnostic-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/directx-diagnostic/response.json
+            ${{ runner.temp }}/directx-diagnostic/directx_Jun2010_redist.exe
+          if-no-files-found: error
+      - name: Rust の数学検証ツールを D3DX9 と UCRT の取得値に照合
+        run: rustup run 1.95.0 python -I tools/oracle/test_math_oracles.py
+      - name: カメラ再読み込みを旧 C++ 版の記録と D3DX9 の実行結果に照合
+        working-directory: rust
+        env:
+          MDS_CAMERA_RELOAD_ORACLE: ${{ github.workspace }}/out/ci/build/camera_reload_oracle.exe
+          MDS_CAMERA_RELOAD_LOG_DIR: ${{ github.workspace }}/out/ci/build/camera-reload-comparisons
+        run: |
+          $build = Join-Path $env:GITHUB_WORKSPACE 'out/ci/build'
+          $sources = New-Item -ItemType Directory -Force (Join-Path $build 'camera-reload-sources')
+          $manifest = [ordered]@{}
+          foreach ($path in @('../tools/oracle/camera_reload.rs', '../tools/oracle/d3dx.rs',
+                              '../tests/fixtures/rust/camera-reload/models.txt',
+                              '../tests/fixtures/rust/camera-reload/cases.tsv')) {
+            $file = Copy-Item $path -Destination $sources.FullName -PassThru -ErrorAction Stop
+            $manifest[$file.Name] = (Get-FileHash $file.FullName -Algorithm SHA256).Hash
+          }
+          $manifest | ConvertTo-Json | Set-Content (Join-Path $build 'camera_reload_manifest.json')
+          rustc +1.95.0 --edition=2021 -O (Join-Path $sources.FullName 'camera_reload.rs') -o $env:MDS_CAMERA_RELOAD_ORACLE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.95.0 test --locked -p mds-doc --test camera_reload 2>&1 |
+            Tee-Object -FilePath ../out/ci/build/camera-reload-comparison.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: カメラドラッグ後の PMM を C++ 製品版の保存結果と照合
+        working-directory: rust
+        run: cargo +1.95.0 test --locked -p mds-doc --test camera_drag
+      - name: Run Release regressions
+        run: >-
+          ctest --test-dir out/ci/build -C Release --output-on-failure
+          --timeout 90 --no-tests=error
+          --output-junit "$env:GITHUB_WORKSPACE/out/ci/build/test-results.xml"
+      - name: Preserve test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ matrix.arch }}
+          path: |
+            out/ci/build/test-results.xml
+            out/ci/build/Testing/Temporary/*.log
+          if-no-files-found: warn
+      - name: カメラの検証に使ったソースと入出力を確認
+        if: always()
+        run: |
+          $build = Join-Path $env:GITHUB_WORKSPACE 'out/ci/build'
+          $manifest = Get-Content (Join-Path $build 'camera_reload_manifest.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+          $sources = Join-Path $build 'camera-reload-sources'
+          foreach ($entry in $manifest.PSObject.Properties) {
+            $hash = (Get-FileHash (Join-Path $sources $entry.Name) -Algorithm SHA256 -ErrorAction Stop).Hash
+            if ($hash -ne $entry.Value) { throw "Camera evidence hash mismatch: $($entry.Name)" }
+          }
+          Get-Item (Join-Path $build 'camera-reload-comparison.log') -ErrorAction Stop | Out-Null
+          python -I tools/oracle/camera_cases.py (Join-Path $build 'camera-reload-comparisons') (Join-Path $build 'camera-reload-results')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: カメラの比較に使った資料を保存
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: camera-reload-${{ matrix.arch }}
+          path: |
+            out/ci/build/camera-reload-sources/
+            out/ci/build/camera-reload-results/
+            out/ci/build/camera_reload_manifest.json
+            out/ci/build/camera-reload-comparison.log
+            out/ci/build/camera-reload-comparisons/
+          if-no-files-found: error

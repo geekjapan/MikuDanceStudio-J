@@ -1,6 +1,3 @@
-#include "mikudancestudio/rhi_scene_history.hpp"
-#include "mikudancestudio/rhi_history_replay.hpp"
-#include "mikudancestudio/model_cpu_preview.hpp"
 // mme_bridge.cpp - 内置 MMEffect 宿主桥实现。
 //
 // 见 include/mikudancestudio/mme_bridge.hpp。效果引擎静态内置在宿主中，
@@ -20,6 +17,7 @@
 // MmeKeyboardHookProc，不受此 IAT hook 影响）。内置版因此不需要、也不应
 // 添加任何 Ctrl+Shift+E 屏蔽——本工程按键轮询键表与原版一致（frame_modes.
 // cpp / model_query_helpers.cpp），亦无 'E' 查询点。
+#include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 
 #include <Windows.h>
@@ -28,6 +26,7 @@
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "draw_observer.hpp"
 #include "mme_host_api.h"
 #include "mesh_subset.hpp"
 
@@ -43,17 +42,7 @@ namespace {
 
 // 设备已登记到内置效果引擎。标准效果是否齐备由惰性 Initialize 判断。
 bool g_deviceRegistered = false;
-#ifdef MIKUDANCESTUDIO_DIAG
-LONG g_lineDrawCalls = 0;
-LONG g_lineHostCalls = 0;
-LONG g_lineDirectCalls = 0;
-LONG g_triangleDrawCalls = 0;
-LONG g_triangleHostCalls = 0;
-LONG g_triangleDirectCalls = 0;
-LONG g_indexedDrawCalls = 0;
-LONG g_indexedHostCalls = 0;
-LONG g_indexedDirectCalls = 0;
-#endif
+DrawObserver g_drawObserver = nullptr;
 // 已注册给 MME 的主窗口（帧级刷新用；初始化期间 WM_CREATE 的句柄可能
 // 尚未写回 app->Hwnd()）。
 HWND g_registeredWindow = nullptr;
@@ -74,8 +63,7 @@ bool g_recWindowSticky = false;
 // 模态对话框，也不查 IsWindowEnabled/父子/所有者关系。
 BOOL CALLBACK FindRecWindowProc(HWND candidate, LPARAM found) {
     char className[32];
-    if (GetClassNameA(candidate, className, 32) != 0 &&
-        strcmp(className, "RecWindow") == 0) {
+    if (GetClassNameA(candidate, className, 32) != 0 && strcmp(className, "RecWindow") == 0) {
         *reinterpret_cast<bool*>(found) = true;
         return FALSE;
     }
@@ -93,17 +81,15 @@ int ProbeNotEditMode(HWND mainWindow) {
     if (g_editModeControl == nullptr) {
         char className[32];
         HWND probe = GetDlgItem(mainWindow, 317);
-        if (probe == nullptr ||
-            GetClassNameA(probe, className, 32) == 0 ||
+        if (probe == nullptr || GetClassNameA(probe, className, 32) == 0 ||
             _stricmp(className, "EDIT") != 0)
             probe = nullptr;
         if (probe == nullptr) {
             // 原版此处顺带写 dword_18006CCB8 = 14208（无消费者的死存储，
             // 不移植）。
-            probe = GetDlgItem(mainWindow, 417);
+            probe = GetDlgItem(mainWindow, panel::kCurrentFrameEdit);
             if (probe != nullptr &&
-                (GetClassNameA(probe, className, 32) == 0 ||
-                 _stricmp(className, "EDIT") != 0))
+                (GetClassNameA(probe, className, 32) == 0 || _stricmp(className, "EDIT") != 0))
                 probe = nullptr;
         }
         g_editModeControl = probe;
@@ -123,7 +109,7 @@ int ProbeNotEditMode(HWND mainWindow) {
     return 0;
 }
 
-}  // namespace
+} // namespace
 
 // ---------------------------------------------------------------------------
 // 设备生命周期
@@ -156,13 +142,6 @@ int ProbeNotEditMode(HWND mainWindow) {
 void OnDeviceCreated(MMDApp* app, HWND hwnd) {
     g_deviceRegistered = false;
     g_registeredWindow = nullptr;
-#ifdef MIKUDANCESTUDIO_DIAG
-    // Isolate a fixed-function material batch from MME for the model A/B
-    // fixture. Normal application startup never sets this diagnostic flag.
-    char noMme[2]{};
-    if (GetEnvironmentVariableA("MDS_RHI_MODEL_NO_MME", noMme, 2) == 1 &&
-        noMme[0] == '1') return;
-#endif
     D3DRenderer* renderer = app->Renderer();
     if (renderer == nullptr || renderer->device == nullptr)
         return;
@@ -211,11 +190,8 @@ void OnResetDevice(MMDApp* app) {
 // ---------------------------------------------------------------------------
 // 帧级
 // ---------------------------------------------------------------------------
-HRESULT ClearScene(MMDApp* app, IDirect3DDevice9* device, unsigned long flags,
-                   D3DCOLOR color, float z, unsigned long stencil) {
-#ifdef MIKUDANCESTUDIO_DIAG
-    BlockHistoryReplay("additional_scene_clear");
-#endif
+HRESULT ClearScene(MMDApp* app, IDirect3DDevice9* device, unsigned long flags, D3DCOLOR color,
+                   float z, unsigned long stencil) {
     if (!g_deviceRegistered)
         return device->Clear(0, nullptr, flags, color, z, stencil);
     return MmeHostClear(device, 0, nullptr, flags, color, z, stencil);
@@ -246,18 +222,16 @@ HRESULT EndScene(MMDApp* app, IDirect3DDevice9* device) {
     return MmeHostEndScene(device);
 }
 
-HRESULT Present(MMDApp* app, IDirect3DDevice9* device,
-                const RECT* source, const RECT* destination,
+HRESULT Present(MMDApp* app, IDirect3DDevice9* device, const RECT* source, const RECT* destination,
                 HWND destinationWindow, const RGNDATA* dirtyRegion) {
     if (g_deviceRegistered) {
-        MmeHostSetDrawnWindow(destinationWindow != nullptr
-            ? destinationWindow : static_cast<HWND>(app->Hwnd()));
+        MmeHostSetDrawnWindow(destinationWindow != nullptr ? destinationWindow
+                                                           : static_cast<HWND>(app->Hwnd()));
     }
     return device->Present(source, destination, destinationWindow, dirtyRegion);
 }
 
-void PreRenderTargetCopy(MMDApp* app, IDirect3DDevice9* device,
-                         IDirect3DSurface9* source) {
+void PreRenderTargetCopy(MMDApp* app, IDirect3DDevice9* device, IDirect3DSurface9* source) {
     if (!g_deviceRegistered)
         return;
     MmeHostPreRenderTargetCopy(device, source);
@@ -266,90 +240,32 @@ void PreRenderTargetCopy(MMDApp* app, IDirect3DDevice9* device,
 // ---------------------------------------------------------------------------
 // 绘制转发
 // ---------------------------------------------------------------------------
-HRESULT DrawPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type,
-                      unsigned int start_vertex, unsigned int primitive_count) {
-#ifdef MIKUDANCESTUDIO_CPU_RENDERING
-    RecordHistoryDraw(device,type,false,0,0,0,start_vertex,primitive_count);
-#endif
-#ifdef MIKUDANCESTUDIO_DIAG
-    AuditDiagnosticHistoryDraw(device,type,primitive_count,false);
-    if (type == D3DPT_LINELIST) {
-        InterlockedIncrement(&g_lineDrawCalls);
-        InterlockedIncrement(g_deviceRegistered ? &g_lineHostCalls :
-                                                 &g_lineDirectCalls);
-    }
-    if (type == D3DPT_TRIANGLELIST) {
-        InterlockedIncrement(&g_triangleDrawCalls);
-        InterlockedIncrement(g_deviceRegistered ? &g_triangleHostCalls :
-                                                 &g_triangleDirectCalls);
-    }
-#endif
-    const HRESULT result = !g_deviceRegistered
-        ? device->DrawPrimitive(type, start_vertex, primitive_count)
-        : MmeHostDrawPrimitive(device, type, start_vertex, primitive_count);
-#ifdef MIKUDANCESTUDIO_CPU_RENDERING
-    if (FAILED(result)) BlockHistoryReplay("primitive_submission_failed");
-#endif
-    return result;
+HRESULT DrawPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, unsigned int start_vertex,
+                      unsigned int primitive_count) {
+    if (!g_deviceRegistered)
+        return device->DrawPrimitive(type, start_vertex, primitive_count);
+    return MmeHostDrawPrimitive(device, type, start_vertex, primitive_count);
 }
 
-#ifdef MIKUDANCESTUDIO_DIAG
-LineDrawBridgeProbe ProbeLineDrawBridge() {
-    return {static_cast<unsigned long>(g_lineDrawCalls),
-            static_cast<unsigned long>(g_lineHostCalls),
-            static_cast<unsigned long>(g_lineDirectCalls)};
-}
-LineDrawBridgeProbe ProbeTriangleDrawBridge() {
-    return {static_cast<unsigned long>(g_triangleDrawCalls),
-            static_cast<unsigned long>(g_triangleHostCalls),
-            static_cast<unsigned long>(g_triangleDirectCalls)};
+HRESULT DrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, int base_vertex_index,
+                             unsigned int min_vertex_index, unsigned int vertex_count,
+                             unsigned int start_index, unsigned int primitive_count) {
+    if (g_drawObserver != nullptr)
+        g_drawObserver(device, start_index, primitive_count);
+    if (!g_deviceRegistered)
+        return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index, vertex_count,
+                                            start_index, primitive_count);
+    return MmeHostDrawIndexedPrimitive(device, type, base_vertex_index, min_vertex_index,
+                                       vertex_count, start_index, primitive_count);
 }
 
-DrawSnapshotProbe ProbeDrawSnapshot() {
-    const auto state = MmeHostProbeDrawSnapshot();
-    return {state.pending, state.effectEnabled, state.bindingReady,
-            state.bindingActive, state.endSceneFired,
-            state.effectsDisabled, state.lineDisposition};
-}
-#endif
-
-HRESULT DrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type,
-                             int base_vertex_index, unsigned int min_vertex_index,
-                             unsigned int vertex_count, unsigned int start_index,
-                             unsigned int primitive_count) {
-#ifdef MIKUDANCESTUDIO_CPU_RENDERING
-    RecordHistoryDraw(device,type,true,base_vertex_index,min_vertex_index,vertex_count,start_index,primitive_count);
-#endif
-#ifdef MIKUDANCESTUDIO_DIAG
-    AuditDiagnosticHistoryDraw(device,type,primitive_count,true);
-    InterlockedIncrement(&g_indexedDrawCalls);
-    InterlockedIncrement(g_deviceRegistered ? &g_indexedHostCalls : &g_indexedDirectCalls);
-#endif
-    const HRESULT result = !g_deviceRegistered
-        ? device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index,
-                                      vertex_count, start_index, primitive_count)
-        : MmeHostDrawIndexedPrimitive(device, type, base_vertex_index,
-                                      min_vertex_index, vertex_count, start_index,
-                                      primitive_count);
-#ifdef MIKUDANCESTUDIO_CPU_RENDERING
-    if (FAILED(result)) BlockHistoryReplay("indexed_submission_failed");
-#endif
-    return result;
+void SetDrawObserver(DrawObserver observer) {
+    g_drawObserver = observer;
 }
 
 bool EffectsActive() {
     return g_deviceRegistered && MmeHostEffectsActive() != 0;
 }
-bool EffectsEnabled() {
-    return g_deviceRegistered && MmeHostEffectsEnabled() != 0;
-}
-#ifdef MIKUDANCESTUDIO_DIAG
-LineDrawBridgeProbe ProbeIndexedDrawBridge() {
-    return {static_cast<unsigned long>(g_indexedDrawCalls),
-            static_cast<unsigned long>(g_indexedHostCalls),
-            static_cast<unsigned long>(g_indexedDirectCalls)};
-}
-#endif
 
 // ---------------------------------------------------------------------------
 // 附件网格绘制（ID3DXMesh::DrawSubset 的可见等价物）
@@ -359,21 +275,8 @@ HRESULT DrawAccessorySubset(MMDApp* app, void* accessory, unsigned long material
     auto* mesh = static_cast<ID3DXMesh*>(mdl::Accessory(accessory)->mesh);
     if (mesh == nullptr)
         return E_FAIL;
-    if (!EffectsActive()) {
-#ifdef MIKUDANCESTUDIO_CPU_RENDERING
-        RecordHistoryMesh(device,mesh,material);
-#endif
-        const HRESULT result=mesh->DrawSubset(material);
-#ifdef MIKUDANCESTUDIO_CPU_RENDERING
-        if (FAILED(result)) BlockHistoryReplay("mesh_submission_failed");
-#endif
-        return result;
-    }
-#ifdef MIKUDANCESTUDIO_CPU_RENDERING
-    // An empty CPU subset produces no primitive callback on the initialized
-    // bridge route. Consume its explicit no-op before entering that route.
-    if(CpuSceneFrameRecording())ConsumeCpuSceneEmptyMesh();
-#endif
+    if (!EffectsActive())
+        return mesh->DrawSubset(material);
 
     IDirect3DVertexBuffer9* vb = nullptr;
     IDirect3DIndexBuffer9* ib = nullptr;
@@ -397,11 +300,11 @@ HRESULT DrawAccessorySubset(MMDApp* app, void* accessory, unsigned long material
         device->SetStreamSource(0, vb, 0, mesh->GetNumBytesPerVertex());
         device->SetIndices(ib);
         return DrawMeshSubsetPlan(plan, mesh->GetNumFaces(), (mesh->GetOptions() & 1) != 0,
-            [device](const D3DXATTRIBUTERANGE& range) {
-                return DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0,
-                    range.VertexStart, range.VertexCount, range.FaceStart * 3,
-                    range.FaceCount);
-            });
+                                  [device](const D3DXATTRIBUTERANGE& range) {
+                                      return DrawIndexedPrimitive(
+                                          device, D3DPT_TRIANGLELIST, 0, range.VertexStart,
+                                          range.VertexCount, range.FaceStart * 3, range.FaceCount);
+                                  });
     });
     vb->Release();
     ib->Release();
@@ -429,5 +332,5 @@ void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture) {
     MmeHostRecordTextureFile(path, texture);
 }
 
-}  // namespace mme
-}  // namespace mikudancestudio
+} // namespace mme
+} // namespace mikudancestudio

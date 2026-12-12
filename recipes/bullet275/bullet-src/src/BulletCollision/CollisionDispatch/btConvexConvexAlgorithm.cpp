@@ -18,6 +18,7 @@ subject to the following restrictions:
 ///with reproduction case
 //define BT_DISABLE_CAPSULE_CAPSULE_COLLIDER 1
 
+#include "LinearMath/btMmdMath.h"
 #include "btConvexConvexAlgorithm.h"
 
 //#include <stdio.h>
@@ -58,21 +59,12 @@ subject to the following restrictions:
 // MMD 0x4E18B0 (capsule-capsule fast path): the distance is computed as
 // (float)(sqrt(lenSqr) - radiusA - radiusB) with the square root and both
 // subtractions kept extended on the x87 stack.
-static BT_NOINLINE btScalar mmdCapsuleDistance(btScalar lenSqr,
+static __declspec(noinline) btScalar mmdCapsuleDistance(btScalar lenSqr,
                                                        btScalar radiusA,
                                                        btScalar radiusB)
 {
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
-	btScalar result;
-	__asm
-	{
-		fld dword ptr [lenSqr]
-		fsqrt
-		fsub dword ptr [radiusA]
-		fsub dword ptr [radiusB]
-		fstp dword ptr [result]
-	}
-	return result;
+	return btMmdMath::capsuleDistance(lenSqr, radiusA, radiusB);
 #else
 	return btSqrt(lenSqr) - radiusA - radiusB;
 #endif
@@ -80,33 +72,12 @@ static BT_NOINLINE btScalar mmdCapsuleDistance(btScalar lenSqr,
 
 // normalOnB = ptsVector * -(1/sqrt(lenSqr)), reciprocal extended and each
 // component rounded once (MMD 0x4E18B0).
-static BT_NOINLINE void mmdCapsuleNormal(btVector3& normal,
+static __declspec(noinline) void mmdCapsuleNormal(btVector3& normal,
                                                  const btVector3& pts,
                                                  btScalar lenSqr)
 {
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
-	btScalar* n = &normal.m_floats[0];
-	const btScalar* p = &pts.m_floats[0];
-	__asm
-	{
-		mov eax, n
-		mov edx, p
-		fld dword ptr [lenSqr]
-		fsqrt
-		fld1
-		fdivrp st(1), st
-		fchs
-		fld dword ptr [edx]
-		fmul st, st(1)
-		fstp dword ptr [eax]
-		fld dword ptr [edx+4]
-		fmul st, st(1)
-		fstp dword ptr [eax+4]
-		fld dword ptr [edx+8]
-		fmul st, st(1)
-		fstp dword ptr [eax+8]
-		fstp st(0)
-	}
+	btMmdMath::capsuleNormal(normal, pts, lenSqr);
 #else
 	normal = pts * -btRecipSqrt(lenSqr);
 #endif
@@ -114,50 +85,12 @@ static BT_NOINLINE void mmdCapsuleNormal(btVector3& normal,
 
 // MMD's plane-space fallback branches: inv = 1/sqrt(a*a + b*b) stays
 // extended while the two components are scaled once.
-static BT_NOINLINE void mmdCapsulePlaneSpace(btVector3& normal,
+static __declspec(noinline) void mmdCapsulePlaneSpace(btVector3& normal,
                                                      btScalar a, btScalar b,
                                                      bool zBranch)
 {
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
-	btScalar* n = &normal.m_floats[0];
-	int useZ = zBranch;
-	__asm
-	{
-		mov eax, n
-		fld dword ptr [a]
-		fmul st, st
-		fld dword ptr [b]
-		fmul st, st
-		faddp st(1), st
-		fsqrt
-		fld1
-		fdivrp st(1), st
-		cmp useZ, 0
-		jz  else_branch
-		fld dword ptr [b]
-		fmul st, st(1)
-		fstp dword ptr [eax+8]
-		fld dword ptr [a]
-		fmul st, st(1)
-		fchs
-		fstp dword ptr [eax+4]
-		xorps xmm0, xmm0
-		movss dword ptr [eax], xmm0
-		fstp st(0)
-		jmp done
-else_branch:
-		fld dword ptr [a]
-		fmul st, st(1)
-		fstp dword ptr [eax+4]
-		fld dword ptr [b]
-		fmul st, st(1)
-		fchs
-		fstp dword ptr [eax]
-		xorps xmm0, xmm0
-		movss dword ptr [eax+8], xmm0
-		fstp st(0)
-done:
-	}
+	btMmdMath::planeSpace(normal, a, b, zBranch);
 #else
 	const btScalar inv = btScalar(1.)/btSqrt(a*a + b*b);
 	if (zBranch)

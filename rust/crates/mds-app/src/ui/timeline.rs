@@ -1484,7 +1484,7 @@ fn toolbar(
         // only changes when playback stops).
         let mut frame = frame_field(ctx);
         let t = &ctx.editor.doc.pmm.timeline;
-        let last = (t.last_registered_frame.max(t.play_stop_frame).max(0) as u32).max(frame);
+        let last = t.last_registered_frame.max(t.play_stop_frame).max(0) as u32;
         let changed = ui
             .add_enabled_ui(!playing, |ui| {
                 // 現在欄は 7 桁まで入力できる。コマ送りで上限を超えても描画時に戻さない。
@@ -1494,6 +1494,8 @@ fn toolbar(
                         .clamp_existing_to_range(false),
                 );
                 super::tab_to(ui, current.id, current.id);
+                // 現在欄から入力した値を、変更前のスライダーの上限で切り詰めない。
+                let last = last.max(frame);
                 current.changed()
                     | ui.add(egui::Slider::new(&mut frame, 0..=last).show_value(false))
                         .changed()

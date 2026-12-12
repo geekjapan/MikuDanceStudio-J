@@ -61,10 +61,14 @@ use mds_doc::{Command, Document, GlobalTrack, ModelFile, Track};
 use mds_formats::key_pool::{Key as PoolKey, KeyPool};
 
 const ACTIONS: &[Action] = &[
-    Action::run("ctl:400", undo, true),
-    Action::run("ctl:401", redo, true),
-    Action::run("key:Ctrl+Z", undo, true),
-    Action::run("key:Ctrl+X", redo, true),
+    Action::run("ctl:400", |ctx| ctx.editor.apply(Command::UndoButton), true)
+        .when(|ctx| ctx.editor.doc.history_enabled(&Command::UndoButton)),
+    Action::run("ctl:401", |ctx| ctx.editor.apply(Command::RedoButton), true)
+        .when(|ctx| ctx.editor.doc.history_enabled(&Command::RedoButton)),
+    Action::run("key:Ctrl+Z", |ctx| ctx.editor.apply(Command::Undo), true)
+        .when(|ctx| ctx.editor.doc.history_enabled(&Command::Undo)),
+    Action::run("key:Ctrl+X", |ctx| ctx.editor.apply(Command::Redo), true)
+        .when(|ctx| ctx.editor.doc.history_enabled(&Command::Redo)),
     Action::run("ctl:415", select_range, true),
     Action::run("ctl:416", sync_marks, true),
     Action::inline("ctl:417"),
@@ -622,14 +626,6 @@ fn set_global_selected(p: &mut Panel, g: GlobalTrack, on: bool) {
 }
 
 // ---- the actions ------------------------------------------------------------------------
-
-fn undo(ctx: &mut Ctx) -> Result<(), String> {
-    ctx.editor.apply(Command::Undo)
-}
-
-fn redo(ctx: &mut Ctx) -> Result<(), String> {
-    ctx.editor.apply(Command::Redo)
-}
 
 fn previous(ctx: &mut Ctx) -> Result<(), String> {
     ctx.editor.step_frame(false)
@@ -1486,8 +1482,14 @@ fn toolbar(
         let last = (t.last_registered_frame.max(t.play_stop_frame).max(0) as u32).max(frame);
         let changed = ui
             .add_enabled_ui(!playing, |ui| {
-                ui.add(egui::DragValue::new(&mut frame).range(0..=99_999))
-                    .changed()
+                // 417 reads seven digits (ui_edit_commit.cpp). A step can go
+                // further, and painting the field must not cause a second seek.
+                ui.add(
+                    egui::DragValue::new(&mut frame)
+                        .range(0..=9_999_999)
+                        .clamp_existing_to_range(false),
+                )
+                .changed()
                     | ui.add(egui::Slider::new(&mut frame, 0..=last).show_value(false))
                         .changed()
             })
@@ -1501,7 +1503,10 @@ fn toolbar(
         ui.separator();
         ui.add_enabled(
             !playing,
-            egui::DragValue::new(&mut p.goto).range(0..=99_999),
+            // 553 reads nine digits. 555 copies the current frame verbatim.
+            egui::DragValue::new(&mut p.goto)
+                .range(0..=999_999_999)
+                .clamp_existing_to_range(false),
         );
         tb(ui, ctx, run, "ctl:553", "Go");
         tb(ui, ctx, run, "ctl:555", "ｾｯﾄ");

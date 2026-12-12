@@ -61,6 +61,50 @@ fn point_size_removal_leaves_a_module_naga_validates() {
 }
 
 #[test]
+fn legacy_sqrt_preserves_literal_errors_and_unrelated_instructions() {
+    let vk = vkd3d();
+    for profile in ["ps_2_0", "ps_3_0"] {
+        let shader = |expr: &str| {
+            let src = format!(
+                "float x; float4 PS() : COLOR {{ return {expr}; }}
+                 technique T {{ pass P {{ PixelShader = compile {profile} PS(); }} }}"
+            );
+            let fx = Effect::parse_bytes(Path::new("rsq.fx"), src.as_bytes()).unwrap();
+            let entry = fx.entries().pop().unwrap();
+            mds_shader::compile(&vk, &fx, &entry, "rsq")
+        };
+        let dynamic = shader("float4(sqrt(x), rsqrt(x), sqrt(-x), 1)");
+        assert_eq!(
+            dynamic.status,
+            mds_shader::Status::Ok,
+            "{:?}",
+            dynamic.error
+        );
+        let wgsl = dynamic.outputs.unwrap().wgsl.unwrap();
+        assert!(wgsl.contains("inverseSqrt(abs("), "{profile}: {wgsl}");
+
+        for expr in ["sqrt(-0.25)", "rsqrt(-0.25)"] {
+            let result = shader(expr);
+            assert_eq!(result.status, mds_shader::Status::Fail, "{profile} {expr}");
+            assert!(result.error.unwrap().starts_with("E5027"));
+        }
+
+        // vkd3d は奇数べきも Log2 に変換する。絶対値を取ると負の底の符号が失われる。
+        let result = shader("float4(pow(x, 3), log2(x), exp2(x), 1)");
+        let raw = vk
+            .compile_hlsl(
+                &result.source,
+                "rsq",
+                profile,
+                &result.entry_point,
+                Target::SpirvBinary,
+            )
+            .unwrap();
+        assert_eq!(result.spirv.unwrap(), spirv_fix::words(&raw).unwrap());
+    }
+}
+
+#[test]
 fn ctab_names_of_buffer_shadow_ps() {
     let vk = vkd3d();
     let fx = effect("skin_effect_sm3.fx");

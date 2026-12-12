@@ -831,7 +831,11 @@ impl Model {
         self.bone_keys = source.bone_keys.clone();
         self.morph_keys = source.morph_keys.clone();
         self.display_keys = source.display_keys.clone();
-        self.visible = source.selection.load_complete;
+        // Pmm::read を直接使うシーンも読み込み時点で表示フラグを解釈する。
+        self.visible = u8::from(source.selection.load_complete == 1);
+        for key in self.display_keys.values_mut() {
+            key.visible = u8::from(key.visible == 1);
+        }
         self.order = source.display_order;
         let bones = self.bones.len();
         let morphs = self.morphs.len();

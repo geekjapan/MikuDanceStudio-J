@@ -56,9 +56,12 @@ fn temporary_output(out: &Path) -> std::io::Result<(PathBuf, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     loop {
         let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut name = out.as_os_str().to_os_string();
-        name.push(format!(".{}.{suffix}.tmp", std::process::id()));
-        let path = PathBuf::from(name);
+        // Do not append to a valid name that already reaches the filesystem's
+        // component length limit. Keep the temporary on the same filesystem.
+        let path = out.with_file_name(format!(".mds-{}-{suffix}.tmp", std::process::id()));
+        if path == out {
+            continue;
+        }
         match File::create_new(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

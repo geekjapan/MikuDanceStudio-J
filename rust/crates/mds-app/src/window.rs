@@ -271,6 +271,7 @@ impl eframe::App for App {
                 });
             });
         }
+        ui::timeline::sidebar(ui, &mut ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             for place in [Place::Viewport, Place::Dialog] {
                 for area in AREAS.iter().filter(|a| a.place == place) {

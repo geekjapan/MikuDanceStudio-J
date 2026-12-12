@@ -483,7 +483,6 @@ fn selfshadow_0() {
 }
 
 #[test]
-#[ignore = "within 4 is 0.99998, but max 56: 3 pixels where a shadow map texel edge falls 1 px off"]
 fn selfshadow_30() {
     gate("selfshadow", 30);
 }
@@ -500,13 +499,13 @@ fn accessory_30() {
 }
 
 #[test]
-#[ignore = "within 4 is 0.99927, max 107: the edge hull and the body of a translucent face meet in a 23 px sliver (depth rounding), and the translucent faces' edges"]
+#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 130 画素（許容 20）、最大 47"]
 fn skin_0() {
     gate("skin", 0);
 }
 
 #[test]
-#[ignore = "within 4 is 0.99889: the translucent faces and their edges"]
+#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 211 画素（許容 20）、最大 47"]
 fn skin_30() {
     gate("skin", 30);
 }
@@ -524,4 +523,25 @@ fn perspective_0() {
 #[test]
 fn perspective_30() {
     gate("perspective", 30);
+}
+
+#[test]
+fn the_cube_adds_to_the_background_only_while_enabled() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut p = pmm("accessory");
+    let mut draw = |flag| {
+        p.accessories[0].state.additive = flag;
+        render_at(&gpu, &p, 0, ShadowMapSize::default()).0
+    };
+    let normal = draw(0);
+    let sum = draw(1);
+    let changed = normal
+        .chunks_exact(4)
+        .zip(sum.chunks_exact(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .inspect(|(a, b)| assert!((0..3).all(|c| a[c] <= b[c])))
+        .count();
+    assert!(changed > 100, "{changed}");
+    assert_eq!(draw(2), normal);
+    assert_eq!(draw(0), normal);
 }

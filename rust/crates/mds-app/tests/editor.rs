@@ -217,6 +217,7 @@ fn display_keys_keep_each_visible_mesh_with_its_own_pose() {
     let mut pmm =
         Pmm::read(&std::fs::read(dir().join("golden2/perspective.pmm")).unwrap()).unwrap();
     for (i, m) in pmm.models.iter_mut().enumerate() {
+        m.post_load = u8::from(i == 1);
         let mut key = m.display_keys.heads()[0].clone();
         key.next = 7;
         m.display_keys.heads_mut()[0] = key.clone();
@@ -233,18 +234,23 @@ fn display_keys_keep_each_visible_mesh_with_its_own_pose() {
     let doc = Document::load(&pmm.write().unwrap(), |p| std::fs::read(dir().join(p)).ok()).unwrap();
     let mut editor = Editor::new(doc, Some(dir().join("visibility.pmm"))).unwrap();
     let meshes = |e: &Editor| {
-        e.with_stage([640, 360], &[[0.0; 2]], |frame, _| {
+        e.with_stage([640, 360], &[[0.0; 2]], |frame, stage| {
+            assert_eq!(stage.additive_models.len(), frame.models.len());
             frame
                 .models
                 .iter()
-                .map(|(m, _)| std::ptr::from_ref(*m))
+                .zip(stage.additive_models)
+                .map(|((mesh, _), &add)| (std::ptr::from_ref(*mesh), add))
                 .collect::<Vec<_>>()
         })
         .unwrap()
     };
     editor.seek(0).unwrap();
     let all = meshes(&editor);
-    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all.iter().map(|&(_, add)| add).collect::<Vec<_>>(),
+        [false, true, false]
+    );
     for (frame, count) in [(9, 3), (10, 1), (29, 1), (30, 0), (31, 0), (0, 3)] {
         editor.seek(frame).unwrap();
         let drawn = meshes(&editor);

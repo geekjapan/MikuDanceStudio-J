@@ -19,6 +19,7 @@ pub(crate) const FLAG_EDGE: u8 = 0x10;
 /// `Skin::materials` each frame, because material morphs change them.
 pub(crate) struct Material {
     pub flags: u8,
+    pub effect_two_sided: bool,
     /// First index and index count of the material's faces.
     pub start: u32,
     pub count: u32,
@@ -115,6 +116,7 @@ impl Mesh {
         for m in &pmx.materials {
             let count = u32::try_from(m.face_vertex_count).map_err(|_| "negative face count")?;
             materials.push(Material {
+                effect_two_sided: m.flags & FLAG_DOUBLE_SIDED != 0,
                 flags: m.flags
                     | if m.diffuse[3] < 1.0 {
                         FLAG_DOUBLE_SIDED
@@ -150,6 +152,7 @@ impl Mesh {
         let mut materials = Vec::new();
         for m in &pmd.materials {
             materials.push(Material {
+                effect_two_sided: m.diffuse[3] < 1.0,
                 flags: (if m.diffuse[3] < 1.0 {
                     FLAG_DOUBLE_SIDED
                 } else {

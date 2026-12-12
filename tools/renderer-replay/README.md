@@ -73,7 +73,7 @@ SHA-256 は変更の検出用であり、証跡を作成した主体の認証は
 | --- | --- | --- |
 | `cpu` | 影候補の選択と順序 18 条件、5 メッシュ、3 行列 × 5 点、実行時の 5 演算 | 旧 C++ の呼び出し記録、D3DX 変換、過去の Windows ダンプ |
 | `windows` | 上記と D3DX9 の実呼び出しを最適化 0・2 の対照用と計測用で取得 | 同一入力の変換前後、過去の D3DX 値、実際に消費したバイトと戻り値 |
-| `gpu` | `golden2` の全 30 描画、各 8 サンプル、床の変更 2 条件 | 対照版、独立した Rust の再計算、13 枚の参照画像、旧 C++ の影・床記録 |
+| `gpu` | `golden2` の全 34 描画、各 8 サンプル、床の変更 2 条件 | 対照版、独立した Rust の再計算、13 枚の参照画像、旧 C++ の影・床記録 |
 
 - `cpu` は `mds-accessory` の読み込み、変換、影の判定を呼び出す。
   旧モデル側の条件も `shadow.rs` で検査する。旧版の候補から選択する判定と、
@@ -88,15 +88,53 @@ SHA-256 は変更の検出用であり、証跡を作成した主体の認証は
   PNG・マスク検査を再利用する。床を 2 倍に拡大した場合と最初の三角形の
   頂点順を反転した場合も別々に実行する。判定基準と参照 PNG は変更しない。
 
+## 影マップの検証
+
+`shadow.txt` は旧版で MME に渡す直前の呼び出しを記録した。床 A0、モデル M0、M1 の順になる。
+MME が有効なとき、`RenderAccessoriesShadow` が対象オブジェクトを設定しないため、
+`ExpGetCurrentObject` は 0 を返す。`MmeHandleDrawIndexedPrimitive` は床の状態を保留する。
+`shadow-device.txt` には影の描画先で床の状態を保存し、14 三角形ずつ 2 回描いた記録がある。
+Rust の全 8 サンプルでこの回数と範囲を照合する。スロット順は候補から取得し、
+同じ頂点数の 2 回をデバイス記録だけで区別しない。
+
+デバイス記録は旧 x64 実行ファイル（SHA-256
+`e15deb6f5aa7d86af247cf8716f8847f4b7496689a48e79b3071dfca7badba8e`）で 2 回照合した。
+Wine 9.0 に x64 の D3DX9 と D3DCompiler を用意し、実行ファイルの隣に
+`selfshadow.pmm`、`shadow_floor.x`、`chain8.pmx`、`chain8.pmd` を置く。
+
+```bash
+mkdir -p capture
+WINEDEBUG=-all,+d3d9 WINEDLLOVERRIDES='d3dx9_43,d3dcompiler_43=n' \
+  wine MikuDanceStudio.exe --mds-frame-dump selfshadow.pmm capture 30 2> d3d9.log
+```
+
+最後の `BeginScene` から最初の `SetRenderTarget` と次の `SetRenderTarget` の間を読む。
+最初の `SetIndices` 以降の `SetIndices`、`stateblock_Capture`、`SetRenderState` の
+`state 0x16`（CullMode）、`DrawIndexedPrimitive` を順に抜き出す。ポインターを省略し、
+列挙値と引数は 10 進数で記録した。これは Wine のデバイス呼び出しの検査で、
+Windows で採取済みの画像は引き続き画素比較に使う。
+
+`skin_effect_sm3.fx` の ZCalcTex と同様に頂点で影の座標を計算し、補間後に同次除算する。
+線形補間の 2 軸の係数とその積を 1/256 単位に丸めると、影の境界にある遠い深度が混ざる差が減った。
+この丸め方は参照画像から推定した。Vulkan の llvmpipe で各画像の比較対象は 219,588 画素。
+
+| 影マップ | フレーム | 最大誤差の変化 | 誤差 4 超の画素数の変化 |
+|---|---:|---:|---:|
+| 2048 | 0 | 48 → 4 | 7 → 0 |
+| 2048 | 30 | 56 → 4 | 4 → 0 |
+| 4096 | 0 | 32 → 4 | 2 → 0 |
+| 4096 | 30 | 35 → 6 | 2 → 2 |
+
+`selfshadow_30` の旧最大誤差の 3 点は今回いずれも誤差 0。過去の検査結果は
+`tools/renderer-sample-readback` で再生できる。`maxima.discrepancy` は過去の記録から
+値が変化したことを表す。現在の合否は `metrics.passes` を参照する。
+
 ## 既知の差
 
-- `selfshadow_30` の旧呼び出し列は床 A0、モデル M0、M1 の順。
-  現在の計測では全 8 サンプルが M0、M1 の順で、床 A0 が欠ける。
-  床のアップロード時に 4 頂点の X と Z がそれぞれ 1 ULP 異なる。
+- 床のアップロード時に 4 頂点の X と Z がそれぞれ 1 ULP 異なる。
   旧版の未初期化の可能性がある UV は判定に使わない。
-- `golden2` は 16 テスト中 13 件が成功し、`selfshadow_30`、`skin_0`、`skin_30` は失敗する。
+- `golden2` の全 17 テストを実行すると 15 件が成功し、`skin_0` と `skin_30` は失敗する。
   画素誤差 4 以下の割合 99.99% 以上、最大誤差 48 以下の既存判定で確認する。
-  出力画像や 3 件の結果が変化した場合は実測の差を調べる。
 - W が 1 と 3 の逆数は旧 Wine 環境で `3f800000` と `3eaaaaab`、
   Rust の固定表で `3f7fffff` と `3eaaaaaa`。各値は binary32 のビット列。
   床単体、単位行列、アフィン変換のダンプには旧 Wine 参照と 20、20、30 成分の差がある。

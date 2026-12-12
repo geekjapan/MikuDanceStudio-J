@@ -201,7 +201,7 @@ fn windows_script_outputs() {
             count += 1;
         }
     }
-    assert_eq!(count, 53);
+    assert_eq!(count, 54);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -648,4 +648,74 @@ fn a_refused_lip_sync_preserves_the_input_and_its_neighbor() {
         assert!(entries(&out).is_empty());
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn frame_state_script_uses_the_buttons_after_a_step() {
+    let root = std::env::temp_dir().join(format!("mds-frame-state-{}", std::process::id()));
+    let exe = stage(&root, "script");
+    let out = root.join("out");
+    let script = root.join("cmd.txt");
+    fs::create_dir(&out).unwrap();
+    fs::write(
+        &script,
+        concat!(
+            "load model chain8.pmx\nstep back\nsave pmm first.pmm\n",
+            "undo\nsave pmm second.pmm\nredo\nsave pmm third.pmm\n",
+            "frame 24\nselect bone センター\nregister bone\nundo\n",
+            "step forward\nsave pmm moved.pmm\nredo\nsave pmm after.pmm\n",
+        ),
+    )
+    .unwrap();
+    let res = invoke(&exe, &script, &out);
+    let trace = String::from_utf8_lossy(&res.stderr);
+    assert!(!res.status.success(), "{trace}");
+    assert!(trace.contains("control 401 is disabled"), "{trace}");
+    let first = fs::read(out.join("first.pmm")).unwrap();
+    for name in ["second.pmm", "third.pmm"] {
+        assert_eq!(first, fs::read(out.join(name)).unwrap());
+    }
+    assert!(out.join("moved.pmm").is_file());
+    assert!(!out.join("after.pmm").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn frame_state_disabled_script_controls_stop_before_the_next_save() {
+    let root = std::env::temp_dir().join(format!("mds-frame-disabled-{}", std::process::id()));
+    let exe = stage(&root, "script");
+    let out = root.join("out");
+    let script = root.join("cmd.txt");
+    fs::create_dir(&out).unwrap();
+    let saved = out.join("after.pmm");
+    fs::write(&saved, b"unchanged").unwrap();
+    // 400/401 が再生前に有効な場合も、再生中のクリックは受け付けない。
+    let registered = "load model chain8.pmx\nframe 12\nselect bone センター\nregister bone";
+    let undone = format!("{registered}\nundo");
+    for (setup, action, id) in [
+        ("select camera", "scale range 0 12 2 on off off", 424),
+        (
+            "load model chain8.pmx\nselect camera",
+            "scale range 12 12 1 on off off",
+            424,
+        ),
+        (registered, "play 0 120\nundo", 400),
+        (undone.as_str(), "play 0 120\nredo", 401),
+        (registered, "play 0 120\nframe 3", 417),
+        (registered, "play 0 120\nstep back", 418),
+        (registered, "play 0 120\nstep forward", 419),
+        (registered, "play 0 120\nscale range 0 24 2 on off off", 424),
+    ] {
+        fs::write(&script, format!("{setup}\n{action}\nsave pmm after.pmm\n")).unwrap();
+        let result = invoke(&exe, &script, &out);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{action}: {stderr}");
+        assert!(
+            stderr.contains(&format!("control {id} is disabled")),
+            "{action}: {stderr}"
+        );
+        assert_eq!(fs::read(&saved).unwrap(), b"unchanged");
+        assert_eq!(entries(&out).as_slice(), std::slice::from_ref(&saved));
+    }
+    fs::remove_dir_all(root).unwrap();
 }

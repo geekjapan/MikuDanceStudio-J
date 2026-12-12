@@ -1,12 +1,24 @@
 //! Frame-range scale (menu 424, the 拡大縮小 button of the timeline).
 
+use crate::frame_line::capture;
 use crate::model::{active_model, commit, extra, open, soft};
 use crate::multiply::truncate;
 use crate::pool::{indices, links, read, set_marks, walk_limit, Rec};
 use crate::{Error, ModelFacts, Result};
 use mds_edit::{BoneClip, BoneTarget, DisplayClip, Extra, MorphClip, Rig, Tracks};
 use mds_formats::key_pool::KeyPool;
-use mds_formats::pmm::Pmm;
+use mds_formats::pmm::{BoneKey, Pmm};
+use std::collections::BTreeMap;
+
+type SavedKeys = Vec<(u32, Option<BoneKey>)>;
+
+/// 範囲変更時のモデル別の編集状態。履歴の 2 枠は削除前、再登録前の順。
+#[derive(Default)]
+pub struct RangeEdit {
+    pub auto_interpolation: bool,
+    pub search_cursor: u32,
+    pub undo: Option<[SavedKeys; 2]>,
+}
 
 /// The fields of the frame-range dialog (`FrameRangeDlgProc`,
 /// `src/window/dialog_procs.cpp` 62-108).
@@ -23,6 +35,19 @@ pub struct RangeScale {
     pub bones: bool,
     pub morphs: bool,
     pub display: bool,
+}
+
+impl RangeScale {
+    /// 旧ダイアログはこの検査に失敗すると、何も変更せずに閉じる。
+    pub fn validate(&self) -> Result<()> {
+        if self.end.wrapping_sub(self.start) <= 0 {
+            return Err(Error::EmptyRange);
+        }
+        if self.scale < 0.000_009_999_999_7 || self.scale == 1.0 {
+            return Err(Error::ScaleOutOfRange);
+        }
+        Ok(())
+    }
 }
 
 /// `ScaledRelativeFrame` (`src/window/frame_range_apply.cpp` 68-76): the
@@ -78,6 +103,7 @@ fn run(
     p: &RangeScale,
     first: &mut Result<()>,
     family: Family,
+    undo: &mut Option<[SavedKeys; 2]>,
 ) -> Result<()> {
     let (start, end) = (p.start as u32, p.end as u32);
     let at = start as i32;
@@ -106,13 +132,27 @@ fn run(
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            t.delete_marked(rig)?;
+            let mut removed = BTreeMap::new();
+            let mut inserted = BTreeMap::new();
+            t.delete_marked_recording(rig, capture(&mut removed))?;
             t.reset_bone_cursor(rig);
             for clip in &clips {
-                if let Err(e) = t.register_bone_key_with(rig, extra, clip, at, BoneTarget::Named) {
-                    return soft(first, e);
+                if let Err(e) = t.register_bone_key_recording(
+                    rig,
+                    extra,
+                    clip,
+                    at,
+                    BoneTarget::Named,
+                    capture(&mut inserted),
+                ) {
+                    soft(first, e)?;
+                    break;
                 }
             }
+            *undo = Some([
+                removed.into_iter().collect(),
+                inserted.into_iter().collect(),
+            ]);
         }
         Family::Morph => {
             let heads = t.morph.heads().len() as u32;
@@ -220,14 +260,24 @@ fn run(
 /// A fixed-axis bone gets the registrar's twist correction about
 /// [`BoneFacts::axis`](crate::BoneFacts::axis).
 pub fn scale_frame_range(pmm: &mut Pmm, facts: &ModelFacts, p: &RangeScale) -> Result<()> {
+    scale_frame_range_with_history(pmm, facts, p, &mut RangeEdit::default())
+}
+
+/// 範囲変更の確定時にキーの探索位置と操作前の履歴を返す。
+/// 空き不足で途中まで確定した場合も履歴を残す。
+pub fn scale_frame_range_with_history(
+    pmm: &mut Pmm,
+    facts: &ModelFacts,
+    p: &RangeScale,
+    edit: &mut RangeEdit,
+) -> Result<()> {
+    edit.undo = None;
     let m = active_model(pmm)?;
-    if p.end.wrapping_sub(p.start) <= 0 {
-        return Err(Error::EmptyRange);
-    }
-    if p.scale < 0.000_009_999_999_7 || p.scale == 1.0 {
-        return Err(Error::ScaleOutOfRange);
-    }
-    let (mut tracks, rig) = open(&pmm.models[m], facts)?;
+    p.validate()?;
+    let (mut tracks, mut rig) = open(&pmm.models[m], facts)?;
+    rig.auto_interpolation = edit.auto_interpolation;
+    tracks.search_cursor = edit.search_cursor;
+    let mut undo = None;
     let extra = extra(facts);
     let mut first = Ok(());
     for (on, family) in [
@@ -236,9 +286,11 @@ pub fn scale_frame_range(pmm: &mut Pmm, facts: &ModelFacts, p: &RangeScale) -> R
         (p.display, Family::Display),
     ] {
         if on {
-            run(&mut tracks, &rig, &extra, p, &mut first, family)?;
+            run(&mut tracks, &rig, &extra, p, &mut first, family, &mut undo)?;
         }
     }
+    edit.undo = undo;
+    edit.search_cursor = tracks.search_cursor;
     let max = tracks.max_frame;
     commit(&mut pmm.models[m], tracks, &rig);
     if (pmm.timeline.last_registered_frame as u32) < max {

@@ -847,6 +847,8 @@ class CaptureBoundary(unittest.TestCase):
                 return real_run([sys.executable, "-c", "print('fixture-revision')"], directory)
             with patch.object(capture, "run_command", side_effect=stand_in_git):
                 self.assertEqual(capture.capture(root, root / "build", out, prepare=True), 0)
+            with self.assertRaisesRegex(ValueError, "Prepared application differs"):
+                capture.capture(root, root / "build", out, rust_app=True)
             original = out / "source" / capture.ASSETS[0]
             self.assertEqual(original.read_text(), "source")
             (root / capture.ASSETS[0]).write_text("changed")

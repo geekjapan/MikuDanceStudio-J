@@ -1,0 +1,45 @@
+{
+  "commit": "83aa3e151c43129ee880976419a4492cdac4a73f",
+  "host": "x86_64-unknown-linux-gnu",
+  "compiler": "Ubuntu clang version 18.1.3 (1ubuntu1)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin\n",
+  "source_manifests": {
+    "mixed-solver": "f42f937af19656b912504d6023410af373c7728a957ae4231262a39dd8d74e24",
+    "persistent-solver": "b2da7796743882e542cf9465aee1b6fd2f4fdb87a726caaeb1df6558ea7ca382",
+    "dispatcher": "36bf5da8761911c79b8723bb4158a487b2fb90306b3f1e6d40b30fa983b359fc",
+    "world-objects": "7abf2bb5fdb1de7aa12dd029c8c4e492f443790807914fed0310f9c45c17d7c7",
+    "world-motion": "ab037737858535781ade9807fd3ab632e5c35bc7d59c4d94e3c2c83a75b14845"
+  },
+  "mutations_sha256": "e45841ea5cb2b9ac4655edf86343b299695048bd045732bf558aebc9bc145ba0",
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: x86_64-unknown-linux-gnu\nrelease: 1.95.0\nLLVM version: 22.1.2\n",
+  "macros": "BT_USE_SSE=\nBT_USE_DOUBLE_PRECISION=<undefined>\nBT_NO_PROFILE=1\nWIN32=<undefined>\n_WIN64=<undefined>\n_M_X64=<undefined>\n__x86_64__=1\n__aarch64__=<undefined>\n_M_ARM64=<undefined>\npointer_bits=64\n",
+  "files": {
+    "cases.json.xz": "ba582eeebb1dbb075855d651c70f916504b03491da50ab4c7617d241d512ad69",
+    "mixed.trace.xz": "3bffe1cf86ddfaf47e099353ddf0ecaeb84b5a374404e1727c5e62c926e1f6e4"
+  },
+  "traces": {
+    "mixed": {
+      "sha256": "6d8c0bd9282f0f9508eeeba3664cddeb34bb7b90fc2b6ad6909cabc676f54c8b",
+      "lines": 200
+    },
+    "dispatcher": {
+      "sha256": "3fb4cd1cb5f22716b18c493334d76d8915fe49a297004b286c32f7293147b05f",
+      "lines": 3545
+    },
+    "swap": {
+      "sha256": "9d431163d0d92275aa4b74bbf2946d141c88a07d9a649f07cdf40d6b3d293d45",
+      "lines": 187
+    },
+    "objects": {
+      "sha256": "289839fce306628cc22ecbbf125ee3b2ba3a95c144fe0dade4487adb7846712a",
+      "lines": 478
+    },
+    "motion": {
+      "sha256": "e2a70ed8ba2356cdf53c1473f66ded1464813d9a42fc840ea226be4d43f3bcc3",
+      "lines": 4748
+    }
+  },
+  "persistent": {
+    "cases": 84,
+    "groups": 288
+  }
+}

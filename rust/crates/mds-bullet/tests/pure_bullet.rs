@@ -1,5 +1,3 @@
-//! Can also run with rustc --test and only the pure mds-crtmath rlib.
-
 #[path = "pure_bullet/axis_sweep.rs"]
 mod axis_sweep;
 #[path = "pure_bullet/body_kernel.rs"]
@@ -119,3 +117,29 @@ fn invalid_boundary_inputs_do_not_advance_the_clock() {
 
 #[path = "pure_bullet/support.rs"]
 mod support;
+
+#[path = "pure_bullet/gjk_epa.rs"]
+mod gjk_epa;
+
+#[path = "pure_bullet/activation.rs"]
+mod activation;
+
+#[path = "pure_bullet/gjk_pair.rs"]
+mod gjk_pair;
+
+#[path = "pure_bullet/islands.rs"]
+mod islands;
+
+#[path = "pure_bullet/persistent_solver.rs"]
+mod persistent_solver;
+
+#[path = "pure_bullet/world_motion.rs"]
+mod world_motion;
+#[path = "pure_bullet/world_objects.rs"]
+mod world_objects;
+
+#[path = "pure_bullet/dbvt.rs"]
+mod dbvt;
+
+#[path = "pure_bullet/dbvt_broadphase.rs"]
+mod dbvt_broadphase;

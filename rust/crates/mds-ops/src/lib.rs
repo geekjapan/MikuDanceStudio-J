@@ -127,7 +127,7 @@ pub use model::{active_model, BoneFacts, ModelFacts};
 pub use multiply::{
     multiply_bone_frames, multiply_camera_frames, multiply_morph_frames, BoneScale, CameraScale,
 };
-pub use range::{scale_frame_range, RangeScale};
+pub use range::{scale_frame_range, scale_frame_range_with_history, RangeEdit, RangeScale};
 pub use select::{
     select_all_accessory_frames, select_all_bone_frames, select_all_camera_frames,
     select_all_display_frames, select_all_gravity_frames, select_all_light_frames,

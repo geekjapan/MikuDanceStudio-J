@@ -68,15 +68,30 @@ impl Viewport {
             self.target = Some((texture, view));
         }
         let (texture, view) = self.target.as_ref().expect("target created above");
+        editor
+            .mme
+            .retry_failed_device(&editor.doc, size, &self.device, &self.queue);
         if editor.mme.active() {
             let now = std::time::Instant::now();
             let elapsed = self.last_mme.map_or(0.0, |t| (now - t).as_secs_f32());
             self.last_mme = Some(now);
             let shot = editor.view(editor.shown_frame(), size, elapsed)?;
             let (doc, physics) = (&editor.doc, &editor.physics);
-            editor
-                .mme
-                .render_into(&self.device, &self.queue, doc, physics, &shot, texture)?;
+            editor.with_stage(size, &[[0.0, 0.0]], |_, stage| {
+                let stage = if editor.playing() {
+                    *stage
+                } else {
+                    crate::mme::edit_stage(doc, *stage)
+                };
+                editor.mme.render_into_with_stage(
+                    (&self.device, &self.queue),
+                    doc,
+                    physics,
+                    &shot,
+                    texture,
+                    stage,
+                )
+            })??;
             return Ok((texture, view, resized));
         }
         let renderer = &mut self.renderer;
@@ -97,7 +112,8 @@ pub fn media_viewport([left, top, right, bottom]: [i32; 4]) -> mds_media::backgr
         hide_right: left,
         hide_top: top,
         hide_bottom: bottom,
-        view_scale: (f64::from(right - left) * 1.2 / 1280.0) as f32,
+        view_scale: (f64::from(right - left) * 1.2 / f64::from(mds_render::picture::OVERLAY_WIDTH))
+            as f32,
     }
 }
 
@@ -115,6 +131,13 @@ impl WindowViewport {
             egui: egui.clone(),
             texture: None,
         })
+    }
+
+    pub(crate) fn prepare_models<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = &'a mds_render::Mesh>,
+    ) -> Result<(), mds_render::ModelUploadError> {
+        self.viewport.renderer.prepare_models(meshes)
     }
 
     /// Draws the editor's frame at `size` pixels and returns the egui texture that shows it.

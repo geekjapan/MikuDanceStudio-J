@@ -34,5 +34,6 @@ pub mod navigation;
 pub mod playback;
 pub mod record;
 pub mod scene;
+pub mod script;
 pub mod ui;
 pub mod viewport;

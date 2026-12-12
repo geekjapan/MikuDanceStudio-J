@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded, isolated capture of the unchanged Windows app. No fallback renderer."""
+"""Bounded, isolated capture of the Windows app and independent D3D9 capabilities. No fallback renderer."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -18,11 +18,11 @@ import xml.etree.ElementTree as ET
 
 TIMEOUT = 90
 SOURCES = (
-    "CMakeLists.txt", ".github/workflows/windows-build.yml",
+    "rust/Cargo.lock", "rust/crates/mds-d3d9/Cargo.toml",
+    "rust/crates/mds-d3d9/src/main.rs", "rust/crates/mds-d3d9/src/probe.rs",
     ".github/workflows/native-d3d9-capture.yml", "tools/oracle/d3d9_capture.py",
-    "tools/oracle/d3d9_capability.cpp", "tools/oracle/test_d3d9_capture.py",
-    "tools/oracle/golden2.ps1", "src/render/d3d_init.cpp", "src/tools/trace_mode.cpp",
-    "src/main/winmain.cpp", "src/window/ui_init.cpp", "src/window/window_init.cpp",
+    "tools/oracle/test_d3d9_capture.py", "rust/crates/mds-app/src/main.rs",
+    "rust/crates/mds-app/src/dump.rs", "rust/crates/mds-app/src/dump/probe.rs",
 )
 ASSETS = (
     "tests/fixtures/rust/chain8.pmd", "tests/fixtures/rust/chain8.pmx",
@@ -570,7 +570,8 @@ def validate_outputs(out):
             raise ValueError(f"Missing frame {frame} shadow probe")
 
 
-def capture(root, build, out, prepare=False, observe_dialog=False):
+def capture(root, build, out, prepare=False, observe_dialog=False, rust_app=False):
+    app = "mds-app.exe" if rust_app else "MikuDanceStudio.exe"
     root, build, out = root.resolve(), build.resolve(), out.resolve()
     if out == root or root in out.parents and not out.is_relative_to(root / "out"):
         raise ValueError("Output inside checkout must be under out/")
@@ -579,7 +580,8 @@ def capture(root, build, out, prepare=False, observe_dialog=False):
               "source_root": str(root), "build": str(build), "host": platform.platform(),
               "python": sys.version, "commands": [], "copies": [],
               "github": {key: os.environ.get(key) for key in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_JOB", "RUNNER_OS", "RUNNER_ARCH")},
-              "device_evidence": "capability/stdout.txt records standalone HAL/SWVP; app selection is unchanged HWVP/SWVP/REF and is not instrumented",
+              "app": app,
+              "device_evidence": "Standalone HAL/SWVP diagnostic. App adapter not instrumented.",
               "equivalence": "No RTX3090/native golden hardware equivalence claim; HAL may be a software/translation adapter. No substitute renderer requested."}
     if (out / "runtime").exists():
         raise FileExistsError("Refusing to reuse an existing runtime/capture directory")
@@ -587,6 +589,8 @@ def capture(root, build, out, prepare=False, observe_dialog=False):
         previous = json.loads((out / "report.json").read_text(encoding="utf-8"))
         if previous.get("cause") != "prepared; native capture has not run":
             raise ValueError("Existing output is not a prepared capture")
+        if previous.get("app") != app:
+            raise ValueError("Prepared application differs from requested application")
         report["copies"] = previous["copies"]
         report["commands"] = previous["commands"]
     save_report(out, report)
@@ -607,7 +611,7 @@ def capture(root, build, out, prepare=False, observe_dialog=False):
         else:
             stage = out / "runtime"
             stage.mkdir(exist_ok=False)
-            for name in ("MikuDanceStudio.exe", "d3d9_capability.exe"):
+            for name in (app, "d3d9_capability.exe"):
                 copy_checked(build / name, stage / name, report["copies"])
             for source in sorted(build.glob("*.dll")):
                 copy_checked(source, stage / source.name, report["copies"])
@@ -618,14 +622,14 @@ def capture(root, build, out, prepare=False, observe_dialog=False):
             if observe_dialog:
                 try:
                     report["recoverable_dialog_observation"] = observe_recoverable_dialog(
-                        stage / "MikuDanceStudio.exe", pmm, out / "recoverable-dialog")
+                        stage / app, pmm, out / "recoverable-dialog")
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     report["recoverable_dialog_observation"] = {"status": "FAIL", "cause": str(error)}
                 save_report(out, report)
             commands = (
                 ("capability", [stage / "d3d9_capability.exe"]),
-                ("frames", [stage / "MikuDanceStudio.exe", "--mds-frame-dump", pmm, out / "frames", "0", "30"]),
-                ("edge", [stage / "MikuDanceStudio.exe", "--mds-edge-probe", pmm, out / "edge" / "selfshadow.edge.txt", "0", "30"]),
+                ("frames", [stage / app, "--mds-frame-dump", pmm, out / "frames", "0", "30"]),
+                ("edge", [stage / app, "--mds-edge-probe", pmm, out / "edge" / "selfshadow.edge.txt", "0", "30"]),
             )
             for name, command in commands:
                 result = run_command(command, out / name)
@@ -644,7 +648,7 @@ def capture(root, build, out, prepare=False, observe_dialog=False):
             if "diagnostic_result=supported;" not in capability:
                 raise ValueError("Missing strict native capability result")
             validate_outputs(out)
-            report.update(status="PASS", cause="Capability and unchanged-app frame/edge capture completed; not a parity result")
+            report.update(status="PASS", cause="Capability and app frame/edge capture completed; not a parity result")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report.update(status="FAIL", cause=str(error), original_error=str(error))
     finally:
@@ -691,8 +695,11 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--prepare", action="store_true")
     parser.add_argument("--observe-recoverable-dialog", action="store_true")
+    parser.add_argument("--rust-app", action="store_true")
     args = parser.parse_args()
-    return capture(args.root, args.build, args.out, args.prepare, args.observe_recoverable_dialog)
+    if args.rust_app and args.observe_recoverable_dialog:
+        parser.error("The DirectSound prompt belongs to the legacy app")
+    return capture(args.root, args.build, args.out, args.prepare, args.observe_recoverable_dialog, args.rust_app)
 
 
 if __name__ == "__main__":

@@ -138,7 +138,8 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
     if let Some(r) = &ctx.editor.recording {
         *ctx.status = crate::record::title(r.n, &r.settings, english(ctx));
-        let esc = !ui.ctx().egui_wants_keyboard_input()
+        let esc = super::viewport_active(ui.ctx())
+            && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none());
         if esc {
             ctx.run("key:Esc@recording");
@@ -337,14 +338,89 @@ fn ask(ctx: &Ctx, caption: &str, text: &str) -> bool {
 
 /// An OK box; without a window, the status line.
 fn tell(ctx: &mut Ctx, caption: &str, text: &str) {
-    if ctx.egui.is_some() {
+    *ctx.status = notice(ctx.egui.is_some(), caption, text);
+}
+
+fn notice(window: bool, caption: &str, text: &str) -> String {
+    if window {
         MessageDialog::new()
             .set_title(caption)
             .set_description(text)
             .set_buttons(MessageButtons::Ok)
             .show();
     }
-    *ctx.status = format!("{caption}: {text}");
+    format!("{caption}: {text}")
+}
+
+/// 起動時は戻る作業がないので、描画できない PMM を保存先に残さず空の編集画面を開く。
+pub fn prepare_startup(
+    editor: Editor,
+    egui: Option<&egui::Context>,
+    viewport: &mut crate::viewport::WindowViewport,
+) -> (Editor, String) {
+    match prepare_models(egui, Some(viewport), editor.meshes()) {
+        Ok(()) => {
+            let status = editor
+                .path
+                .as_ref()
+                .map_or_else(String::new, |p| p.display().to_string());
+            (editor, status)
+        }
+        Err(e) => (Editor::empty(), e),
+    }
+}
+
+pub(super) fn prepare_models<'a>(
+    egui: Option<&egui::Context>,
+    viewport: Option<&mut crate::viewport::WindowViewport>,
+    meshes: impl IntoIterator<Item = &'a mds_render::Mesh>,
+) -> Result<(), String> {
+    let Some(viewport) = viewport else {
+        return Ok(());
+    };
+    viewport.prepare_models(meshes).map_err(|e| {
+        eprintln!("mds-app: {e}");
+        let en = egui.is_some_and(super::help::english);
+        let (caption, text) = model_failure(e.resource, en);
+        notice(egui.is_some(), caption, text)
+    })
+}
+
+fn model_failure(resource: mds_render::ModelResource, en: bool) -> (&'static str, &'static str) {
+    use mds_render::ModelResource::*;
+    let caption = match resource {
+        Indices => "CreateIndexBuffer",
+        IndexData => "pIndBuf->Lock",
+        _ if en => "open file",
+        EdgeVertices => "ファイル読込2",
+        _ => "ファイル読込",
+    };
+    let text = if en {
+        "The performance of the graphics card doesn't suffice."
+    } else {
+        "グラフィックカードの性能が足りません"
+    };
+    (caption, text)
+}
+
+#[test]
+fn model_failure_matches_the_pmx_dialogs() {
+    use mds_render::ModelResource::*;
+    for (resource, ja, en) in [
+        (Vertices, "ファイル読込", "open file"),
+        (EdgeVertices, "ファイル読込2", "open file"),
+        (Indices, "CreateIndexBuffer", "CreateIndexBuffer"),
+        (IndexData, "pIndBuf->Lock", "pIndBuf->Lock"),
+    ] {
+        assert_eq!(
+            model_failure(resource, false),
+            (ja, "グラフィックカードの性能が足りません")
+        );
+        assert_eq!(
+            model_failure(resource, true),
+            (en, "The performance of the graphics card doesn't suffice.")
+        );
+    }
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -379,7 +455,13 @@ fn open(ctx: &mut Ctx) -> Result<(), String> {
 /// or simulate a model without its file, and the document has no call that replaces or drops a
 /// model record, which the dialog's locate and skip need.
 pub fn open_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    ctx.editor.adopt(Editor::open(path)?)?;
+    let fresh = Editor::open(path)?;
+    prepare_models(
+        ctx.egui.as_ref(),
+        ctx.viewport.as_deref_mut(),
+        fresh.meshes(),
+    )?;
+    ctx.editor.adopt(fresh)?;
     *ctx.status = path.display().to_string();
     Ok(())
 }
@@ -425,23 +507,30 @@ pub fn load_pose_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
     ctx.editor.apply(Command::LoadPose(read(path)?))
 }
 
-fn save_pose(ctx: &mut Ctx) -> Result<(), String> {
-    let selected = ctx
-        .editor
-        .doc
+pub(crate) fn pose_warning(
+    doc: &mds_doc::Document,
+    english: bool,
+) -> Option<(&'static str, &'static str)> {
+    let selected = doc
         .selected_model()
         .is_some_and(|m| m.bone_pose.iter().any(|p| p.flags[2] != 0));
-    if !selected {
-        let (caption, text) = match english(ctx) {
+    if selected {
+        return None;
+    }
+    Some(match english {
             true => (
                 "save pose data",
                 "Pose data will be saved only selected bone.\nPlease select bone.",
             ),
             false => (
                 "ポーズデータ保存",
-                "ポーズデータは選択されたボーンのみがセーブされます\nボーンの一部、もしくは全てを選択してください",
+                "ポーズデータは選択されたボーンのみがセーブされます\nボーンの一部、もしくは全てを選択して下さい",
             ),
-        };
+        })
+}
+
+fn save_pose(ctx: &mut Ctx) -> Result<(), String> {
+    if let Some((caption, text)) = pose_warning(&ctx.editor.doc, english(ctx)) {
         tell(ctx, caption, text);
         return Ok(());
     }
@@ -464,6 +553,19 @@ fn load_motion(ctx: &mut Ctx) -> Result<(), String> {
     }
 }
 
+pub(crate) fn motion_question(shown: &str, english: bool) -> (String, String) {
+    match english {
+                true => (
+                    "load motion data".to_string(),
+                    format!("This motion file is the data for '{shown}'.\nYou can regist the motion only same bone name.\nAre you OK?"),
+                ),
+                false => (
+                    "モーションデータ読込".to_string(),
+                    format!("このファイルは {shown}用のモーションデータです\n同じボーン名のモーションのみを取り込む事になります\n続行しますか？"),
+                ),
+            }
+}
+
 /// `LoadVmdFile` (`src/model/vmd_load.cpp`): in model mode, motion data of another model asks
 /// first (OK loads), camera data is refused; then `SceneModified`.
 pub fn load_motion_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
@@ -477,16 +579,7 @@ pub fn load_motion_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
             .map_err(|e| e.to_string())?
         {
             let shown = mds_formats::text::decode_sjis(name);
-            let (caption, text) = match english(ctx) {
-                true => (
-                    "load motion data".to_string(),
-                    format!("This motion file is the data for '{shown}'.\nYou can regist the motion only same bone name.\nAre you OK?"),
-                ),
-                false => (
-                    "モーションデータ読込".to_string(),
-                    format!("このファイルは {shown}用のモーションデータです\n同じボーン名のモーションのみを取り込む事になります\n続行しますか？"),
-                ),
-            };
+            let (caption, text) = motion_question(&shown, english(ctx));
             if !ask(ctx, &caption, &text) {
                 return Ok(());
             }
@@ -497,18 +590,27 @@ pub fn load_motion_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
 
 /// `CmdSaveMotion`: the marked keys of the selected model, or in camera mode those of the
 /// camera, light and self-shadow; none marked shows a box.
-fn save_motion(ctx: &mut Ctx) -> Result<(), String> {
-    if !motion_marked(&ctx.editor.doc) {
-        let (caption, text) = match english(ctx) {
+pub(crate) fn motion_warning(
+    doc: &mds_doc::Document,
+    english: bool,
+) -> Option<(&'static str, &'static str)> {
+    if motion_marked(doc) {
+        return None;
+    }
+    Some(match english {
             true => (
                 "save motion data",
                 "Motion data will be saved only selected frame point.\nPlease select frame point.",
             ),
             false => (
                 "モーションデータ保存",
-                "モーションデータは選択されたフレームポイントがセーブされます\nフレームの一部、もしくは全てを選択してください",
+                "モーションデータは選択されたフレームポイントがセーブされます\nフレームの一部、もしくは全てを選択して下さい",
             ),
-        };
+        })
+}
+
+fn save_motion(ctx: &mut Ctx) -> Result<(), String> {
+    if let Some((caption, text)) = motion_warning(&ctx.editor.doc, english(ctx)) {
         tell(ctx, caption, text);
         return Ok(());
     }
@@ -556,9 +658,17 @@ fn load_wave(ctx: &mut Ctx) -> Result<(), String> {
 
 /// `LoadWaveFile`, then `SceneModified`; the editor plays it from then on ([`crate::audio`]).
 pub fn load_wave_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|_| {
+        ctx.editor.wave_read_failed();
+        if english(ctx) {
+            "open wave: Cannot find Wave file!!"
+        } else {
+            "WAVE読込: WAVEファイルが見つかりません"
+        }
+    })?;
     ctx.editor.apply(Command::LoadWave {
         path: path.to_string_lossy().into_owned(),
-        data: read(path)?,
+        data,
     })
 }
 
@@ -638,6 +748,7 @@ fn toggle_previous_folder(_: &mut Ctx) -> Result<(), String> {
 /// scene is modified (cancel drops the rest); a `.vpd` and a `.vsq` in camera mode show a box
 /// (`ui_dropfiles.cpp:177`, `:253`).
 pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
+    let en = english(ctx);
     for path in paths {
         let ext = path
             .extension()
@@ -650,9 +761,14 @@ pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
                 }
                 open_path(ctx, path)
             }
-            "pmd" | "pmx" => ctx.editor.load_model(path),
+            "pmd" | "pmx" => {
+                let name = path.to_string_lossy();
+                ctx.editor
+                    .model_data(&name)
+                    .and_then(|data| super::model_panel::load(ctx, &name, data))
+            }
             "vpd" if ctx.editor.doc.pmm.settings.options[0] != 0 => {
-                let (caption, text) = match english(ctx) {
+                let (caption, text) = match en {
                     true => ("open pose data", "Not selected model!"),
                     false => ("ポーズ読込", "カメラ・照明モードでは読めません"),
                 };
@@ -667,7 +783,7 @@ pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
             "avi" => super::background::load_movie_path(ctx, path),
             "bmp" | "jpg" => super::background::load_picture_path(ctx, path),
             "vsq" if ctx.editor.doc.pmm.settings.options[0] != 0 => {
-                let (caption, text) = match english(ctx) {
+                let (caption, text) = match en {
                     true => ("open vsq data", "Not selected model!"),
                     false => ("vsq", "カメラ・照明モードではvsqデータは読めません"),
                 };

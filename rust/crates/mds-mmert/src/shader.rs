@@ -421,11 +421,28 @@ fn view_dim(dim: naga::ImageDimension, arrayed: bool) -> wgpu::TextureViewDimens
 
 /// Compiles `entry` of `fx` for `stage` and rewrites it as the module doc says.
 pub fn compile(vk: &Vkd3d, fx: &Effect, entry: &Entry, stage: Stage) -> Result<Shader, String> {
+    compile_for_effect(vk, fx, entry, stage, &mut None)
+}
+
+// HLSL のコンパイル失敗はエフェクト読み込み時のダイアログになる。
+// 変換後の WGSL や描画パスの制約は実行時のログに残す。
+pub(crate) fn compile_for_effect(
+    vk: &Vkd3d,
+    fx: &Effect,
+    entry: &Entry,
+    stage: Stage,
+    hlsl_error: &mut Option<String>,
+) -> Result<Shader, String> {
     let name = format!("{}_{}", entry.profile, entry.function);
     // vkd3d writes D3D clip space, which wgpu shares; the default options flip Y like naga-cli.
     let compiled = mds_shader::compile_with(vk, fx, entry, &name, &Options { flip_y: false });
     if compiled.status != mds_shader::Status::Ok {
-        return Err(compiled.error.unwrap_or_else(|| "no WGSL".into()));
+        let error = compiled.error.unwrap_or_else(|| "no WGSL".into());
+        if compiled.status == mds_shader::Status::Fail {
+            hlsl_error
+                .get_or_insert_with(|| format!("{} {}: {error}", entry.profile, entry.function));
+        }
+        return Err(error);
     }
     let source = compiled.source;
     let ep = compiled.entry_point;

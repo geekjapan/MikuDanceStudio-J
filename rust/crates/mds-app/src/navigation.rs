@@ -7,72 +7,15 @@
 //! the left and right arrows of `ConsumeArrowKeyNavigation` (`src/app/pump_navigation.cpp`), the
 //! wheel (`HandleMouseWheel`, `src/window/ui_scroll_mouse.cpp`) and the view buttons 402 to 407
 //! (`ResetViewPreset` and `ResetViewAndReloadModels`, `src/window/command_frame_edit.cpp`).
-//! Only the camera-mode branches: the model-mode view offsets and the camera parented to a model
-//! come with the input modes of slice `app`.
+//! The document supplies the drag calculations shared with script replay.
 
+pub use mds_doc::navigation::{middle_drag, parent_middle_drag, right_drag, Modifiers};
 use mds_doc::CameraControls as Camera;
-use mds_math::Mat4;
 
 /// The arrow hold threshold (x64 .rdata 0x7FF7CB552D0C).
 const REPEAT_THRESHOLD: f32 = 0.4;
 /// One wheel notch of `WM_MOUSEWHEEL`.
 pub const WHEEL_DELTA: i16 = 120;
-
-/// The modifier keys as the pump reads them.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Modifiers {
-    pub shift: bool,
-    pub ctrl: bool,
-}
-
-/// Right-button drag (x86 0x470BF5): Ctrl dollies, anything else orbits (in camera mode Shift
-/// does not pan: that branch is model mode only). `dx`, `dy` are the cursor move of the pass in
-/// pixels.
-pub fn right_drag(camera: &mut Camera, dx: i32, dy: i32, m: Modifiers) {
-    const PAN: f32 = 0.1;
-    const ROTATE: f32 = 0.01;
-    if m.ctrl {
-        camera.distance -= dy as f32 * PAN;
-    } else {
-        camera.rotation[1] -= dx as f32 * ROTATE;
-        camera.rotation[0] -= dy as f32 * ROTATE;
-    }
-}
-
-/// Middle-button pan of the free camera (`PanCameraPosition`, x64 0x44DCAC): the move turned by
-/// `RotZ(-roll) * RotX(pitch) * RotY(yaw)` into the camera position, with z subtracted.
-pub fn middle_drag(camera: &mut Camera, dx: i32, dy: i32, m: Modifiers) {
-    let scale = if m.shift {
-        0.5
-    } else if m.ctrl {
-        0.005
-    } else {
-        0.05
-    };
-    let [pitch, yaw, roll] = camera.rotation;
-    let r = Mat4::multiply(&Mat4::rotation_x(pitch), &Mat4::rotation_y(yaw));
-    let r = Mat4::multiply(&Mat4::rotation_z(-roll), &r).0;
-    let (rx, ry) = (-(dx as f32), dy as f32);
-    let p = &mut camera.target;
-    p[0] += rx * r[0] * scale + ry * r[4] * scale + r[12];
-    p[1] += rx * r[1] * scale + ry * r[5] * scale + r[13];
-    p[2] -= rx * r[2] * scale + ry * r[6] * scale + r[14];
-}
-
-/// Parented MMB uses raw camera depth and FOV (`pump_navigation.cpp:191`).
-pub fn parent_middle_drag(camera: &mut Camera, dx: i32, dy: i32, m: Modifiers) {
-    let pixel_scale = if m.shift {
-        2e-4
-    } else if m.ctrl {
-        2e-6
-    } else {
-        2e-5
-    };
-    let depth = camera.target[2].abs();
-    let factor = if depth <= 0.3 { 10.0 } else { depth.max(1.0) };
-    camera.target[0] -= dx as f32 * pixel_scale * factor * camera.fov_deg;
-    camera.target[1] += dy as f32 * pixel_scale * factor * camera.fov_deg;
-}
 
 /// The wheel over the viewport with no camera parent model (x64 0x7FF7CB45F410): the distance
 /// moves by `wheel * 0.05`, `wheel` in `WM_MOUSEWHEEL` units ([`WHEEL_DELTA`] a notch).

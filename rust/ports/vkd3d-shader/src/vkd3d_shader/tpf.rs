@@ -10791,10 +10791,10 @@ unsafe extern "C" fn shader_sm4_read_instruction(
                 );
                 p = *ptr;
                 *ptr = (*ptr).offset(len as isize);
-                if { (*opcode_info).read_opcode_func }.is_some() {
+                if { (*crate::required(opcode_info)).read_opcode_func }.is_some() {
                     (*ins).dst = ::core::ptr::null_mut::<vsir_dst_operand>();
                     (*ins).dst_count = 0 as size_t;
-                    (*opcode_info)
+                    (*crate::required(opcode_info))
                         .read_opcode_func
                         .expect(
                             "non-null function pointer",
@@ -10845,7 +10845,7 @@ unsafe extern "C" fn shader_sm4_read_instruction(
                             sm4,
                             &raw mut p,
                             *ptr,
-                            map_data_type((*opcode_info).dst_info[i as usize]),
+                            map_data_type((*crate::required(opcode_info)).dst_info[i as usize]),
                             dst.offset(i as isize),
                         ) {
                             (*ins).opcode = vkd3d_shader_opcode::VSIR_OP_INVALID;
@@ -10862,7 +10862,7 @@ unsafe extern "C" fn shader_sm4_read_instruction(
                             sm4,
                             &raw mut p,
                             *ptr,
-                            map_data_type((*opcode_info).src_info[i as usize]),
+                            map_data_type((*crate::required(opcode_info)).src_info[i as usize]),
                             src.offset(i as isize),
                         ) {
                             (*ins).opcode = vkd3d_shader_opcode::VSIR_OP_INVALID;
@@ -12593,7 +12593,7 @@ unsafe extern "C" fn sm4_encode_register(
     } else {
         sm4_reg_type = (*crate::required(register_type_info)).sm4_type.0 as uint32_t;
         if sm4_swizzle_type.0 == vkd3d_sm4_swizzle_type::VKD3D_SM4_SWIZZLE_DEFAULT.0 {
-            sm4_swizzle_type = (*register_type_info).default_src_swizzle_type;
+            sm4_swizzle_type = (*crate::required(register_type_info)).default_src_swizzle_type;
         }
     }
     sm4_reg_dim = sm4_dimension_from_vsir_dimension((*reg).dimension).0 as uint32_t;
@@ -15533,7 +15533,7 @@ unsafe extern "C" fn tpf_simple_instruction(
         (*modifier).u.aoffimmi.v = (*ins).texel_offset.v as ::core::ffi::c_int;
         (*modifier).u.aoffimmi.w = (*ins).texel_offset.w as ::core::ffi::c_int;
     }
-    if (*info).is_conditional_op {
+    if (*crate::required(info)).is_conditional_op {
         if (*ins).flags
             == vkd3d_shader_conditional_op::VKD3D_SHADER_CONDITIONAL_OP_NZ.0
                 as ::core::ffi::c_int as uint32_t
@@ -15548,22 +15548,22 @@ unsafe extern "C" fn tpf_handle_instruction(
     mut ins: *const vkd3d_shader_instruction,
 ) {
     (*tpf).location = (*crate::required(ins)).location;
-    match (*ins).opcode {
+    match (*crate::required(ins)).opcode {
         vkd3d_shader_opcode::VSIR_OP_NOP => {}
         vkd3d_shader_opcode::VSIR_OP_DCL_CONSTANT_BUFFER => {
             tpf_dcl_constant_buffer(tpf, ins);
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_TEMPS => {
-            tpf_dcl_temps(tpf, (*ins).declaration.count);
+            tpf_dcl_temps(tpf, (*crate::required(ins)).declaration.count);
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_INDEXABLE_TEMP => {
-            tpf_dcl_indexable_temp(tpf, &raw const (*ins).declaration.indexable_temp);
+            tpf_dcl_indexable_temp(tpf, &raw const (*crate::required(ins)).declaration.indexable_temp);
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_INPUT => {
             tpf_dcl_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_INPUT,
-                &raw const (*ins).declaration.dst,
+                &raw const (*crate::required(ins)).declaration.dst,
                 0 as uint32_t,
             );
         }
@@ -15571,15 +15571,15 @@ unsafe extern "C" fn tpf_handle_instruction(
             tpf_dcl_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_INPUT_PS,
-                &raw const (*ins).declaration.dst,
-                (*ins).flags,
+                &raw const (*crate::required(ins)).declaration.dst,
+                (*crate::required(ins)).flags,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_INPUT_PS_SGV => {
             tpf_dcl_siv_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_INPUT_PS_SGV,
-                &raw const (*ins).declaration.register_semantic,
+                &raw const (*crate::required(ins)).declaration.register_semantic,
                 0 as uint32_t,
             );
         }
@@ -15587,15 +15587,15 @@ unsafe extern "C" fn tpf_handle_instruction(
             tpf_dcl_siv_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_INPUT_PS_SIV,
-                &raw const (*ins).declaration.register_semantic,
-                (*ins).flags,
+                &raw const (*crate::required(ins)).declaration.register_semantic,
+                (*crate::required(ins)).flags,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_INPUT_SGV => {
             tpf_dcl_siv_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_INPUT_SGV,
-                &raw const (*ins).declaration.register_semantic,
+                &raw const (*crate::required(ins)).declaration.register_semantic,
                 0 as uint32_t,
             );
         }
@@ -15603,7 +15603,7 @@ unsafe extern "C" fn tpf_handle_instruction(
             tpf_dcl_siv_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_INPUT_SIV,
-                &raw const (*ins).declaration.register_semantic,
+                &raw const (*crate::required(ins)).declaration.register_semantic,
                 0 as uint32_t,
             );
         }
@@ -15611,7 +15611,7 @@ unsafe extern "C" fn tpf_handle_instruction(
             tpf_dcl_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_OUTPUT,
-                &raw const (*ins).declaration.dst,
+                &raw const (*crate::required(ins)).declaration.dst,
                 0 as uint32_t,
             );
         }
@@ -15619,7 +15619,7 @@ unsafe extern "C" fn tpf_handle_instruction(
             tpf_dcl_siv_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_OUTPUT_SGV,
-                &raw const (*ins).declaration.register_semantic,
+                &raw const (*crate::required(ins)).declaration.register_semantic,
                 0 as uint32_t,
             );
         }
@@ -15627,7 +15627,7 @@ unsafe extern "C" fn tpf_handle_instruction(
             tpf_dcl_siv_semantic(
                 tpf,
                 vkd3d_sm4_opcode::VKD3D_SM4_OP_DCL_OUTPUT_SIV,
-                &raw const (*ins).declaration.register_semantic,
+                &raw const (*crate::required(ins)).declaration.register_semantic,
                 0 as uint32_t,
             );
         }
@@ -15784,12 +15784,12 @@ unsafe extern "C" fn tpf_handle_instruction(
                 [
                     crate::c2rust_stable_varargs::Slot {
                         pointer: (vsir_opcode_get_name(
-                            (*ins).opcode,
+                            (*crate::required(ins)).opcode,
                             b"<unknown>\0".as_ptr() as *const ::core::ffi::c_char,
                         )) as *const ::core::ffi::c_void,
                     },
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*ins).opcode.0) as u32 as u64,
+                        integer: ((*crate::required(ins)).opcode.0) as u32 as u64,
                     },
                 ]
                     .as_ptr(),

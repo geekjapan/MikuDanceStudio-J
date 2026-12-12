@@ -4837,9 +4837,9 @@ unsafe extern "C" fn add_signature_element(
     }
     element = find_signature_element(signature, name, index);
     if !element.is_null() {
-        (*crate::required(element)).mask = make_mask_contiguous((*element).mask | mask);
+        (*crate::required(element)).mask = make_mask_contiguous((*crate::required(element)).mask | mask);
         if !is_dcl {
-            (*element).used_mask |= mask;
+            (*crate::required(element)).used_mask |= mask;
         }
         return r#true != 0;
     }
@@ -4859,18 +4859,18 @@ unsafe extern "C" fn add_signature_element(
         0 as ::core::ffi::c_int,
         ::core::mem::size_of::<vsir_signature_element>(),
     );
-    (*element).semantic_name = vkd3d_strdup(name);
-    if (*element).semantic_name.is_null() {
+    (*crate::required(element)).semantic_name = vkd3d_strdup(name);
+    if (*crate::required(element)).semantic_name.is_null() {
         return r#false != 0;
     }
-    (*element).semantic_index = index;
-    (*element).sysval_semantic = sysval;
-    (*element).component_type = vkd3d_shader_component_type::VKD3D_SHADER_COMPONENT_FLOAT;
-    (*element).register_index = register_index;
-    (*element).target_location = register_index;
-    (*element).register_count = 1 as ::core::ffi::c_uint;
-    (*element).mask = make_mask_contiguous(mask);
-    (*element).used_mask = if is_dcl as ::core::ffi::c_int != 0 {
+    (*crate::required(element)).semantic_index = index;
+    (*crate::required(element)).sysval_semantic = sysval;
+    (*crate::required(element)).component_type = vkd3d_shader_component_type::VKD3D_SHADER_COMPONENT_FLOAT;
+    (*crate::required(element)).register_index = register_index;
+    (*crate::required(element)).target_location = register_index;
+    (*crate::required(element)).register_count = 1 as ::core::ffi::c_uint;
+    (*crate::required(element)).mask = make_mask_contiguous(mask);
+    (*crate::required(element)).used_mask = if is_dcl as ::core::ffi::c_int != 0 {
         0 as ::core::ffi::c_uint
     } else {
         mask
@@ -4878,7 +4878,7 @@ unsafe extern "C" fn add_signature_element(
     if (*program).shader_version.r#type.0 == vkd3d_shader_type::VKD3D_SHADER_TYPE_PIXEL.0
         && !output
     {
-        (*element).interpolation_mode = vkd3d_shader_interpolation_mode(
+        (*crate::required(element)).interpolation_mode = vkd3d_shader_interpolation_mode(
             (if dst_modifiers
                 & vkd3d_shader_dst_modifier::VKD3DSPDM_MSAMPCENTROID.0
                     as ::core::ffi::c_int as uint32_t != 0
@@ -4936,7 +4936,7 @@ unsafe extern "C" fn add_signature_mask(
     if (*program).normalisation_level.0
         >= vsir_normalisation_level::VSIR_NORMALISED_SM4.0
     {
-        (*element).used_mask &= (*element).mask;
+        (*crate::required(element)).used_mask &= (*crate::required(element)).mask;
     }
 }
 unsafe extern "C" fn add_signature_element_from_operand(
@@ -6006,7 +6006,7 @@ unsafe extern "C" fn d3dbc_parse_instruction(
     (*ins).coissue = opcode_token & VKD3D_SM1_COISSUE as uint32_t != 0;
     (*ins).predicated = opcode_token & VKD3D_SM1_INSTRUCTION_PREDICATED as uint32_t != 0;
     (*ins).dst_count = (*crate::required(opcode_info)).dst_count;
-    (*ins).src_count = (*opcode_info).src_count;
+    (*ins).src_count = (*crate::required(opcode_info)).src_count;
     p = *ptr;
     shader_sm1_skip_opcode(sm1, ptr, opcode_info, opcode_token);
     if *ptr > (*sm1).end {
@@ -6208,9 +6208,9 @@ unsafe extern "C" fn vsir_src_operand_from_d3dbc(
         &raw const (*crate::required(d3dbc)).o,
         rel_addr,
     );
-    (*vsir).modifiers = (*d3dbc).modifiers;
+    (*vsir).modifiers = (*crate::required(d3dbc)).modifiers;
     if (*vsir).reg.dimension.0 == vsir_dimension::VSIR_DIMENSION_VEC4.0 {
-        (*vsir).swizzle = (*d3dbc).swizzle;
+        (*vsir).swizzle = (*crate::required(d3dbc)).swizzle;
     } else {
         (*vsir).swizzle = ((vkd3d_shader_swizzle_component::VKD3D_SHADER_SWIZZLE_X.0
             as ::core::ffi::c_int)
@@ -7412,11 +7412,11 @@ unsafe extern "C" fn shader_sm1_get_opcode_info_from_vsir_instruction(
     let mut info: *const vkd3d_sm1_opcode_info = ::core::ptr::null::<
         vkd3d_sm1_opcode_info,
     >();
-    info = shader_sm1_get_opcode_info_from_vsir(compiler, (*ins).opcode);
+    info = shader_sm1_get_opcode_info_from_vsir(compiler, (*crate::required(ins)).opcode);
     if info.is_null() {
         vkd3d_shader_error_(
             (*compiler).message_context,
-            &raw const (*ins).location,
+            &raw const (*crate::required(ins)).location,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_D3DBC_INVALID_OPCODE,
             b"shader_sm1_get_opcode_info_from_vsir_instruction\0".as_ptr()
                 as *const ::core::ffi::c_char,
@@ -7425,12 +7425,12 @@ unsafe extern "C" fn shader_sm1_get_opcode_info_from_vsir_instruction(
             [
                 crate::c2rust_stable_varargs::Slot {
                     pointer: (vsir_opcode_get_name(
-                        (*ins).opcode,
+                        (*crate::required(ins)).opcode,
                         b"<unknown>\0".as_ptr() as *const ::core::ffi::c_char,
                     )) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*ins).opcode.0) as u32 as u64,
+                    integer: ((*crate::required(ins)).opcode.0) as u32 as u64,
                 },
             ]
                 .as_ptr(),
@@ -7438,10 +7438,10 @@ unsafe extern "C" fn shader_sm1_get_opcode_info_from_vsir_instruction(
         (*compiler).failed = r#true != 0;
         return ::core::ptr::null::<vkd3d_sm1_opcode_info>();
     }
-    if (*ins).dst_count != (*crate::required(info)).dst_count as size_t {
+    if (*crate::required(ins)).dst_count != (*crate::required(info)).dst_count as size_t {
         vkd3d_shader_error_(
             (*compiler).message_context,
-            &raw const (*ins).location,
+            &raw const (*crate::required(ins)).location,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_D3DBC_INVALID_REGISTER_COUNT,
             b"shader_sm1_get_opcode_info_from_vsir_instruction\0".as_ptr()
                 as *const ::core::ffi::c_char,
@@ -7449,19 +7449,19 @@ unsafe extern "C" fn shader_sm1_get_opcode_info_from_vsir_instruction(
                 .as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*ins).dst_count) as u64,
+                    integer: ((*crate::required(ins)).dst_count) as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     pointer: (vsir_opcode_get_name(
-                        (*ins).opcode,
+                        (*crate::required(ins)).opcode,
                         b"<unknown>\0".as_ptr() as *const ::core::ffi::c_char,
                     )) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*ins).opcode.0) as u32 as u64,
+                    integer: ((*crate::required(ins)).opcode.0) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*info).dst_count) as u32 as u64,
+                    integer: ((*crate::required(info)).dst_count) as u32 as u64,
                 },
             ]
                 .as_ptr(),
@@ -7469,10 +7469,10 @@ unsafe extern "C" fn shader_sm1_get_opcode_info_from_vsir_instruction(
         (*compiler).failed = r#true != 0;
         return ::core::ptr::null::<vkd3d_sm1_opcode_info>();
     }
-    if (*ins).src_count != (*info).src_count as size_t {
+    if (*crate::required(ins)).src_count != (*crate::required(info)).src_count as size_t {
         vkd3d_shader_error_(
             (*compiler).message_context,
-            &raw const (*ins).location,
+            &raw const (*crate::required(ins)).location,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_D3DBC_INVALID_REGISTER_COUNT,
             b"shader_sm1_get_opcode_info_from_vsir_instruction\0".as_ptr()
                 as *const ::core::ffi::c_char,
@@ -7480,19 +7480,19 @@ unsafe extern "C" fn shader_sm1_get_opcode_info_from_vsir_instruction(
                 .as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*ins).src_count) as u64,
+                    integer: ((*crate::required(ins)).src_count) as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     pointer: (vsir_opcode_get_name(
-                        (*ins).opcode,
+                        (*crate::required(ins)).opcode,
                         b"<unknown>\0".as_ptr() as *const ::core::ffi::c_char,
                     )) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*ins).opcode.0) as u32 as u64,
+                    integer: ((*crate::required(ins)).opcode.0) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*info).src_count) as u32 as u64,
+                    integer: ((*crate::required(info)).src_count) as u32 as u64,
                 },
             ]
                 .as_ptr(),
@@ -7618,10 +7618,10 @@ unsafe extern "C" fn swizzle_from_vsir(mut swizzle: uint32_t) -> uint32_t {
 unsafe extern "C" fn is_inconsequential_instr(
     mut ins: *const vkd3d_shader_instruction,
 ) -> bool {
-    let mut src: *const vsir_src_operand = (*ins).src.offset(0isize);
-    let mut dst: *const vsir_dst_operand = (*ins).dst.offset(0isize);
+    let mut src: *const vsir_src_operand = (*crate::required(ins)).src.offset(0isize);
+    let mut dst: *const vsir_dst_operand = (*crate::required(ins)).dst.offset(0isize);
     let mut i: ::core::ffi::c_uint = 0;
-    if (*ins).opcode.0 != vkd3d_shader_opcode::VSIR_OP_MOV.0 {
+    if (*crate::required(ins)).opcode.0 != vkd3d_shader_opcode::VSIR_OP_MOV.0 {
         return r#false != 0;
     }
     if (*dst).modifiers
@@ -7790,20 +7790,20 @@ unsafe extern "C" fn d3dbc_write_instruction(
     token = (*crate::required(info)).sm1_opcode.0 as uint32_t;
     token = (token as ::core::ffi::c_uint
         | (VKD3D_SM1_INSTRUCTION_FLAGS_MASK as uint32_t
-            & (*ins).flags << VKD3D_SM1_INSTRUCTION_FLAGS_SHIFT) as ::core::ffi::c_uint)
+            & (*crate::required(ins)).flags << VKD3D_SM1_INSTRUCTION_FLAGS_SHIFT) as ::core::ffi::c_uint)
         as uint32_t;
     token_position = put_u32(buffer, 0 as uint32_t);
     i = 0 as ::core::ffi::c_uint;
-    while (i as size_t) < (*ins).dst_count {
+    while (i as size_t) < (*crate::required(ins)).dst_count {
         validate_register_limits(
             compiler,
-            &raw mut (*(*ins).dst.offset(i as isize)).reg,
-            &raw const (*ins).location,
+            &raw mut (*(*crate::required(ins)).dst.offset(i as isize)).reg,
+            &raw const (*crate::required(ins)).location,
         );
-        if !(*(*ins).dst.offset(i as isize)).reg.idx[0usize].rel_addr.is_null() {
+        if !(*(*crate::required(ins)).dst.offset(i as isize)).reg.idx[0usize].rel_addr.is_null() {
             vkd3d_shader_error_(
                 (*compiler).message_context,
-                &raw const (*ins).location,
+                &raw const (*crate::required(ins)).location,
                 vkd3d_shader_error::VKD3D_SHADER_ERROR_D3DBC_NOT_IMPLEMENTED,
                 b"d3dbc_write_instruction\0".as_ptr() as *const ::core::ffi::c_char,
                 b"Unhandled relative addressing on destination register.\0".as_ptr()
@@ -7812,17 +7812,17 @@ unsafe extern "C" fn d3dbc_write_instruction(
             );
             (*compiler).failed = r#true != 0;
         }
-        write_sm1_dst_register(buffer, (*ins).dst.offset(i as isize));
+        write_sm1_dst_register(buffer, (*crate::required(ins)).dst.offset(i as isize));
         i = i.wrapping_add(1);
     }
     i = 0 as ::core::ffi::c_uint;
-    while (i as size_t) < (*ins).src_count {
+    while (i as size_t) < (*crate::required(ins)).src_count {
         validate_register_limits(
             compiler,
-            &raw mut (*(*ins).src.offset(i as isize)).reg,
-            &raw const (*ins).location,
+            &raw mut (*(*crate::required(ins)).src.offset(i as isize)).reg,
+            &raw const (*crate::required(ins)).location,
         );
-        src = (*ins).src.offset(i as isize);
+        src = (*crate::required(ins)).src.offset(i as isize);
         write_sm1_src_register(buffer, src);
         if (*src).reg.idx_count != 0 && !(*src).reg.idx[0usize].rel_addr.is_null() {
             write_sm1_src_register(buffer, (*src).reg.idx[0usize].rel_addr);
@@ -7843,7 +7843,7 @@ unsafe extern "C" fn d3dbc_write_texkill(
     mut compiler: *mut d3dbc_compiler,
     mut ins: *const vkd3d_shader_instruction,
 ) {
-    let mut reg: *const vsir_operand = &raw mut (*(*ins).src.offset(0isize)).reg;
+    let mut reg: *const vsir_operand = &raw mut (*(*crate::required(ins)).src.offset(0isize)).reg;
     let mut tmp: vkd3d_shader_instruction = vkd3d_shader_instruction {
         location: vkd3d_shader_location {
             source_name: ::core::ptr::null::<::core::ffi::c_char>(),
@@ -7901,8 +7901,8 @@ unsafe extern "C" fn d3dbc_write_texkill(
         (*reg).idx_count,
     );
     dst.reg = *reg;
-    dst.write_mask = mask_from_swizzle((*(*ins).src.offset(0isize)).swizzle) as uint32_t;
-    tmp = *ins;
+    dst.write_mask = mask_from_swizzle((*(*crate::required(ins)).src.offset(0isize)).swizzle) as uint32_t;
+    tmp = *crate::required(ins);
     tmp.dst_count = 1 as size_t;
     tmp.dst = &raw mut dst;
     tmp.src_count = 0 as size_t;
@@ -7925,7 +7925,7 @@ unsafe extern "C" fn d3dbc_write_vsir_def(
             idx: [
                 vsir_register_index {
                     rel_addr: ::core::ptr::null_mut::<vsir_src_operand>(),
-                    offset: (*(*ins).dst.offset(0isize)).reg.idx[0usize].offset,
+                    offset: (*(*crate::required(ins)).dst.offset(0isize)).reg.idx[0usize].offset,
                     is_in_bounds: false,
                 },
                 vsir_register_index {
@@ -7960,7 +7960,7 @@ unsafe extern "C" fn d3dbc_write_vsir_def(
     write_sm1_dst_register(buffer, &raw const reg);
     let mut x: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
     while x < 4 as ::core::ffi::c_uint {
-        put_f32(buffer, (*(*ins).src.offset(0isize)).reg.u.immconst_f32[x as usize]);
+        put_f32(buffer, (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_f32[x as usize]);
         x = x.wrapping_add(1);
     }
 }
@@ -7981,7 +7981,7 @@ unsafe extern "C" fn d3dbc_write_vsir_defi(
             idx: [
                 vsir_register_index {
                     rel_addr: ::core::ptr::null_mut::<vsir_src_operand>(),
-                    offset: (*(*ins).dst.offset(0isize)).reg.idx[0usize].offset,
+                    offset: (*(*crate::required(ins)).dst.offset(0isize)).reg.idx[0usize].offset,
                     is_in_bounds: false,
                 },
                 vsir_register_index {
@@ -8016,7 +8016,7 @@ unsafe extern "C" fn d3dbc_write_vsir_defi(
     write_sm1_dst_register(buffer, &raw const reg);
     let mut x: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
     while x < 4 as ::core::ffi::c_uint {
-        put_u32(buffer, (*(*ins).src.offset(0isize)).reg.u.immconst_u32[x as usize]);
+        put_u32(buffer, (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_u32[x as usize]);
         x = x.wrapping_add(1);
     }
 }
@@ -8074,7 +8074,7 @@ unsafe extern "C" fn d3dbc_write_vsir_dcl(
 ) {
     let mut version: *const vkd3d_shader_version = &raw mut (*(*compiler).program)
         .shader_version;
-    let mut semantic: *const vkd3d_shader_semantic = &raw const (*ins)
+    let mut semantic: *const vkd3d_shader_semantic = &raw const (*crate::required(ins))
         .declaration
         .semantic;
     let mut reg_id: ::core::ffi::c_uint = 0;
@@ -8087,7 +8087,7 @@ unsafe extern "C" fn d3dbc_write_vsir_dcl(
     {
         vkd3d_shader_error_(
             (*compiler).message_context,
-            &raw const (*ins).location,
+            &raw const (*crate::required(ins)).location,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_D3DBC_INVALID_REGISTER_TYPE,
             b"d3dbc_write_vsir_dcl\0".as_ptr() as *const ::core::ffi::c_char,
             b"dcl instruction with register type %u.\0".as_ptr()
@@ -8127,7 +8127,7 @@ unsafe extern "C" fn d3dbc_write_vsir_dcl(
         _ => {
             vkd3d_shader_error_(
                 (*compiler).message_context,
-                &raw const (*ins).location,
+                &raw const (*crate::required(ins)).location,
                 vkd3d_shader_error::VKD3D_SHADER_ERROR_D3DBC_INVALID_RESOURCE_TYPE,
                 b"d3dbc_write_vsir_dcl\0".as_ptr() as *const ::core::ffi::c_char,
                 b"dcl instruction with resource_type %u.\0".as_ptr()
@@ -8195,7 +8195,7 @@ unsafe extern "C" fn d3dbc_write_vsir_instruction(
         | vkd3d_shader_opcode::VSIR_OP_LOG
         | vkd3d_shader_opcode::VSIR_OP_RCP
         | vkd3d_shader_opcode::VSIR_OP_RSQ => {
-            writemask = (*(*ins).dst).write_mask;
+            writemask = (*(*crate::required(ins)).dst).write_mask;
             if writemask != VKD3DSP_WRITEMASK_0 as uint32_t
                 && writemask != VKD3DSP_WRITEMASK_1 as uint32_t
                 && writemask != VKD3DSP_WRITEMASK_2 as uint32_t
@@ -8203,7 +8203,7 @@ unsafe extern "C" fn d3dbc_write_vsir_instruction(
             {
                 vkd3d_shader_error_(
                     (*compiler).message_context,
-                    &raw const (*ins).location,
+                    &raw const (*crate::required(ins)).location,
                     vkd3d_shader_error::VKD3D_SHADER_ERROR_D3DBC_INVALID_WRITEMASK,
                     b"d3dbc_write_vsir_instruction\0".as_ptr()
                         as *const ::core::ffi::c_char,
@@ -8215,12 +8215,12 @@ unsafe extern "C" fn d3dbc_write_vsir_instruction(
                         },
                         crate::c2rust_stable_varargs::Slot {
                             pointer: (vsir_opcode_get_name(
-                                (*ins).opcode,
+                                (*crate::required(ins)).opcode,
                                 b"<unknown>\0".as_ptr() as *const ::core::ffi::c_char,
                             )) as *const ::core::ffi::c_void,
                         },
                         crate::c2rust_stable_varargs::Slot {
-                            integer: ((*ins).opcode.0) as u32 as u64,
+                            integer: ((*crate::required(ins)).opcode.0) as u32 as u64,
                         },
                     ]
                         .as_ptr(),
@@ -8232,7 +8232,7 @@ unsafe extern "C" fn d3dbc_write_vsir_instruction(
         _ => {
             vkd3d_shader_error_(
                 (*compiler).message_context,
-                &raw const (*ins).location,
+                &raw const (*crate::required(ins)).location,
                 vkd3d_shader_error::VKD3D_SHADER_ERROR_D3DBC_INVALID_OPCODE,
                 b"d3dbc_write_vsir_instruction\0".as_ptr() as *const ::core::ffi::c_char,
                 b"Internal compiler error: Unhandled instruction \"%s\" (%#x).\0"
@@ -8240,12 +8240,12 @@ unsafe extern "C" fn d3dbc_write_vsir_instruction(
                 [
                     crate::c2rust_stable_varargs::Slot {
                         pointer: (vsir_opcode_get_name(
-                            (*ins).opcode,
+                            (*crate::required(ins)).opcode,
                             b"<unknown>\0".as_ptr() as *const ::core::ffi::c_char,
                         )) as *const ::core::ffi::c_void,
                     },
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*ins).opcode.0) as u32 as u64,
+                        integer: ((*crate::required(ins)).opcode.0) as u32 as u64,
                     },
                 ]
                     .as_ptr(),

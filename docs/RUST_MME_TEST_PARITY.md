@@ -108,3 +108,34 @@ done
 - `mmegold/post.pmm` と `post.emm` の FX に元の `post.fx`、`Work` を `texture2D` から `texture` に変え `RenderColorTarget0=Work[0];` にしたもの、同じ変更を `Small` に加えたものを用いた。`--mds-mme-dump post.pmm out 0` と `--mds-trace post.pmm out/post.trace 1` の計 6 件はいずれも終了 0。前後の不正な指定は 0 番または 7 番のコマンド、`hr=0x00000001` として一度だけログに残る。再読み込みまで処理を停止し、次フレームでも `VIEWPORTPIXELSIZE` は 640×360。3 通りの `post-0.mme.txt` が両版で一致した。
 - 同じ PMM で `app_mme/texture-value.fx` を `post.fx` にコピーする。`A2R10G10B10`、`A2B10G10R10`、`A8R8G8B8`、`A16B16G16R16F`、`A32B32G32R32F` の各 `Format` で出した `post-0.mme.txt` 全文が一致した。2×1 画素を 3 要素に読み、10 ビットの両形式で赤 766/1023、緑 509/1023、青 253/1023、透明度 2/3、余りの 1 要素は全て 0。未対応形式、キューブ、ボリュームは旧版の読み戻し失敗時と同じく 0 にする。wgpu で扱っていない旧 16 ビット整数形式の追加は別途必要。
 - 旧プランは小規模 5 件と Ray 515 件の計 520 件が一致。小規模 5 件の GPU 実行は 3 件成功、2 件は基準どおり読み込み時に拒否された。別に、パス名に `ray.fx` を含む 2 件（実物の `ray.fx` と `Time of fog with godray.fx`）の GPU 実行は 2 件とも省略なしで成功した。llvmpipe（LLVM 20.1.2、Vulkan）での `app_mme` の画像試験は既存の判定対象 7 シーンを通過した。判定対象外の Ray の 0、30 フレームは両方とも一致率 0.98724、平均差 1.809 で画像基準に達しなかった。判定対象と許容差は変更していない。
+
+## セルフシャドウ時の手法とループ変数
+
+`mds-app/tests/app_mme/requested.rs` の `self_shadow_` 試験は、旧 Windows x64 版で採取した `--mds-mme-dump` の変数と画面を調べる。`--mds-mme-dump` は、読み込み時の表示と再生直後の表示を経て 0 フレームを保存する。保存画像だけでは、読み込み中に実行した手法の影響は分からない。`object-ss.fx` は通常の `object` で赤、`object_ss` で緑を描き、それぞれ `Plain` と `Lit` に最終ループ番号を残す。未実行なら −1、2 回のループ後は 1 になる。
+
+Rust の試験には GPU アダプターと `MDS_VKD3D_LIB` が必要。リポジトリの `rust/` から次を実行し、`SKIP` が出ていないことも確認する。
+
+```sh
+cargo test --locked -p mds-app --no-default-features --test app_mme self_shadow_ -- --nocapture --test-threads=1
+```
+
+旧版で最初の事例を採取するときは、旧アプリと DLL の横に `tests/fixtures/rust/` の `chain8.pmx`、`chain8.pmd`、`golden2/shadow_floor.x`、`golden2/selfshadow.pmm`、`mme/effects/objects.fx` をコピーする。次の `selfshadow.emm` を作成し、空の出力先 `out` に `MikuDanceStudio.exe --mds-mme-dump selfshadow.pmm out 0 30` で出力する。別のディレクトリの Rust 実行物で再現する場合は FX の絶対パスを使う。
+
+```ini
+[Info]
+Version = 3
+[Object]
+Pmd0 = chain8.pmx
+Pmd1 = chain8.pmd
+Acs0 = shadow_floor.x
+[Effect]
+Default = none
+Pmd0 = objects.fx
+```
+
+- `selfshadow-0.mme.txt` と `selfshadow-30.mme.txt` で `param Idx - 0 2 1x1x0 1` を確認する。先頭モデルへの割り当てを `Pmd1` に変えても同じ。両モデルとも PMM の `toon` が 1 のときだけ `object_ss` が動く。0 または 2 を読み込んだ場合の `Idx` は 0。
+- 試験では影を切るキーを 2 フレームに置く。0 フレームは緑、2 フレームは赤。読み込み時の編集モードが 0 または 1 なら 0 フレームで `Plain` は既に 1、2 以上なら −1。影の距離はこの手法の選択に影響しない。
+- アクセサリーに割り当てた場合は、0 フレームでは保存した影の状態、再生が進んだらキーの値を使う。本体の手法がない場合は標準描画に戻り、輪郭用の手法は独立して選ぶ。
+- ウィンドウ試験は編集中、再生中、停止後に描画したテクスチャ、各描画前後の PMM、別名で保存したプロジェクトの再読み込みを照合する。
+
+`object_ss` はセルフシャドウ時の本体の手法。`zplot` による影マップの書き込みと `shadow` による地面影の手法は個別に検証が必要で、この試験の判定には含めない。

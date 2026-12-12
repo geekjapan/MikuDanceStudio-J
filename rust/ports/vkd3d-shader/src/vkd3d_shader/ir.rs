@@ -4585,7 +4585,8 @@ unsafe extern "C" fn vsir_program_get_idxtemp_count(
     >();
     let mut count: size_t = 0 as size_t;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL_INDEXABLE_TEMP.0 {
             if count
                 < (*crate::required(ins))
@@ -6215,7 +6216,8 @@ unsafe extern "C" fn vsir_program_normalize_addr(
     let mut k: ::core::ffi::c_uint = 0;
     let mut r: ::core::ffi::c_uint = 0;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_MOV.0
             && (*(*crate::required(ins)).dst.offset(0isize)).reg.r#type.0
                 == vsir_register_type::VSIR_REGISTER_ADDR.0
@@ -8733,13 +8735,13 @@ unsafe extern "C" fn vsir_program_lower_texld(
     mut tex: *mut vkd3d_shader_instruction,
     mut message_context: *mut vkd3d_shader_message_context,
 ) -> vkd3d_result {
-    let mut idx: ::core::ffi::c_uint = (*(*tex).src.offset(1isize))
+    let mut idx: ::core::ffi::c_uint = (*(*crate::required(tex)).src.offset(1isize))
         .reg
         .idx[0usize]
         .offset;
     let mut sampler: *const vsir_descriptor = ::core::ptr::null::<vsir_descriptor>();
     let mut srcs: *mut vsir_src_operand = ::core::ptr::null_mut::<vsir_src_operand>();
-    if !((*(*tex).src.offset(1isize)).reg.idx_count == 1 as ::core::ffi::c_uint) {
+    if !((*(*crate::required(tex)).src.offset(1isize)).reg.idx_count == 1 as ::core::ffi::c_uint) {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -8757,7 +8759,7 @@ unsafe extern "C" fn vsir_program_lower_texld(
                 .as_ptr(),
         );
     }
-    if !(*(*tex).src.offset(1isize)).reg.idx[0usize].rel_addr.is_null() {
+    if !(*(*crate::required(tex)).src.offset(1isize)).reg.idx[0usize].rel_addr.is_null() {
         let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -8779,7 +8781,7 @@ unsafe extern "C" fn vsir_program_lower_texld(
     if srcs.is_null() {
         return vkd3d_result::VKD3D_ERROR_OUT_OF_MEMORY;
     }
-    *srcs.offset(0isize) = *(*tex).src.offset(0isize);
+    *srcs.offset(0isize) = *(*crate::required(tex)).src.offset(0isize);
     vsir_src_operand_init_resource(srcs.offset(1isize), idx, idx);
     vsir_src_operand_init_sampler(srcs.offset(2isize), idx, idx);
     sampler = vkd3d_shader_find_descriptor(
@@ -8797,9 +8799,9 @@ unsafe extern "C" fn vsir_program_lower_texld(
                 2 as ::core::ffi::c_uint,
             ),
         );
-        (*tex).opcode = vkd3d_shader_opcode::VSIR_OP_SAMPLE_C;
-        (*tex).src = srcs;
-        (*tex).src_count = 4 as size_t;
+        (*crate::required(tex)).opcode = vkd3d_shader_opcode::VSIR_OP_SAMPLE_C;
+        (*crate::required(tex)).src = srcs;
+        (*crate::required(tex)).src_count = 4 as size_t;
         (*srcs.offset(1isize)).swizzle = ((vkd3d_shader_swizzle_component::VKD3D_SHADER_SWIZZLE_X
             .0 as ::core::ffi::c_int)
             << (8 as ::core::ffi::c_uint).wrapping_mul(0 as ::core::ffi::c_uint)
@@ -8820,32 +8822,32 @@ unsafe extern "C" fn vsir_program_lower_texld(
             r#ref,
             r#ref,
         );
-    } else if (*tex).flags == 0 {
-        (*tex).opcode = vkd3d_shader_opcode::VSIR_OP_SAMPLE;
-        (*tex).src = srcs;
-        (*tex).src_count = 3 as size_t;
-    } else if (*tex).flags == VKD3DSI_TEXLD_BIAS as uint32_t {
+    } else if (*crate::required(tex)).flags == 0 {
+        (*crate::required(tex)).opcode = vkd3d_shader_opcode::VSIR_OP_SAMPLE;
+        (*crate::required(tex)).src = srcs;
+        (*crate::required(tex)).src_count = 3 as size_t;
+    } else if (*crate::required(tex)).flags == VKD3DSI_TEXLD_BIAS as uint32_t {
         let mut w: vkd3d_shader_swizzle_component = vkd3d_shader_swizzle_component(
             vsir_swizzle_get_component(
                 (*srcs.offset(0isize)).swizzle,
                 3 as ::core::ffi::c_uint,
             ),
         );
-        (*tex).opcode = vkd3d_shader_opcode::VSIR_OP_SAMPLE_B;
-        (*tex).src = srcs;
-        (*tex).src_count = 4 as size_t;
-        *srcs.offset(3isize) = *(*tex).src.offset(0isize);
+        (*crate::required(tex)).opcode = vkd3d_shader_opcode::VSIR_OP_SAMPLE_B;
+        (*crate::required(tex)).src = srcs;
+        (*crate::required(tex)).src_count = 4 as size_t;
+        *srcs.offset(3isize) = *(*crate::required(tex)).src.offset(0isize);
         (*srcs.offset(3isize)).swizzle = vkd3d_shader_create_swizzle(w, w, w, w);
     } else {
         vkd3d_shader_error_(
             message_context,
-            &raw mut (*tex).location,
+            &raw mut (*crate::required(tex)).location,
             vkd3d_shader_error::VKD3D_SHADER_ERROR_VSIR_NOT_IMPLEMENTED,
             b"vsir_program_lower_texld\0".as_ptr() as *const ::core::ffi::c_char,
             b"Unhandled tex flags %#x.\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*tex).flags) as u32 as u64,
+                    integer: ((*crate::required(tex)).flags) as u32 as u64,
                 },
             ]
                 .as_ptr(),
@@ -10649,7 +10651,8 @@ unsafe extern "C" fn vsir_program_lower_d3dbc_instructions(
     >();
     let mut tmp_idx: ::core::ffi::c_uint = !(0 as ::core::ffi::c_uint);
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut ret: vkd3d_result = vkd3d_result::VKD3D_OK;
         ret = vsir_program_lower_d3dbc_modifiers(program, &raw mut it, message_context);
         if ret.0 < 0 as ::core::ffi::c_int {
@@ -10868,7 +10871,8 @@ unsafe extern "C" fn vsir_program_copy_d3dbc_input_to_indexable_temp(
         return vkd3d_result::VKD3D_OK;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins)
             && (*crate::required(ins)).opcode.0 != vkd3d_shader_opcode::VSIR_OP_NOP.0
         {
@@ -10980,7 +10984,8 @@ unsafe extern "C" fn vsir_program_lower_d3dbc_loops(
     let mut i: ::core::ffi::c_uint = 0;
     let mut ret: vkd3d_result = vkd3d_result::VKD3D_OK;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_LOOP.0 {
             has_loop = r#true != 0;
         }
@@ -11020,7 +11025,8 @@ unsafe extern "C" fn vsir_program_lower_d3dbc_loops(
         );
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_LOOP.0 {
             ret = vsir_program_lower_loop(program, &raw mut it, idxtemp_idx);
             if ret.0 < 0 as ::core::ffi::c_int {
@@ -11052,7 +11058,8 @@ unsafe extern "C" fn vsir_program_lower_modifiers(
     let mut i: ::core::ffi::c_uint = 0;
     let mut j: ::core::ffi::c_uint = 0;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         i = 0 as ::core::ffi::c_uint;
         while (i as size_t) < (*crate::required(ins)).src_count {
             let mut new_opcodes: [vkd3d_shader_opcode; 2] = [
@@ -11335,7 +11342,8 @@ unsafe extern "C" fn vsir_program_lower_instructions(
     >();
     let mut ret: vkd3d_result = vkd3d_result::VKD3D_OK;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_MAD => {
                 ret = vsir_program_lower_precise_mad(program, &raw mut it);
@@ -11464,7 +11472,8 @@ unsafe extern "C" fn vsir_program_lower_texture_writes(
         );
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut i: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
         while (i as size_t) < (*crate::required(ins)).src_count {
             let mut src: *mut vsir_src_operand = (*crate::required(ins)).src.offset(i as isize);
@@ -11663,7 +11672,8 @@ unsafe extern "C" fn vsir_program_normalise_vs3_point_size_output(
         );
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins) {
             let mut j: size_t = 0 as size_t;
             while j < (*crate::required(ins)).dst_count {
@@ -11700,7 +11710,8 @@ unsafe extern "C" fn vsir_program_clamp_vs2_color_output(
         return vkd3d_result::VKD3D_OK;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins) {
             let mut j: size_t = 0 as size_t;
             while j < (*crate::required(ins)).dst_count {
@@ -11820,7 +11831,8 @@ unsafe extern "C" fn vsir_program_ensure_diffuse(
         return vkd3d_result::VKD3D_OK;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins)
             && (*crate::required(ins)).opcode.0 != vkd3d_shader_opcode::VSIR_OP_LABEL.0
             && (*crate::required(ins)).opcode.0 != vkd3d_shader_opcode::VSIR_OP_NOP.0
@@ -12175,7 +12187,8 @@ unsafe extern "C" fn vsir_program_remap_output_signature(
         i = i.wrapping_add(1);
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut map_1: *const vkd3d_shader_varying_map = ::core::ptr::null::<
             vkd3d_shader_varying_map,
         >();
@@ -12267,7 +12280,8 @@ unsafe extern "C" fn vsir_program_remap_output_signature(
         return vkd3d_result::VKD3D_OK;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut j: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
         while (j as size_t) < (*crate::required(ins)).dst_count {
             remove_unread_output_components(
@@ -12501,7 +12515,8 @@ unsafe extern "C" fn flattener_flatten_phases(
     let mut res: vkd3d_result = vkd3d_result::VKD3D_OK;
     (*normaliser).phase = vkd3d_shader_opcode::VSIR_OP_INVALID;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if vsir_opcode_is_fork_or_join_phase((*crate::required(ins)).opcode) {
             b = vsir_opcode_is_fork_or_join_phase((*normaliser).phase);
             phase_body_it_valid = r#false != 0;
@@ -12836,7 +12851,8 @@ unsafe extern "C" fn instruction_array_normalise_hull_shader_control_point_io(
     it = vsir_program_iterator(&raw mut (*normaliser.program).instructions);
     normaliser.phase = vkd3d_shader_opcode::VSIR_OP_INVALID;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_HS_CONTROL_POINT_PHASE
             | vkd3d_shader_opcode::VSIR_OP_HS_FORK_PHASE
@@ -12862,7 +12878,8 @@ unsafe extern "C" fn instruction_array_normalise_hull_shader_control_point_io(
     }
     normaliser.phase = vkd3d_shader_opcode::VSIR_OP_INVALID;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_HS_CONTROL_POINT_PHASE => {
                 (*program).normalisation_level = vsir_normalisation_level::VSIR_NORMALISED_HULL_CONTROL_POINT_IO;
@@ -14175,7 +14192,8 @@ unsafe extern "C" fn vsir_program_normalise_io_registers(
     normaliser.vface_ssa = !(0 as ::core::ffi::c_uint) as uint32_t;
     normaliser.vpos_ssa = normaliser.vface_ssa;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_DCL_INDEX_RANGE => {
                 ret = io_normaliser_add_index_range(&raw mut normaliser, ins);
@@ -14238,7 +14256,8 @@ unsafe extern "C" fn vsir_program_normalise_io_registers(
     }
     normaliser.phase = vkd3d_shader_opcode::VSIR_OP_INVALID;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut idx: ::core::ffi::c_uint = 0;
         if (*crate::required(ins)).dst_count == 1 as size_t
             && (*(*crate::required(ins)).dst.offset(0isize)).reg.r#type.0
@@ -14393,7 +14412,8 @@ unsafe extern "C" fn vsir_program_normalise_flat_constants(
     >();
     let mut i: ::core::ffi::c_uint = 0;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DEF.0
             || (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DEFI.0
             || (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_DEFB.0
@@ -14456,7 +14476,8 @@ unsafe extern "C" fn vsir_program_remove_dead_code(
     let mut dead: bool = r#false != 0;
     let mut depth: size_t = 0 as size_t;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_IF
             | vkd3d_shader_opcode::VSIR_OP_LOOP
@@ -14873,7 +14894,8 @@ unsafe extern "C" fn cf_flattener_iterate_instruction_array(
     after_declarations_section = is_hull_shader;
     it = vsir_program_iterator(instructions);
     instruction = vsir_program_iterator_head(&raw mut it);
-    while !instruction.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(instruction) {
+        instruction = current_instruction;
         let mut loop_header_block_id: ::core::ffi::c_uint = 0;
         let mut loop_body_block_id: ::core::ffi::c_uint = 0;
         let mut continue_block_id: ::core::ffi::c_uint = 0;
@@ -16245,7 +16267,8 @@ unsafe extern "C" fn vsir_program_materialise_phi_ssas_to_temps(
         );
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_LABEL => {
                 if !((*program).shader_version.r#type.0
@@ -20648,7 +20671,8 @@ unsafe extern "C" fn vsir_program_materialize_undominated_ssas_to_temps(
         );
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_LABEL => {
                 if !((*program).shader_version.r#type.0
@@ -21237,7 +21261,8 @@ unsafe extern "C" fn vsir_program_insert_alpha_test(
         colour_temp = c2rust_fresh69 as uint32_t;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins) {
             if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_RET.0 {
                 ret = insert_alpha_test_before_ret(
@@ -21564,7 +21589,8 @@ unsafe extern "C" fn vsir_program_insert_clip_planes(
     (*program).temp_count = (*program).temp_count.wrapping_add(1);
     position_temp = c2rust_fresh68 as uint32_t;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins) {
             if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_RET.0 {
                 ret = insert_clip_planes_before_ret(
@@ -22509,7 +22535,8 @@ unsafe extern "C" fn vsir_program_remove_signature_element(
         }
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins) {
             let mut i: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
             while (i as size_t) < (*crate::required(ins)).dst_count {
@@ -22659,7 +22686,8 @@ unsafe extern "C" fn vsir_program_normalise_sysval_array(
     }
     it = vsir_program_iterator(&raw mut (*program).instructions);
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_HS_DECLS.0
             || (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_HS_CONTROL_POINT_PHASE.0
             || (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_HS_FORK_PHASE.0
@@ -22895,7 +22923,8 @@ unsafe extern "C" fn vsir_program_insert_point_size(
     }
     (*program).has_point_size = r#true != 0;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_RET.0 {
             let mut ret: ::core::ffi::c_int = 0;
             ret = insert_point_size_before_ret(program, &raw mut it).0;
@@ -22993,7 +23022,8 @@ unsafe extern "C" fn vsir_program_insert_point_size_clamp(
         return vkd3d_result::VKD3D_ERROR_INVALID_ARGUMENT;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut loc: *const vkd3d_shader_location = ::core::ptr::null::<
             vkd3d_shader_location,
         >();
@@ -23236,7 +23266,8 @@ unsafe extern "C" fn vsir_program_insert_point_coord(
     (*program).temp_count = (*program).temp_count.wrapping_add(1);
     coord_temp = c2rust_fresh59;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins)
             && (*crate::required(ins)).opcode.0 != vkd3d_shader_opcode::VSIR_OP_LABEL.0
             && (*crate::required(ins)).opcode.0 != vkd3d_shader_opcode::VSIR_OP_NOP.0
@@ -23979,7 +24010,8 @@ unsafe extern "C" fn vsir_program_insert_fragment_fog(
     (*program).temp_count = (*program).temp_count.wrapping_add(1);
     colour_temp = c2rust_fresh47 as uint32_t;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins) {
             if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_RET.0 {
                 ret = insert_fragment_fog_before_ret(
@@ -24325,7 +24357,8 @@ unsafe extern "C" fn vsir_program_insert_vertex_fog(
     (*program).temp_count = (*program).temp_count.wrapping_add(1);
     temp = c2rust_fresh46 as uint32_t;
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         if !vsir_instruction_is_dcl(ins) {
             if (*crate::required(ins)).opcode.0 == vkd3d_shader_opcode::VSIR_OP_RET.0 {
                 let mut ret: ::core::ffi::c_int = 0;
@@ -25769,7 +25802,8 @@ unsafe extern "C" fn vsir_allocate_temp_registers(
         return ret;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut j: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
         while (j as size_t) < (*crate::required(ins)).src_count {
             temp_allocator_set_src(&raw mut allocator, (*crate::required(ins)).src.offset(j as isize));
@@ -36272,7 +36306,8 @@ unsafe extern "C" fn vsir_program_validate_src_operands_owners(
         (*ctx).invalid_instruction_idx = r#false != 0;
         (*ctx).instruction_idx = 0 as size_t;
         ins = vsir_program_iterator_head(&raw mut it);
-        while !ins.is_null() {
+        while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+            ins = current_instruction;
             (*ctx).location = (*crate::required(ins)).location;
             let mut i: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
             while (i as size_t) < (*crate::required(ins)).src_count {
@@ -37368,7 +37403,8 @@ unsafe extern "C" fn vsir_program_copy_propagation(
         return vkd3d_result::VKD3D_ERROR_OUT_OF_MEMORY;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut j: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
         while (j as size_t) < (*crate::required(ins)).src_count {
             let mut src: *mut vsir_src_operand = (*crate::required(ins)).src.offset(j as isize);
@@ -37727,7 +37763,8 @@ unsafe extern "C" fn vsir_program_output_copy_hoisting(
         return vkd3d_result::VKD3D_ERROR_OUT_OF_MEMORY;
     }
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        ins = current_instruction;
         let mut j: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
         while (j as size_t) < (*crate::required(ins)).src_count {
             vsir_program_output_copy_hoisting_record_read(

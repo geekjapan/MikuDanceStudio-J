@@ -100,6 +100,16 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    fn update_controls(&mut self, controls: &Controls, offscreen_owner: Option<usize>) {
+        crate::control::resolve(
+            &self.effect.sas,
+            &mut self.effect.values,
+            controls,
+            Some(self.owner),
+            offscreen_owner,
+        );
+    }
+
     /// 割り当てに記載されたファイル名。オフスクリーンの効果には割り当て行がない。
     pub fn assignment_path<'a>(&self, assignments: &'a [Assignment]) -> Option<&'a str> {
         if self.binding.turn.is_some() {
@@ -592,7 +602,11 @@ impl Host {
                 .get(o)
                 .and_then(|m| f.poses.iter().find(|p| p.slot == m.slot));
             let model = matches!(item.kind, Kind::Model(_)) && item.model.is_some();
-            poses.push(posed.filter(|_| model).map(mds_render::scene::pose_of));
+            poses.push(
+                posed
+                    .filter(|p| model && p.visible != 0)
+                    .map(mds_render::scene::pose_of),
+            );
         }
         poses
     }
@@ -643,6 +657,7 @@ impl Host {
             let mut o = Object::model(&item.name, i as i32 + 1);
             let posed = f.poses.iter().find(|p| p.slot == m.slot);
             if let (Kind::Model(shape), Some(posed)) = (&item.kind, posed) {
+                o.shown = posed.visible != 0;
                 o.bones = shape
                     .bones
                     .iter()
@@ -725,6 +740,7 @@ impl Host {
             .map(|a| mds_render::scene::accessory_at(a, f.frame, f.poses))
             .collect();
         let controls = self.controls(f, &accessories);
+        let model_visible = |o: usize| o >= n_models || controls.objects[o].shown;
         let default = Assignment::default();
         let assignment = |o: usize| f.assignments.get(o).unwrap_or(&default);
 
@@ -771,14 +787,7 @@ impl Host {
             {
                 continue;
             }
-            let effect = &mut self.effects[index].effect;
-            crate::control::resolve(
-                &effect.sas,
-                &mut effect.values,
-                &controls,
-                Some(owner),
-                None,
-            );
+            self.effects[index].update_controls(&controls, None);
         }
         let post = |effects: &[Loaded], e: usize| effects[e].effect.sas.script_class == 1;
         // A post effect's object carries it and draws as no object.
@@ -792,7 +801,7 @@ impl Host {
         let posts: Vec<(usize, usize)> = assigned
             .iter()
             .copied()
-            .filter(|&(o, e)| assignment(o).shown && post(&self.effects, e))
+            .filter(|&(o, e)| model_visible(o) && assignment(o).shown && post(&self.effects, e))
             .collect();
         let scenes: Vec<Scene> = (0..self.objects.len())
             .map(
@@ -822,8 +831,9 @@ impl Host {
 
         // The offscreen turns: each target of each loaded effect, every object drawn as its rows
         // and the dialog's overrides say.
-        // 子は必ず親の後に作られる。計画中に末尾へ追加した子のターゲットも
-        // このフレームから処理し、今回の割り当てから外れた親子には触れない。
+        // MmeSortPlanObjects は非表示の親子もたどって制御値を更新する。
+        // 親が描画されないときは、子の描画先もクリアしない。
+        let mut owners = HashMap::<usize, (usize, bool)>::new();
         let mut cursor = 0;
         while cursor < self.effects.len() {
             let c = cursor;
@@ -832,12 +842,25 @@ impl Host {
                 continue;
             }
             let owner = self.effects[c].owner;
+            let parent = self.effects[c].binding.turn.map(|(id, _)| owners[&id]);
+            let visible = model_visible(owner) && parent.is_none_or(|(_, shown)| shown);
+            if let Some((o, _)) = parent {
+                self.effects[c].update_controls(&controls, Some(o));
+            }
             let targets: Vec<usize> = (0..self.effects[c].effect.sas.resources.len())
                 .filter(|&r| self.effects[c].effect.sas.resources[r].semantic == SEM_OFFSCREEN)
                 .collect();
+            if !targets.is_empty() {
+                owners.insert(self.effects[c].id, (owner, visible));
+            }
             for r in targets {
-                let Some(turn) = self.effects[c].effect.begin_offscreen(gpu, r) else {
-                    continue;
+                let target = if visible {
+                    let Some(t) = self.effects[c].effect.begin_offscreen(gpu, r) else {
+                        continue;
+                    };
+                    Some(t)
+                } else {
+                    None
                 };
                 let key = (
                     self.effects[c].file.clone(),
@@ -862,9 +885,21 @@ impl Host {
                     let draws = (0..model.materials.len())
                         .map(|s| turn_binding(res, &obj, Some(s as i32)))
                         .collect();
-                    plans.push(self.plan(gpu, vk, o, turn, draws, &mut report));
+                    let plan = self.plan(gpu, vk, o, turn, draws, &mut report);
+                    if visible && model_visible(o) {
+                        plans.push(plan);
+                    }
                 }
-                skipped.extend(self.draw_plans(gpu, &turn, &plans, &drawn, &base, Some(owner)));
+                if let Some(target) = target {
+                    skipped.extend(self.draw_plans(
+                        gpu,
+                        &target,
+                        &plans,
+                        &drawn,
+                        &base,
+                        Some(owner),
+                    ));
+                }
             }
         }
 
@@ -873,7 +908,7 @@ impl Host {
         let target = self.target.take().expect("target created above");
         target.clear_turn(gpu, Some(scene.background), 1.0, true);
         let mut plans = Vec::new();
-        for o in (0..self.objects.len()).filter(|&o| !carriers[o]) {
+        for o in (0..self.objects.len()).filter(|&o| !carriers[o] && model_visible(o)) {
             let Some(model) = &self.objects[o].model else {
                 continue;
             };
@@ -942,7 +977,7 @@ impl Host {
                 .is_some_and(|shadow| shadow.shades() && shadow.distance > 0.0)
         {
             let masks: Vec<_> = (0..self.objects.len())
-                .filter(|&o| !carriers[o] && assignment(o).shown)
+                .filter(|&o| !carriers[o] && model_visible(o) && assignment(o).shown)
                 .filter_map(|o| {
                     self.objects[o].model.as_ref().map(|m| {
                         (

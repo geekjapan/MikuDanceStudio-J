@@ -64,6 +64,14 @@ pub enum Source<'a> {
     Missing,
 }
 
+/// 主ウィンドウの投影は PMM の出力寸法に従う。VIEWPORTPIXELSIZE は
+/// ウィンドウ内に収めた描画領域の寸法を使う。
+#[derive(Clone, Copy)]
+pub struct Viewport {
+    pub resolution: (u32, u32),
+    pub size: (u32, u32),
+}
+
 /// One frame: the document's scene at `frame`, from `camera`, at `size` pixels.
 pub struct Frame<'a> {
     pub pmm: &'a Pmm,
@@ -330,6 +338,7 @@ struct Drawn<'a> {
     poses: Vec<Option<Pose>>,
     accessories: Vec<Option<(AccessoryState, Mat)>>,
     frame_world: Mat,
+    resolution: (u32, u32),
     stage: Stage<'a>,
     f: &'a Frame<'a>,
 }
@@ -783,17 +792,41 @@ impl Host {
         f: &Frame,
         stage: Stage<'_>,
     ) -> FrameReport {
+        self.render_in_viewport(gpu, vk, f, stage, None)
+    }
+
+    /// 読み込み時に録画ウィンドウと異なる投影と描画領域を使う。
+    pub fn render_in_viewport(
+        &mut self,
+        gpu: &Gpu,
+        vk: &Vkd3d,
+        f: &Frame,
+        stage: Stage<'_>,
+        viewport: Option<Viewport>,
+    ) -> FrameReport {
         let mut report = FrameReport::default();
-        let Some((mut scene, frame_world, inverse)) =
-            scene(f.camera, f.view_offset, f.light, f.frame, f.elapsed, f.size)
-        else {
+        let Viewport { resolution, size } = viewport.unwrap_or(Viewport {
+            resolution: f.size,
+            size: f.size,
+        });
+        let Some((mut scene, frame_world, inverse)) = scene(
+            f.camera,
+            f.view_offset,
+            f.light,
+            f.frame,
+            f.elapsed,
+            resolution,
+        ) else {
             report.skipped.push("camera matrix".into());
             return report;
         };
         let [r, g, b, a] = mds_render::scene::clear_color(f.pmm);
         scene.background = u32::from_be_bytes([a, r, g, b]);
         scene.ground_shadow = stage.ground_shadow;
-        let view = f.camera.view_with_offset(f.view_offset, f.size.0, f.size.1);
+        scene.viewport = size;
+        let view = f
+            .camera
+            .view_with_offset(f.view_offset, resolution.0, resolution.1);
         let [r, g, b, x, y, z] = f.light;
         let light = Light {
             color: [r, g, b],
@@ -913,6 +946,7 @@ impl Host {
             poses,
             accessories,
             frame_world,
+            resolution,
             stage,
             f,
         };
@@ -1412,7 +1446,9 @@ impl Host {
         let frame = mds_render::Frame {
             width: w,
             height: h,
-            view: f.camera.view_with_offset(f.view_offset, f.size.0, f.size.1),
+            view: f
+                .camera
+                .view_with_offset(f.view_offset, drawn.resolution.0, drawn.resolution.1),
             light: Light {
                 color: [r, g, b],
                 direction: [x, y, z],

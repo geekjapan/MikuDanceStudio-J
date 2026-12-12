@@ -52,7 +52,8 @@ pub struct Request {
     pub out: PathBuf,
     /// Strictly ascending.
     pub frames: Vec<u32>,
-    /// Where the background picture is placed (see the module doc); `None` is the output.
+    /// 主ウィンドウの描画領域。背景と、録画開始前の MME の VIEWPORTPIXELSIZE に使う。
+    /// 未指定時は出力画像の範囲。
     pub picture_viewport: Option<[f32; 4]>,
 }
 
@@ -208,7 +209,10 @@ fn render_dump(
         Mode::Requested(_) | Mode::Mme => checked_assets(doc, dir)?,
         Mode::Continuous => Assets::load(doc, dir)?,
     };
-    let mut physics = PhysicsScene::new(&doc.pmm, |p| scene::read_model(dir, p))?;
+    let mut physics = PhysicsScene::first_paint(&doc.pmm, |p| scene::read_model(dir, p))?;
+    if !mme.active() || matches!(mode, Mode::Continuous) {
+        physics.arm_frame_step();
+    }
     let stem = request
         .pmm
         .file_stem()
@@ -370,7 +374,24 @@ fn movie_time(mode: Mode, saved: i32, frame: u32) -> PlaybackState {
     }
 }
 
-/// The MME dump (see the module doc).
+/// RefreshMainWindowViewport は投影に出力寸法、描画に主ウィンドウの矩形を使う。
+fn opening_viewport(
+    doc: &mds_doc::Document,
+    request: &Request,
+) -> Option<mds_mmert::host::Viewport> {
+    let settings = &doc.pmm.settings;
+    let w = u32::try_from(settings.render_width).ok()?;
+    let h = u32::try_from(settings.render_height).ok()?;
+    let [l, t, r, b] = request
+        .picture_viewport
+        .unwrap_or([0.0, 0.0, WIDTH as f32, HEIGHT as f32]);
+    let size = ((r - l) as u32, (b - t) as u32);
+    (w > 0 && h > 0 && size.0 > 0 && size.1 > 0).then_some(mds_mmert::host::Viewport {
+        resolution: (w, h),
+        size,
+    })
+}
+
 fn run_mme(
     doc: &mut mds_doc::Document,
     mme: &Mme,
@@ -410,10 +431,12 @@ fn run_mme(
             size: [WIDTH, HEIGHT],
         };
         let mut stage = mds_render::scene::stage_at(&doc.pmm, frame);
+        let mut viewport = None;
         if !matches!(mode, Mode::Continuous) {
             stage.self_shadow = requested_shadow(doc, playback.unwrap_or(0));
             if playback.is_none() {
                 stage = crate::mme::edit_stage(doc, stage);
+                viewport = opening_viewport(doc, request);
             }
         }
         assets.with_background(
@@ -423,17 +446,24 @@ fn run_mme(
             movie_time(mode, initial_frame as i32, frame),
             stage,
             |stage| {
-                mme.render_with_stage(
+                mme.render_in_viewport(
                     doc,
                     physics,
                     &view,
                     stage,
                     !matches!(mode, Mode::Continuous),
+                    viewport,
                 )
             },
         )?
     };
-    draw(physics, None, 0.0)?;
+    // 旧診断では読込中の描画に保存姿勢を使う。再生直後に消えるモデルも
+    // ここで MME に値を残す。エフェクトの起動に失敗した場合も標準描画へ進める。
+    let first = draw(physics, None, 0.0);
+    if !matches!(mode, Mode::Continuous) {
+        physics.arm_frame_step();
+    }
+    first?;
     if matches!(mode, Mode::Mme) {
         // RunFrameDump はロード時の描画に加えて、再生に移った直後にも描画する。
         draw(physics, Some(0), 0.0)?;

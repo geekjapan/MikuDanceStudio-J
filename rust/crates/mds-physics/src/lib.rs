@@ -106,16 +106,26 @@ impl PhysicsScene {
         pmm: &Pmm,
         read: impl FnMut(&str) -> Result<Vec<u8>, String>,
     ) -> Result<PhysicsScene, String> {
-        let mut this = PhysicsScene::open(pmm, read)?;
-        // The first paint after the load runs PhysicsFrame with no time
-        // passed and playback stopped.
-        this.tick(0.0)?;
-        // ArmFrameStep (UpdateBoneFrames clears the frame-changed flag
-        // instead of requesting another settle).
-        this.playing = true;
-        this.delta_time = 1.0 / FPS;
-        this.scene.arm_frame_step();
+        let mut this = Self::first_paint(pmm, read)?;
+        this.arm_frame_step();
         Ok(this)
+    }
+
+    /// PMM を停止状態で開き、最初の描画前に一度だけ物理演算を進める。
+    pub fn first_paint(
+        pmm: &Pmm,
+        read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<PhysicsScene, String> {
+        let mut this = Self::open(pmm, read)?;
+        this.tick(0.0)?;
+        Ok(this)
+    }
+
+    /// 描画後にフレーム 0 の姿勢へ移る。ArmFrameStep は物理の再初期化を要求しない。
+    pub fn arm_frame_step(&mut self) {
+        self.playing = true;
+        self.delta_time = 1.0 / FPS;
+        self.scene.arm_frame_step();
     }
 
     /// The PMM load of the application, stopped, with a settle requested
@@ -903,6 +913,42 @@ mod tests {
     /// One substep of BLOCK 2 (`playback_catchup.cpp`, 0x46F416..0x46F55C).
     fn substep(mode: i32) -> [Op; 4] {
         [Keys, Pose(0, mode), Sync, Step(SUBSTEP)]
+    }
+
+    #[test]
+    fn the_initial_paint_settles_once_before_model_keys_take_effect() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/rust");
+        let mut pmm = Pmm::read(&std::fs::read(dir.join("swing600.pmm")).unwrap()).unwrap();
+        pmm.physics.playback_mode = 2;
+        pmm.physics.gravity_noise_enabled = 0;
+        pmm.models[0].selection.load_complete = 1;
+        pmm.models[0].display_keys.heads_mut()[0].visible = 0;
+        let read = |p: &str| std::fs::read(dir.join(p)).map_err(|e| format!("{p}: {e}"));
+        let mut initial = PhysicsScene::first_paint(&pmm, read).unwrap();
+        assert_eq!(initial.scene.models[0].visible, 1);
+        assert_eq!(ops(&initial), world_pass(2, 0.0, true));
+        initial.arm_frame_step();
+        assert_eq!(initial.scene.models[0].visible, 0);
+        assert!(ops(&initial).is_empty());
+        let mut trace = PhysicsScene::new(&pmm, read).unwrap();
+        assert_eq!(ops(&trace), world_pass(2, 0.0, true));
+        for _ in 0..6 {
+            initial.step().unwrap();
+            trace.step().unwrap();
+            let steps = ops(&initial);
+            assert!(!steps.contains(&Reseat));
+            assert_eq!(steps, ops(&trace));
+            assert_eq!(initial.scene.cursor, trace.scene.cursor);
+            for (left, right) in initial.scene.models.iter().zip(&trace.scene.models) {
+                assert_eq!(left.visible, right.visible);
+                for (a, b) in left.bones.iter().zip(&right.bones) {
+                    assert_eq!(
+                        a.mat_init.0.map(f32::to_bits),
+                        b.mat_init.0.map(f32::to_bits)
+                    );
+                }
+            }
+        }
     }
 
     #[test]

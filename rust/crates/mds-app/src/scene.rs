@@ -207,7 +207,7 @@ pub(crate) fn checked_media(
     let path = resolve(dir, &picture.path.text);
     let bytes =
         std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Picture(e.to_string())))?;
-    let image = Image::decode(&bytes).map_err(|e| (path, MediaIssue::Picture(e.to_string())))?;
+    let image = decode_picture(&bytes).map_err(|e| (path, MediaIssue::Picture(e)))?;
     media.picture = (picture.enabled != 0).then(|| Arc::new(image));
     Ok(media)
 }
@@ -219,7 +219,12 @@ pub fn picture(doc: &Document, dir: &Path) -> Option<Arc<Image>> {
         return None;
     }
     let data = std::fs::read(resolve(dir, &p.path.text)).ok()?;
-    Image::decode(&data).ok().map(Arc::new)
+    decode_picture(&data).ok().map(Arc::new)
+}
+
+fn decode_picture(data: &[u8]) -> Result<Image, String> {
+    let p = mds_media::picture::decode(data).map_err(|e| e.to_string())?;
+    Ok(Image::new(p.width, p.height, p.rgba))
 }
 
 /// What one frame is drawn from besides the document and its assets.

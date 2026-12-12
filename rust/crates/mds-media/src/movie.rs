@@ -29,7 +29,7 @@ pub const FRAME_SCALE: f32 = 30.0;
 /// [`message`](Self::message) under [`caption`](Self::caption); after any of
 /// them the caller clears the AVI path slot and the enabled flag
 /// (`AviFailTail`), as [`crate::background::MovieBackground::load`] does.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MovieError {
     /// `AVIFileOpenW` failed: unreadable, or not an AVI.
     Open,

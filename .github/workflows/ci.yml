@@ -94,6 +94,7 @@ jobs:
           }
           run_cpu_tests 2 cargo +1.95.0 test --locked --target "$TARGET" -p mds-formats -p mds-fx --lib -- --test-threads=1
           run_cpu_tests 3 cargo +1.95.0 test --locked --target "$TARGET" -p mds-doc --lib --test charset --test save -- --test-threads=1
+          run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-media --test background_pictures -- --test-threads=1
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-accessory --test placement -- --test-threads=1
           if [[ "$TARGET" == *windows* ]]; then
             RUSTFLAGS="-C target-feature=+crt-static" run_cpu_tests 3 cargo +1.95.0 test --locked --target "$TARGET" -p mds-doc --lib --test charset --test save -- --test-threads=1

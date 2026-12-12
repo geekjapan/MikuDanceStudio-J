@@ -314,10 +314,23 @@ impl Editor {
 
     /// Applies a document command and brings the derived state up to date with it.
     pub fn apply(&mut self, cmd: Command) -> Result<(), String> {
-        self.apply_command(cmd, true)
+        self.apply_reporting(cmd, |e| e.to_string())
     }
 
-    fn apply_command(&mut self, cmd: Command, prepare: bool) -> Result<(), String> {
+    pub(crate) fn apply_reporting(
+        &mut self,
+        cmd: Command,
+        describe: impl FnOnce(mds_doc::Error) -> String,
+    ) -> Result<(), String> {
+        self.apply_command(cmd, true, describe)
+    }
+
+    fn apply_command(
+        &mut self,
+        cmd: Command,
+        prepare: bool,
+        describe: impl FnOnce(mds_doc::Error) -> String,
+    ) -> Result<(), String> {
         use Command::*;
         if let LoadModel { path, data } = cmd {
             return self.add_model(path, data, |_, _| Ok(()));
@@ -358,13 +371,20 @@ impl Editor {
             _ => None,
         };
         let reload_movie = matches!(&cmd, LoadBackgroundMovie { .. });
+        let reload_picture = matches!(&cmd, LoadBackgroundPicture { .. });
         let files = Files::of(&self.doc);
         let physics = &mut self.physics;
         self.doc
             .apply_with_camera_pose(cmd, &mut |doc, request| {
                 live_camera_anchors(doc, &mut physics.scene, request)
             })
-            .map_err(|e| e.to_string())?;
+            .inspect_err(|e| match e {
+                // 新しいメディアの読み込みに失敗したときも、前の描画内容を残さない。
+                mds_doc::Error::BackgroundPicture(_) => self.assets.picture = None,
+                mds_doc::Error::BackgroundMovie(_) => self.assets.movie = None,
+                _ => {}
+            })
+            .map_err(describe)?;
         if let Some(m) = physics_mode {
             // `ModelKinematicSync` of every model (`command_view_menu.cpp:1048` to `:1110`).
             self.physics.set_physics_mode(m)?;
@@ -401,7 +421,7 @@ impl Editor {
         if reload_movie || now.movie != files.movie {
             self.assets.movie = scene::movie(&self.doc, &self.dir);
         }
-        if now.picture != files.picture {
+        if reload_picture || now.picture != files.picture {
             self.assets.picture = scene::picture(&self.doc, &self.dir);
         }
         if edit {
@@ -624,7 +644,9 @@ impl Editor {
         audio::stop();
         let current = self.doc.pmm.timeline.current_frame;
         let frame = playback::stop_frame(&self.options, cursor, current).max(0) as u32;
-        self.apply_command(Command::FinishPlayback { frame: Some(frame) }, false)?;
+        self.apply_command(Command::FinishPlayback { frame: Some(frame) }, false, |e| {
+            e.to_string()
+        })?;
         if self.keys_stale {
             self.sync_keys()?;
         }

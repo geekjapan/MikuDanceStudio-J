@@ -17,6 +17,16 @@ pub(crate) fn mul(a: &Mat, b: &Mat) -> Mat {
     r
 }
 
+/// 行ベクトルの D3DX 積。左の行列を先に適用し、成分の加算順も D3DX に合わせる。
+pub(crate) fn d3dx_multiply(a: &Mat, b: &Mat) -> Mat {
+    use mds_math::Mat4;
+    let m = Mat4::multiply(
+        &Mat4(*a.as_flattened().first_chunk().unwrap()),
+        &Mat4(*b.as_flattened().first_chunk().unwrap()),
+    );
+    *m.0.as_chunks::<4>().0.first_chunk().unwrap()
+}
+
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -171,14 +181,14 @@ impl CameraFrame {
     /// rotation. A point of the scene ends up in a space where the camera sits at
     /// `(0, 0, distance)` and looks along +z.
     pub fn world(&self) -> Mat {
-        let r = self.rotation;
-        let t = self.target;
-        let mut m = IDENTITY;
-        for i in 0..3 {
-            m[i][..3].copy_from_slice(&r[i]);
-            m[3][i] = -(0..3).map(|k| t[k] * r[k][i]).sum::<f32>();
+        let mut rotation = IDENTITY;
+        for (row, source) in rotation.iter_mut().zip(self.rotation) {
+            row[..3].copy_from_slice(&source);
         }
-        m
+        // SetupFrameWorldTransform と同じく、移動を負にしてから回転を掛ける。
+        let mut translation = IDENTITY;
+        translation[3][..3].copy_from_slice(&self.target.map(|x| -x));
+        d3dx_multiply(&translation, &rotation)
     }
 
     pub fn view(&self, width: u32, height: u32) -> View {

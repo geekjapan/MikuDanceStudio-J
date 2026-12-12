@@ -3,9 +3,9 @@ mod msaa;
 pub use mds_skin::EdgeProbe;
 pub use msaa::sample_masks;
 
-use crate::view::{Mat, IDENTITY};
+use crate::view::{d3dx_multiply, Mat, IDENTITY};
 use crate::{Light, SelfShadow, View};
-use mds_math::{Mat4, Vec3};
+use mds_math::Vec3;
 
 /// Camera-space shadow parameters and the matrices consumed by the shader.
 pub struct ShadowProbe {
@@ -21,19 +21,11 @@ pub struct ShadowProbe {
     pub projection: Mat,
 }
 
-fn multiply(a: &Mat, b: &Mat) -> Mat {
-    let m = Mat4::multiply(
-        &Mat4(*a.as_flattened().first_chunk().unwrap()),
-        &Mat4(*b.as_flattened().first_chunk().unwrap()),
-    );
-    *m.0.as_chunks::<4>().0.first_chunk().unwrap()
-}
-
 fn light_view(eye: [f32; 3], target: [f32; 3]) -> Mat {
     let z = Vec3(std::array::from_fn(|i| target[i] - eye[i]))
         .normalize()
         .0;
-    let x = Vec3([-z[1], z[0], 0.0]).normalize().0;
+    let x = Vec3(crate::view::cross([0.0, 0.0, 1.0], z)).normalize().0;
     let y = crate::view::cross(z, x);
     let shift = |v| -crate::view::dot(v, eye);
     [
@@ -90,7 +82,7 @@ impl ShadowProbe {
 
         // Retain each single-precision multiply, including conversion to and
         // from the [-1,1] depth range around the projective orientation.
-        let mut projection = multiply(&multiply(world, &light_view), &scale_matrix);
+        let mut projection = d3dx_multiply(&d3dx_multiply(world, &light_view), &scale_matrix);
         let depth = |scale, shift| {
             let mut m = IDENTITY;
             m[2][2] = scale;
@@ -104,7 +96,7 @@ impl ShadowProbe {
             depth(1.0, 1.0),
             depth(0.5, 0.0),
         ] {
-            projection = multiply(&projection, &m);
+            projection = d3dx_multiply(&projection, &m);
         }
         Self {
             direction,
@@ -154,7 +146,7 @@ pub fn ground_plane([x, y, z]: [f32; 3]) -> Mat {
 }
 
 pub fn ground_world(view: &View, light: &Light) -> Mat {
-    multiply(&ground_plane(light.direction), &view.edge_world)
+    d3dx_multiply(&ground_plane(light.direction), &view.edge_world)
 }
 
 #[cfg(test)]
@@ -170,10 +162,10 @@ mod tests {
                 projection_terms(sign * 0.9375, 2, 3.0),
                 (3.0, 0.0625, -0.0625)
             );
-            let (s, p, n) = projection_terms(sign * 0.880239785, 1, 0.01125);
-            assert!((s - 0.0134730265).abs() < 1e-8);
-            assert!((p - 0.179040909).abs() < 1e-6);
-            assert!((n + 0.277841568).abs() < 1e-6);
+            let (s, p, n) = projection_terms(sign * 0.880_239_8, 1, 0.01125);
+            assert!((s - 0.013_473_026).abs() < 1e-8);
+            assert!((p - 0.179_040_91).abs() < 1e-6);
+            assert!((n + 0.277_841_57).abs() < 1e-6);
             let (s2, p2, n2) = projection_terms(sign * 0.85, 2, 0.025);
             assert!((s2 - 0.05).abs() < 1e-7);
             assert!((p2 - 0.55).abs() < 1e-6);
@@ -201,7 +193,7 @@ pub struct Draw {
 }
 
 pub(crate) fn accessory_world(world: &[f32; 16], frame: &View) -> Mat {
-    multiply(
+    d3dx_multiply(
         world.as_chunks::<4>().0.first_chunk().unwrap(),
         &frame.edge_world,
     )

@@ -1,7 +1,17 @@
 //! Diagnostics written by the headless renderer. The reported device is the
 //! D3D9-compatible render target emulated by mds-render, independent of the
 //! physical wgpu adapter (which may not support native 8x MSAA).
-use super::MME_BACKBUFFER;
+use super::{
+    checked_assets, dump_view, requested_shadow, Mode, Request, HEIGHT, MME_BACKBUFFER, WIDTH,
+};
+use crate::scene::{self, Shot};
+use mds_doc::Document;
+use mds_mme::plan::fmt_g;
+use mds_physics::PhysicsScene;
+use mds_render::{probe, Frame, Light, ShadowMapSize, Stage, SAMPLES_8X};
+use mds_scene::track::{evaluate_self_shadow, CameraMode};
+use std::fmt::Write as _;
+
 use crate::file;
 use mds_render::Gpu;
 use std::io::Write;
@@ -58,15 +68,6 @@ fn write_coverage(out: &mut impl Write, coverage: &[[u8; 64]; 64]) -> std::io::R
     }
     Ok(())
 }
-
-use super::{checked_assets, dump_view, requested_shadow, Mode, Request, HEIGHT, WIDTH};
-use crate::scene::{self, Shot};
-use mds_doc::Document;
-use mds_mme::plan::fmt_g;
-use mds_physics::PhysicsScene;
-use mds_render::{probe, Frame, Light, ShadowMapSize, Stage, SAMPLES_8X};
-use mds_scene::track::{evaluate_self_shadow, CameraMode};
-use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Probe {
@@ -233,6 +234,7 @@ fn render_probe(gpu: &Gpu, request: &Request, probe: Probe) -> Result<(), String
     let mut doc = super::open_for_playback(&request.pmm)?;
     let dir = request.pmm.parent().unwrap_or(Path::new("."));
     let assets = checked_assets(&doc, dir)?;
+    super::trace::check_effects(&doc, &request.pmm)?;
     let mut physics = PhysicsScene::new(&doc.pmm, |p| scene::read_model(dir, p))?;
     let mode = Mode::Requested(ShadowMapSize::Texels2048);
     let mut at = 0;

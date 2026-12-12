@@ -2624,11 +2624,11 @@ unsafe extern "C" fn msl_print_srv_name(
                 }) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*resource_type_info).type_suffix)
+                pointer: ((*crate::required(resource_type_info)).type_suffix)
                     as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: (if (*resource_type_info).array as ::core::ffi::c_int != 0 {
+                pointer: (if (*crate::required(resource_type_info)).array as ::core::ffi::c_int != 0 {
                     b"_array\0".as_ptr() as *const ::core::ffi::c_char
                 } else {
                     b"\0".as_ptr() as *const ::core::ffi::c_char
@@ -2659,11 +2659,11 @@ unsafe extern "C" fn msl_print_uav_name(
                 integer: (binding) as u32 as u64,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*resource_type_info).type_suffix)
+                pointer: ((*crate::required(resource_type_info)).type_suffix)
                     as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: (if (*resource_type_info).array as ::core::ffi::c_int != 0 {
+                pointer: (if (*crate::required(resource_type_info)).array as ::core::ffi::c_int != 0 {
                     b"_array\0".as_ptr() as *const ::core::ffi::c_char
                 } else {
                     b"\0".as_ptr() as *const ::core::ffi::c_char
@@ -4495,7 +4495,7 @@ unsafe extern "C" fn msl_ld(
         coord_mask,
         vsir_data_type::VSIR_DATA_U32,
     );
-    if (*resource_type_info).array {
+    if (*crate::required(resource_type_info)).array {
         vkd3d_string_buffer_printf(
             read,
             b", \0".as_ptr() as *const ::core::ffi::c_char,
@@ -4939,7 +4939,7 @@ unsafe extern "C" fn msl_sample(
         coord_mask,
         (*(*ins).src.offset(0isize)).reg.data_type,
     );
-    if (*resource_type_info).array {
+    if (*crate::required(resource_type_info)).array {
         vkd3d_string_buffer_printf(
             sample,
             b", uint(\0".as_ptr() as *const ::core::ffi::c_char,
@@ -4959,7 +4959,7 @@ unsafe extern "C" fn msl_sample(
         );
     }
     if compare {
-        if !(*resource_type_info).comparison {
+        if !(*crate::required(resource_type_info)).comparison {
             msl_compiler_error_(
                 r#gen,
                 vkd3d_shader_error::VKD3D_SHADER_ERROR_MSL_UNSUPPORTED,
@@ -4993,7 +4993,7 @@ unsafe extern "C" fn msl_sample(
             b", gradient%s(\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*resource_type_info).type_suffix)
+                    pointer: ((*crate::required(resource_type_info)).type_suffix)
                         as *const ::core::ffi::c_void,
                 },
             ]
@@ -5069,7 +5069,7 @@ unsafe extern "C" fn msl_sample(
         );
     }
     if offset {
-        if !(*resource_type_info).offset {
+        if !(*crate::required(resource_type_info)).offset {
             msl_compiler_error_(
                 r#gen,
                 vkd3d_shader_error::VKD3D_SHADER_ERROR_MSL_UNSUPPORTED,
@@ -5101,7 +5101,7 @@ unsafe extern "C" fn msl_sample(
             msl_print_texel_offset(
                 sample,
                 r#gen,
-                (*resource_type_info).coord_size as ::core::ffi::c_uint,
+                (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint,
                 &raw const (*ins).texel_offset,
             );
         }
@@ -5115,7 +5115,7 @@ unsafe extern "C" fn msl_sample(
             component_idx != 0
         }
     {
-        if !offset && (*resource_type_info).offset as ::core::ffi::c_int != 0 {
+        if !offset && (*crate::required(resource_type_info)).offset as ::core::ffi::c_int != 0 {
             vkd3d_string_buffer_printf(
                 sample,
                 b", int2(0)\0".as_ptr() as *const ::core::ffi::c_char,
@@ -5693,7 +5693,7 @@ unsafe extern "C" fn msl_handle_instruction(
     mut ins: *const vkd3d_shader_instruction,
 ) {
     (*r#gen).location = (*crate::required(ins)).location;
-    match (*ins).opcode {
+    match (*crate::required(ins)).opcode {
         vkd3d_shader_opcode::VSIR_OP_ABS => {
             msl_intrinsic(r#gen, ins, b"abs\0".as_ptr() as *const ::core::ffi::c_char);
         }

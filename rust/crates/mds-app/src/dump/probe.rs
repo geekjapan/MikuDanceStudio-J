@@ -9,7 +9,8 @@ use crate::scene::{self, Shot};
 use mds_doc::Document;
 use mds_mme::plan::fmt_g;
 use mds_physics::PhysicsScene;
-use mds_render::{probe, Frame, Light, ShadowMapSize, Stage, SAMPLES_8X};
+use mds_pose::model::Model;
+use mds_render::{probe, Frame, Light, Mesh, ShadowMapSize, Stage, SAMPLES_8X};
 use mds_scene::track::{evaluate_self_shadow, CameraMode};
 use std::fmt::Write as _;
 
@@ -82,7 +83,14 @@ fn shadow_state(doc: &Document, frame: u32) -> (u8, f32) {
     }
 }
 
-fn edge(out: &mut String, doc: &Document, shot: &Shot, f: &Frame, stage: &Stage) {
+fn edge(
+    out: &mut String,
+    doc: &Document,
+    shot: &Shot,
+    f: &Frame,
+    stage: &Stage,
+    models: &mut [(&Model, &Mesh)],
+) {
     let n = shot.frame;
     let camera = scene::state_camera(doc);
     let p = &doc.pmm;
@@ -115,11 +123,11 @@ fn edge(out: &mut String, doc: &Document, shot: &Shot, f: &Frame, stage: &Stage)
         floats(out, &picture.rect);
         out.push_str(" 1 1 1 1 1 1\n");
     }
-    // The diagnostic enumerates slots, not the order of the draw list.
-    let mut models: Vec<_> = p.models.iter().zip(f.models).collect();
+    // WriteEdgeProbe は描画されないモデルの骨もスロット順に記録する。
     models.sort_unstable_by_key(|(model, _)| model.slot);
-    for (model, (mesh, pose)) in models {
-        let e = mesh.edge_probe(*pose, &f.view);
+    for &(model, mesh) in models.iter() {
+        let pose = mds_render::scene::pose_of(model);
+        let e = mesh.edge_probe(Some(&pose), &f.view);
         write!(out, "{n} edge {} {}", model.slot, e.bone).unwrap();
         floats(out, &e.model_point);
         floats(out, &e.world_point);
@@ -167,12 +175,12 @@ fn edge(out: &mut String, doc: &Document, shot: &Shot, f: &Frame, stage: &Stage)
     }
 }
 
-fn ground(out: &mut String, doc: &Document, n: u32, f: &Frame, draws: &[probe::Draw]) {
+fn ground(out: &mut String, slots: &[u8], n: u32, f: &Frame, draws: &[probe::Draw]) {
     let frame_world = f.view.world();
     let ground_world = probe::ground_world(&f.view, &f.light);
     let mut totals = [(0u32, 0u32); 3];
     for (i, draw) in draws.iter().enumerate() {
-        let slot = draw.model.map_or(-1, |j| i32::from(doc.pmm.models[j].slot));
+        let slot = draw.model.map_or(-1, |j| i32::from(slots[j]));
         let (idx, kind) = match draw.kind {
             probe::Kind::Edge => (0, "edge"),
             probe::Kind::Body => (1, "body"),
@@ -267,16 +275,23 @@ fn render_probe(gpu: &Gpu, request: &Request, probe: Probe) -> Result<(), String
                     self_shadow: requested_shadow(&doc, n),
                     ..*s
                 };
+                let mut models =
+                    scene::posed_meshes(&doc, &assets, &physics).collect::<Result<Vec<_>, _>>()?;
                 match probe {
                     Probe::Edge => {
                         if stage.self_shadow.is_some() {
                             probe::observe(gpu, f, &stage)?;
                         }
-                        edge(&mut out, &doc, &shot, f, &stage);
+                        edge(&mut out, &doc, &shot, f, &stage, &mut models);
                     }
                     Probe::Ground => {
                         let draws = probe::observe(gpu, f, &stage)?;
-                        ground(&mut out, &doc, n, f, &draws);
+                        let slots: Vec<_> = models
+                            .iter()
+                            .filter(|(m, _)| m.visible != 0)
+                            .map(|(m, _)| m.slot)
+                            .collect();
+                        ground(&mut out, &slots, n, f, &draws);
                     }
                 }
                 Ok(())

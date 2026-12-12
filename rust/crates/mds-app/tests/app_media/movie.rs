@@ -98,8 +98,11 @@ fn seek_show_and_play_select_a_sample_without_redecoding_the_same_frame() {
     run(&mut editor, "menu:216").unwrap();
     editor.seek(0).unwrap();
     editor.toggle_play(0).unwrap();
-    editor.playback.as_mut().unwrap().cursor = 0.061;
-    assert_eq!(image(&editor).unwrap().rgba[..3], CLIP[2]);
+    // 30 fps でも再生中はミリ秒に直してから AVI のサンプルに変換する。
+    for (seconds, sample) in [(0.061, 1), (0.0665, 1), (0.0675, 2), (0.1, 3)] {
+        editor.playback.as_mut().unwrap().cursor = seconds;
+        assert_eq!(image(&editor).unwrap().rgba[..3], CLIP[sample]);
+    }
 }
 
 #[test]

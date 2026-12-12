@@ -251,3 +251,44 @@ fn passplan_reads_shader_inputs_and_diagnoses_incompatible_profiles() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn passplan_preserves_leading_space_in_errors_and_accepts_vertical_tabs() {
+    let dir = temp("script spaces");
+    fs::write(
+        dir.join("spaces.fx"),
+        b"technique T < string Script = \"    wrong key=Bad; Pass=P;\"; > { pass P {} }",
+    )
+    .unwrap();
+    let plan = String::from_utf8(run_plan(&dir, "spaces.fx")).unwrap();
+    assert!(
+        plan.contains("Error: script syntax error:     wrong key=Bad  (technique: T)"),
+        "{plan}"
+    );
+    fs::write(dir.join("tabs.fx"), b"float Script : STANDARDSGLOBAL < string Script=\"Technique=\x0bT;\"; > = 0.8;\ntechnique T < string Subset=\"0,\x0b2-4\"; string Script=\"Pass=P\x0b;\"; > { pass P < string Script=\"Draw=\x0bGeometry;\"; > {} }").unwrap();
+    let plan = String::from_utf8(run_plan(&dir, "tabs.fx")).unwrap();
+    assert!(
+        plan.contains("load ok\n") && plan.contains("drawsgeometry=1"),
+        "{plan}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn passplan_truncated_sas_message_joins_the_following_warning() {
+    let dir = temp("long message");
+    let script = format!(
+        r#"technique T < string Script="x={}; z=abc; Pass=P;"; > {{ pass P < string Script="Draw=Buffer;"; > {{}} }}"#,
+        "a".repeat(1030)
+    );
+    fs::write(dir.join("long.fx"), script).unwrap();
+    let plan = String::from_utf8(run_plan(&dir, "long.fx")).unwrap();
+    let mut warnings = plan
+        .lines()
+        .filter_map(|line| line.strip_prefix("enginelog \"Warning: "));
+    let first = warnings.next().expect("first warning");
+    let joined = "Warning: unsupported script command: z=abc";
+    assert_eq!(first.find(joined), Some(1023 - "Warning: ".len()));
+    assert!(warnings.next().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}

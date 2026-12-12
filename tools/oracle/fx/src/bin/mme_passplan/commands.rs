@@ -204,19 +204,31 @@ pub fn compile<'a>(
     };
     let mut list = Vec::new();
     let mut failed = false;
-    for whole in script
-        .split(';')
-        .map(str::trim_ascii)
-        .filter(|s| !s.is_empty())
-    {
+    for (index, part) in script.split(';').enumerate() {
+        // SasNormalizeScriptExec はセミコロンの前後だけを詰める。
+        // 先頭の不正なコマンドを報告する場合、先頭の空白は残る。
+        let rest = if index == 0 {
+            part.trim_end_matches(super::space)
+        } else {
+            part.trim_matches(super::space)
+        };
+        let whole = rest.trim_start_matches(super::space);
+        if whole.is_empty() {
+            continue;
+        }
         let parts = whole
             .split_once('=')
-            .map(|(key, value)| (key.trim_ascii(), value.trim_ascii()))
+            .map(|(key, value)| {
+                (
+                    key.trim_end_matches(super::space),
+                    value.trim_start_matches(super::space),
+                )
+            })
             .filter(|(key, value)| {
-                identifier(key) && !value.bytes().any(|c| c == b'=' || c.is_ascii_whitespace())
+                identifier(key) && !value.chars().any(|c| c == '=' || super::space(c))
             });
         let Some((key, value)) = parts else {
-            log.error(format!("script syntax error: {whole}  {suffix}"));
+            log.error(format!("script syntax error: {rest}  {suffix}"));
             return Err(());
         };
         match token(

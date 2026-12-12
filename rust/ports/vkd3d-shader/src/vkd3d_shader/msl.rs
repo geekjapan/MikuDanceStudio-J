@@ -3506,7 +3506,7 @@ unsafe extern "C" fn msl_print_subscript(
         b"[%s\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*r.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(r.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -3648,13 +3648,13 @@ unsafe extern "C" fn msl_binop(
         b"%s %s %s\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
                 pointer: (op) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -3708,10 +3708,10 @@ unsafe extern "C" fn msl_dot(
                     integer: (component_count) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -3723,10 +3723,10 @@ unsafe extern "C" fn msl_dot(
             b"dot(%s, %s)\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -3783,13 +3783,13 @@ unsafe extern "C" fn msl_firstbit(
                     pointer: (op) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     integer: (mask_size) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -3801,13 +3801,13 @@ unsafe extern "C" fn msl_firstbit(
             b"%s ? %s(%s) : 0xffffffffu\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     pointer: (op) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -3851,7 +3851,7 @@ unsafe extern "C" fn msl_intrinsic(
                     }) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -3922,13 +3922,13 @@ unsafe extern "C" fn msl_relop(
                     integer: (mask_size) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     pointer: (op) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -3940,13 +3940,13 @@ unsafe extern "C" fn msl_relop(
             b"%s %s %s ? 0xffffffffu : 0u\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     pointer: (op) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -4007,7 +4007,7 @@ unsafe extern "C" fn msl_cast(
                     pointer: (negate) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -4025,7 +4025,7 @@ unsafe extern "C" fn msl_cast(
                     pointer: (negate) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -4079,7 +4079,7 @@ unsafe extern "C" fn msl_print_condition(
                 pointer: (condition) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -4174,7 +4174,7 @@ unsafe extern "C" fn msl_switch(
         b"switch (%s)\n\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -4201,7 +4201,7 @@ unsafe extern "C" fn msl_case(
         b"case %s:\n\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -4422,7 +4422,7 @@ unsafe extern "C" fn msl_ld(
         );
     }
     coord_mask = vkd3d_write_mask_from_component_count(
-        (*resource_type_info).coord_size as ::core::ffi::c_uint,
+        (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint,
     ) as uint32_t;
     if !descriptor.is_null()
         && !msl_get_srv_binding(r#gen, descriptor, resource_idx, &raw mut srv_binding)
@@ -4755,7 +4755,7 @@ unsafe extern "C" fn msl_sample(
         );
     }
     coord_mask = vkd3d_write_mask_from_component_count(
-        (*resource_type_info).coord_size as ::core::ffi::c_uint,
+        (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint,
     ) as uint32_t;
     if !d.is_null() && !msl_get_srv_binding(r#gen, d, resource_idx, &raw mut srv_binding)
     {
@@ -5266,7 +5266,7 @@ unsafe extern "C" fn msl_store_uav_typed(
         );
     }
     coord_mask = vkd3d_write_mask_from_component_count(
-        (*resource_type_info).coord_size as ::core::ffi::c_uint,
+        (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint,
     ) as uint32_t;
     if !d.is_null() && !msl_get_uav_binding(r#gen, d, uav_idx, &raw mut uav_binding) {
         msl_compiler_error_(
@@ -5410,7 +5410,7 @@ unsafe extern "C" fn msl_unary_op(
                 pointer: (op) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -5439,7 +5439,7 @@ unsafe extern "C" fn msl_mov(
         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -5488,16 +5488,16 @@ unsafe extern "C" fn msl_movc(
             b"select(%s, %s, bool%u(%s))\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[2usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[2usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     integer: (component_count) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -5509,13 +5509,13 @@ unsafe extern "C" fn msl_movc(
             b"select(%s, %s, bool(%s))\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[2usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[2usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -5692,7 +5692,7 @@ unsafe extern "C" fn msl_handle_instruction(
     mut r#gen: *mut msl_generator,
     mut ins: *const vkd3d_shader_instruction,
 ) {
-    (*r#gen).location = (*ins).location;
+    (*r#gen).location = (*crate::required(ins)).location;
     match (*ins).opcode {
         vkd3d_shader_opcode::VSIR_OP_ABS => {
             msl_intrinsic(r#gen, ins, b"abs\0".as_ptr() as *const ::core::ffi::c_char);

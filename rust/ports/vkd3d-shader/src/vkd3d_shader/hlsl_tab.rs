@@ -3341,7 +3341,7 @@ unsafe extern "C" fn hlsl_block_add_instr(
     mut block: *mut hlsl_block,
     mut instr: *mut hlsl_ir_node,
 ) {
-    list_add_tail(&raw mut (*block).instrs, &raw mut (*instr).entry);
+    list_add_tail(&raw mut (*block).instrs, &raw mut (*crate::required(instr)).entry);
     (*block).value = if !(*instr).data_type.is_null() {
         instr
     } else {
@@ -3506,7 +3506,7 @@ unsafe extern "C" fn hlsl_get_numeric_type(
 }
 #[inline]
 unsafe extern "C" fn hlsl_is_numeric_type(mut r#type: *const hlsl_type) -> bool {
-    return (*r#type).class.0 <= hlsl_type_class::HLSL_CLASS_LAST_NUMERIC.0;
+    return (*crate::required(r#type)).class.0 <= hlsl_type_class::HLSL_CLASS_LAST_NUMERIC.0;
 }
 #[inline]
 unsafe extern "C" fn hlsl_change_base_type(
@@ -3534,7 +3534,7 @@ unsafe extern "C" fn hlsl_change_base_type(
     }
     return hlsl_get_numeric_type(
         ctx,
-        (*r#type).class,
+        (*crate::required(r#type)).class,
         base_type,
         (*r#type).e.numeric.dimx,
         (*r#type).e.numeric.dimy,
@@ -3752,7 +3752,7 @@ unsafe extern "C" fn implicit_compatible_data_types(
         {
             return r#true != 0;
         }
-        if (*dst).e.numeric.dimx == 1 as ::core::ffi::c_uint
+        if (*crate::required(dst)).e.numeric.dimx == 1 as ::core::ffi::c_uint
             && (*dst).e.numeric.dimy == 1 as ::core::ffi::c_uint
         {
             return r#true != 0;
@@ -3789,7 +3789,7 @@ unsafe extern "C" fn implicit_compatible_data_types(
         }
     }
     if (*src).class.0 == hlsl_type_class::HLSL_CLASS_NULL.0 {
-        match (*dst).class {
+        match (*crate::required(dst)).class {
             hlsl_type_class::HLSL_CLASS_DEPTH_STENCIL_STATE
             | hlsl_type_class::HLSL_CLASS_DEPTH_STENCIL_VIEW
             | hlsl_type_class::HLSL_CLASS_PIXEL_SHADER
@@ -3863,19 +3863,19 @@ unsafe extern "C" fn add_implicit_conversion(
     mut dst_type: *mut hlsl_type,
     mut loc: *const vkd3d_shader_location,
 ) -> *mut hlsl_ir_node {
-    let mut src_type: *mut hlsl_type = (*node).data_type;
+    let mut src_type: *mut hlsl_type = (*crate::required(node)).data_type;
     if hlsl_types_are_equal(src_type, dst_type) {
         return node;
     }
     if (*node).r#type.0 == hlsl_ir_node_type::HLSL_IR_SAMPLER_STATE.0
-        && (*dst_type).class.0 == hlsl_type_class::HLSL_CLASS_SAMPLER.0
+        && (*crate::required(dst_type)).class.0 == hlsl_type_class::HLSL_CLASS_SAMPLER.0
     {
         return node;
     }
     if implicit_compatible_data_types(ctx, src_type, dst_type) {
         if hlsl_is_numeric_type(dst_type) as ::core::ffi::c_int != 0
             && hlsl_is_numeric_type(src_type) as ::core::ffi::c_int != 0
-            && (*dst_type).e.numeric.dimx.wrapping_mul((*dst_type).e.numeric.dimy)
+            && (*crate::required(dst_type)).e.numeric.dimx.wrapping_mul((*dst_type).e.numeric.dimy)
                 < (*src_type).e.numeric.dimx.wrapping_mul((*src_type).e.numeric.dimy)
             && (*ctx).compile_info.warn_implicit_truncation() as ::core::ffi::c_int != 0
         {
@@ -4365,7 +4365,7 @@ unsafe extern "C" fn evaluate_static_expression(
     hlsl_run_const_passes(ctx, &raw mut expr);
     node = src.node;
     hlsl_src_remove(&raw mut src);
-    if (*node).r#type.0 == hlsl_ir_node_type::HLSL_IR_CONSTANT.0 {
+    if (*crate::required(node)).r#type.0 == hlsl_ir_node_type::HLSL_IR_CONSTANT.0 {
         let mut constant: *mut hlsl_ir_constant = hlsl_ir_constant(node);
         ret.number = (*constant).value.u[0usize];
     } else if (*node).r#type.0 == hlsl_ir_node_type::HLSL_IR_STRING_CONSTANT.0 {
@@ -4501,7 +4501,7 @@ unsafe extern "C" fn create_loop(
                                 return ::core::ptr::null_mut::<hlsl_block>();
                             }
                             list_move_head(
-                                &raw mut (*init).instrs,
+                                &raw mut (*crate::required(init)).instrs,
                                 &raw mut expr.instrs,
                             );
                             unroll_limit = add_implicit_conversion(
@@ -4781,7 +4781,7 @@ unsafe extern "C" fn add_return(
     let mut return_type: *mut hlsl_type = (*(*ctx).cur_function).return_type;
     if !(*(*ctx).cur_function).return_var.is_null() {
         if !return_value.is_null() {
-            if (*(*return_value).data_type).class.0
+            if (*(*crate::required(return_value)).data_type).class.0
                 == hlsl_type_class::HLSL_CLASS_ERROR.0
             {
                 return r#true != 0;
@@ -5031,14 +5031,14 @@ unsafe extern "C" fn apply_type_modifiers(
     let mut default_majority: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
     let mut new_type: *mut hlsl_type = ::core::ptr::null_mut::<hlsl_type>();
     if *modifiers & HLSL_MODIFIERS_MAJORITY_MASK as uint32_t == 0
-        && (*r#type).modifiers & HLSL_MODIFIERS_MAJORITY_MASK as uint32_t == 0
+        && (*crate::required(r#type)).modifiers & HLSL_MODIFIERS_MAJORITY_MASK as uint32_t == 0
         && (*r#type).class.0 == hlsl_type_class::HLSL_CLASS_MATRIX.0
     {
         default_majority = (*ctx).matrix_majority;
         if default_majority == 0 && force_majority as ::core::ffi::c_int != 0 {
             default_majority = HLSL_MODIFIER_COLUMN_MAJOR as ::core::ffi::c_uint;
         }
-    } else if (*r#type).class.0 != hlsl_type_class::HLSL_CLASS_MATRIX.0
+    } else if (*crate::required(r#type)).class.0 != hlsl_type_class::HLSL_CLASS_MATRIX.0
         && *modifiers & HLSL_MODIFIERS_MAJORITY_MASK as uint32_t != 0
     {
         hlsl_error_(
@@ -5123,7 +5123,7 @@ unsafe extern "C" fn gen_struct_fields(
         parse_variable_def,
     >();
     let mut i: size_t = 0 as size_t;
-    if (*r#type).class.0 == hlsl_type_class::HLSL_CLASS_MATRIX.0 {
+    if (*crate::required(r#type)).class.0 == hlsl_type_class::HLSL_CLASS_MATRIX.0 {
         if (*r#type).modifiers
             & (0x200 as ::core::ffi::c_int | 0x400 as ::core::ffi::c_int) as uint32_t
             == 0
@@ -5431,7 +5431,7 @@ unsafe extern "C" fn add_typedef(
             }
             if ret {
                 vkd3d_free((*v).arrays.sizes as *mut ::core::ffi::c_void);
-                vkd3d_free((*r#type).name as *mut ::core::ffi::c_void);
+                vkd3d_free((*crate::required(r#type)).name as *mut ::core::ffi::c_void);
                 (*r#type).name = (*v).name;
                 (*r#type).is_typedef = r#true != 0;
                 ret = hlsl_scope_add_type((*ctx).cur_scope, r#type);
@@ -5820,7 +5820,7 @@ unsafe extern "C" fn parse_reservation_index(
             10 as ::core::ffi::c_int,
         )
         .wrapping_add(bracket_offset as ::core::ffi::c_ulong) as ::core::ffi::c_uint;
-    if *endptr != 0 {
+    if *crate::required(endptr) != 0 {
         if (*reservation).reg_type as ::core::ffi::c_int == 'b' as ::core::ffi::c_int
             && hlsl_version_ge(ctx, 4 as ::core::ffi::c_uint, 0 as ::core::ffi::c_uint)
                 as ::core::ffi::c_int != 0
@@ -5876,7 +5876,7 @@ unsafe extern "C" fn parse_packoffset(
         &raw mut endptr,
         10 as ::core::ffi::c_int,
     ) as ::core::ffi::c_uint;
-    if *endptr != 0 {
+    if *crate::required(endptr) != 0 {
         hlsl_error_(
             ctx,
             loc,
@@ -6214,7 +6214,7 @@ unsafe extern "C" fn add_expr(
     mut loc: *const vkd3d_shader_location,
 ) -> *mut hlsl_ir_node {
     let mut i: ::core::ffi::c_uint = 0;
-    if (*r#type).class.0 == hlsl_type_class::HLSL_CLASS_MATRIX.0 {
+    if (*crate::required(r#type)).class.0 == hlsl_type_class::HLSL_CLASS_MATRIX.0 {
         let mut scalar_type: *mut hlsl_type = ::core::ptr::null_mut::<hlsl_type>();
         let mut var_deref: hlsl_deref = hlsl_deref {
             var: ::core::ptr::null_mut::<hlsl_ir_var>(),
@@ -6286,7 +6286,7 @@ unsafe extern "C" fn check_integer_type(
     mut ctx: *mut hlsl_ctx,
     mut instr: *const hlsl_ir_node,
 ) {
-    let mut r#type: *const hlsl_type = (*instr).data_type;
+    let mut r#type: *const hlsl_type = (*crate::required(instr)).data_type;
     let mut string: *mut vkd3d_string_buffer = ::core::ptr::null_mut::<
         vkd3d_string_buffer,
     >();
@@ -6324,7 +6324,7 @@ unsafe extern "C" fn add_unary_arithmetic_expr(
         ::core::ptr::null_mut::<hlsl_ir_node>(),
         ::core::ptr::null_mut::<hlsl_ir_node>(),
     ];
-    if (*(*arg).data_type).class.0 == hlsl_type_class::HLSL_CLASS_ERROR.0 {
+    if (*(*crate::required(arg)).data_type).class.0 == hlsl_type_class::HLSL_CLASS_ERROR.0 {
         return arg;
     }
     return add_expr(
@@ -6392,8 +6392,8 @@ unsafe extern "C" fn get_common_numeric_type(
     let mut dimy: ::core::ffi::c_uint = 0;
     if !expr_common_shape(
         ctx,
-        (*arg1).data_type,
-        (*arg2).data_type,
+        (*crate::required(arg1)).data_type,
+        (*crate::required(arg2)).data_type,
         loc,
         &raw mut r#type,
         &raw mut dimx,
@@ -6470,8 +6470,8 @@ unsafe extern "C" fn add_binary_comparison_expr(
     ];
     if !expr_common_shape(
         ctx,
-        (*arg1).data_type,
-        (*arg2).data_type,
+        (*crate::required(arg1)).data_type,
+        (*crate::required(arg2)).data_type,
         loc,
         &raw mut r#type,
         &raw mut dimx,
@@ -6522,7 +6522,7 @@ unsafe extern "C" fn add_binary_logical_expr(
     if !expr_common_shape(
         ctx,
         (*arg1).data_type,
-        (*arg2).data_type,
+        (*crate::required(arg2)).data_type,
         loc,
         &raw mut r#type,
         &raw mut dimx,
@@ -6575,7 +6575,7 @@ unsafe extern "C" fn add_binary_shift_expr(
     if !expr_common_shape(
         ctx,
         (*arg1).data_type,
-        (*arg2).data_type,
+        (*crate::required(arg2)).data_type,
         loc,
         &raw mut r#type,
         &raw mut dimx,
@@ -6610,8 +6610,8 @@ unsafe extern "C" fn add_binary_dot_expr(
     mut loc: *const vkd3d_shader_location,
 ) -> *mut hlsl_ir_node {
     let mut base: hlsl_base_type = expr_common_base_type(
-        (*(*arg1).data_type).e.numeric.r#type,
-        (*(*arg2).data_type).e.numeric.r#type,
+        (*(*crate::required(arg1)).data_type).e.numeric.r#type,
+        (*(*crate::required(arg2)).data_type).e.numeric.r#type,
     );
     let mut args: [*mut hlsl_ir_node; 3] = [
         ::core::ptr::null_mut::<hlsl_ir_node>(),
@@ -7091,7 +7091,7 @@ unsafe extern "C" fn add_assignment(
     mut rhs: *mut hlsl_ir_node,
     mut is_function_out_arg: bool,
 ) -> bool {
-    let mut lhs_type: *mut hlsl_type = (*lhs).data_type;
+    let mut lhs_type: *mut hlsl_type = (*crate::required(lhs)).data_type;
     let mut matrix_writemask: bool = r#false != 0;
     let mut writemask: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
     if (*(*lhs).data_type).class.0 == hlsl_type_class::HLSL_CLASS_ERROR.0
@@ -7133,12 +7133,12 @@ unsafe extern "C" fn add_assignment(
                     .as_ptr(),
             );
         }
-        rhs = add_binary_expr(ctx, block, op, lhs, rhs, &raw mut (*rhs).loc);
+        rhs = add_binary_expr(ctx, block, op, lhs, rhs, &raw mut (*crate::required(rhs)).loc);
         if rhs.is_null() {
             return r#false != 0;
         }
     }
-    rhs = add_implicit_conversion(ctx, block, rhs, lhs_type, &raw mut (*rhs).loc);
+    rhs = add_implicit_conversion(ctx, block, rhs, lhs_type, &raw mut (*crate::required(rhs)).loc);
     lhs = resolve_assignment_lhs(
         ctx,
         block,
@@ -7173,7 +7173,7 @@ unsafe extern "C" fn add_assignment(
         let mut k: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
         hlsl_deref_init_from_index_chain(&raw mut deref, lhs, ctx);
         i = 0 as ::core::ffi::c_uint;
-        while i < (*(*lhs).data_type).e.numeric.dimy {
+        while i < (*(*crate::required(lhs)).data_type).e.numeric.dimy {
             j = 0 as ::core::ffi::c_uint;
             while j < (*(*lhs).data_type).e.numeric.dimx {
                 let mut load: *mut hlsl_ir_node = ::core::ptr::null_mut::<
@@ -7210,7 +7210,7 @@ unsafe extern "C" fn add_assignment(
             i = i.wrapping_add(1);
         }
         hlsl_deref_cleanup(&raw mut deref);
-    } else if (*lhs).r#type.0 == hlsl_ir_node_type::HLSL_IR_INDEX.0
+    } else if (*crate::required(lhs)).r#type.0 == hlsl_ir_node_type::HLSL_IR_INDEX.0
         && hlsl_index_is_noncontiguous(hlsl_ir_index(lhs)) as ::core::ffi::c_int != 0
     {
         let mut row: *mut hlsl_ir_index = hlsl_ir_index(lhs);
@@ -7405,7 +7405,7 @@ unsafe extern "C" fn initialize_var_components(
     mut is_default_values_initializer: bool,
 ) {
     let mut src_comp_count: ::core::ffi::c_uint = hlsl_type_component_count(
-        (*src).data_type,
+        (*crate::required(src)).data_type,
     );
     let mut dst_deref: hlsl_deref = hlsl_deref {
         var: ::core::ptr::null_mut::<hlsl_ir_var>(),
@@ -8722,7 +8722,7 @@ unsafe extern "C" fn parse_function_call_arguments(
     let mut i: ::core::ffi::c_uint = 0;
     let mut j: ::core::ffi::c_uint = 0;
     let mut k: ::core::ffi::c_uint = 0;
-    if !((*args).args_count as size_t <= (*func).parameters.count) {
+    if !((*args).args_count as size_t <= (*crate::required(func)).parameters.count) {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -8866,7 +8866,7 @@ unsafe extern "C" fn add_user_call(
     hlsl_block_add_instr((*args).instrs, call);
     i = 0 as ::core::ffi::c_uint;
     while i < (*args).args_count {
-        let mut param: *mut hlsl_ir_var = *(*func).parameters.vars.offset(i as isize);
+        let mut param: *mut hlsl_ir_var = *(*crate::required(func)).parameters.vars.offset(i as isize);
         let mut arg: *mut hlsl_ir_node = *(*args).args.offset(i as isize);
         if (*param).storage_modifiers & HLSL_STORAGE_OUT as uint32_t != 0 {
             let mut load: *mut hlsl_ir_node = ::core::ptr::null_mut::<hlsl_ir_node>();
@@ -8905,7 +8905,7 @@ unsafe extern "C" fn add_user_call(
         }
         i = i.wrapping_add(1);
     }
-    if !(*func).return_var.is_null() {
+    if !(*crate::required(func)).return_var.is_null() {
         hlsl_block_add_simple_load(ctx, (*args).instrs, (*func).return_var, loc);
     } else {
         add_void_expr(ctx, (*args).instrs, loc);
@@ -10754,7 +10754,7 @@ unsafe extern "C" fn intrinsic_fmod(
     zero = hlsl_block_add_constant(
         ctx,
         (*params).instrs,
-        (*div).data_type,
+        (*crate::required(div)).data_type,
         &raw const zero_value,
         loc,
     );
@@ -11266,7 +11266,7 @@ unsafe extern "C" fn intrinsic_mad(
             (*params).instrs,
             hlsl_ir_expr_op::HLSL_OP3_MAD,
             &raw mut args as *mut *mut hlsl_ir_node,
-            (*args[0usize]).data_type,
+            (*crate::required(args[0usize])).data_type,
             loc,
         )
         .is_null();
@@ -11611,7 +11611,7 @@ unsafe extern "C" fn intrinsic_noise(
         *(*params).args.offset(0isize),
         loc,
     );
-    ret_type = hlsl_get_scalar_type(ctx, (*(*args[0usize]).data_type).e.numeric.r#type);
+    ret_type = hlsl_get_scalar_type(ctx, (*(*crate::required(args[0usize])).data_type).e.numeric.r#type);
     return !add_expr(
             ctx,
             (*params).instrs,
@@ -13305,9 +13305,9 @@ unsafe extern "C" fn intrinsic_interlocked(
             .wrapping_div(4 as ::core::ffi::c_uint);
         let mut j: ::core::ffi::c_uint = component
             .wrapping_rem(4 as ::core::ffi::c_uint);
-        component = i.wrapping_mul((*(*lhs).data_type).e.numeric.dimx).wrapping_add(j);
+        component = i.wrapping_mul((*(*crate::required(lhs)).data_type).e.numeric.dimx).wrapping_add(j);
     }
-    if (*lhs).r#type.0 == hlsl_ir_node_type::HLSL_IR_INDEX.0
+    if (*crate::required(lhs)).r#type.0 == hlsl_ir_node_type::HLSL_IR_INDEX.0
         && hlsl_index_is_noncontiguous(hlsl_ir_index(lhs)) as ::core::ffi::c_int != 0
     {
         let mut c: *mut hlsl_ir_node = ::core::ptr::null_mut::<hlsl_ir_node>();
@@ -13394,7 +13394,7 @@ unsafe extern "C" fn intrinsic_interlocked(
     }
     hlsl_block_add_instr((*params).instrs, interlocked);
     if !orig_val.is_null() {
-        if (*(*orig_val).data_type).modifiers & HLSL_MODIFIER_CONST as uint32_t != 0 {
+        if (*(*crate::required(orig_val)).data_type).modifiers & HLSL_MODIFIER_CONST as uint32_t != 0 {
             hlsl_error_(
                 ctx,
                 &raw mut (*orig_val).loc,
@@ -15685,7 +15685,7 @@ unsafe extern "C" fn add_ternary(
                 &raw mut (*cond).loc,
             );
         } else {
-            if (*common_type).e.numeric.dimx == 1 as ::core::ffi::c_uint
+            if (*crate::required(common_type)).e.numeric.dimx == 1 as ::core::ffi::c_uint
                 && (*common_type).e.numeric.dimy == 1 as ::core::ffi::c_uint
             {
                 common_type = hlsl_change_base_type(
@@ -17271,8 +17271,8 @@ unsafe extern "C" fn add_getdimensions_method_call(
         );
         load_params.r#type = hlsl_resource_load_type::HLSL_RESOURCE_SAMPLE_INFO;
         load_params.resource = object;
-        load_params.format = (*args[func_argument::ARG_SAMPLE_COUNT.0
-            as ::core::ffi::c_int as usize])
+        load_params.format = (*crate::required(args[func_argument::ARG_SAMPLE_COUNT.0
+            as ::core::ffi::c_int as usize]))
             .data_type;
         sample_info = hlsl_block_add_resource_load(
             ctx,
@@ -18382,7 +18382,7 @@ unsafe extern "C" fn add_method_call(
         return r#false != 0;
     }
     if !method.is_null() {
-        return (*method)
+        return (*crate::required(method))
             .handler
             .expect("non-null function pointer")(ctx, block, object, name, params, loc)
     } else {
@@ -31425,7 +31425,7 @@ unsafe extern "C" fn yytnamerr(
     mut yystr: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_long {
     's_71: {
-        if *yystr as ::core::ffi::c_int == '"' as ::core::ffi::c_int {
+        if *crate::required(yystr) as ::core::ffi::c_int == '"' as ::core::ffi::c_int {
             let mut yyn: ::core::ffi::c_long = 0 as ::core::ffi::c_long;
             let mut yyp: *const ::core::ffi::c_char = yystr;
             loop {
@@ -32477,7 +32477,7 @@ pub unsafe extern "C" fn hlsl_yyparse(
                                             );
                                             hlsl_note_(
                                                 ctx,
-                                                &raw const (*existing).loc,
+                                                &raw const (*crate::required(existing)).loc,
                                                 vkd3d_shader_log_level::VKD3D_SHADER_LOG_ERROR,
                                                 b"hlsl_yyparse\0".as_ptr() as *const ::core::ffi::c_char,
                                                 b"'%s' was previously defined here.\0".as_ptr()
@@ -33853,7 +33853,7 @@ pub unsafe extern "C" fn hlsl_yyparse(
                                         prim_modifiers = 0 as uint32_t;
                                     }
                                     if prim_modifiers != 0 {
-                                        if (*type_1).class.0 != hlsl_type_class::HLSL_CLASS_ARRAY.0
+                                        if (*crate::required(type_1)).class.0 != hlsl_type_class::HLSL_CLASS_ARRAY.0
                                         {
                                             hlsl_error_(
                                                 ctx,
@@ -33874,7 +33874,7 @@ pub unsafe extern "C" fn hlsl_yyparse(
                                         5 as ::core::ffi::c_uint,
                                         1 as ::core::ffi::c_uint,
                                     ) as ::core::ffi::c_int != 0
-                                        && (*type_1).class.0 == hlsl_type_class::HLSL_CLASS_ARRAY.0
+                                        && (*crate::required(type_1)).class.0 == hlsl_type_class::HLSL_CLASS_ARRAY.0
                                         && hlsl_type_is_resource(type_1) as ::core::ffi::c_int != 0
                                     {
                                         hlsl_fixme_(

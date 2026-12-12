@@ -958,7 +958,7 @@ pub unsafe extern "C" fn preproc_add_macro(
             ]
                 .as_ptr(),
         );
-        rb_remove(&raw mut (*ctx).macros, &raw mut (*r#macro).entry);
+        rb_remove(&raw mut (*ctx).macros, &raw mut (*crate::required(r#macro)).entry);
         preproc_free_macro(r#macro);
     }
     let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_TRACE;
@@ -1316,7 +1316,7 @@ unsafe extern "C" fn rb_remove(mut tree: *mut rb_tree, mut entry: *mut rb_entry)
             parent = (*child).parent;
         }
         if !child.is_null() {
-            (*child).flags &= !RB_FLAG_RED as ::core::ffi::c_uint;
+            (*crate::required(child)).flags &= !RB_FLAG_RED as ::core::ffi::c_uint;
         }
     }
     if !(*tree).root.is_null() {
@@ -2899,7 +2899,7 @@ unsafe extern "C" fn yytnamerr(
     mut yystr: *const ::core::ffi::c_char,
 ) -> ::core::ffi::c_long {
     's_71: {
-        if *yystr as ::core::ffi::c_int == '"' as ::core::ffi::c_int {
+        if *crate::required(yystr) as ::core::ffi::c_int == '"' as ::core::ffi::c_int {
             let mut yyn: ::core::ffi::c_long = 0 as ::core::ffi::c_long;
             let mut yyp: *const ::core::ffi::c_char = yystr;
             loop {
@@ -3662,7 +3662,7 @@ pub unsafe extern "C" fn preproc_yyparse(
                                         );
                                         rb_remove(
                                             &raw mut (*ctx).macros,
-                                            &raw mut (*r#macro).entry,
+                                            &raw mut (*crate::required(r#macro)).entry,
                                         );
                                         preproc_free_macro(r#macro);
                                     }

@@ -19,6 +19,8 @@
 //! (the draw while the application loads, which makes `ELAPSEDTIME` 0 at frame 0 and 1/30 after
 //! it), with the camera and light tracks in playback mode and `TIME` the frame's time.
 
+mod mesh;
+pub use mesh::run_mesh;
 mod trace;
 pub use trace::run_trace;
 

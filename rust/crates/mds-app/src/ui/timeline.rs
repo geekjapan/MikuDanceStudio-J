@@ -143,6 +143,8 @@ pub struct Panel {
     pub accessory_rows: Vec<u8>,
     /// The display / IK row of the model mode is selected (`displayKeyframesPresent`).
     pub display_row: bool,
+    /// 行の選択と各パネルで編集中の表情を区別する。
+    pub morph_rows: Option<(u8, Vec<u32>)>,
     /// The folded groups as `(model slot, group)`; only the view folds, not the PMM flag.
     pub folded: Vec<(u8, usize)>,
     /// 429 was pressed: the next draw scrolls the current frame into view.
@@ -153,6 +155,8 @@ pub struct Panel {
     pub scroll: [f32; 2],
     /// The grid's visible frame columns at the last draw.
     pub columns: u32,
+    /// フレーム帯をクリックした次の描画で中央に合わせる。
+    pub center_frame: Option<u32>,
     /// Where a box selection started and where the pointer is: `(row, frame)`.
     pub drag: Option<[(usize, u32); 2]>,
     /// The control point of the curve box under the pointer: `false` the start, `true` the end
@@ -173,11 +177,13 @@ impl Default for Panel {
             global_rows: [true, false, false, false],
             accessory_rows: Vec::new(),
             display_row: false,
+            morph_rows: None,
             folded: Vec::new(),
             scroll_to_current: false,
             last_shown: 0,
             scroll: [0.0; 2],
             columns: 40,
+            center_frame: None,
             drag: None,
             curve_drag: None,
             key_drag: None,
@@ -413,7 +419,7 @@ pub const MORPHS: usize = usize::MAX;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowKind {
-    /// A group of rows, folded by clicking it.
+    /// A group of rows, folded by clicking the triangle.
     Header(usize),
     /// The display and IK keys of the model.
     Display,
@@ -576,7 +582,12 @@ fn selected_bones(doc: &Document) -> Vec<u32> {
     v
 }
 
-fn selected_morphs(doc: &Document) -> Vec<u32> {
+fn selected_morphs(doc: &Document, p: &Panel) -> Vec<u32> {
+    if let Some((slot, selection)) = &p.morph_rows {
+        if *slot == doc.pmm.selected_model_slot {
+            return selection.clone();
+        }
+    }
     let Some(i) = active(doc) else {
         return Vec::new();
     };
@@ -595,7 +606,7 @@ fn row_selected(doc: &Document, p: &Panel, kind: &RowKind) -> bool {
         RowKind::Header(_) => false,
         RowKind::Display => p.display_row,
         RowKind::Bone(b) => selected_bones(doc).contains(b),
-        RowKind::Morph(n) => selected_morphs(doc).contains(n),
+        RowKind::Morph(n) => selected_morphs(doc, p).contains(n),
         RowKind::Global(g) => is_global_selected(p, *g),
     }
 }
@@ -636,7 +647,8 @@ fn next(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 /// The tracks that `SelectKeyframesInRange` sweeps for the scope combo's entry.
-fn scope_tracks(doc: &Document, scope: usize) -> Result<Vec<Track>, String> {
+fn scope_tracks(doc: &Document, p: &Panel) -> Result<Vec<Track>, String> {
+    let scope = p.scope;
     if camera_mode(doc) {
         return match scope {
             0 => Ok(vec![Track::Global(GlobalTrack::Camera)]),
@@ -658,14 +670,17 @@ fn scope_tracks(doc: &Document, scope: usize) -> Result<Vec<Track>, String> {
         1 => morphs().collect(),
         2 => bones().collect(),
         3 => selected_bones(doc).into_iter().map(Track::Bone).collect(),
-        _ => selected_morphs(doc).into_iter().map(Track::Morph).collect(),
+        _ => selected_morphs(doc, p)
+            .into_iter()
+            .map(Track::Morph)
+            .collect(),
     })
 }
 
 /// 415.
 fn select_range(ctx: &mut Ctx) -> Result<(), String> {
     let p = panel(ctx);
-    let tracks = scope_tracks(&ctx.editor.doc, p.scope)?;
+    let tracks = scope_tracks(&ctx.editor.doc, &p)?;
     replace_marks(ctx, &tracks, p.range[0], p.range[1])
 }
 
@@ -814,7 +829,7 @@ fn active_tracks(ctx: &Ctx) -> Vec<Track> {
     if p.display_row {
         v.push(Track::Display);
     }
-    v.extend(selected_morphs(doc).into_iter().map(Track::Morph));
+    v.extend(selected_morphs(doc, &p).into_iter().map(Track::Morph));
     v.extend(selected_bones(doc).into_iter().map(Track::Bone));
     v
 }
@@ -978,7 +993,16 @@ pub fn click_strip(ctx: &mut Ctx, frame: u32) -> Result<(), String> {
     if ctx.editor.playing() {
         return Err("not while playing".into());
     }
-    ctx.editor.apply(Command::ClickFrame(frame))
+    if ctx
+        .egui
+        .as_ref()
+        .is_some_and(|egui| super::view::options(egui, ctx.editor).fullscreen)
+    {
+        return Ok(());
+    }
+    ctx.editor.apply(Command::ClickFrame(frame))?;
+    update(ctx, |p| p.center_frame = Some(frame));
+    Ok(())
 }
 
 /// A click on a cell (`HandleLButtonDown_TimelineAreaHit`, `ui_editor_click.cpp:685`;
@@ -1026,45 +1050,32 @@ pub fn box_select(
     set_marks(ctx, want)
 }
 
-/// A click on a row name (`HandleLButtonDown_NameColumnHit`, `ui_editor_click.cpp:461`): a bone
-/// selects it (Shift adds or removes it), a morph becomes its lane's morph, the display row
-/// toggles, a header folds its group, a camera-mode row becomes the edit target.
+/// 見出しの三角は開閉専用。名前のクリックはグループ内の行を選択する。
+pub fn click_fold(ctx: &Ctx, g: usize) {
+    let slot = ctx.editor.doc.pmm.selected_model_slot;
+    update(ctx, |p| {
+        if let Some(at) = p.folded.iter().position(|&f| f == (slot, g)) {
+            p.folded.remove(at);
+        } else {
+            p.folded.push((slot, g));
+        }
+    });
+}
+
+fn toggle_row(selected: &mut Vec<u32>, index: u32) -> bool {
+    if let Some(at) = selected.iter().position(|&x| x == index) {
+        selected.remove(at);
+        false
+    } else {
+        selected.insert(0, index);
+        true
+    }
+}
+
+/// ui_editor_click.cpp:461。Shift なしでは名前欄の前の選択を解除する。
 pub fn click_name(ctx: &mut Ctx, row: &Row, shift: bool) -> Result<(), String> {
     let doc = &ctx.editor.doc;
     match row.kind {
-        RowKind::Header(g) => {
-            let slot = doc.pmm.selected_model_slot;
-            update(ctx, |p| {
-                match p.folded.iter().position(|&f| f == (slot, g)) {
-                    Some(at) => {
-                        p.folded.remove(at);
-                    }
-                    None => p.folded.push((slot, g)),
-                }
-            });
-            Ok(())
-        }
-        RowKind::Display => {
-            update(ctx, |p| p.display_row = !p.display_row);
-            Ok(())
-        }
-        RowKind::Bone(b) => {
-            let mut sel = selected_bones(doc);
-            if !shift {
-                sel = vec![b];
-            } else if let Some(at) = sel.iter().position(|&x| x == b) {
-                sel.remove(at);
-            } else {
-                sel.insert(0, b);
-            }
-            ctx.editor.apply(Command::SelectBones(sel))
-        }
-        RowKind::Morph(n) => {
-            let i = active(doc).ok_or("no model selected")?;
-            let lane = morph_lane(doc, i, n).ok_or("this morph is in no lane")?;
-            ctx.editor
-                .apply(Command::SelectMorphLane { lane, morph: n })
-        }
         RowKind::Global(g) => {
             if shift {
                 let on = !is_global_selected(&panel(ctx), g);
@@ -1078,6 +1089,54 @@ pub fn click_name(ctx: &mut Ctx, row: &Row, shift: bool) -> Result<(), String> {
             } else {
                 select_target(ctx, g)
             }
+        }
+        _ => {
+            let i = active(doc).ok_or("no model selected")?;
+            let slot = doc.pmm.selected_model_slot;
+            let mut p = panel(ctx);
+            let mut bones = if shift {
+                selected_bones(doc)
+            } else {
+                Vec::new()
+            };
+            let mut morphs = if shift {
+                selected_morphs(doc, &p)
+            } else {
+                Vec::new()
+            };
+            p.display_row &= shift;
+            match row.kind {
+                RowKind::Display => p.display_row = !p.display_row,
+                RowKind::Bone(b) => {
+                    toggle_row(&mut bones, b);
+                }
+                RowKind::Morph(n) => {
+                    let lane = morph_lane(doc, i, n).ok_or("this morph is in no lane")?;
+                    if toggle_row(&mut morphs, n) {
+                        ctx.editor
+                            .apply(Command::SelectMorphLane { lane, morph: n })?;
+                    }
+                }
+                RowKind::Header(MORPHS) => {
+                    for n in 0..doc.pmm.models[i].morph_names.len() as u32 {
+                        if morph_lane(doc, i, n).is_some() {
+                            toggle_row(&mut morphs, n);
+                        }
+                    }
+                }
+                RowKind::Header(group) => {
+                    let groups = bone_groups(doc, i);
+                    let (_, members, _) = groups.get(group).ok_or("no such group")?;
+                    for &b in members {
+                        toggle_row(&mut bones, b);
+                    }
+                }
+                RowKind::Global(_) => unreachable!(),
+            }
+            ctx.editor.apply(Command::SelectBones(bones))?;
+            p.morph_rows = Some((slot, morphs));
+            set_panel(ctx, p);
+            Ok(())
         }
     }
 }
@@ -1099,7 +1158,7 @@ pub fn click_plus(ctx: &mut Ctx, row: &Row) -> Result<(), String> {
 
 /// The margin column of a display group row (`HandleLButtonDown_MarginColumnToggle`,
 /// `ui_editor_click.cpp:439`): the group's flag, which the PMM saves. The view's fold stays with
-/// the name click.
+/// the triangle.
 pub fn click_margin(ctx: &mut Ctx, row: &Row) -> Result<(), String> {
     let RowKind::Header(g) = row.kind else {
         return Ok(());
@@ -1113,13 +1172,12 @@ pub fn click_margin(ctx: &mut Ctx, row: &Row) -> Result<(), String> {
 // ---- the grid ---------------------------------------------------------------------------
 
 /// The width of a frame column, the height of a row, the name column and the frame strip.
-pub const CELL: f32 = 12.0;
+pub const CELL: f32 = 13.0;
 pub const ROW: f32 = 14.0;
-pub const NAME: f32 = 190.0;
+pub const NAME: f32 = 100.0;
 pub const HEAD: f32 = 16.0;
 /// The `+` square at the left of a name.
 pub const PLUS: f32 = 14.0;
-const GRID_HEIGHT: f32 = 196.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
@@ -1162,8 +1220,9 @@ enum Event {
     Strip(u32),
     Cell(Track, u32, bool),
     Name(Row, bool),
+    Fold(usize),
     Plus(Row),
-    Box(Vec<Track>, u32, u32, bool),
+    Box(Vec<Track>, u32, u32, bool, bool),
     /// A control point of the curve box moved: `(end, [x, y])`.
     Curve(bool, [i32; 2]),
     /// The marked keys dragged by this many frames.
@@ -1177,8 +1236,21 @@ fn run_event(ctx: &mut Ctx, e: Event) -> Result<(), String> {
         Event::Curve(end, point) => drag_curve_point(ctx, end, point),
         Event::Cell(t, f, shift) => click_cell(ctx, t, f, shift),
         Event::Name(row, shift) => click_name(ctx, &row, shift),
+        Event::Fold(g) => {
+            click_fold(ctx, g);
+            Ok(())
+        }
         Event::Plus(row) => click_plus(ctx, &row),
-        Event::Box(tracks, from, to, shift) => box_select(ctx, &tracks, from, to, shift),
+        Event::Box(tracks, from, to, shift, false) => box_select(ctx, &tracks, from, to, shift),
+        Event::Box(tracks, from, to, shift, true) => {
+            let mut want = if shift {
+                marks(&ctx.editor.doc)
+            } else {
+                Vec::new()
+            };
+            want.retain(|(t, f)| !tracks.contains(t) || !(from..=to).contains(f));
+            set_marks(ctx, want)
+        }
         Event::Move(frames) => move_keys(ctx, frames),
     }
 }
@@ -1194,7 +1266,7 @@ impl Colors {
     const KEY: Color32 = Color32::from_rgb(150, 190, 235);
     const MARKED: Color32 = Color32::from_rgb(255, 150, 60);
     const NOW: Color32 = Color32::from_rgba_premultiplied(200, 60, 60, 70);
-    const HOVER: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 30);
+    const HOVER: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
 }
 
 fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
@@ -1209,14 +1281,15 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
     );
     let mut area = egui::ScrollArea::both()
         .id_salt("timeline grid")
-        .max_height(GRID_HEIGHT)
-        // The bottom panel lays the area out in a horizontal row, whose height is one line.
-        .min_scrolled_height(GRID_HEIGHT)
-        .auto_shrink([false, true]);
+        .auto_shrink([false, false]);
     // The shown frame scrolls into view when it changes (a step, a jump, playback) or on 429.
     let first = (p.scroll[0] / CELL) as u32;
     let outside = shown < first || shown >= first + p.columns.max(1);
-    if p.scroll_to_current || (shown != p.last_shown && outside) {
+    if let Some(frame) = p.center_frame.take() {
+        // ui_mouse_misc.cpp:196 と ui_editor_click.cpp:886 で同じ位置に寄せる。
+        let pages = ((ui.available_width() - 84.) / 26.) as u32;
+        area = area.horizontal_scroll_offset(frame.saturating_sub(pages) as f32 * CELL);
+    } else if p.scroll_to_current || (shown != p.last_shown && outside) {
         let x = shown.saturating_sub(p.columns.saturating_sub(2)) as f32 * CELL;
         area = area.horizontal_scroll_offset(x);
         p.scroll_to_current = false;
@@ -1287,17 +1360,9 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
             Vec2::new(CELL, view.height()),
         );
         painter.rect_filled(now, 0.0, Colors::NOW);
-        match pointer {
-            Some(Hit::Cell { row, frame }) => {
-                let r =
-                    Rect::from_min_size(Pos2::new(x_of(frame), y_of(row)), Vec2::new(CELL, ROW));
-                painter.rect_filled(r, 0.0, Colors::HOVER);
-            }
-            Some(Hit::Name { row, .. }) => {
-                let r = Rect::from_min_size(Pos2::new(view.min.x, y_of(row)), Vec2::new(NAME, ROW));
-                painter.rect_filled(r, 0.0, Colors::HOVER);
-            }
-            _ => {}
+        if let Some(Hit::Cell { row, frame }) = pointer {
+            let r = Rect::from_min_size(Pos2::new(x_of(frame), y_of(row)), Vec2::new(CELL, ROW));
+            painter.rect_filled(r, 0.0, Colors::HOVER);
         }
         if let Some([a, b]) = p.drag {
             let (r, c) = ((a.0.min(b.0), a.0.max(b.0)), (a.1.min(b.1), a.1.max(b.1)));
@@ -1327,6 +1392,10 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
                 _ => Colors::BACK,
             };
             painter.rect_filled(line, 0.0, fill);
+            if matches!(pointer, Some(Hit::Name { row, .. }) if row == r) {
+                painter.rect_filled(line, 0.0, Colors::HOVER);
+            }
+            let painter = painter.with_clip_rect(line.intersect(view));
             let mut text = row.label.clone();
             if let RowKind::Header(g) = row.kind {
                 let folded = p.folded.contains(&(doc.pmm.selected_model_slot, g));
@@ -1366,7 +1435,7 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
         painter.rect_filled(strip, 0.0, Colors::HEADER);
         for f in (f0 - f0 % 5..f0 + columns + 5).step_by(5) {
             let x = x_of(f);
-            if x >= view.min.x + NAME {
+            if x >= view.min.x + NAME && x + 7. * f.to_string().len() as f32 <= view.max.x {
                 painter.text(
                     Pos2::new(x + 1.0, view.min.y + HEAD / 2.0),
                     Align2::LEFT_CENTER,
@@ -1385,14 +1454,24 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
         );
 
         let at = |pos: Pos2| hit(pos - view.min, scroll, rows.len());
-        if resp.clicked() || resp.double_clicked() {
+        if (resp.clicked() || resp.double_clicked())
+            && !super::view::options(ui.ctx(), ctx.editor).fullscreen
+        {
             if let Some(pos) = resp.interact_pointer_pos() {
                 match at(pos) {
+                    // 1 回目で中央へスクロールした直後も同じフレームを再評価する。
+                    Hit::Strip(_) if resp.double_clicked() => {
+                        events.push(Event::Strip(ctx.editor.current_frame()))
+                    }
                     Hit::Strip(f) => events.push(Event::Strip(f)),
                     Hit::Name { row, plus: true } => events.push(Event::Plus(rows[row].clone())),
-                    Hit::Name { row, plus: false } => {
-                        events.push(Event::Name(rows[row].clone(), shift))
-                    }
+                    Hit::Name { row, plus: false } => match rows[row].kind {
+                        RowKind::Header(g) if pos.x - view.min.x < PLUS + ROW => {
+                            events.push(Event::Fold(g))
+                        }
+                        _ => events.push(Event::Name(rows[row].clone(), shift)),
+                    },
+                    Hit::Cell { .. } if ctx.editor.playing() => {}
                     Hit::Cell { row, frame } => {
                         if let Some(t) = rows[row].track() {
                             events.push(Event::Cell(t, frame, shift));
@@ -1402,10 +1481,12 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
                 }
             }
         }
-        if resp.drag_started() {
-            if let Some(Hit::Cell { row, frame }) = resp.interact_pointer_pos().map(at) {
+        if resp.drag_started()
+            && !ctx.editor.playing()
+            && !super::view::options(ui.ctx(), ctx.editor).fullscreen
+        {
+            if let Some(Hit::Cell { row, frame }) = ui.input(|i| i.pointer.press_origin()).map(at) {
                 let grabbed = !shift
-                    && !ctx.editor.playing()
                     && rows[row]
                         .track()
                         .is_some_and(|t| grabs_marked_key(doc, t, frame));
@@ -1429,11 +1510,21 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
             if let Some([a, b]) = p.key_drag.take().filter(|[a, b]| a != b) {
                 events.push(Event::Move(b - a));
             }
-            if let Some([a, b]) = p.drag.take() {
-                let tracks = (a.0.min(b.0)..=a.0.max(b.0))
-                    .filter_map(|r| rows[r].track())
-                    .collect();
-                events.push(Event::Box(tracks, a.1.min(b.1), a.1.max(b.1), shift));
+        }
+        // ui_mousemove.cpp:406。マウスを離す前から選択を反映し、Ctrl で解除する。
+        if let Some([a, b]) = p.drag {
+            let tracks = (a.0.min(b.0)..=a.0.max(b.0))
+                .filter_map(|r| rows.get(r)?.track())
+                .collect();
+            events.push(Event::Box(
+                tracks,
+                a.1.min(b.1),
+                a.1.max(b.1),
+                shift,
+                ui.input(|i| i.modifiers.ctrl),
+            ));
+            if resp.drag_stopped() {
+                p.drag = None;
             }
         }
         columns
@@ -1633,6 +1724,65 @@ fn curve_box(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event
     }
 }
 
+/// 左側のタイムライン。別窓表示中は描画領域の分も使い、通常時の幅を保つ。
+pub fn sidebar(ui: &mut egui::Ui, ctx: &mut Ctx) {
+    let options = super::view::options(ui.ctx(), ctx.editor);
+    let window = ui.ctx().content_rect().width() as i32;
+    let available = ui.available_width();
+    let width = if options.separate_window {
+        (available - 3.).max(0.)
+    } else {
+        let requested = options.sidebar.map_or(250, |s| s.resized(window));
+        (requested as f32).min((available - 5.).max(0.))
+    };
+    if !options.separate_window {
+        if let Some(side) = options.sidebar.filter(|s| s.width != width as i32) {
+            super::view::set_sidebar(
+                ctx,
+                super::view::Sidebar {
+                    width: width as i32,
+                    ..side
+                },
+            );
+        }
+    }
+    let mut p = panel(ctx);
+    let mut events = Vec::new();
+    egui::Panel::left("timeline-sidebar")
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .exact_size(width)
+        .show(ui, |ui| {
+            if !options.separate_window && !options.fullscreen {
+                let mut edge = ui.max_rect();
+                edge.min.x = (edge.max.x - 6.).max(edge.min.x);
+                let response = ui
+                    .interact(edge, Id::unique("timeline-resize"), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                if response.dragged() || response.drag_stopped() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        super::view::set_sidebar(
+                            ctx,
+                            super::view::Sidebar::from_drag(pos.x as i32, window),
+                        );
+                    }
+                }
+                ui.set_max_width((width - 6.).max(0.));
+                grid(ui, ctx, &mut p, &mut events);
+                ui.painter()
+                    .rect_filled(edge, 0., ui.style().interact(&response).bg_fill);
+            } else {
+                grid(ui, ctx, &mut p, &mut events);
+            }
+        });
+    set_panel(ctx, p);
+    for event in events {
+        if let Err(message) = run_event(ctx, event) {
+            *ctx.status = message;
+        }
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let mut p = panel(ctx);
     let (mut run, mut events) = (Vec::new(), Vec::new());
@@ -1641,7 +1791,6 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
             ui.vertical(|ui| toolbar(ui, ctx, &mut p, &mut run, &mut events));
             curve_box(ui, ctx, &mut p, &mut events);
         });
-        grid(ui, ctx, &mut p, &mut events);
     });
     set_panel(ctx, p);
     for id in run {

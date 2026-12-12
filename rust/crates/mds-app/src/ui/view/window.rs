@@ -1,7 +1,8 @@
-//! 別窓と WAV 音量の起動・終了処理。旧版の Data/mmconfig.ini を言語設定と共有する。
-//! wndproc.cpp の WM_DESTROY は 10〜15 行目に別窓、26 行目に WAV 音量、32 行目に最前面を保存する。
+//! タイムライン幅、別窓、WAV 音量の起動・終了処理。旧版の Data/mmconfig.ini を言語設定と共有する。
+//! wndproc.cpp の WM_DESTROY は 8・28 行目に幅と比率、10〜15 行目に別窓、
+//! 26 行目に WAV 音量、32 行目に最前面を保存する。
 
-use super::{help, options, with, Editor};
+use super::{help, options, with, Editor, Sidebar};
 use egui::{Context, ViewportBuilder, ViewportId};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,15 @@ impl WindowConfig {
             let values = fields(&bytes);
             let get = |i: usize| values.get(i).and_then(|b| number(b));
             with(context, editor, |o| {
+                o.sidebar = get(7).map(|width| {
+                    let width = width.max(250);
+                    let ratio = values
+                        .get(27)
+                        .and_then(|v| std::str::from_utf8(v).ok()?.trim().parse::<f32>().ok())
+                        .filter(|v| (0.0..=1.0).contains(v))
+                        .unwrap_or_else(|| width as f32 / get(2).unwrap_or(1280).max(1) as f32);
+                    Sidebar { width, ratio }
+                });
                 o.separate_window = get(9).unwrap_or(0) != 0;
                 o.on_top = get(31) == Some(1);
                 o.frame_normalization = get(25).unwrap_or(100).clamp(0, 100) as u8;
@@ -76,6 +86,7 @@ impl WindowConfig {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 if !o.separate_window
                     && !o.on_top
+                    && o.sidebar.is_none()
                     && placement.is_none()
                     && o.frame_normalization == 100
                 {
@@ -113,6 +124,19 @@ impl WindowConfig {
         .map(|n| n.to_string());
         for (field, value) in values[9..15].iter_mut().zip(&window) {
             *field = value.as_bytes();
+        }
+        let (width, ratio);
+        if let Some(side) = o.sidebar {
+            width = side.width.to_string();
+            ratio = format!("{:.6}", side.ratio);
+            values[7] = width.as_bytes();
+            if values
+                .get(27)
+                .and_then(|b| std::str::from_utf8(b).ok()?.parse::<f32>().ok())
+                != Some(side.ratio)
+            {
+                values[27] = ratio.as_bytes();
+            }
         }
         let volume = o.frame_normalization.to_string();
         values[25] = volume.as_bytes();

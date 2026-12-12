@@ -250,10 +250,7 @@ impl Mme {
     /// it) in shader assembly, with `\r\n` line breaks (`DlgDisassembleNormalizeLineEnds`,
     /// `:1406`); empty when it does not load, as the C++ shows an empty window.
     pub fn disassemble(&self, stored: &str) -> String {
-        let vk = match &self.vkd3d {
-            Some(p) => Vkd3d::open(p),
-            None => Vkd3d::load(),
-        };
+        let vk = self.compiler();
         let text =
             vk.and_then(|vk| mds_shader::disassemble_file(&vk, &effect_file(&self.dir, stored)));
         match text {
@@ -289,6 +286,35 @@ impl Mme {
                 .assignments
                 .iter()
                 .any(|a| !a.effect.is_empty() || a.subsets.values().any(|p| !p.is_empty()))
+    }
+
+    /// 補助出力は、割り当てられたエフェクトをファイルごとに一度だけ検証する。
+    pub(crate) fn validate_effects(&self, backbuffer: (u32, u32)) -> Result<(), String> {
+        if !self.active() {
+            return Ok(());
+        }
+        let vk = self.compiler()?;
+        let mut visited = std::collections::HashSet::new();
+        for assignment in &self.assignments {
+            let files = std::iter::once(&assignment.effect).chain(assignment.subsets.values());
+            for stored in files.filter(|p| !p.is_empty()) {
+                let file = effect_file(&self.dir, stored);
+                if visited.insert(file.clone()) {
+                    mds_mmert::Effect::validate_file(&file, backbuffer, &vk).map_err(|e| {
+                        format!("Failed to load effect file: {}: {e}", file.display())
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compiler(&self) -> Result<Vkd3d, String> {
+        match &self.vkd3d {
+            Some(p) => Vkd3d::open(p),
+            None => Vkd3d::load(),
+        }
+        .map_err(|e| format!("MME: vkd3d-shader: {e}"))
     }
 
     /// The objects changed (a model or accessory loaded or deleted): the assignment follows
@@ -335,7 +361,7 @@ impl Mme {
         physics: &PhysicsScene,
         view: &View,
     ) -> Result<Vec<u8>, String> {
-        self.render_with_stage(doc, physics, view, stage_at(&doc.pmm, view.frame))
+        self.render_with_stage(doc, physics, view, stage_at(&doc.pmm, view.frame), false)
     }
 
     pub(crate) fn render_with_stage(
@@ -344,10 +370,14 @@ impl Mme {
         physics: &PhysicsScene,
         view: &View,
         stage: Stage<'_>,
+        stop_on_dialog: bool,
     ) -> Result<Vec<u8>, String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view, None)?;
-        self.frame(rt, doc, physics, view, stage);
+        let dialog = self.frame(rt, doc, physics, view, stage);
+        if let (true, Some(error)) = (stop_on_dialog, dialog) {
+            return Err(error);
+        }
         let target = rt.host.target().ok_or("no MME frame")?;
         let mut px = target.read(&rt.gpu)?;
         for p in px.chunks_exact_mut(4) {
@@ -406,7 +436,7 @@ impl Mme {
         physics: &PhysicsScene,
         view: &View,
         stage: Stage<'_>,
-    ) {
+    ) -> Option<String> {
         let dir = &self.dir;
         let resolve = |p: &str| effect_file(dir, p);
         let f = Frame {
@@ -424,17 +454,17 @@ impl Mme {
             offscreen: &self.offscreen,
             resolve: &resolve,
         };
-        let mut log = Vec::new();
         let Runtime { gpu, vk, host, .. } = rt;
-        let (skipped, errors) = gpu.scoped(|| host.render_with_stage(gpu, vk, &f, stage, &mut log));
+        let (report, errors) = gpu.scoped(|| host.render_with_stage(gpu, vk, &f, stage));
         let mut l = self.log.borrow_mut();
-        l.extend(log);
-        if !skipped.is_empty() {
-            l.push(format!("skipped draws: {skipped:?}"));
+        l.extend(report.log);
+        if !report.skipped.is_empty() {
+            l.push(format!("skipped draws: {:?}", report.skipped));
         }
         if !errors.is_empty() {
             l.push(format!("wgpu errors: {errors:?}"));
         }
+        report.dialog
     }
 
     fn start(
@@ -447,11 +477,7 @@ impl Mme {
             Some((d, q)) => Gpu::from_device(d, q, "window"),
             None => Gpu::new()?.ok_or("MME: no wgpu adapter")?,
         };
-        let vk = match &self.vkd3d {
-            Some(p) => Vkd3d::open(p),
-            None => Vkd3d::load(),
-        }
-        .map_err(|e| format!("MME: vkd3d-shader: {e}"))?;
+        let vk = self.compiler()?;
         let mut host = Host::new(self.backbuffer.unwrap_or((size[0], size[1])));
         let mut log = self.log.borrow_mut();
         for (m, file) in doc.pmm.models.iter().zip(&doc.models) {

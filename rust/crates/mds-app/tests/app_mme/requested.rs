@@ -36,8 +36,20 @@ fn render(dir: &Path, flag: &str, name: &str, frames: &[&str]) -> Output {
         .unwrap()
 }
 
+fn trace(dir: &Path, dest: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_mds-app"))
+        .env("MDS_VKD3D_LIB", vkd3d_lib())
+        .env("VK_DRIVER_FILES", "/dev/null")
+        .arg("--mds-trace")
+        .arg(dir.join("anime.pmm"))
+        .arg(dest)
+        .arg("2")
+        .output()
+        .unwrap()
+}
+
 #[test]
-fn mapping_dialog_keeps_existing_png() {
+fn mapping_dialog_keeps_existing_png_and_trace() {
     let Some(dir) = scene("mapping") else { return };
     let target = dir.join("anime-0.png");
     fs::write(&target, b"keep").unwrap();
@@ -49,6 +61,12 @@ fn mapping_dialog_keeps_existing_png() {
             "[Info]\nVersion = 3\n[Object]\nPmd0 = {model}\n[Effect]\nDefault = none\nPmd0 = missing.fx\n"
         );
         fs::write(dir.join("anime.emm"), mapping).unwrap();
+        let dest = dir.join("test.trace");
+        fs::write(&dest, b"keep").unwrap();
+        let result = trace(&dir, &dest);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(error));
+        assert_eq!(fs::read(&dest).unwrap(), b"keep");
         for flag in FLAGS {
             let run = render(&dir, flag, "anime", &["0"]);
             let stderr = String::from_utf8_lossy(&run.stderr);
@@ -123,5 +141,60 @@ fn effect_and_standard_materials_use_the_saved_shadow_before_playback() {
     }
     assert!(images[0] != images[2]);
     assert!(images[1] == images[2] && images[1] == images[3]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_effect_load_keeps_every_requested_output() {
+    let Some(dir) = effect_scene("badfx") else {
+        return;
+    };
+    let file = dir.join("mmegold/anime.fx");
+    let good = fs::read_to_string(&file).unwrap();
+    let bad_shader = good.replace("return tex2D(AnimSamp, i.Tex);", "return UnboundColor;");
+    assert_ne!(bad_shader, good);
+    let bad_texture = good
+        .replace("Anim : ANIMATEDTEXTURE", "Anim")
+        .replace("blink.gif", "broken.png");
+    fs::write(dir.join("mmegold/broken.png"), b"bad image").unwrap();
+    for frame in [0, 3] {
+        fs::write(dir.join(format!("anime-{frame}.png")), b"keep").unwrap();
+    }
+    fs::write(dir.join("mmegold/broken.gif"), b"bad GIF").unwrap();
+    let bad_gif = good.replace("blink.gif", "broken.gif");
+    let dest = dir.join("test.trace");
+    let output = trace(&dir, &dest);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!fs::read(&dest).unwrap().is_empty());
+    fs::write(&dest, b"keep").unwrap();
+    for fx in [
+        "float4 missing( : COLOR0 ;",
+        "#include \"not-there.fxh\"",
+        &bad_shader,
+        &bad_texture,
+        &bad_gif,
+    ] {
+        fs::write(&file, fx).unwrap();
+        let output = trace(&dir, &dest);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(fs::read(&dest).unwrap(), b"keep");
+        for flag in FLAGS {
+            let result = render(&dir, flag, "anime", &["0", "3"]);
+            let log = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(1), "{log}");
+            assert!(log.contains("Failed to load effect file"), "{log}");
+            for frame in [0, 3] {
+                assert_eq!(
+                    fs::read(dir.join(format!("anime-{frame}.png"))).unwrap(),
+                    b"keep"
+                );
+            }
+        }
+    }
+    fs::remove_file(dir.join("anime.emm")).unwrap();
+    fs::write(dir.join("chain8.fx"), b"float4 missing( : COLOR0 ;").unwrap();
+    let result = render(&dir, FLAGS[0], "anime", &["0"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(fs::read(dir.join("anime-0.png")).unwrap(), b"keep");
     fs::remove_dir_all(dir).unwrap();
 }

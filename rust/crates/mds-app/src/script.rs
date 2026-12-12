@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 struct Session {
     editor: Editor,
     english: bool,
+    answer_info: bool,
     now: u64,
+    mode_before_override: Option<u8>,
     root: PathBuf,
     out: PathBuf,
     answers: VecDeque<String>,
@@ -82,7 +84,75 @@ impl Session {
         })
     }
 
-    fn report_edit(&mut self, name: &str, model_notice: bool) {
+    fn pmd_warning(&self) -> (&'static str, &'static str) {
+        if self.english {
+            (
+                "save enhanced model",
+                "A PMX model cannot be saved as a PMD.",
+            )
+        } else {
+            ("拡張モデル保存", "PMXモデルは拡張モデル保存できません")
+        }
+    }
+
+    fn check_pmd(&self, name: &str, refused: bool) -> Result<(), String> {
+        let written = self.root.join(name);
+        if resolve(&self.root, &self.out, name).is_file() {
+            let hint = if refused {
+                "use another name"
+            } else {
+                "save under another name"
+            };
+            return Err(format!(
+                "{} exists (an input or a leftover); {hint}",
+                written.display()
+            ));
+        }
+        let doc = &self.editor.doc;
+        let model = doc
+            .pmm
+            .models
+            .iter()
+            .zip(&doc.models)
+            .find(|(m, _)| m.slot == doc.pmm.selected_model_slot)
+            .map(|(_, f)| f);
+        match (model, refused) {
+            (Some(mds_doc::ModelFile::Pmx(_)), false) => {
+                let (title, body) = self.pmd_warning();
+                Err(format!("message box: {title}: {body}"))
+            }
+            (Some(mds_doc::ModelFile::Pmd(_)), true) => {
+                Err(format!("the handler wrote {}", written.display()))
+            }
+            (None, false) => Err(format!("the handler wrote no file {}", written.display())),
+            _ => Ok(()),
+        }
+    }
+
+    // UpdateBoneFrames は再生開始時のモードを記録する。再生中のメニュー操作は
+    // 一時的で、StopPlayback とループ先頭で再生前の値に戻る。
+    fn restore_physics(&mut self) -> Result<(), String> {
+        if let Some(mode) = self.mode_before_override.take() {
+            self.editor.doc.pmm.physics.playback_mode = mode;
+            self.editor.physics.set_physics_mode(mode)?;
+        }
+        Ok(())
+    }
+
+    fn before_frame(&mut self) -> Result<(), String> {
+        if self.mode_before_override.is_some()
+            && self
+                .editor
+                .playback
+                .as_ref()
+                .is_some_and(|p| p.target(self.now) > p.end)
+        {
+            self.restore_physics()?;
+        }
+        Ok(())
+    }
+
+    fn report_edit(&mut self, name: &str, model_notice: bool) -> Result<(), String> {
         let message = match (name, self.editor.doc.edit.reported, self.english) {
             ("delete unused", Some(n), true) => {
                 Some(("delete unused frame", format!("{n} point was deleted.")))
@@ -97,14 +167,10 @@ impl Session {
             ("register blink", Some(n), false) => {
                 Some(("まばたき追加", format!("{n}回のまばたきを追加しました")))
             }
-            ("save pmd refused", _, true) => Some((
-                "save enhanced model",
-                "A PMX model cannot be saved as a PMD.".into(),
-            )),
-            ("save pmd refused", _, false) => Some((
-                "拡張モデル保存",
-                "PMXモデルは拡張モデル保存できません".into(),
-            )),
+            ("save pmd refused", _, _) => {
+                let (title, text) = self.pmd_warning();
+                Some((title, text.into()))
+            }
             (_, _, true) if model_notice => Some((
                 "enhance model",
                 "Please preserve the edit result as a new model by 'save enhanced model'.".into(),
@@ -116,8 +182,9 @@ impl Session {
             _ => None,
         };
         if let Some((caption, text)) = message {
-            self.messages.push((caption.into(), text));
+            self.dialog_message(caption, &text)?;
         }
+        Ok(())
     }
 
     fn after_frame(&mut self) -> Result<(), String> {
@@ -214,6 +281,7 @@ impl Session {
     fn check_action(&self, name: &str) -> Result<(), String> {
         let doc = &self.editor.doc;
         let warning = match name {
+            "save vmd" | "save vpd" if self.editor.playing() => None,
             "save vmd" => crate::ui::file::motion_warning(doc, self.english),
             "save vpd" if doc.pmm.settings.options[0] != 0 => {
                 return Err("menu item 203 is disabled".into())
@@ -238,11 +306,27 @@ impl BorrowMut<Document> for Session {
     }
 }
 impl Host for Session {
+    fn english(&self) -> bool {
+        self.english
+    }
+
+    fn dialog_message(&mut self, caption: &str, text: &str) -> Result<(), String> {
+        if !self.answer_info {
+            return Err(format!("message box: {caption}: {text}"));
+        }
+        self.messages
+            .push((caption.into(), text.replace('\n', "\\n")));
+        Ok(())
+    }
+
     fn playing(&self) -> bool {
         self.editor.playing()
     }
 
     fn apply_command(&mut self, command: Command) -> Result<(), String> {
+        if let Some(issue) = drop::InputIssue::from_command(&command) {
+            return self.input_issue(issue);
+        }
         match command {
             Command::SetFrame(frame) => self.editor.seek(frame),
             Command::StepFrame { forward } => self.editor.step_frame(forward),
@@ -277,6 +361,7 @@ impl Host for Session {
         _: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<(), String> {
         self.now += 33;
+        self.before_frame()?;
         self.editor.pump_with_delta(self.now, 1.0 / 30.0)?;
         self.after_frame()
     }
@@ -286,6 +371,9 @@ impl Host for Session {
         data: &[u8],
         read: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<(), String> {
+        if !data.starts_with(b"Polygon Movie maker 000") {
+            return self.input_issue(drop::InputIssue::Project);
+        }
         let path = resolve(&self.root, &self.out, path);
         let mut doc = self.editor.doc.clone();
         doc.load_scene_with_assets(data, &mut *read, |asset| self.project_asset(asset))
@@ -333,6 +421,19 @@ fn resolve(root: &Path, out: &Path, name: &str) -> PathBuf {
         Some(name) => mme::effect_file(out, name),
         None => mme::effect_file(root, name),
     }
+}
+
+/// InputPath はファイル検索時の区切り文字変換や大文字小文字の補正を
+/// 診断に反映しない。出力先の絶対化は run で一度済ませておく。
+fn missing_input(root: &Path, out: &Path, name: &str) -> String {
+    let path = if let Some(suffix) = name.strip_prefix("out/") {
+        out.join(suffix)
+    } else if name.starts_with('\\') || name.as_bytes().get(1) == Some(&b':') {
+        PathBuf::from(name)
+    } else {
+        root.join(name)
+    };
+    format!("input file not found: {}", path.display())
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -428,15 +529,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.parent().ok_or("executable directory")?;
     let script = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    execute(
-        &parse(&script)?,
-        root,
-        &std::path::absolute(out).map_err(|e| e.to_string())?,
-    )
+    // GetFullPathNameW は相対指定の .. を解決してから出力先を渡す。
+    // Unix の absolute は .. を残すため、この場合だけ実在する親をたどる。
+    let out = std::path::absolute(out).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let out = if out
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        out.canonicalize().map_err(|e| e.to_string())?
+    } else {
+        out
+    };
+    execute(&parse(&script)?, root, &out)
 }
 
 // 対話欄に収まらない値は、ハンドラーが切り詰める前に実行中の行で止める。
-fn check_dialog(step: &Step<'_>, out: &Path) -> Result<(), String> {
+fn check_dialog(step: &Step<'_>, root: &Path, out: &Path) -> Result<(), String> {
     let args = &step.args;
     let too_long = |path: &Path| path.to_string_lossy().encode_utf16().count() >= 256;
     match step.name {
@@ -446,6 +555,13 @@ fn check_dialog(step: &Step<'_>, out: &Path) -> Result<(), String> {
                 return Err(format!("\"{v}\" is longer than 7 characters"));
             }
         }
+        "toon"
+            if !args[0]
+                .parse::<usize>()
+                .is_ok_and(|n| (1..=10).contains(&n)) =>
+        {
+            return Err("the toon slot is 1..10".into())
+        }
         "toon" if encoding_rs::SHIFT_JIS.encode(&args[1]).0.len() > 99 => {
             return Err(format!("\"{}\" is longer than 99 characters", args[1]));
         }
@@ -453,6 +569,10 @@ fn check_dialog(step: &Step<'_>, out: &Path) -> Result<(), String> {
             return Err("the output path is longer than the handler's buffer".into());
         }
         name if name.starts_with("load ") || matches!(name, "drop" | "answer file") => {
+            let resolved = resolve(root, out, &args[0]);
+            if !resolved.is_file() {
+                return Err(missing_input(root, out, &args[0]));
+            }
             let path = args[0]
                 .strip_prefix("out/")
                 .map_or_else(|| PathBuf::from(&args[0]), |p| out.join(p));
@@ -498,7 +618,9 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
     let mut runner = Runner::with_host(Session {
         editor,
         english: crate::ui::help::startup_english(root),
+        answer_info: false,
         now: 0,
+        mode_before_override: None,
         root: root.into(),
         out: out.into(),
         answers: VecDeque::new(),
@@ -513,19 +635,37 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
         messages: String::new(),
         hashes: BTreeMap::new(),
     };
+    let mut closed_modal = false;
     for (i, step) in steps.iter().enumerate() {
         eprintln!("mds-script: line {} ({}): start", step.line, step.name);
         let a = &step.args;
         let n = |i: usize| a[i].parse::<u32>().map_err(|e| e.to_string());
         let result = (|| {
-            check_dialog(step, out)?;
+            if closed_modal && step.name.starts_with("dialog ") {
+                return Err("the dialog is closed".into());
+            }
+            let was_modal = runner.modal();
+            let physics_open = runner.physics_dialog_open();
+            check_dialog(step, root, out)?;
             let session = &mut runner.doc;
+            // RunScriptMode の answerInfo。IDOK の直接クリックと dialog ok は、
+            // 同じ処理であっても確認メッセージへの応答が異なる。
+            session.answer_info = matches!(
+                step.name,
+                "delete unused"
+                    | "register blink"
+                    | "dialog ok"
+                    | "toon"
+                    | "drop"
+                    | "save pmd refused"
+            ) || (step.name != "answer file" && !session.answers.is_empty());
             session.check_action(step.name)?;
             let editor = &mut session.editor;
+            let was_playing = editor.playing();
             match step.name {
                 "answer file" => {
                     if read(&a[0]).is_none() {
-                        return Err(format!("input file not found: {}", a[0]));
+                        return Err(missing_input(root, out, &a[0]));
                     }
                     session.answers.push_back(a[0].clone());
                 }
@@ -534,6 +674,7 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
                     let (passes, ms) = (n(0)?, n(1)?);
                     for _ in 0..passes {
                         session.now += u64::from(ms);
+                        session.before_frame()?;
                         session.editor.pump(session.now)?;
                         session.after_frame()?;
                         if let Some(trace) = &mut trace {
@@ -558,47 +699,78 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
                 }
                 "play" | "stop" => {
                     if (step.name == "play") == editor.playing() {
-                        return Err(format!(
-                            "cannot {} in the current playback state",
-                            step.name
-                        ));
+                        return Err(if editor.playing() {
+                            "playback is already running (stop)"
+                        } else {
+                            "playback is not running (play)"
+                        }
+                        .into());
+                    }
+                    if physics_open {
+                        return Err("control 408 is disabled".into());
                     }
                     if step.name == "play" {
                         editor.options.start_frame = n(0)? as i32;
                         editor.options.stop_frame = n(1)? as i32;
                         editor.doc.pmm.timeline.play_start_frame = editor.options.start_frame;
                         editor.doc.pmm.timeline.play_stop_frame = editor.options.stop_frame;
+                    } else {
+                        session.restore_physics()?;
                     }
-                    editor.toggle_play(session.now)?;
+                    session.editor.toggle_play(session.now)?;
                 }
                 "loop" => {
                     editor.options.looped = a[0] == "on";
                     editor.doc.pmm.timeline.playback_loop = u8::from(editor.options.looped);
                 }
                 "physics reset" => editor.reset_physics(),
-                "physics mode" => editor.apply(Command::SetPhysicsMode(n(0)? as u8))?,
+                "physics mode" => {
+                    if editor.playing() {
+                        session
+                            .mode_before_override
+                            .get_or_insert(editor.doc.pmm.physics.playback_mode);
+                    }
+                    editor.apply(Command::SetPhysicsMode(n(0)? as u8))?;
+                }
                 "physics playback toggle" => {
                     editor.physics.always_on_off = !editor.physics.always_on_off
+                }
+                "load lip sync" if editor.playing() => {
+                    return Err("menu item 224 is disabled".into())
                 }
                 "load lip sync" => session.lip_sync(&a[0], false, step.line, &mut logs)?,
                 "drop" if a[0].to_ascii_lowercase().ends_with(".vsq") => {
                     session.lip_sync(&a[0], true, step.line, &mut logs)?
                 }
-                "drop" => session.drop_file(&a[0], &mut read)?,
-                _ => {
-                    if matches!(step.name, "save pmd" | "save pmd refused")
-                        && resolve(root, out, &a[0]).is_file()
-                    {
-                        return Err(format!(
-                            "{} exists (an input or a leftover); save under another name",
-                            root.join(&a[0]).display()
-                        ));
+                "drop" => {
+                    let models = editor.doc.pmm.models.len();
+                    session.drop_file(&a[0], &mut read)?;
+                    if a[0].to_ascii_lowercase().ends_with(".pmm") {
+                        runner.project_loaded();
+                    } else if session.editor.doc.pmm.models.len() != models {
+                        runner.model_selection_changed();
                     }
-                    let model_notice = step.name == "toon"
-                        || step.name == "dialog ok" && runner.model_dialog_open();
+                }
+                _ => {
+                    if matches!(step.name, "save pmd" | "save pmd refused") {
+                        session.check_pmd(&a[0], step.name == "save pmd refused")?;
+                    }
+                    // EnglishNameDlgProc と PhysicsModelDlgProc の WM_COMMAND は
+                    // 初期化時の入力通知も含め timeNowHigh を 1 にする。
+                    let invalidates_clock =
+                        matches!(step.name, "english open" | "physics model open")
+                            || (step.name.starts_with("dialog ") && runner.model_dialog_open());
+                    let ok = step.name == "dialog ok"
+                        || (step.name == "dialog click"
+                            || step.name == "dialog select" && !physics_open)
+                            && n(0)? == 1;
+                    let model_notice = step.name == "toon" || ok && runner.model_dialog_open();
                     let saved = runner.step(step.text, &mut read)?;
                     let session = &mut runner.doc;
-                    session.report_edit(step.name, model_notice);
+                    if invalidates_clock {
+                        session.now = (1 << 32) | u64::from(session.now as u32);
+                    }
+                    session.report_edit(step.name, model_notice)?;
                     for saved in saved {
                         let path = out.join(&saved.name);
                         // Windows 版の明示保存は最後に指定した大文字小文字を残す。
@@ -623,6 +795,9 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
                     }
                 }
             }
+            if was_playing && !runner.doc.editor.playing() {
+                runner.playback_stopped();
+            }
             if step.name != "answer file" && !runner.doc.answers.is_empty() {
                 return Err(format!(
                     "{} queued file answer(s) unused",
@@ -632,6 +807,7 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
             for (caption, text) in runner.doc.messages.drain(..) {
                 writeln!(logs.messages, "{}\t{caption}\t{text}", step.line).unwrap();
             }
+            closed_modal = was_modal && !runner.modal();
             if runner.modal()
                 && !steps
                     .get(i + 1)

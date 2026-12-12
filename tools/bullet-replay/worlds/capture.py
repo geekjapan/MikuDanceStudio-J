@@ -93,7 +93,7 @@ def build(root, folder, deterministic):
     return {'flags': list(map(str, flags)), 'archive': digest(library.read_bytes()), 'objects': checks}
 
 
-def capture(scratch, out):
+def capture(scratch, out, mutations):
     root = extract(scratch)
     data = out / 'data'
     data.mkdir()
@@ -107,11 +107,18 @@ def capture(scratch, out):
         save(evidence / f'{name}.json', members)
         print(name, members['archive'], flush=True)
     suites = {}
+    controls = {}
+    options = ['--mutations'] if mutations else []
     for name in SUITES:
         # 旧版の各ディレクトリには同名の Python モジュールがあるので別プロセスにする。
-        subprocess.run([sys.executable, '-I', '-B', HERE / '_native.py', name, out],
+        subprocess.run([sys.executable, '-I', '-B', HERE / '_native.py', name, out, *options],
                        check=True, cwd=root)
         suites[name] = json.loads((evidence / name / 'suite.json').read_bytes())
+        if mutations:
+            controls[name] = json.loads((evidence / name / 'mutations.json').read_bytes())
+    if mutations:
+        save(out / 'mutations.json', controls)
+        print('mutations.json', digest((out / 'mutations.json').read_bytes()))
     manifest = {'source': BASE, 'policy': POLICY, 'suites': suites}
     target = data / 'manifest.json'
     save(target, manifest)
@@ -121,13 +128,14 @@ def capture(scratch, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out-dir', type=Path, required=True)
+    parser.add_argument('--mutations', action='store_true', help='旧 Rust 異常対照 60 件も採取する')
     args = parser.parse_args()
     require((platform.system(), platform.machine()) == ('Linux', 'x86_64'),
             'この採取手順の対象は Linux x86_64')
     out = args.out_dir.resolve()
     out.mkdir(parents=True)
     with TemporaryDirectory(dir=out) as directory:
-        capture(Path(directory), out)
+        capture(Path(directory), out, args.mutations)
 
 
 if __name__ == '__main__':

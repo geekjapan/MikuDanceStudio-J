@@ -876,3 +876,314 @@ fn the_physics_window_can_move_off_the_preview_without_changing_the_model() {
     assert!(rig.editor.doc.edit.physics_scratch.is_some());
     assert_eq!(saved, rig.saved());
 }
+
+/// pmd_load.cpp 538, 610 の既定値を英名・物理編集に使い、保存した PMD も再読込する。
+#[test]
+fn enhance_a_pmd_ending_at_the_bone_frames() {
+    let mut source = pmd(&lips()).clone();
+    source.extension = None;
+    source.trailing.clear();
+    let mut rig = Rig::new(Editor::new(Document::startup(), None).unwrap());
+    rig.with(|c| model_panel::load(c, "minimal.pmd", source.write().unwrap()))
+        .unwrap();
+    rig.run("menu:259").unwrap();
+    assert_eq!(rig.field(2), source.bones[0].name.text);
+    rig.type_into(2, "Root");
+    rig.ok().unwrap();
+    rig.run("menu:262").unwrap();
+    rig.with(|c| dialog::physics_press(c, 685)).unwrap();
+    rig.run("menu:262").unwrap();
+    assert_eq!(rig.with(|c| dialog::physics_records(c)), Some((1, 0)));
+    rig.ok().unwrap();
+    let bytes = rig.editor.doc.save_pmd("enhanced.pmd").unwrap();
+    let saved = mds_formats::pmd::Pmd::read(&bytes)
+        .unwrap()
+        .extension
+        .unwrap();
+    assert_eq!(saved.english_flag, 1);
+    assert_eq!(saved.english.unwrap().bone_names[0].text, "Root");
+    assert_eq!(saved.toon_textures[9].text, "toon10.bmp");
+    let physics = saved.physics.unwrap();
+    assert_eq!(physics.rigids.len(), 1);
+    assert!(physics.joints.unwrap().is_empty());
+}
+
+#[test]
+fn physics_disables_the_play_button_until_closed() {
+    let mut rig = lips();
+    for ok in [false, true] {
+        rig.run("menu:262").unwrap();
+        assert!(!rig.with(|c| c.enabled("ctl:408")));
+        assert!(rig.with(|c| c.enabled("key:P")));
+        if ok {
+            rig.ok().unwrap();
+        } else {
+            rig.cancel();
+        }
+        assert!(rig.with(|c| c.enabled("ctl:408")));
+    }
+}
+
+#[test]
+fn save_enhanced_adds_missing_sections_without_replacing_custom_toon_names() {
+    let mut source = pmd(&lips()).clone();
+    let ext = source.extension.as_mut().unwrap();
+    ext.english = None;
+    ext.english_flag = 0;
+    ext.physics = None;
+    let mut rig = Rig::new(Editor::new(Document::startup(), None).unwrap());
+    rig.with(|c| model_panel::load(c, "short.pmd", source.write().unwrap()))
+        .unwrap();
+    let bytes = rig.editor.doc.save_pmd("out.pmd").unwrap();
+    let saved = mds_formats::pmd::Pmd::read(&bytes)
+        .unwrap()
+        .extension
+        .unwrap();
+    assert_eq!(saved.english.unwrap().name.text, source.name.text);
+    assert_eq!(saved.toon_textures, source.extension.unwrap().toon_textures);
+    let physics = saved.physics.unwrap();
+    assert!(physics.rigids.is_empty());
+    assert!(physics.joints.unwrap().is_empty());
+}
+
+#[test]
+fn only_ok_asks_about_enhanced_models_on_exit() {
+    use mds_app::{
+        file::Prompt,
+        ui::{file, help},
+    };
+    for menu in ["menu:259", "menu:262"] {
+        let mut rig = lips();
+        rig.run(menu).unwrap();
+        rig.cancel();
+        assert!(!rig.editor.doc.edit.enhanced_model_dirty);
+        assert_eq!(rig.with(|c| file::confirmation(c, Prompt::Quit)), None);
+        rig.run(menu).unwrap();
+        rig.ok().unwrap();
+        assert!(!rig.editor.modified);
+        assert!(rig
+            .with(|c| file::confirmation(c, Prompt::Quit))
+            .unwrap()
+            .1
+            .contains("拡張モデル保存"));
+        assert_eq!(rig.with(|c| file::confirmation(c, Prompt::Open)), None);
+        rig.editor.doc.save_pmd("saved.pmd").unwrap();
+        rig.editor.modified = true;
+        help::set_english(&rig.egui, true);
+        assert!(rig
+            .with(|c| file::confirmation(c, Prompt::Quit))
+            .unwrap()
+            .1
+            .contains("save enhanced model"));
+        rig.editor.apply(Command::NewScene).unwrap();
+        assert_eq!(rig.with(|c| file::confirmation(c, Prompt::Quit)), None);
+    }
+}
+
+#[test]
+fn opening_again_keeps_the_active_dialog_and_scratch_records() {
+    let mut rig = lips();
+    rig.run("menu:262").unwrap();
+    rig.with(|c| dialog::physics_press(c, 685)).unwrap();
+    let records = rig.with(|c| dialog::physics_records(c));
+    rig.run("menu:259").unwrap();
+    rig.type_into(2, "Keep");
+    rig.run("menu:262").unwrap();
+    assert_eq!(rig.shown(), Some("IDD_ENGLISH_NAMES"));
+    assert_eq!(rig.field(2), "Keep");
+    assert_eq!(rig.with(|c| dialog::physics_records(c)), records);
+    rig.cancel();
+    assert_eq!(rig.shown(), Some("IDD_PHYSICS_MODEL"));
+    rig.cancel();
+}
+
+fn parent_labels(rig: &mut Rig) -> Vec<String> {
+    rig.draw(vec![]);
+    let mut out = rig.egui.clone().run_ui(egui::RawInput::default(), |ui| {
+        rig.with(|ctx| dialog::show(ui, ctx))
+    });
+    out.textures_delta.clear();
+    out.shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn outside_parent_uses_selector_names_and_filtered_indices() {
+    use mds_app::ui::help;
+    use mds_doc::EnglishName;
+    for en in [false, true] {
+        let mut rig = Rig::open("swing600.pmm");
+        rig.editor.apply(Command::SelectModel(0)).unwrap();
+        let selector = rig.editor.doc.pmm.models[0].selector_bones[2] as u32;
+        rig.editor
+            .apply(Command::SelectBones(vec![selector]))
+            .unwrap();
+        for n in 0..8 {
+            rig.editor
+                .apply(Command::SetEnglishName {
+                    name: EnglishName::Bone(n),
+                    text: format!("en{n}"),
+                })
+                .unwrap();
+        }
+        let model = &rig.editor.doc.pmm.models[0];
+        let name = |n: usize| {
+            if en {
+                format!("en{n}")
+            } else {
+                model.bone_names[n].text.clone()
+            }
+        };
+        let source = name(selector as usize);
+        let target = name(3);
+        let model_name = format!(
+            "({})",
+            if en {
+                &model.name_en.text
+            } else {
+                &model.name.text
+            }
+        );
+        for (bone, kind) in rig.editor.physics.scene.models[0]
+            .bones
+            .iter_mut()
+            .zip([0, 7, 9, 8, 1, 2, 3, 4])
+        {
+            bone.kind = kind;
+        }
+        help::set_english(&rig.egui, en);
+        rig.run(if en {
+            "ctl:442"
+        } else {
+            "dlg:IDD_OUTSIDE_PARENT"
+        })
+        .unwrap();
+        let labels = parent_labels(&mut rig);
+        assert!(labels.contains(&source), "{labels:?} {source}");
+        rig.with(|c| dialog::op_pick(c, OpCombo::Target, 2))
+            .unwrap();
+        rig.with(|c| dialog::op_pick(c, OpCombo::Bone, 1)).unwrap();
+        assert_eq!(
+            rig.with(|c| dialog::op_record(c, 2)),
+            Some(OutsideParent::Bone { model: 0, bone: 3 })
+        );
+        let labels = parent_labels(&mut rig);
+        assert!(
+            labels.contains(&target) && labels.contains(&model_name),
+            "{labels:?}"
+        );
+        rig.with(|c| dialog::op_pick(c, OpCombo::Selector, 0))
+            .unwrap();
+        rig.with(|c| dialog::op_step_selector(c, false)).unwrap();
+        let labels = parent_labels(&mut rig);
+        assert!(
+            labels.contains(&if en {
+                "root".into()
+            } else {
+                "ルート".into()
+            }),
+            "{labels:?}"
+        );
+        assert_eq!(rig.field(0), "------");
+        rig.with(|c| dialog::op_pick(c, OpCombo::Selector, 2))
+            .unwrap();
+        assert!(parent_labels(&mut rig).contains(&target));
+        rig.with(|c| dialog::op_pick(c, OpCombo::Target, 1))
+            .unwrap();
+        assert_eq!(
+            rig.with(|c| dialog::op_record(c, 2)),
+            Some(OutsideParent::Ground)
+        );
+        assert!(parent_labels(&mut rig).contains(&"------".into()));
+        rig.cancel();
+    }
+}
+
+#[test]
+fn outside_parent_does_not_replace_an_unlisted_saved_bone() {
+    let mut rig = Rig::open("swing600.pmm");
+    rig.editor.apply(Command::SelectModel(0)).unwrap();
+    rig.editor.apply(Command::SelectBones(vec![])).unwrap();
+    mds_app::ui::help::set_english(&rig.egui, true);
+    rig.editor
+        .apply(Command::SetEnglishName {
+            name: mds_doc::EnglishName::Bone(0),
+            text: "FirstParent".into(),
+        })
+        .unwrap();
+    let model = &mut rig.editor.doc.pmm.models[0];
+    model.selector_pose[1][2] = 0;
+    model.selector_pose[1][3] = 3;
+    rig.editor.physics.scene.models[0].bones[0].kind = 1;
+    rig.editor.physics.scene.models[0].bones[3].kind = 7;
+    rig.run("ctl:442").unwrap();
+    let labels = parent_labels(&mut rig);
+    // 同じ名前が対象ボーンにも出るので、親ボーン欄だけを見る。
+    let target = |labels: Vec<String>| {
+        let i = labels
+            .iter()
+            .position(|label| label == "target bone")
+            .unwrap();
+        labels[i + 1].clone()
+    };
+    assert_eq!(target(labels), "");
+    assert_eq!(
+        rig.with(|c| dialog::op_record(c, 1)),
+        Some(OutsideParent::Bone { model: 0, bone: 3 })
+    );
+    rig.with(|c| dialog::op_pick(c, OpCombo::Target, 2))
+        .unwrap();
+    assert_eq!(
+        rig.with(|c| dialog::op_record(c, 1)),
+        Some(OutsideParent::Bone { model: 0, bone: 0 })
+    );
+    assert_eq!(target(parent_labels(&mut rig)), "FirstParent");
+    rig.with(|c| dialog::op_pick(c, OpCombo::Target, 0))
+        .unwrap();
+    assert_eq!(
+        rig.with(|c| dialog::op_record(c, 1)),
+        Some(OutsideParent::None)
+    );
+    assert!(parent_labels(&mut rig).contains(&"------".into()));
+}
+
+#[test]
+fn outside_parent_button_opens_the_selected_models_dialog_in_both_languages() {
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+    for (english, label) in [(false, "外"), (true, "OP")] {
+        let mut rig = Rig::open("swing600.pmm");
+        rig.editor.apply(Command::SelectModel(0)).unwrap();
+        mds_app::ui::help::set_english(&rig.egui, english);
+        let mut frame = |events| {
+            let mut out = rig.egui.clone().run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| rig.with(|ctx| model_panel::show(ui, ctx)),
+            );
+            out.textures_delta.clear();
+            out.shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() / 2.)
+                }
+                _ => None,
+            })
+        };
+        let pos: Pos2 = frame(vec![]).unwrap();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos), click(true)]);
+        frame(vec![click(false)]);
+        assert_eq!(rig.shown(), Some("IDD_OUTSIDE_PARENT"));
+    }
+}

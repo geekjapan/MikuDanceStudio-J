@@ -25,6 +25,8 @@
 //! files; here an `.emm` loads as on the mapping dialog, and an `.fx`, `.fxm` or `.fxsub` is
 //! assigned to the selected model (the selected accessory in camera mode).
 
+mod project;
+
 use super::dialog::AviSettings;
 use super::{button, Ctx};
 use crate::actions::{Action, Mode};
@@ -126,6 +128,7 @@ fn checked(on: bool, label: &str) -> String {
 }
 
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
+    project::resume(ctx);
     if let Some(settings) = super::dialog::take_avi_request(ui.ctx()) {
         let path = STATE
             .with_borrow_mut(|s| s.avi_path.take())
@@ -156,7 +159,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             .map(|f| f.path().to_path_buf())
             .collect()
     });
-    if !dropped.is_empty() && !ctx.editor.playing() {
+    if !dropped.is_empty() && !ctx.editor.playing() && !super::dialog::modal(ui.ctx()) {
         drop_files(ctx, &dropped);
     }
 }
@@ -181,7 +184,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
-/// Queues the path the next file dialog of a run without a window returns (`None`: cancel).
+/// 次のファイル選択の応答を予約する。egui のダイアログ試験でも使う。
 pub fn answer(path: Option<PathBuf>) {
     STATE.with_borrow_mut(|s| s.answers.push_back(path));
 }
@@ -283,8 +286,10 @@ fn english(ctx: &Ctx) -> bool {
 /// The path the dialog returns, or `None` when it was cancelled. A saved path without an
 /// extension gets the default one (`lpstrDefExt`).
 fn pick(ctx: &Ctx, d: &Dialog) -> Option<PathBuf> {
-    let mut path = if ctx.egui.is_none() {
-        STATE.with_borrow_mut(|s| s.answers.pop_front().flatten())?
+    let mut path = if let Some(answer) = STATE.with_borrow_mut(|s| s.answers.pop_front()) {
+        answer?
+    } else if ctx.egui.is_none() {
+        return None;
     } else {
         let mut f = FileDialog::new()
             .set_title(if english(ctx) { d.title_en } else { d.title })
@@ -318,9 +323,39 @@ fn remember_folder(kind: &'static str, path: &Path) {
     });
 }
 
+/// 読込と拡張モデル保存で DirModel を共有する。
+pub fn model_folder() -> PathBuf {
+    if let Some(dir) = STATE.with_borrow(|s| s.folders.get("model").filter(|_| s.remember).cloned())
+    {
+        return dir;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+        .join("UserFile")
+        .join("Model")
+}
+
+pub(super) fn remember_model(path: &Path) {
+    remember_folder("model", path);
+}
+
+/// WM_CLOSE はシーンの変更より拡張モデルの確認を優先する。
+pub fn confirmation(ctx: &Ctx, prompt: Prompt) -> Option<(&'static str, &'static str)> {
+    if prompt == Prompt::Quit && ctx.editor.doc.edit.enhanced_model_dirty {
+        return Some(if english(ctx) {
+            ("quit","There is a enhanced model not preserved by 'save enhanced model'.\n\nDo you realy quit?")
+        } else {
+            ("終了","'拡張モデル保存'していない拡張編集したモデルがあります\n\n終了してよろしいですか？")
+        });
+    }
+    prompt.text_in(ctx.editor.modified, english(ctx))
+}
+
 /// The OK/Cancel box of `prompt`; `true` when there is none or OK was chosen.
 fn confirm(ctx: &Ctx, prompt: Prompt) -> bool {
-    match prompt.text_in(ctx.editor.modified, english(ctx)) {
+    match confirmation(ctx, prompt) {
         Some((caption, text)) => ask(ctx, caption, text),
         None => true,
     }
@@ -450,12 +485,12 @@ fn open(ctx: &mut Ctx) -> Result<(), String> {
     }
 }
 
-/// `LoadSceneFile` of `path`; what the C++ keeps across the load carries over ([`Editor::adopt`]). A scene whose model files do not all load is refused (the
-/// cancel of `IDD_PMM_MISSING_MODEL`, `src/io/pmm_load_v2.cpp:1056`): the editor cannot draw
-/// or simulate a model without its file, and the document has no call that replaces or drops a
-/// model record, which the dialog's locate and skip need.
+/// メニューとドロップで同じプロジェクト読込を使う。
 pub fn open_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let fresh = Editor::open(path)?;
+    project::open(ctx, path, &[])
+}
+
+fn adopt(ctx: &mut Ctx, path: &Path, fresh: Editor) -> Result<(), String> {
     prepare_models(
         ctx.egui.as_ref(),
         ctx.viewport.as_deref_mut(),
@@ -748,7 +783,7 @@ fn toggle_previous_folder(_: &mut Ctx) -> Result<(), String> {
 /// (`ui_dropfiles.cpp:177`, `:253`).
 pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
     let en = english(ctx);
-    for path in paths {
+    for (i, path) in paths.iter().enumerate() {
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -758,7 +793,12 @@ pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
                 if !confirm(ctx, Prompt::Open) {
                     return;
                 }
-                open_path(ctx, path)
+                remember_folder(OPEN_PMM.folder, path);
+                let result = project::open(ctx, path, &paths[i + 1..]);
+                if project::pending(ctx) {
+                    return;
+                }
+                result
             }
             "pmd" | "pmx" => {
                 let name = path.to_string_lossy();

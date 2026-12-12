@@ -318,3 +318,104 @@ fn the_camera_parent_combos_are_for_camera_mode_and_a_stopped_scene() {
         Err("not while playing".into())
     );
 }
+
+#[test]
+fn camera_parent_filters_the_live_bone_types_and_matches_both_languages() {
+    use mds_app::ui::{help, timeline};
+    use mds_doc::EnglishName;
+    let mut e = chain8();
+    for n in 0..8 {
+        let name = if n == 3 {
+            "same".into()
+        } else {
+            format!("en{n}")
+        };
+        e.apply(Command::SetEnglishName {
+            name: EnglishName::Bone(n),
+            text: name,
+        })
+        .unwrap();
+    }
+    e.doc.pmm.models[0].bone_names[1].text = "same".into();
+    e.apply(Command::SelectCameraMode).unwrap();
+    let mut status = String::new();
+    let mut c = ctx(&mut e, &mut status);
+    let gui = egui::Context::default();
+    c.egui = Some(gui.clone());
+    help::set_english(&gui, true);
+    timeline::update(&c, |p| {
+        p.global_rows = [false, true, false, false];
+        p.accessory_rows = vec![1];
+    });
+    bone_panel::set_camera_parent_model(&mut c, 1).unwrap();
+    assert_eq!(timeline::panel(&c).global_rows, [true, false, false, false]);
+    assert!(timeline::panel(&c).accessory_rows.is_empty());
+    for (bone, kind) in c.editor.physics.scene.models[0]
+        .bones
+        .iter_mut()
+        .zip([0, 1, 7, 8, 9, 5, 6, 2])
+    {
+        bone.kind = kind;
+    }
+    for b in [2, 4] {
+        assert!(bone_panel::set_camera_parent_bone(&mut c, b).is_err());
+    }
+    for b in [0, 1, 5, 6, 7] {
+        bone_panel::set_camera_parent_bone(&mut c, b).unwrap();
+        assert_eq!(c.editor.doc.pmm.appearance.camera_parent_bone, b as i32);
+    }
+    timeline::update(&c, |p| p.global_rows = [false, false, true, true]);
+    bone_panel::set_camera_parent_bone(&mut c, 3).unwrap();
+    assert_eq!(c.editor.doc.pmm.appearance.camera_parent_bone, 1);
+    assert_eq!(timeline::panel(&c).global_rows, [true, false, false, false]);
+    help::set_english(&gui, false);
+    timeline::update(&c, |p| {
+        p.global_rows = [true, true, false, false];
+        p.accessory_rows = vec![2];
+    });
+    bone_panel::set_camera_parent_bone(&mut c, 3).unwrap();
+    assert_eq!(c.editor.doc.pmm.appearance.camera_parent_bone, 3);
+    assert_eq!(timeline::panel(&c).global_rows, [true, true, false, false]);
+    assert_eq!(timeline::panel(&c).accessory_rows, [2]);
+}
+
+#[test]
+fn camera_parent_labels_follow_the_model_language_and_pmd_fallback() {
+    use mds_app::ui::help;
+    use mds_doc::EnglishName;
+    let mut e = editor();
+    load_model(&mut e, "chain8.pmd");
+    e.apply(Command::SetEnglishName {
+        name: EnglishName::Bone(0),
+        text: "ParentZero".into(),
+    })
+    .unwrap();
+    let jp = e.doc.pmm.models[0].bone_names[0].text.clone();
+    e.apply(Command::SelectCameraMode).unwrap();
+    let mut status = String::new();
+    let mut c = ctx(&mut e, &mut status);
+    let gui = egui::Context::default();
+    c.egui = Some(gui.clone());
+    bone_panel::set_camera_parent_model(&mut c, 1).unwrap();
+    let labels = |c: &mut Ctx, en| {
+        help::set_english(&gui, en);
+        let mut out = gui.run_ui(Default::default(), |ui| bone_panel::show(ui, c));
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(labels(&mut c, false).contains(&jp));
+    assert!(labels(&mut c, true).contains(&"ParentZero".into()));
+    let ModelFile::Pmd(pmd) = &mut c.editor.doc.models[0] else {
+        panic!()
+    };
+    pmd.extension.as_mut().unwrap().english = None;
+    assert!(labels(&mut c, true).contains(&jp));
+    bone_panel::set_camera_parent_model(&mut c, 0).unwrap();
+    assert!(!labels(&mut c, true).contains(&jp));
+}

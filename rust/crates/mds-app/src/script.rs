@@ -126,7 +126,9 @@ impl Session {
         // MmeHostNotifyPmmSaved の通知を描画時に取り出して .emm を生成する。
         for path in self.saved_projects.drain(..) {
             if editor.mme.switches.auto_save {
-                write(&mme::emm_path(&path), &editor.mme.save_emm(&editor.doc))?;
+                let map = mme::emm_path(&path);
+                let existing = mds_formats::path::resolve_path_ci(&map).unwrap_or(map);
+                write(&existing, &editor.mme.save_emm(&editor.doc))?;
             }
         }
         Ok(())
@@ -159,6 +161,10 @@ impl Session {
                     "カメラ・照明モードではvsqデータは読めません".into(),
                 )
             });
+            return Ok(());
+        }
+        // パスの探索は大文字小文字を無視するが、変換対象は指定名中の小文字 .vsq だけ。
+        if dropped && !name.contains(".vsq") {
             return Ok(());
         }
         let result = self.editor.lip_sync(&path, dropped)?;
@@ -235,10 +241,15 @@ impl BorrowMut<Document> for Session {
 }
 impl Host for Session {
     fn apply_command(&mut self, command: Command) -> Result<(), String> {
-        if let Command::SetFrame(frame) = command {
-            self.editor.seek(frame)
-        } else {
-            self.editor.apply(command)
+        match command {
+            Command::SetFrame(frame) => self.editor.seek(frame),
+            Command::LoadMotion(data) => self.load_motion(data, false),
+            Command::LoadPose(_) if self.editor.doc.pmm.settings.options[0] != 0 => {
+                Err("menu item 202 is disabled".into())
+            }
+            // LoadVpdFile は先頭行が異なるファイルを通知なしで無視する。
+            Command::LoadPose(ref data) if !data.starts_with(b"Vocaloid Pose Data file") => Ok(()),
+            _ => self.editor.apply(command),
         }
     }
     fn advance(
@@ -413,7 +424,28 @@ fn check_dialog(step: &Step<'_>, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// PMM の自動保存とトレースが同じファイルを使うと、記録した SHA-256 が実体と食い違う。
+fn check_trace_targets(steps: &[Step<'_>]) -> Result<(), String> {
+    if let Some(trace) = steps.iter().find(|step| step.name == "trace") {
+        let name = trace.args[0].to_lowercase();
+        for save in steps.iter().filter(|step| step.name.starts_with("save ")) {
+            let target = save.args[0].to_lowercase();
+            if name == target
+                || (save.name == "save pmm"
+                    && mme::emm_path(Path::new(&target)) == Path::new(&name))
+            {
+                return Err(format!(
+                    "line {}: trace target {} conflicts with line {}",
+                    trace.line, trace.args[0], save.line
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
+    check_trace_targets(steps)?;
     let mut read = |name: &str| std::fs::read(resolve(root, out, name)).ok();
     let mut doc = Document::startup();
     // 非表示ウィンドウの背景配置に使うビューポート。script4 の Windows 計測値。
@@ -469,7 +501,7 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
                     if trace.is_some() {
                         return Err("a trace is already open (one trace per script)".into());
                     }
-                    let file = std::fs::File::create(out.join(&a[0])).map_err(|e| e.to_string())?;
+                    let file = file::create_output(&out.join(&a[0])).map_err(|e| e.to_string())?;
                     let mut opened = Trace {
                         line: step.line,
                         name: a[0].clone(),
@@ -526,7 +558,12 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
                     session.report_edit(step.name, model_notice);
                     for saved in saved {
                         let path = out.join(&saved.name);
-                        write(&path, &saved.bytes)?;
+                        // Windows 版の明示保存は最後に指定した大文字小文字を残す。
+                        let existing = mds_formats::path::resolve_ci(out, &saved.name);
+                        write(existing.as_deref().unwrap_or(&path), &saved.bytes)?;
+                        if let Some(old) = existing.filter(|p| *p != path) {
+                            std::fs::rename(old, &path).map_err(|e| e.to_string())?;
+                        }
                         if step.name == "save pmm" {
                             runner.doc.saved_projects.push(path);
                             runner.doc.editor.modified = false;

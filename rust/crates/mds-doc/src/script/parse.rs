@@ -208,7 +208,7 @@ pub fn parse(input: &str) -> Result<Vec<Step<'_>>, String> {
             let target = &args[0];
             if target.contains(['\\', '/', ':'])
                 || matches!(
-                    target.as_str(),
+                    target.to_ascii_lowercase().as_str(),
                     "." | ".." | "manifest.tsv" | "messages.tsv"
                 )
             {

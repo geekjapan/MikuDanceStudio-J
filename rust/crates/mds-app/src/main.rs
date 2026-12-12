@@ -10,17 +10,23 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("--mds-script") => mds_app::script::run(&args[1..]),
         Some("--mds-trace") => dump::run_trace(&args[1..]),
         Some("--frame-dump") => frame_dump(&args[1..]),
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [<pmm>] | --frame-dump <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames>".into())
+            Err("usage: mds-app [<pmm>] | --frame-dump <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-script <script> <out-dir>".into())
         }
         pmm => window::run(pmm.map(Into::into)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("mds-app: {e}");
+            let tool = if args.first().is_some_and(|a| a == "--mds-script") {
+                "mds-script"
+            } else {
+                "mds-app"
+            };
+            eprintln!("{tool}: {e}");
             ExitCode::FAILURE
         }
     }

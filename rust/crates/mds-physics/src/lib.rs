@@ -651,8 +651,20 @@ impl PhysicsScene {
     /// Appends the lines of `frame`: per model the pose lines, then a
     /// `rigid` line per body (world origin and rotation).
     pub fn write_frame(&self, out: &mut String, frame: u32) -> Result<(), String> {
+        self.write_trace_block(out, frame, true)
+    }
+
+    /// スクリプトの trace は剛体だけを出力し、--mds-trace はモデルの姿勢も出力する。
+    pub fn write_trace_block(
+        &self,
+        out: &mut String,
+        frame: u32,
+        include_pose: bool,
+    ) -> Result<(), String> {
         for (model, bodies) in self.scene.models.iter().zip(&self.bodies) {
-            mds_pose::trace::write_model(out, frame, model)?;
+            if include_pose {
+                mds_pose::trace::write_model(out, frame, model)?;
+            }
             for (i, &body) in bodies.iter().enumerate() {
                 if body.is_null() {
                     return Err(format!("model {} rigid body {i} has no body", model.slot));

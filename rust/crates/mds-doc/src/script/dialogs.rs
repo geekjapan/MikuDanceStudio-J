@@ -254,7 +254,8 @@ impl OutsideParentDialog {
             .ok_or_else(|| "no such selector".into())
     }
 
-    pub(super) fn run(&mut self, doc: &mut Document, w: &[&str]) -> Result<bool, String> {
+    pub(super) fn run(&mut self, host: &mut impl super::Host, w: &[&str]) -> Result<bool, String> {
+        let doc = host.borrow();
         match w {
             ["select", "669", i] => {
                 let i = item(i)?;
@@ -293,15 +294,15 @@ impl OutsideParentDialog {
                     selector: self.selector as u32,
                     parent,
                 };
-                doc.apply(cmd).map_err(e)?;
+                host.apply_command(cmd)?;
             }
             ["click", "632"] => {
                 let cmd = Command::RegisterOutsideParents(self.records.clone());
-                doc.apply(cmd).map_err(e)?;
+                host.apply_command(cmd)?;
             }
             // Its cancel ends the dialog with IDOK.
             ["cancel"] => {
-                doc.apply(Command::CloseOutsideParentDialog).map_err(e)?;
+                host.apply_command(Command::CloseOutsideParentDialog)?;
                 return Ok(true);
             }
             _ => return Err("not ported".into()),

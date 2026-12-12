@@ -90,10 +90,8 @@
 //!   world it has; a failing motion load requests no settle.
 //! * The model-name fallbacks of the loaders (unmappable characters, the
 //!   `Null_NN` names of textures and materials).
-//! * Bone matrices are those of the saved pose without physics, and
-//!   without outside parents in other models, wherever the C++ reads the
-//!   frame loop's `matInit` ([`Command::SetCameraReference`],
-//!   [`Command::SetCameraParentModel`], [`Command::ApplyOutsideParent`]).
+//! * Document 単体のカメラ参照・外部親には保存姿勢を使う。エディターは
+//!   物理更新後のモデルからカメラの参照点と外部親の行列を取得する。
 //! * The runtime state of the background media (size, frame range, decoded
 //!   frames): [`background`] keeps what the PMM saves.
 //!
@@ -2236,7 +2234,8 @@ impl Document {
             }
             Command::SetModelPath { slot, path } => self.set_model_path(slot, &path)?,
             Command::ApplyOutsideParent { selector, parent } => {
-                self.apply_outside_parent(selector, parent)?
+                let models: Vec<_> = panel::posed_scene(self).into_iter().flatten().collect();
+                self.apply_outside_parent(selector, parent, &models)?
             }
             Command::RegisterOutsideParents(records) => self.register_outside_parents(&records)?,
             Command::CloseOutsideParentDialog => {

@@ -375,17 +375,22 @@ impl Editor {
         let reload_picture = matches!(&cmd, LoadBackgroundPicture { .. });
         let files = Files::of(&self.doc);
         let physics = &mut self.physics;
-        self.doc
-            .apply_with_camera_pose(cmd, &mut |doc, request| {
+        match cmd {
+            ApplyOutsideParent { selector, parent } => {
+                self.doc
+                    .apply_outside_parent(selector, parent, &physics.scene.models)
+            }
+            _ => self.doc.apply_with_camera_pose(cmd, &mut |doc, request| {
                 live_camera_anchors(doc, &mut physics.scene, request)
-            })
-            .inspect_err(|e| match e {
-                // 新しいメディアの読み込みに失敗したときも、前の描画内容を残さない。
-                mds_doc::Error::BackgroundPicture(_) => self.assets.picture = None,
-                mds_doc::Error::BackgroundMovie(_) => self.assets.movie = None,
-                _ => {}
-            })
-            .map_err(describe)?;
+            }),
+        }
+        .inspect_err(|e| match e {
+            // 新しいメディアの読み込みに失敗したときも、前の描画内容を残さない。
+            mds_doc::Error::BackgroundPicture(_) => self.assets.picture = None,
+            mds_doc::Error::BackgroundMovie(_) => self.assets.movie = None,
+            _ => {}
+        })
+        .map_err(describe)?;
         if let Some(m) = physics_mode {
             // `ModelKinematicSync` of every model (`command_view_menu.cpp:1048` to `:1110`).
             self.physics.set_physics_mode(m)?;
@@ -609,6 +614,8 @@ impl Editor {
         self.stopped()?;
         self.apply(Command::SetFrame(frame))?;
         self.physics.seek(frame);
+        // seek がリセットを予約済み。次の編集で同じ要求を処理しない。
+        self.doc.edit.physics_reset_pending = false;
         audio::frame_moved(self.wave.as_ref(), frame);
         Ok(())
     }
@@ -619,6 +626,7 @@ impl Editor {
         self.apply(Command::StepFrame { forward })?;
         let frame = self.current_frame();
         self.physics.step_frame(frame, forward);
+        self.doc.edit.physics_reset_pending = false;
         audio::frame_moved(self.wave.as_ref(), frame);
         Ok(())
     }
@@ -662,6 +670,7 @@ impl Editor {
             self.sync_keys()?;
         }
         self.physics.stop_playback(frame);
+        self.doc.edit.physics_reset_pending = false;
         Ok(())
     }
 

@@ -1,10 +1,10 @@
 id	kind	label_ja	label_en	cpp_handler	area	rust
 menu:204	menu	新規(&N)	new(&N)	src/window/command_dispatch.cpp:455	file	ui::file::new_scene
-menu:205	menu	開く(&O)	open(&O)	src/window/command_dispatch.cpp:458	file	
+menu:205	menu	開く(&O)	open(&O)	src/window/command_dispatch.cpp:458	file	ui::file::open
 menu:207	menu	上書き保存(&S)	save(&S)	src/window/command_dispatch.cpp:464	file	ui::file::save
 menu:208	menu	名前を付けて保存(&A)	save as(&A)	src/window/command_dispatch.cpp:478	file	ui::file::save_as
-menu:223	menu	AVIファイルに出力(&V)	render to AVI file(&V)	src/window/command_file_menu.cpp:1183	file	
-menu:276	menu	画像ファイルに出力(&B)	render to picture file(&B)	src/window/command_view_menu.cpp:1243	file	
+menu:223	menu	AVIファイルに出力(&V)	render to AVI file(&V)	src/window/command_file_menu.cpp:1183	file	ui::file::record
+menu:276	menu	画像ファイルに出力(&B)	render to picture file(&B)	src/window/command_view_menu.cpp:1243	file	ui::file::render_picture
 menu:202	menu	ポーズデータ読込(&P)	load pose data(&P)	src/window/command_dispatch.cpp:449	file	ui::file::load_pose
 menu:203	menu	ポーズデータ保存(&Q)	save pose data(&Q)	src/window/command_dispatch.cpp:452	file	ui::file::save_pose
 menu:209	menu	モーションデータ読込(&M)	load motion data(&M)	src/window/command_dispatch.cpp:481	file	ui::file::load_motion
@@ -14,7 +14,7 @@ menu:284	menu	ﾌﾚｰﾑ移動時WAVを鳴らす(&F)	play WAV with frame(&F)	s
 menu:297	menu	WAVファイルを鳴らさない(&D)	not play WAV file(&D)	src/window/command_view_menu.cpp:1679	file	ui::file::toggle_wave_muted
 menu:301	menu	ﾃﾞﾌｫﾙﾄﾌｫﾙﾀﾞを前回位置とする(&E)	set default folder to previous(&E)	src/window/command_view_menu.cpp:1849	file	ui::file::toggle_previous_folder
 menu:200	menu	終了(&X)	Exit(&X)	src/window/command_dispatch.cpp:413	file	ui::file::exit
-menu:300	menu	ボーン・カメラ数値入力(&O)	bone camera numeric input(&O)	src/window/command_view_menu.cpp:1740	edit	
+menu:300	menu	ボーン・カメラ数値入力(&O)	bone camera numeric input(&O)	src/window/command_view_menu.cpp:1740	edit	ui::edit::numeric_input
 menu:302	menu	ボーン・カメラ角度0化(&Z)	bone camera angle initialize(&Z)	src/window/command_view_menu.cpp:1864	edit	ui::edit::reset_rotation
 menu:222	menu	不要ﾌﾚｰﾑ削除(&D)	delete unused frame(&D)	src/window/command_file_menu.cpp:1118	edit	ui::edit::remove_unused
 menu:237	menu	ｶﾒﾗﾌﾚｰﾑすべて選択(&C)	select all camera frame(&C)	src/window/command_file_menu.cpp:1964	edit	ui::edit::select_camera
@@ -89,17 +89,17 @@ menu:273	menu	物理影響ボーン選択(&B)	select physical bone(&B)	src/windo
 menu:274	menu	全ての物理ONフレーム(X印)選択(&X)	select physics ON frame(X mark)(&X)	src/window/command_view_menu.cpp:1208	physics	ui::physics::select_physics_on_frames
 menu:275	menu	物理ON/OFFフレーム変換(&C)	change physics ON/OFF frame(&C)	src/window/command_view_menu.cpp:1222	physics	ui::physics::frame_conversion
 menu:267	menu	物理エンジンについて(&A)	about physical engine(&A)	src/window/command_view_menu.cpp:1135	physics	ui::physics::about
-menu:291	menu	Kinect(&K)	Kinect(&K)	src/window/command_view_menu.cpp:1550	mocap	
+menu:291	menu	Kinect(&K)	Kinect(&K)	src/window/command_view_menu.cpp:1550	mocap	ui::mocap::kinect
 menu:292	menu	ｷｬﾌﾟﾁｬ(&C)	capture(&C)	src/window/command_view_menu.cpp:1565	mocap	ui::mocap::record
 menu:293	menu	左右反転(&R)	L-R reversing(&R)	src/window/command_view_menu.cpp:1594	mocap	ui::mocap::toggle
 menu:294	menu	ﾛｽﾄﾎﾞｰﾝ初期化(&L)	initialize lost bone(&L)	src/window/command_view_menu.cpp:1605	mocap	ui::mocap::toggle
-menu:295	menu	赤人表示(&D)	display red man(&D)	src/window/command_view_menu.cpp:1617	mocap	
-menu:296	menu	oniﾌｧｲﾙ読込(&O)	load oni-file(&O)	src/window/command_view_menu.cpp:1638	mocap	
+menu:295	menu	赤人表示(&D)	display red man(&D)	src/window/command_view_menu.cpp:1617	mocap	ui::mocap::toggle
+menu:296	menu	oniﾌｧｲﾙ読込(&O)	load oni-file(&O)	src/window/command_view_menu.cpp:1638	mocap	ui::mocap::load_oni
 menu:260	menu	English Mode(&E)	Japanese Mode(&J)	src/window/command_view_menu.cpp:923	help	ui::help::toggle_language
 menu:259	menu	英語名編集(&E)	edit English name(&E)	src/window/command_view_menu.cpp:903	help	ui::help::open_dialog
 menu:261	menu	ﾄｩｰﾝﾃｸｽﾁｬ変更(&T)	toon texture(&T)	src/window/command_view_menu.cpp:936	help	ui::help::open_dialog
-menu:262	menu	物理演算編集(&B)	physics model(&B)	src/window/command_view_menu.cpp:963	help	
-menu:263	menu	拡張モデル保存(&P)	save enhanced model(&P)	src/window/command_view_menu.cpp:989	help	
+menu:262	menu	物理演算編集(&B)	physics model(&B)	src/window/command_view_menu.cpp:963	help	dlg:IDD_PHYSICS_MODEL
+menu:263	menu	拡張モデル保存(&P)	save enhanced model(&P)	src/window/command_view_menu.cpp:989	help	ui::help::save_enhanced_model
 menu:278	menu	ﾃｸｽﾁｬ読直し(&R)	restore texture(&R)	src/window/command_view_menu.cpp:1343	help	ui::help::reload_textures
 menu:201	menu	ﾊﾞｰｼﾞｮﾝ情報(&I)	About(&A)	src/window/command_dispatch.cpp:418	help	ui::help::about
 ctl:400	button	元に戻す	undo	src/window/command_frame_edit.cpp:1382	timeline	Command::UndoButton
@@ -273,7 +273,7 @@ ctl:567	button	＋	+	src/window/command_frame_register.cpp:886	shadow-panel	Comm
 dlg:IDD_CENTER_POSITION_BIAS	dialog	バイアス付加	apply center position bias	src/window/command_file_menu.cpp:1051	dialog	ui::dialog::bias_body
 dlg:IDD_FRAME_SCALE	dialog	時間拡大(縮小)率	expand/shrink	src/window/command_frame_edit.cpp:1696	dialog	ui::dialog::scale_body
 dlg:IDD_SCREEN_SIZE	dialog	出力画面サイズ変更	screen size	src/window/command_file_menu.cpp:1013	dialog	ui::dialog::screen_body
-dlg:IDD_AVI_OUTPUT	dialog	AVI出力設定	AVI-out	src/window/command_file_menu.cpp:1220	dialog	
+dlg:IDD_AVI_OUTPUT	dialog	AVI出力設定	AVI-out	src/window/command_file_menu.cpp:1220	dialog	ui::dialog::avi_body
 dlg:IDD_FRAME_SHIFT	dialog	シフトするﾌﾚｰﾑ数	frame number to shift	src/window/command_file_menu.cpp:1250	dialog	ui::dialog::shift_body
 dlg:IDD_REGISTER_BLINKING	dialog	まばたき登録	register blinking	src/window/command_file_menu.cpp:1383	dialog	ui::dialog::blink_body
 dlg:IDD_CAMERA_FRAME_MULTIPLY	dialog	ｶﾒﾗﾌﾚｰﾑ位置角度補正	multiply of camera frame position-angle	src/window/command_file_menu.cpp:1948	dialog	ui::dialog::camera_multiply_body
@@ -282,18 +282,18 @@ dlg:IDD_ACCESSORY_ORDER	dialog	アクセサリ設定	accessory	src/window/comman
 dlg:IDD_BONE_FRAME_MULTIPLY	dialog	ﾎﾞｰﾝﾌﾚｰﾑ位置角度補正	multiply of bone position-angle	src/window/command_view_menu.cpp:803	dialog	ui::dialog::bone_multiply_body
 dlg:IDD_MORPH_MULTIPLY	dialog	表情大きさ補正	multiply of facial expression 	src/window/command_view_menu.cpp:821	dialog	ui::dialog::morph_multiply_body
 dlg:IDD_EDGE_THICKNESS	dialog	エッジ太さ設定	thickness of edge line	src/window/command_view_menu.cpp:841	dialog	ui::dialog::edge_body
-dlg:IDD_BONE_NUMERIC_INPUT	dialog	数値入力(ボーン)	numeric input(bone)	src/window/command_view_menu.cpp:1818	dialog	
-dlg:IDD_CAMERA_NUMERIC_INPUT	dialog	数値入力(カメラ)	numeric input(camera)	src/window/command_view_menu.cpp:1760	dialog	
-dlg:IDD_ENGLISH_NAMES	dialog	英語名編集(半角英数字で入力、Enterキーで決定)	If name is writen by Japanese Font,Rename it to English Font.	src/window/command_view_menu.cpp:911	dialog	
+dlg:IDD_BONE_NUMERIC_INPUT	dialog	数値入力(ボーン)	numeric input(bone)	src/window/command_view_menu.cpp:1818	dialog	ui::dialog::ok_bone_numeric
+dlg:IDD_CAMERA_NUMERIC_INPUT	dialog	数値入力(カメラ)	numeric input(camera)	src/window/command_view_menu.cpp:1760	dialog	ui::dialog::ok_camera_numeric
+dlg:IDD_ENGLISH_NAMES	dialog	英語名編集(半角英数字で入力、Enterキーで決定)	If name is writen by Japanese Font,Rename it to English Font.	src/window/command_view_menu.cpp:911	dialog	ui::dialog::names_body
 dlg:IDD_TOON_TEXTURE	dialog	トゥーンテクスチャ	toon texture	src/window/command_view_menu.cpp:942	dialog	ui::dialog::toon_body
-dlg:IDD_PHYSICS_MODEL	dialog	物理演算モデル	physics model	src/window/command_view_menu.cpp:973	dialog	
+dlg:IDD_PHYSICS_MODEL	dialog	物理演算モデル	physics model	src/window/command_view_menu.cpp:973	dialog	ui::dialog::physm_body
 dlg:IDD_GRAVITY	dialog	重力設定	gravity setting	src/window/command_view_menu.cpp:1124	dialog	ui::dialog::gravity_body
 dlg:IDD_MODEL_DRAW_ORDER	dialog	モデル描画順設定	model disply order	src/window/command_view_menu.cpp:1519	dialog	ui::dialog::draw_order_body
 dlg:IDD_OUTSIDE_PARENT	dialog	外部親設定	outside parent(OP) setting	src/window/command_frame_edit.cpp:1351	dialog	ui::dialog::op_body
 dlg:IDD_MODEL_CALCULATE_ORDER	dialog	モデル計算順設定	model calculate order	src/window/command_view_menu.cpp:1532	dialog	ui::dialog::calc_order_body
 dlg:IDD_PHYSICS_FRAME_CONVERSION	dialog	物理ON/OFFフレーム変換	change physics ON/OFF frame	src/window/command_view_menu.cpp:1227	dialog	ui::dialog::physics_body
-dlg:IDD_PMM_MISSING_MODEL	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1056	dialog	
-dlg:IDD_PMM_MODEL_MISMATCH	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1289	dialog	
+dlg:IDD_PMM_MISSING_MODEL	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1056	dialog	ui::dialog::missing_body
+dlg:IDD_PMM_MODEL_MISMATCH	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1289	dialog	ui::dialog::mismatch_body
 key:B	key	背景黒化(&D)	Toggle black/white background	src/app/key_ladder.cpp:49	background	ui::background::toggle_black
 key:V	key	半透明化(Vｷｰ)	Toggle transparent models	src/app/key_ladder.cpp:79	view	ui::view::update
 key:Ctrl+V	key	ﾍﾟｰｽﾄ	Paste frames (not while playing)	src/app/key_ladder.cpp:66	timeline	ui::timeline::paste
@@ -347,12 +347,12 @@ key:Numpad8	key		Yaw 180 degrees	src/app/pump_navigation.cpp:448	viewport	ui::vi
 mouse:bone-pick	mouse		Click a bone marker to select it; Shift toggles; repeated clicks cycle overlapping markers	src/app/frame_modes.cpp:289	viewport	ui::viewport::pick
 mouse:bone-box-select	mouse		Drag a box to select bones (BOX select mode); Shift adds	src/app/frame_modes.cpp:298	viewport	ui::viewport::box_select
 mouse:bone-drag	mouse		Left drag on a gizmo handle edits the selected bones; Shift coarse (x5), Ctrl fine (x0.1); all selected root bones follow	src/app/frame_modes_bone.cpp:373	viewport	ui::viewport::drag
-mouse:record-drag	mouse		While an accessory or light record is edited the same gizmo drags edit its fields instead of a bone	src/app/frame_modes_bone.cpp:158	viewport	
+mouse:record-drag	mouse		While an accessory or light record is edited the same gizmo drags edit its fields instead of a bone	src/app/frame_modes_bone.cpp:158	viewport	ui::viewport::record_drag
 mouse:rmb-drag	mouse		Right drag: orbit the camera (yaw/pitch)	src/app/pump_navigation.cpp:339	viewport	ui::viewport::view_drag
 mouse:shift-rmb-drag	mouse		Shift + right drag: pan the view offsets (model mode)	src/app/pump_navigation.cpp:330	viewport	ui::viewport::view_drag
 mouse:ctrl-rmb-drag	mouse		Ctrl + right drag: dolly the camera distance	src/app/pump_navigation.cpp:335	viewport	ui::viewport::view_drag
 mouse:mmb-drag	mouse		Middle drag: pan the view offsets (model mode) or the camera target; Shift fast, Ctrl fine	src/app/pump_navigation.cpp:367	viewport	ui::viewport::view_drag
-mouse:wheel	mouse		Wheel: dolly the camera distance or the camera target; over the timeline strip while playing it scrolls the strip	src/window/ui_scroll_mouse.cpp:154	viewport	
+mouse:wheel	mouse		Wheel: dolly the camera distance or the camera target; over the timeline strip while playing it scrolls the strip	src/window/ui_scroll_mouse.cpp:154	viewport	ui::viewport::input_at
 mouse:timeline-margin-click	mouse		Click the margin column of a row to toggle its display flag	src/window/ui_editor_click.cpp:439	timeline	ui::timeline::click_margin
 mouse:timeline-name-click	mouse		Click a bone/morph row name to select the row and insert a key	src/window/ui_editor_click.cpp:461	timeline	ui::timeline::click_name
 mouse:timeline-cell-click	mouse		Click timeline cells to select keys or ranges	src/window/ui_editor_click.cpp:685	timeline	ui::timeline::click_cell
@@ -363,11 +363,11 @@ mouse:timeline-key-drag	mouse		Drag selected keys sideways to move them to other
 mouse:timeline-hover	mouse		Hover highlight of timeline rows and cells	src/window/ui_mousemove.cpp:406	timeline	ui::timeline::grid
 mouse:curve-point-drag	mouse		Drag the interpolation curve control points	src/window/ui_mousemove.cpp:626	timeline	ui::timeline::drag_curve_point
 mouse:sidebar-resize	mouse		Drag the sidebar edge to resize it	src/window/ui_mousemove.cpp:297	view	ui::timeline::sidebar
-mouse:rmb-dblclick	mouse		Right double click: switch the panel mode and park the cursor on the viewport tools	src/window/ui_mouse_misc.cpp:284	viewport	
+mouse:rmb-dblclick	mouse		Right double click: switch the panel mode and park the cursor on the viewport tools	src/window/ui_mouse_misc.cpp:284	viewport	ui::viewport::double_click
 mouse:tool-view-dolly	mouse		Top-right view tool 1: left drag dollies the camera distance	src/app/frame_modes.cpp:527	viewport	ui::viewport::input
 mouse:tool-view-pan	mouse		Top-right view tool 2: left drag pans the view offsets (model mode) or the camera target	src/app/frame_modes.cpp:530	viewport	ui::viewport::input
-mouse:tool-rotate-gizmo-x	mouse		Rotate mode, horizontal gizmo handle: rotate the selected bones around the camera X axis	src/app/frame_modes.cpp:688	viewport	
-mouse:tool-rotate-gizmo-y	mouse		Rotate mode, vertical gizmo handle: rotate the selected bones around the camera Y axis	src/app/frame_modes.cpp:688	viewport	
+mouse:tool-rotate-gizmo-x	mouse		Rotate mode, horizontal gizmo handle: rotate the selected bones around the camera X axis	src/app/frame_modes.cpp:688	viewport	ui::viewport::rotate
+mouse:tool-rotate-gizmo-y	mouse		Rotate mode, vertical gizmo handle: rotate the selected bones around the camera Y axis	src/app/frame_modes.cpp:688	viewport	ui::viewport::rotate
 mouse:tool-rotate-gizmo-ring	mouse		Rotate mode, gizmo ring: rotate the selected bones in the view plane	src/app/frame_modes.cpp:688	viewport	ui::viewport::rotate
 mouse:tool-move-gizmo-horizontal	mouse		Move mode, right gizmo handle: move the selected root bones horizontally	src/app/frame_modes.cpp:700	viewport	ui::viewport::move_screen
 mouse:tool-move-gizmo-vertical	mouse		Move mode, upper gizmo handle: move the selected bones vertically	src/app/frame_modes.cpp:706	viewport	ui::viewport::move_screen
@@ -385,7 +385,7 @@ mouse:tool-camera-rotate-x	mouse		Camera mode, upper tool row X: rotate the came
 mouse:tool-camera-rotate-y	mouse		Camera mode, upper tool row Y: rotate the camera (or the selected accessory) around Y	src/app/frame_modes.cpp:651	viewport	ui::viewport::drag
 mouse:tool-camera-rotate-z	mouse		Camera mode, upper tool row Z: rotate the camera (or the selected accessory) around Z	src/app/frame_modes.cpp:651	viewport	ui::viewport::drag
 mouse:tool-coordinate-cycle	mouse		Click the coordinate-system tool to cycle the transform target (camera, light, accessory)	src/app/frame_modes.cpp:363	viewport	ui::viewport::cycle_coordinate
-drop:pmm	drop		Drop a .pmm file on the window to load it	src/window/ui_dropfiles.cpp:144	file	
+drop:pmm	drop		Drop a .pmm file on the window to load it	src/window/ui_dropfiles.cpp:144	file	ui::file::drop_files
 drop:pmd	drop		Drop a .pmd file on the window to load it	src/window/ui_dropfiles.cpp:166	file	ui::file::drop_files
 drop:pmx	drop		Drop a .pmx file on the window to load it	src/window/ui_dropfiles.cpp:167	file	ui::file::drop_files
 drop:vpd	drop		Drop a .vpd file on the window to load it	src/window/ui_dropfiles.cpp:176	file	ui::file::drop_files
@@ -397,7 +397,7 @@ drop:bmp	drop		Drop a .bmp file on the window to load it	src/window/ui_dropfiles
 drop:jpg	drop		Drop a .jpg file on the window to load it	src/window/ui_dropfiles.cpp:238	file	ui::file::drop_files
 drop:wav	drop		Drop a .wav file on the window to load it	src/window/ui_dropfiles.cpp:240	file	ui::file::drop_files
 drop:vsq	drop		Drop a .vsq file on the window to load it	src/window/ui_dropfiles.cpp:251	file	ui::file::drop_files
-drop:oni	drop		Drop a .oni file on the window to load it	src/window/ui_dropfiles.cpp:265	file	
+drop:oni	drop		Drop a .oni file on the window to load it	src/window/ui_dropfiles.cpp:265	file	ui::mocap::load_oni_path
 menu:mme-40005	menu	特效配置(&M)	Effect Mapping(&M)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:364	mme	ui::mme::open_mapping
 menu:mme-40006	menu	使用特效(&E) Ctrl+Shift+E	Enable Effect(&E) Ctrl+Shift+E	third_party/mmeffect/src/mmeffect/mme_ui.cpp:367	mme	ui::mme::toggle_effects
 menu:mme-40001	menu	自动更新(&O)	Auto Reload(&O)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:331	mme	ui::mme::toggle_auto_reload

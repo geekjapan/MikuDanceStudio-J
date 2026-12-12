@@ -1159,6 +1159,7 @@ fn open_physics_model(ctx: &mut Ctx) -> Result<(), String> {
     open_for_model(ctx, PHYSICS_MODEL)?;
     if copy.is_some() {
         ctx.editor.doc.edit.physics_scratch = copy;
+        ctx.editor.doc.edit.physics_sources = None;
     }
     if let Ok((egui, _, form)) = open_form(ctx) {
         publish_record(&egui, PHYSICS_MODEL, &form);
@@ -2257,63 +2258,48 @@ pub fn op_record(ctx: &Ctx, n: usize) -> Option<OutsideParent> {
 
 // ---- 259: English names ---------------------------------------------------------------------
 
-/// The English section of the selected PMD (`Pmd::extension`), which holds the names of the bones,
-/// morphs and bone groups the dialog edits.
-fn english_section<'a>(ctx: &'a Ctx<'_>) -> Option<&'a mds_formats::pmd::English> {
+fn english_section(ctx: &Ctx) -> Option<mds_doc::EnglishNames> {
     let i = model_panel::selected_index(&ctx.editor.doc)?;
-    match ctx.editor.doc.models.get(i)? {
-        ModelFile::Pmd(p) => p.extension.as_ref()?.english.as_ref(),
-        _ => None,
-    }
+    ctx.editor.doc.models.get(i)?.english_names()
 }
 
-/// `InitEnglishNameDialog` (`english_name_dialog.cpp:189`): the model name and comment, the
-/// first bone, morph and group, the cursors at 0. The comment's line breaks are `\n`.
+/// The same model and combo entries as the script, with LF for egui.
 fn names_init(ctx: &Ctx) -> Form {
     let Some(i) = model_panel::selected_index(&ctx.editor.doc) else {
         return Form::default();
     };
     let name = ctx.editor.doc.pmm.models[i].name_en.text.clone();
     let e = english_section(ctx);
-    let text = |v: Option<&FixedSjis<20>>| v.map_or_else(String::new, |n| n.text.clone());
     let comment = e
-        .map(|e| e.comment.text.replace("\r\n", "\n").replace('\r', "\n"))
+        .as_ref()
+        .map(|e| e.comment.replace("\r\n", "\n").replace('\r', "\n"))
         .unwrap_or_default();
+    let first = |c: usize| {
+        e.as_ref()
+            .and_then(|n| n.lists[c].first())
+            .cloned()
+            .unwrap_or_default()
+    };
     Form {
-        t: vec![
-            name,
-            comment,
-            text(e.and_then(|e| e.bone_names.first())),
-            text(e.and_then(|e| e.morph_names.first())),
-            e.and_then(|e| e.group_names.first())
-                .map_or_else(String::new, |n| n.text.clone()),
-        ],
+        t: vec![name, comment, first(0), first(1), first(2)],
         ..Form::default()
     }
 }
 
-/// The names of the three combos: bones, morphs from the second, groups.
 fn names_lists(ctx: &Ctx) -> [Vec<String>; 3] {
-    let Some(e) = english_section(ctx) else {
-        return Default::default();
-    };
-    [
-        e.bone_names.iter().map(|n| n.text.clone()).collect(),
-        e.morph_names.iter().map(|n| n.text.clone()).collect(),
-        e.group_names.iter().map(|n| n.text.clone()).collect(),
-    ]
+    english_section(ctx).map(|n| n.lists).unwrap_or_default()
 }
 
 /// `CollectEnglishNameEdit` for one box: 0 the model name, 1 the comment, 2 the bone, 3 the morph
-/// and 4 the group at the cursor of its combo. The edits the PMD cannot hold are not sent.
+/// and 4 the group at the cursor of its combo. Only existing records are edited.
 fn names_commit(ctx: &mut Ctx, f: &Form, which: usize) {
-    let lists = names_lists(ctx);
+    let Some(names) = english_section(ctx) else {
+        return;
+    };
+    let lists = names.lists;
     let (name, count) = match which {
         0 => (EnglishName::Model, 1),
-        1 => (
-            EnglishName::Comment,
-            usize::from(english_section(ctx).is_some()),
-        ),
+        1 => (EnglishName::Comment, 1),
         2 => (EnglishName::Bone(f.cursors[0] as u32), lists[0].len()),
         3 => (EnglishName::Morph(f.cursors[1] as u32 + 1), lists[1].len()),
         _ => (EnglishName::Group(f.cursors[2] as u32), lists[2].len()),
@@ -2648,18 +2634,10 @@ fn scratch<'a>(ctx: &'a mut Ctx<'_>) -> Result<&'a mut Scratch, String> {
         .ok_or_else(|| "the physics model dialog is closed".into())
 }
 
-/// The rigid bodies and joints of the selected PMD; a PMX model has none to edit.
 fn physics_source(ctx: &Ctx) -> Result<Scratch, String> {
-    let i = bound_model(ctx)?;
-    match ctx.editor.doc.models.get(i) {
-        Some(ModelFile::Pmd(p)) => Ok(p
-            .extension
-            .as_ref()
-            .and_then(|x| x.physics.as_ref())
-            .map(|p| (p.rigids.clone(), p.joints.clone().unwrap_or_default()))
-            .unwrap_or_default()),
-        _ => Err("the physics model needs a PMD model".into()),
-    }
+    ctx.editor.doc.models[bound_model(ctx)?]
+        .physics_records()
+        .map_err(|e| e.to_string())
 }
 
 /// `InitPhysicsModelDialog`: the scratch copy of the model's records, which the dialog and the
@@ -2667,6 +2645,7 @@ fn physics_source(ctx: &Ctx) -> Result<Scratch, String> {
 fn physics_ensure(ctx: &mut Ctx) -> Result<(), String> {
     if ctx.editor.doc.edit.physics_scratch.is_none() {
         ctx.editor.doc.edit.physics_scratch = Some(physics_source(ctx)?);
+        ctx.editor.doc.edit.physics_sources = None;
     }
     Ok(())
 }
@@ -3082,6 +3061,7 @@ fn physics_bones(ctx: &Ctx) -> Vec<String> {
     };
     match ctx.editor.doc.models.get(i) {
         Some(ModelFile::Pmd(p)) => p.bones.iter().map(|b| b.name.text.clone()).collect(),
+        Some(ModelFile::Pmx(p)) => p.bones.iter().map(|b| b.name.text.clone()).collect(),
         _ => Vec::new(),
     }
 }
@@ -3118,13 +3098,27 @@ fn physics_click(ctx: &mut Ctx, f: &mut Form, id: u32) -> Result<(), String> {
             show_joint(f, &j);
         }
         706 => {
-            let (rigids, joints) = scratch(ctx)?;
+            let edit = &mut ctx.editor.doc.edit;
+            let (rigids, joints) = edit
+                .physics_scratch
+                .as_mut()
+                .ok_or("the physics model dialog is closed")?;
             let Some(b) = selected_body.filter(|&b| b < rigids.len()) else {
                 return Ok(());
             };
+            let [body_ids, joint_ids] = edit
+                .physics_sources
+                .get_or_insert_with(|| [(0..rigids.len()).collect(), (0..joints.len()).collect()]);
+            if b < body_ids.len() {
+                body_ids.remove(b);
+            }
             rigids.remove(b);
-            // The joints of the body go with it; the others name the bodies as they are now.
-            joints.retain(|j| j.rigid_a as usize != b && j.rigid_b as usize != b);
+            // Keep the PMX-only metadata on the surviving rows. Newly added
+            // records are appended and have no corresponding source row.
+            let keep = |j: &Joint| j.rigid_a as usize != b && j.rigid_b as usize != b;
+            let mut rows = joints.iter();
+            joint_ids.retain(|_| rows.next().is_some_and(keep));
+            joints.retain(keep);
             for j in joints.iter_mut() {
                 for r in [&mut j.rigid_a, &mut j.rigid_b] {
                     *r -= u32::from(*r as usize > b);
@@ -3143,10 +3137,20 @@ fn physics_click(ctx: &mut Ctx, f: &mut Form, id: u32) -> Result<(), String> {
             }
         }
         737 => {
-            let joints = &mut scratch(ctx)?.1;
+            let edit = &mut ctx.editor.doc.edit;
+            let (rigids, joints) = edit
+                .physics_scratch
+                .as_mut()
+                .ok_or("the physics model dialog is closed")?;
             let Some(s) = f.ph.joint.filter(|&s| s < joints.len()) else {
                 return Ok(());
             };
+            let [_, joint_ids] = edit
+                .physics_sources
+                .get_or_insert_with(|| [(0..rigids.len()).collect(), (0..joints.len()).collect()]);
+            if s < joint_ids.len() {
+                joint_ids.remove(s);
+            }
             joints.remove(s);
             f.ph.joint = (!joints.is_empty()).then_some(0);
             let j = joints.first().cloned();
@@ -3270,7 +3274,13 @@ fn physics_select(ctx: &mut Ctx, f: &mut Form, id: u32, n: usize) -> Result<(), 
             let b = f.ph.body.ok_or("no body")?;
             let r = scratch(ctx)?.0.get_mut(b).ok_or("no such rigid body")?;
             match id {
-                707 => r.bone = n as i16 - 1,
+                707 => {
+                    r.bone = if n == 0 {
+                        -1
+                    } else {
+                        i16::try_from(n - 1).map_err(|_| "bone index out of range")?
+                    }
+                }
                 _ => r.group = n as u8,
             }
             f.ph.shown.0 = Some(r.clone());
@@ -3278,11 +3288,11 @@ fn physics_select(ctx: &mut Ctx, f: &mut Form, id: u32, n: usize) -> Result<(), 
         743 => {
             let s = f.ph.joint.ok_or("no joint")?;
             let at = match ctx.editor.doc.models.get(bound_model(ctx)?) {
-                Some(ModelFile::Pmd(p)) => {
-                    p.bones.get(n).map(|b| b.position).ok_or("no such bone")?
-                }
-                _ => return Err("no PMD model".into()),
-            };
+                Some(ModelFile::Pmd(p)) => p.bones.get(n).map(|b| b.position),
+                Some(ModelFile::Pmx(p)) => p.bones.get(n).map(|b| b.position),
+                _ => None,
+            }
+            .ok_or("no such bone")?;
             let j = scratch(ctx)?.1.get_mut(s).ok_or("no such joint")?;
             j.position = at;
             for (a, v) in at.into_iter().enumerate() {
@@ -3368,12 +3378,14 @@ fn ok_physics_model(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
     ctx.editor
         .apply(Command::SetPhysicsModel { rigids, joints })?;
     ctx.editor.doc.edit.physics_scratch = None;
+    ctx.editor.doc.edit.physics_sources = None;
     *ctx.status = preserve_notice(ctx).into();
     Ok(())
 }
 
 fn cancel_physics_model(ctx: &mut Ctx, _: &Form) {
     ctx.editor.doc.edit.physics_scratch = None;
+    ctx.editor.doc.edit.physics_sources = None;
 }
 
 fn physm_body(ui: &mut egui::Ui, ctx: &mut Ctx, f: &mut Form, en: bool) -> Done {

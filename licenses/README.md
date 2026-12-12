@@ -10,5 +10,5 @@ Written by `tools/package/licenses.py`; every package carries this folder.
 | `mingw-runtime/` | Windows package: the MinGW-w64 runtime DLLs beside the vkd3d-shader DLL (`mingw-copyright.sh`). |
 | `mds-crtmath/` | The AOCL-LibM notice of rust/crates/mds-crtmath. |
 | `rust/` | The Rust standard library of the pinned toolchain, linked into mds-app. |
-| `crates.tsv`, `THIRD-PARTY.txt` | The 254 third-party crates and their license texts. |
+| `crates.tsv`, `THIRD-PARTY.txt` | The 263 third-party crates and their license texts. |
 | `fetched/` | Texts of crates that publish none, from their repositories. |

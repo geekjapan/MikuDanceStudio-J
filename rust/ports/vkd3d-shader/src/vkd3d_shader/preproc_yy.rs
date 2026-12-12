@@ -915,7 +915,7 @@ unsafe extern "C" fn rb_postorder_head(mut iter: *mut rb_entry) -> *mut rb_entry
 }
 #[inline]
 unsafe extern "C" fn rb_postorder_next(mut iter: *mut rb_entry) -> *mut rb_entry {
-    if (*iter).parent.is_null() {
+    if (*crate::required(iter)).parent.is_null() {
         return ::core::ptr::null_mut::<rb_entry>();
     }
     if iter == (*(*iter).parent).right || (*(*iter).parent).right.is_null() {
@@ -1164,7 +1164,7 @@ unsafe extern "C" fn preproc_pop_buffer(mut ctx: *mut preproc_ctx) {
     buffer = preproc_get_top_buffer(ctx);
     if !buffer.is_null() {
         preproc_yy_switch_to_buffer(
-            (*buffer).lexer_buffer as YY_BUFFER_STATE,
+            (*crate::required(buffer)).lexer_buffer as YY_BUFFER_STATE,
             (*ctx).scanner,
         );
     }
@@ -1193,7 +1193,7 @@ unsafe extern "C" fn find_arg_expansion(
     let mut exp: *mut preproc_expansion = ::core::ptr::null_mut::<preproc_expansion>();
     let mut i: ::core::ffi::c_uint = 0;
     exp = preproc_get_top_expansion(ctx);
-    if !exp.is_null() && !(*exp).r#macro.is_null() {
+    if !exp.is_null() && !(*crate::required(exp)).r#macro.is_null() {
         i = 0 as ::core::ffi::c_uint;
         while (i as size_t) < (*(*exp).r#macro).arg_count {
             if strcmp(s, *(*(*exp).r#macro).arg_names.offset(i as isize)) == 0 {
@@ -1209,7 +1209,7 @@ unsafe extern "C" fn preproc_text_add(
     mut string: *const ::core::ffi::c_char,
 ) {
     vkd3d_string_buffer_printf(
-        &raw mut (*text).text,
+        &raw mut (*crate::required(text)).text,
         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
@@ -1239,7 +1239,7 @@ unsafe extern "C" fn preproc_push_expansion(
     exp = (*ctx).expansion_stack.offset(c2rust_fresh4 as isize);
     (*exp).text = text;
     (*exp).buffer.lexer_buffer = preproc_yy_scan_bytes(
-        (*text).text.buffer,
+        (*crate::required(text)).text.buffer,
         (*text).text.content_size as ::core::ffi::c_int,
         (*ctx).scanner,
     ) as *mut ::core::ffi::c_void;
@@ -1287,7 +1287,7 @@ unsafe extern "C" fn preproc_stringify(
     );
     expansion = find_arg_expansion(ctx, p);
     if !expansion.is_null() {
-        let mut len: size_t = (*expansion).text.content_size;
+        let mut len: size_t = (*crate::required(expansion)).text.content_size;
         let mut start: size_t = 0 as size_t;
         while len != 0
             && !strchr(
@@ -1379,7 +1379,7 @@ pub unsafe extern "C" fn preproc_yylex(
             token = (*ctx).lookahead_token;
             text = preproc_yyget_text(scanner);
         } else {
-            if (*preproc_get_top_buffer(ctx)).eof {
+            if (*crate::required(preproc_get_top_buffer(ctx))).eof {
                 preproc_pop_buffer(ctx);
                 if (*ctx).file_count == 0 {
                     return 0 as ::core::ffi::c_int;
@@ -1405,7 +1405,7 @@ pub unsafe extern "C" fn preproc_yylex(
             }
             token = preproc_lexer_lex(lval, lloc, scanner);
             if token == 0 {
-                (*preproc_get_top_buffer(ctx)).eof = r#true != 0;
+                (*crate::required(preproc_get_top_buffer(ctx))).eof = r#true != 0;
                 if (*ctx).expansion_count != 0 {
                     continue;
                 }
@@ -1898,7 +1898,7 @@ pub unsafe extern "C" fn preproc_yylex(
                                         .arg_count
                                         .wrapping_add(1);
                                     if !current_arg.is_null() {
-                                        (*current_arg).location = *lloc;
+                                        (*crate::required(current_arg)).location = *lloc;
                                     }
                                 } else if !current_arg.is_null() {
                                     preproc_text_add(current_arg, text);
@@ -3971,7 +3971,7 @@ pub unsafe extern "C" fn preproc_lexer_parse(
         source_name = vkd3d_strdup(loc.source_name);
         if !source_name.is_null() {
             i = 0 as ::core::ffi::c_uint;
-            while i < (*ctx.preprocess_info).macro_count {
+            while i < (*crate::required(ctx.preprocess_info)).macro_count {
                 let mut body: vkd3d_string_buffer = vkd3d_string_buffer {
                     buffer: ::core::ptr::null_mut::<::core::ffi::c_char>(),
                     buffer_size: 0,
@@ -3986,14 +3986,14 @@ pub unsafe extern "C" fn preproc_lexer_parse(
                     b"%s\0".as_ptr() as *const ::core::ffi::c_char,
                     [
                         crate::c2rust_stable_varargs::Slot {
-                            pointer: ((*(*ctx.preprocess_info).macros.offset(i as isize))
+                            pointer: ((*(*crate::required(ctx.preprocess_info)).macros.offset(i as isize))
                                 .value) as *const ::core::ffi::c_void,
                         },
                     ]
                         .as_ptr(),
                 );
                 name = vkd3d_strdup(
-                    (*(*ctx.preprocess_info).macros.offset(i as isize)).name,
+                    (*(*crate::required(ctx.preprocess_info)).macros.offset(i as isize)).name,
                 );
                 if name.is_null() {
                     vkd3d_string_buffer_cleanup(&raw mut body);
@@ -4065,7 +4065,7 @@ pub unsafe extern "C" fn preproc_lexer_parse(
                             b"%s \0".as_ptr() as *const ::core::ffi::c_char,
                             [
                                 crate::c2rust_stable_varargs::Slot {
-                                    pointer: ((*ctx.text_func.r#macro).name)
+                                    pointer: ((*crate::required(ctx.text_func.r#macro)).name)
                                         as *const ::core::ffi::c_void,
                                 },
                             ]
@@ -4409,7 +4409,7 @@ unsafe extern "C" fn preproc_lexer_lex(
                                     preproc_expansion,
                                 >();
                                 exp = preproc_get_top_expansion(ctx);
-                                if !exp.is_null() && !(*exp).r#macro.is_null()
+                                if !exp.is_null() && !(*crate::required(exp)).r#macro.is_null()
                                     && (*(*exp).r#macro).arg_count != 0
                                 {
                                     return preproc_yytokentype::T_HASHSTRING.0;
@@ -5019,7 +5019,7 @@ pub unsafe extern "C" fn preproc_yy_switch_to_buffer(
 }
 unsafe extern "C" fn preproc_yy_load_buffer_state(mut yyscanner: yyscan_t) {
     let mut yyg: *mut yyguts_t = yyscanner as *mut yyguts_t;
-    (*yyg).yy_n_chars = (**(*yyg)
+    (*crate::required(yyg)).yy_n_chars = (**(*yyg)
         .yy_buffer_stack
         .offset((*yyg).yy_buffer_stack_top as isize))
         .yy_n_chars;
@@ -5076,7 +5076,7 @@ pub unsafe extern "C" fn preproc_yy_delete_buffer(
         return;
     }
     if b
-        == if !(*yyg).yy_buffer_stack.is_null() {
+        == if !(*crate::required(yyg)).yy_buffer_stack.is_null() {
             *(*yyg).yy_buffer_stack.offset((*yyg).yy_buffer_stack_top as isize)
         } else {
             ::core::ptr::null_mut::<yy_buffer_state>()
@@ -5086,7 +5086,7 @@ pub unsafe extern "C" fn preproc_yy_delete_buffer(
             yy_buffer_state,
         >();
     }
-    if (*b).yy_is_our_buffer != 0 {
+    if (*crate::required(b)).yy_is_our_buffer != 0 {
         preproc_yyfree((*b).yy_ch_buf as *mut ::core::ffi::c_void, yyscanner);
     }
     preproc_yyfree(b as *mut ::core::ffi::c_void, yyscanner);
@@ -5099,7 +5099,7 @@ unsafe extern "C" fn preproc_yy_init_buffer(
     let mut oerrno: ::core::ffi::c_int = *__errno_location();
     let mut yyg: *mut yyguts_t = yyscanner as *mut yyguts_t;
     preproc_yy_flush_buffer(b, yyscanner);
-    (*b).yy_input_file = file;
+    (*crate::required(b)).yy_input_file = file;
     (*b).yy_fill_buffer = 1 as ::core::ffi::c_int;
     if b
         != if !(*yyg).yy_buffer_stack.is_null() {
@@ -5123,7 +5123,7 @@ pub unsafe extern "C" fn preproc_yy_flush_buffer(
     if b.is_null() {
         return;
     }
-    (*b).yy_n_chars = 0 as ::core::ffi::c_int;
+    (*crate::required(b)).yy_n_chars = 0 as ::core::ffi::c_int;
     *(*b).yy_ch_buf.offset(0isize) = YY_END_OF_BUFFER_CHAR as ::core::ffi::c_char;
     *(*b).yy_ch_buf.offset(1isize) = YY_END_OF_BUFFER_CHAR as ::core::ffi::c_char;
     (*b).yy_buf_pos = (*b).yy_ch_buf.offset(0isize);
@@ -5178,7 +5178,7 @@ pub unsafe extern "C" fn preproc_yypush_buffer_state(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn preproc_yypop_buffer_state(mut yyscanner: yyscan_t) {
     let mut yyg: *mut yyguts_t = yyscanner as *mut yyguts_t;
-    if if !(*yyg).yy_buffer_stack.is_null() {
+    if if !(*crate::required(yyg)).yy_buffer_stack.is_null() {
         *(*yyg).yy_buffer_stack.offset((*yyg).yy_buffer_stack_top as isize)
     } else {
         ::core::ptr::null_mut::<yy_buffer_state>()
@@ -5343,7 +5343,7 @@ pub unsafe extern "C" fn preproc_yy_scan_bytes(
             yyscanner,
         );
     }
-    (*b).yy_is_our_buffer = 1 as ::core::ffi::c_int;
+    (*crate::required(b)).yy_is_our_buffer = 1 as ::core::ffi::c_int;
     return b;
 }
 unsafe extern "C" fn yy_push_state(
@@ -5647,7 +5647,7 @@ pub unsafe extern "C" fn preproc_yylex_init_extra(
 }
 unsafe extern "C" fn yy_init_globals(mut yyscanner: yyscan_t) -> ::core::ffi::c_int {
     let mut yyg: *mut yyguts_t = yyscanner as *mut yyguts_t;
-    (*yyg).yy_buffer_stack = ::core::ptr::null_mut::<YY_BUFFER_STATE>();
+    (*crate::required(yyg)).yy_buffer_stack = ::core::ptr::null_mut::<YY_BUFFER_STATE>();
     (*yyg).yy_buffer_stack_top = 0 as size_t;
     (*yyg).yy_buffer_stack_max = 0 as size_t;
     (*yyg).yy_c_buf_p = ::core::ptr::null_mut::<::core::ffi::c_char>();
@@ -5665,7 +5665,7 @@ pub unsafe extern "C" fn preproc_yylex_destroy(
     mut yyscanner: yyscan_t,
 ) -> ::core::ffi::c_int {
     let mut yyg: *mut yyguts_t = yyscanner as *mut yyguts_t;
-    while !if !(*yyg).yy_buffer_stack.is_null() {
+    while !if !(*crate::required(yyg)).yy_buffer_stack.is_null() {
         *(*yyg).yy_buffer_stack.offset((*yyg).yy_buffer_stack_top as isize)
     } else {
         ::core::ptr::null_mut::<yy_buffer_state>()

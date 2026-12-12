@@ -257,6 +257,8 @@ pub struct Host {
     snapshots: SnapshotCache,
     /// 再生中は直近のフレームで使わなかった退避先も残す。
     pub playing: bool,
+    /// SAS の材質別手法選択専用。wgpu の検証には影響しない。
+    pub skip_validation: bool,
     last_light_view_projection: Mat,
     target: Option<Target>,
     /// GUI の AA 設定。ダンプの標準描画は従来の 4 倍を保つ。
@@ -531,6 +533,7 @@ impl Host {
             zplot: None,
             snapshots: Default::default(),
             playing: false,
+            skip_validation: false,
             last_light_view_projection: [0.0; 16],
             target: None,
             window_samples: None,
@@ -1387,7 +1390,8 @@ impl Host {
                     Subset::Hide => false,
                     Subset::Host => true,
                     Subset::Effect(e) => {
-                        select_technique(&self.effects[e].effect, mode, s, m).is_none()
+                        select_technique(&self.effects[e].effect, mode, s, m, self.skip_validation)
+                            .is_none()
                     }
                 };
                 plan.host.push(MaterialPasses {
@@ -1588,7 +1592,7 @@ impl Host {
                 };
                 // MmeApplyModelRenderSnapshot は手法のない場合もパラメーターを束縛する。
                 effect.bind(&input);
-                let tech = select_technique(effect, mode, s, m)
+                let tech = select_technique(effect, mode, s, m, self.skip_validation)
                     .and_then(|h| effect.sas.techniques.iter().position(|t| t.fx == h));
                 if let Some(tech) = tech {
                     // 投影は先にステンシルを取った材質が残るため、標準描画も材質順を守る。
@@ -1813,15 +1817,17 @@ fn select_technique(
     mode: i32,
     subset: usize,
     material: &crate::model::Material,
+    skip_validation: bool,
 ) -> Option<usize> {
     let object = matches!(mode, PASS_OBJECT | PASS_OBJECT_SS);
-    mds_mme::plan::select(
+    mds_mme::plan::select_with_validation(
         &effect.sas,
         mode,
         subset as i32,
         object && material.has_texture,
         object && material.sphere_mode > 0,
         object && material.toon,
+        skip_validation,
     )
     .0
 }

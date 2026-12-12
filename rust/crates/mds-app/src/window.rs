@@ -47,11 +47,14 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
             let max = state.device.limits().max_texture_dimension_2d as i32;
             let mut viewport = WindowViewport::new(state)?;
             let screenshot = Screenshot::from_env();
-            let (editor, status) = ui::file::prepare_startup(
+            let (mut editor, status) = ui::file::prepare_startup(
                 editor,
                 screenshot.is_none().then_some(&cc.egui_ctx),
                 &mut viewport,
             );
+            if let Some(dir) = &root {
+                ui::mme::load_settings(dir, &mut editor);
+            }
             if screenshot.is_some() && pmm.is_some() && editor.path.is_none() {
                 return Err(status.into());
             }

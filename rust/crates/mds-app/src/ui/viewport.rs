@@ -30,6 +30,7 @@
 //! [`RecordTarget`] the dialog area keeps with [`set_record_target`].
 
 mod geometry;
+mod information;
 
 use super::{button, Ctx};
 use crate::actions::Action;
@@ -1254,10 +1255,74 @@ fn double_click(ctx: &mut Ctx) {
 
 // ---- the window ------------------------------------------------------------------------------------
 
+// SaveFlagSubsystem は通常時の位置・寸法と最大化の有無を別々に保存する。
+fn remember_placement(ui: &egui::Ui, id: egui::Id, info: &egui::ViewportInfo) {
+    if info.minimized == Some(true) {
+        return;
+    }
+    ui.data_mut(|d| {
+        let saved = d.get_temp_mut_or_default::<egui::ViewportBuilder>(id);
+        saved.maximized = info.maximized.or(saved.maximized);
+        if saved.maximized != Some(true) {
+            saved.position = info.outer_rect.map(|r| r.min).or(saved.position);
+            saved.inner_size = info.inner_rect.map(|r| r.size()).or(saved.inner_size);
+        }
+    });
+}
+
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
+    let options = super::view::options(ui.ctx(), ctx.editor);
+    // frame_driver.cpp の Present は全画面表示を別窓より優先する。
+    if !options.separate_window || options.fullscreen {
+        picture(ui, ctx);
+        return;
+    }
+
+    // mic_window.cpp:144。最前面の変更も作成時の指定も別窓だけに適用する。
+    let level = if options.on_top {
+        egui::WindowLevel::AlwaysOnTop
+    } else {
+        egui::WindowLevel::Normal
+    };
+    let id = super::view::window::viewport_id();
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title("MMD")
+        .with_window_level(level);
+    // 初回だけ旧版の 770×480 を使う。再表示時は通常時の位置とサイズに戻す。
+    if !ui.input(|i| i.raw.viewports.contains_key(&id)) {
+        let saved = ui
+            .data(|d| d.get_temp::<egui::ViewportBuilder>(id.0))
+            .unwrap_or_default();
+        builder = builder
+            .with_position(saved.position.unwrap_or(egui::pos2(100., 100.)))
+            .with_inner_size(saved.inner_size.unwrap_or(egui::vec2(770., 480.)))
+            .with_maximized(saved.maximized.unwrap_or(false));
+    }
+    ui.ctx()
+        .show_viewport_immediate(id, builder, |child, class| {
+            if class == egui::ViewportClass::Immediate {
+                let info = child.input(|i| i.viewport().clone());
+                remember_placement(child, id.0, &info);
+                if info.close_requested() {
+                    super::view::close_separate_window(child.ctx(), ctx.editor);
+                }
+                if child.input(|i| !i.events.is_empty()) {
+                    ctx.editor.message();
+                }
+            }
+            egui::CentralPanel::default().show(child, |ui| picture(ui, ctx));
+        });
+}
+
+fn picture(ui: &mut egui::Ui, ctx: &mut Ctx) {
     ui.horizontal(|ui| {
         for (b, a) in ViewButton::ALL.into_iter().zip(ACTIONS) {
             button(ui, ctx, a.id, b.label());
+        }
+        let mut info = ctx.editor.doc.pmm.view.fps_overlay != 0;
+        let label = super::help::pick(ui.ctx(), "情報", "info");
+        if ui.checkbox(&mut info, label).changed() {
+            ctx.run("ctl:551");
         }
     });
     let ppp = ui.ctx().pixels_per_point();
@@ -1363,6 +1428,9 @@ fn draw(painter: egui::Painter, rect: Rect, ctx: &Ctx) {
     let size = [rect.width() as i32, rect.height() as i32];
     if size[0] <= 0 || size[1] <= 0 {
         return;
+    }
+    if editor.doc.pmm.view.fps_overlay != 0 {
+        information::draw(&painter, editor);
     }
     if editor.doc.edit.physics_scratch.is_none() {
         if super::physics::bodies_shown(painter.ctx(), editor) {

@@ -2,6 +2,8 @@
 
 mod expression;
 mod help;
+mod information;
 mod labels;
 mod rig;
 mod view;
+mod window;

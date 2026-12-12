@@ -19,10 +19,14 @@ fn gpu_or_skip() -> Option<Gpu> {
     gpu
 }
 
-fn morph4() -> Mesh {
+fn morph4_pmx() -> Pmx {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../tests/fixtures/rust/morph4.pmx");
-    Mesh::from_pmx(&Pmx::read(&std::fs::read(path).unwrap()).unwrap()).unwrap()
+    Pmx::read(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn morph4() -> Mesh {
+    Mesh::from_pmx(&morph4_pmx()).unwrap()
 }
 
 fn morph_pose(mesh_morphs: usize, weight: f32) -> Pose {
@@ -117,6 +121,51 @@ fn render_into(gpu: &Gpu, renderer: &mut Renderer, f: &Frame, samples: u32) -> V
     read(gpu, &texture)
 }
 
+/// 同じ位置に表裏の三角形を置く。幅 0 の輪郭と本体は深度が一致する。
+/// 旧 RenderModelsFixed は輪郭だけ LESS、RenderModelsEffect は LESSEQUAL。
+#[test]
+fn coincident_outline_depends_on_the_model_pass() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut pmx = morph4_pmx();
+    pmx.indices = vec![0, 1, 2, 2, 1, 0];
+    pmx.morphs.clear();
+    pmx.materials.truncate(1);
+    let m = &mut pmx.materials[0];
+    m.face_vertex_count = 6;
+    m.flags = 0x10;
+    m.edge_color = [1.0, 0.0, 0.0, 1.0];
+    m.edge_size = 0.0;
+    m.ambient = [0.0, 1.0, 0.0];
+    m.diffuse = [0.0, 0.0, 0.0, 1.0];
+    m.specular = [0.0; 3];
+    pmx.vertices[0].position = [-0.5, 0.0, 0.0];
+    pmx.vertices[1].position = [0.5, 0.0, 0.0];
+    pmx.vertices[2].position = [0.0, 1.0, 0.0];
+    let mesh = Mesh::from_pmx(&pmx).unwrap();
+    let models = [(&mesh, None)];
+    let mut f = frame(&models);
+    f.toon = false;
+    let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
+    let mut center = |self_shadow| {
+        let stage = Stage {
+            self_shadow,
+            ..Stage::default()
+        };
+        let px = renderer.render_frame_with(&f, &stage).unwrap();
+        let i = (H / 2 * W + W / 2) as usize * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    assert_eq!(center(None), [0, 255, 0]);
+    assert_eq!(
+        center(Some(SelfShadow {
+            mode: 2,
+            distance: 0.0,
+        })),
+        [255, 0, 0]
+    );
+    assert_eq!(center(None), [0, 255, 0]);
+}
+
 #[test]
 fn render_into_equals_render_frame_and_keeps_its_pipelines() {
     let Some(gpu) = gpu_or_skip() else { return };
@@ -130,7 +179,7 @@ fn render_into_equals_render_frame_and_keeps_its_pipelines() {
     let frame_a = frame(&models_a);
     let a1 = render_into(&gpu, &mut renderer, &frame_a, 1);
     let built = renderer.pipelines_created();
-    assert_eq!(built, 9);
+    assert_eq!(built, 10);
     assert!(covered(&a1) > 100, "the model should cover some pixels");
     assert_eq!(a1, gpu_frame(&gpu, &frame_a), "render_into vs render_frame");
 
@@ -164,7 +213,7 @@ fn render_frame_on_gpu_reuses_pipelines() {
     let f = frame(&models);
     let first = gpu_frame(&gpu, &f);
     let built = gpu.pipelines_created();
-    assert_eq!(built, 9);
+    assert_eq!(built, 10);
     assert_eq!(gpu_frame(&gpu, &f), first);
     assert_eq!(gpu.pipelines_created(), built);
 }
@@ -193,11 +242,11 @@ fn multisampled_render_resolves_into_the_target() {
     let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
     let px = render_into(&gpu, &mut renderer, &f, 4);
     assert!(covered(&px) > 100);
-    assert_eq!(renderer.pipelines_created(), 9);
+    assert_eq!(renderer.pipelines_created(), 10);
     render_into(&gpu, &mut renderer, &f, 1);
-    assert_eq!(renderer.pipelines_created(), 18, "one set per sample count");
+    assert_eq!(renderer.pipelines_created(), 20, "one set per sample count");
     render_into(&gpu, &mut renderer, &f, 4);
-    assert_eq!(renderer.pipelines_created(), 18);
+    assert_eq!(renderer.pipelines_created(), 20);
     assert!(renderer
         .render_into(
             &target(gpu.device()).create_view(&Default::default()),

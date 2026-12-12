@@ -73,10 +73,10 @@ pub const HEIGHT: u32 = 512;
 /// Color the bind-pose target is cleared to (RGBA8).
 pub const CLEAR: [u8; 4] = [209, 219, 230, 255];
 
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The ground shadow needs a stencil. On Apple GPUs this is a 32-bit float depth, as before the
 /// stencil was added.
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
 /// Encodes RGBA8 pixels (top row first) as a PNG.
 pub use png::encode as encode_png;

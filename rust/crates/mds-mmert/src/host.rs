@@ -8,8 +8,8 @@
 //! * The objects ([`Host::add`]): PMX and PMD models, posed every frame through `mds-skin` from
 //!   the bone matrices and morph values of `mds-pose`, and accessories.
 //! * 影マップを一度作り、オフスクリーンと主シーンで共有する。各描画先で
-//!   地面影、本体、輪郭の順に材質ごとの手法を実行する。後処理の ScriptExternal も
-//!   同じ描画を呼び出す。
+//!   地面影、本体、輪郭の順に材質ごとの手法を実行する。主画面の後処理は逆順で
+//!   ScriptExternal まで進め、一度だけシーンを描いたあと、描画順に再開する。
 //! * What each subset of an object draws in a target follows the draw gate of `callbacks.cpp`
 //!   (`MmeHandleDrawIndexedPrimitive`): a hidden subset nothing; a subset with an effect that
 //!   loads and has a technique for it, that effect; every other subset is the host's own draw,
@@ -21,7 +21,7 @@
 mod depth;
 use depth::{Depth, Pass};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -42,8 +42,9 @@ use mds_skin::Skin;
 use crate::bind::{look_at_lh, mul, perspective_lh, Mat, DRAW_OBJECT};
 use crate::control::{Controls, Object};
 use crate::emm::Assignment;
+use crate::exec::{SceneTarget, SnapshotCache};
 use crate::scene::{turn_binding, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
-use crate::{DrawInput, Effect, Gpu, LoadError, Model, Scene, Target};
+use crate::{Device, DrawInput, Effect, Gpu, LoadError, Model, Run, RunState, Scene, Target};
 
 /// MMEffect `SasMmdPass`: the draw modes `plan::select` takes.
 const PASS_OBJECT: i32 = 0;
@@ -251,6 +252,9 @@ pub struct Host {
     blit: Option<Blit>,
     depth: Option<Depth>,
     zplot: Option<Target>,
+    snapshots: SnapshotCache,
+    /// 再生中は直近のフレームで使わなかった退避先も残す。
+    pub playing: bool,
     last_light_view_projection: Mat,
     target: Option<Target>,
     carriers: Vec<bool>,
@@ -411,6 +415,56 @@ impl Drawn<'_> {
         self.stage.ground_shadow.is_some() && self.f.light[4] < 0.0
     }
 
+    fn posts(&self, carriers: &[Option<usize>], controls: &Controls) -> Vec<(usize, usize)> {
+        if carriers.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        let pmm = self.f.pmm;
+        let split = pmm.physics.accessory_render_order;
+        let mut ordered = BTreeMap::new();
+        // MmeRebuildRenderPassPlan は通常のモデルも含め、同順位を後の物体で上書きする。
+        for (o, &effect) in carriers.iter().enumerate() {
+            let order = if let Some(m) = pmm.models.get(o) {
+                if !controls.objects[o].shown {
+                    continue;
+                }
+                i32::from(m.selection.combo_index) + split.min(self.accessories.len() as i32)
+            } else {
+                if !self.visible(o) {
+                    continue;
+                }
+                let index = i32::from(pmm.accessories[o - pmm.models.len()].order);
+                index
+                    + 1
+                    + if index < split {
+                        0
+                    } else {
+                        pmm.models.len() as i32
+                    }
+            };
+            let shown = self.f.assignments.get(o).is_none_or(|a| a.shown);
+            ordered.insert(
+                order.unsigned_abs(),
+                effect.filter(|_| shown).map(|e| (o, e)),
+            );
+        }
+        ordered.into_values().flatten().collect()
+    }
+
+    fn post_input<'a>(
+        &'a self,
+        owner: usize,
+        objects: &'a [Item],
+        base: &DrawInput<'a>,
+    ) -> DrawInput<'a> {
+        DrawInput {
+            scene: &self.scenes[owner],
+            geometry: objects[owner].model.as_ref().map(|m| (m, 0)),
+            owner: Some(owner),
+            ..*base
+        }
+    }
+
     fn visible(&self, o: usize) -> bool {
         o.checked_sub(self.f.pmm.models.len()).is_none_or(|i| {
             self.accessories
@@ -428,7 +482,6 @@ enum Subset {
     Effect(usize),
 }
 
-#[derive(Clone)]
 struct Plan {
     o: usize,
     object_pass: i32,
@@ -454,6 +507,8 @@ impl Host {
             blit: None,
             depth: None,
             zplot: None,
+            snapshots: Default::default(),
+            playing: false,
             last_light_view_projection: [0.0; 16],
             target: None,
             carriers: Vec::new(),
@@ -905,6 +960,7 @@ impl Host {
                 }
             }
         }
+        let mut carriers = vec![None; self.objects.len()];
         // MmeUpdateControlObjects は非表示の割り当てや、サブセットで隠れた
         // 効果も更新する。描画時の行列と材質は実際に描いた場合だけ設定する。
         for &(owner, index) in &assigned {
@@ -918,21 +974,10 @@ impl Host {
                 continue;
             }
             self.effects[index].update_controls(&controls, None);
+            if subset == -1 && self.effects[index].effect.sas.post_effect {
+                carriers[owner] = Some(index);
+            }
         }
-        let post = |effects: &[Loaded], e: usize| effects[e].effect.sas.script_class == 1;
-        // A post effect's object carries it and draws as no object.
-        let carriers: Vec<bool> = (0..self.objects.len())
-            .map(|o| {
-                assigned
-                    .iter()
-                    .any(|&(oo, e)| oo == o && post(&self.effects, e))
-            })
-            .collect();
-        let posts: Vec<(usize, usize)> = assigned
-            .iter()
-            .copied()
-            .filter(|&(o, e)| model_visible(o) && assignment(o).shown && post(&self.effects, e))
-            .collect();
         let scenes: Vec<Scene> = (0..self.objects.len())
             .map(
                 |o| match o.checked_sub(n_models).and_then(|i| accessories.get(i)) {
@@ -950,6 +995,7 @@ impl Host {
             stage,
             f,
         };
+        let posts = drawn.posts(&carriers, &controls);
         let base = DrawInput {
             scene: &scene,
             geometry: None,
@@ -961,7 +1007,7 @@ impl Host {
         let mut skipped = Vec::new();
 
         let mut plans = Vec::new();
-        for o in (0..self.objects.len()).filter(|&o| !carriers[o] && model_visible(o)) {
+        for o in (0..self.objects.len()).filter(|&o| carriers[o].is_none() && model_visible(o)) {
             let Some(model) = &self.objects[o].model else {
                 continue;
             };
@@ -998,7 +1044,14 @@ impl Host {
             map.clear_turn(gpu, Some(u32::MAX), 1.0, false);
             for p in &plans {
                 if p.o < n_models && p.object_pass == PASS_OBJECT_SS {
-                    skipped.extend(self.draw_pass(gpu, &map, p, &drawn, &base, PASS_ZPLOT));
+                    skipped.extend(self.draw_pass(
+                        gpu,
+                        (&map).into(),
+                        p,
+                        &drawn,
+                        &base,
+                        PASS_ZPLOT,
+                    ));
                 }
             }
             let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
@@ -1061,7 +1114,7 @@ impl Host {
                     let obj = TurnObject {
                         name: &self.objects[o].name,
                         owner: owner == o,
-                        render_class: i32::from(carrier),
+                        render_class: i32::from(carrier.is_some()),
                         main: assignment(o),
                         overrides: overrides.and_then(|m| m.get(&o)).unwrap_or(&NO_OVERRIDES),
                         resolve: f.resolve,
@@ -1079,7 +1132,7 @@ impl Host {
                 if let Some(target) = target {
                     skipped.extend(self.draw_plans(
                         gpu,
-                        &target,
+                        (&target).into(),
                         &plans,
                         &drawn,
                         &base,
@@ -1089,46 +1142,12 @@ impl Host {
             }
         }
 
-        // The scene: a post effect draws the objects at its ScriptExternal; without one the
-        // objects draw into the back buffer after the host's clear.
         let target = self.target.take().expect("target created above");
-        target.clear_turn(gpu, Some(scene.background), 1.0, true);
         if posts.is_empty() {
-            skipped.extend(self.draw_plans(gpu, &target, &plans, &drawn, &base, None));
-        }
-        for (owner, p) in posts {
-            // The post effect leaves the list while it runs, so that the scene draw can borrow the
-            // object effects.
-            let mut post = self.effects.remove(p);
-            let mut plans = plans.clone();
-            for subset in plans.iter_mut().flat_map(|plan| &mut plan.subsets) {
-                if let Subset::Effect(e) = subset {
-                    if *e > p {
-                        *e -= 1;
-                    }
-                }
-            }
-            // シーン効果も割り当て先の材質を参照する。所有者は ScriptExternal の
-            // 描画一覧から除かれているので、エフェクトと一緒に一時的に取り出せる。
-            self.skin(gpu, owner, &drawn);
-            let model = self.objects[owner].model.take();
-            let subset = usize::try_from(post.binding.subset).unwrap_or(0);
-            let input = DrawInput {
-                scene: &drawn.scenes[owner],
-                geometry: model.as_ref().map(|m| (m, subset)),
-                owner: Some(owner),
-                ..base
-            };
-            let mut inner = Vec::new();
-            let r = post
-                .effect
-                .frame_with_scene(gpu, &target, &input, &mut |_, t| {
-                    inner.extend(self.draw_plans(gpu, t, &plans, &drawn, &base, None));
-                });
-            self.objects[owner].model = model;
-            self.effects.insert(p, post);
-            skipped.extend(r.skipped);
-            skipped.extend(inner);
+            target.clear_turn(gpu, Some(scene.background), 1.0, true);
+            skipped.extend(self.draw_plans(gpu, (&target).into(), &plans, &drawn, &base, None));
+        } else {
+            skipped.extend(self.draw_posts(gpu, &target, &posts, &plans, &drawn, &base));
         }
         if f.shadow_map_display
             && drawn
@@ -1136,10 +1155,13 @@ impl Host {
                 .self_shadow
                 .is_some_and(|shadow| shadow.shades() && shadow.distance > 0.0)
         {
-            if let Err(e) = self.draw_standard(gpu, &target, &[], &drawn, StandardPass::ShadowMap) {
+            if let Err(e) =
+                self.draw_standard(gpu, (&target).into(), &[], &drawn, StandardPass::ShadowMap)
+            {
                 skipped.push(e);
             }
         }
+        self.snapshots.end_frame(!self.playing);
         self.effects.retain(|l| l.active);
         self.rejected.retain(|l| l.active);
         for l in &mut self.effects {
@@ -1154,9 +1176,79 @@ impl Host {
             }
         }
         self.target = Some(target);
-        self.carriers = carriers;
+        self.carriers = carriers.iter().map(Option::is_some).collect();
         report.skipped = skipped;
         report
+    }
+
+    fn draw_posts(
+        &mut self,
+        gpu: &Gpu,
+        target: &Target,
+        posts: &[(usize, usize)],
+        plans: &[Plan],
+        drawn: &Drawn,
+        base: &DrawInput,
+    ) -> Vec<String> {
+        let mut skipped = Vec::new();
+        let mut dev = Device::main(gpu, target);
+        dev.clear_main(base.scene.background);
+        let mut steps = Vec::new();
+        let mut mask = 0;
+        // MmeReportDrawError は最後の効果から中断し、内側の出力先を外側へつなぐ。
+        for &(owner, e) in posts.iter().rev() {
+            self.skin(gpu, owner, drawn);
+            let input = drawn.post_input(owner, &self.objects, base);
+            let effect = &mut self.effects[e].effect;
+            let Some(tech) = effect
+                .sas
+                .techniques
+                .iter()
+                .position(|t| !t.empty && t.hardware_ok)
+            else {
+                continue;
+            };
+            effect.bind(&input);
+            if effect.sas.run_failed {
+                continue;
+            }
+            dev.resources = dev.register(effect);
+            let mut state = RunState::new(&dev, base.scene.background);
+            let mut run = Run::new(gpu, effect, &mut dev, &input, tech);
+            run.walk(&mut state, true);
+            skipped.extend(run.skipped);
+            mask |= state.mask;
+            steps.push((owner, e, tech, state, std::mem::take(&mut dev.resources)));
+        }
+        let special = posts.iter().all(|&(_, e)| {
+            let sas = &self.effects[e].effect.sas;
+            sas.script_class == 1 || !sas.draws_geometry
+        });
+        let mut snapshots = std::mem::take(&mut self.snapshots);
+        if let Err(e) = dev.draw_scene(
+            gpu,
+            &mut snapshots,
+            mask,
+            special,
+            base.scene.background,
+            |t| skipped.extend(self.draw_plans(gpu, t, plans, drawn, base, None)),
+        ) {
+            skipped.push(e);
+        }
+        self.snapshots = snapshots;
+        for (owner, e, tech, mut state, resources) in steps.into_iter().rev() {
+            let effect = &mut self.effects[e].effect;
+            if effect.sas.run_failed {
+                continue;
+            }
+            dev.resources = resources;
+            let input = drawn.post_input(owner, &self.objects, base);
+            let mut run = Run::new(gpu, effect, &mut dev, &input, tech);
+            run.walk(&mut state, false);
+            skipped.extend(run.skipped);
+        }
+        gpu.queue.submit([dev.encoder.finish()]);
+        skipped
     }
 
     /// The plan of object `o` from what each of its subsets draws: a subset whose effect does
@@ -1208,7 +1300,7 @@ impl Host {
     fn draw_plans(
         &mut self,
         gpu: &Gpu,
-        target: &Target,
+        target: SceneTarget<'_>,
         plans: &[Plan],
         drawn: &Drawn,
         base: &DrawInput,
@@ -1306,7 +1398,7 @@ impl Host {
     fn draw_pass(
         &mut self,
         gpu: &Gpu,
-        target: &Target,
+        target: SceneTarget<'_>,
         p: &Plan,
         drawn: &Drawn,
         base: &DrawInput,
@@ -1322,8 +1414,8 @@ impl Host {
         self.skin(gpu, p.o, drawn);
         let model = self.objects[p.o].model.as_ref().unwrap();
         let mut scene = drawn.scenes[p.o].clone();
-        if base.offscreen_owner.is_some() {
-            scene.viewport = (target.color.width(), target.color.height());
+        if base.offscreen_owner.is_some() || target.external.is_some() {
+            scene.viewport = target.size();
         }
         if mode == p.object_pass {
             let models = &drawn.f.pmm.models;
@@ -1381,7 +1473,7 @@ impl Host {
                 if let Some(tech) = tech {
                     // 投影は先にステンシルを取った材質が残るため、標準描画も材質順を守る。
                     flush(&mut fallback);
-                    let r = effect.draw_technique(gpu, target, &input, tech);
+                    let r = effect.draw_bound_technique(gpu, target, &input, tech);
                     skipped.extend(r.skipped);
                     continue;
                 }
@@ -1402,7 +1494,7 @@ impl Host {
     fn draw_standard(
         &mut self,
         gpu: &Gpu,
-        target: &Target,
+        target: SceneTarget<'_>,
         plans: &[Plan],
         drawn: &Drawn,
         pass: StandardPass,
@@ -1443,7 +1535,7 @@ impl Host {
                 Kind::Missing => {}
             }
         }
-        let (w, h) = (target.color.width(), target.color.height());
+        let (w, h) = target.size();
         let [r, g, b, x, y, z] = f.light;
         let frame = mds_render::Frame {
             width: w,
@@ -1530,9 +1622,9 @@ impl Host {
         )?;
         let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
         let stencil = (pass == StandardPass::Foreground
-            && target.depth.format().has_stencil_aspect())
-        .then_some(&target.depth);
-        blit.run(gpu, &view, &target.color, BlitMode::Over, stencil);
+            && target.base.depth.format().has_stencil_aspect())
+        .then_some(&target.base.depth);
+        blit.run(gpu, &view, &target.base.color, BlitMode::Over, stencil);
         Ok(())
     }
 }

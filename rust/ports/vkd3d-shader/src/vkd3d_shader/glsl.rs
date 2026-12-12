@@ -3140,7 +3140,7 @@ unsafe extern "C" fn shader_glsl_print_src(
     mut mask: uint32_t,
     mut data_type: vsir_data_type,
 ) {
-    let mut reg: *const vsir_operand = &raw const (*vsir_src).reg;
+    let mut reg: *const vsir_operand = &raw const (*crate::required(vsir_src)).reg;
     let mut register_name: *mut vkd3d_string_buffer = ::core::ptr::null_mut::<
         vkd3d_string_buffer,
     >();
@@ -3203,7 +3203,7 @@ unsafe extern "C" fn glsl_src_init(
         r#gen,
         vsir_src,
         mask,
-        (*vsir_src).reg.data_type,
+        (*crate::required(vsir_src)).reg.data_type,
     );
 }
 unsafe extern "C" fn glsl_dst_cleanup(
@@ -3281,7 +3281,7 @@ unsafe extern "C" fn shader_glsl_print_subscript(
         b"[%s\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*r.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(r.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -3322,7 +3322,7 @@ unsafe extern "C" fn shader_glsl_print_raw_structured_address(
     if stride == 0 {
         const_index = r#true != 0;
         v_index = 0 as ::core::ffi::c_int;
-    } else if (*index).reg.r#type.0 == vsir_register_type::VSIR_REGISTER_IMMCONST.0 {
+    } else if (*crate::required(index)).reg.r#type.0 == vsir_register_type::VSIR_REGISTER_IMMCONST.0 {
         const_index = r#true != 0;
         swizzle = vsir_swizzle_get_component((*index).swizzle, vkd3d_ctz(index_mask));
         v_index = ((*index).reg.u.immconst_u32[swizzle as usize] as size_t)
@@ -3837,13 +3837,13 @@ unsafe extern "C" fn shader_glsl_binop(
         b"%s %s %s\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
                 pointer: (op) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -3897,10 +3897,10 @@ unsafe extern "C" fn shader_glsl_dot(
                     integer: (component_count) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -3912,10 +3912,10 @@ unsafe extern "C" fn shader_glsl_dot(
             b"dot(%s, %s)\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -3952,7 +3952,7 @@ unsafe extern "C" fn shader_glsl_saturate(
         b"clamp(%s, 0.0, 1.0)\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -3995,7 +3995,7 @@ unsafe extern "C" fn shader_glsl_intrinsic(
                     }) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -4063,10 +4063,10 @@ unsafe extern "C" fn shader_glsl_relop(
                     pointer: (vector_op) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -4078,13 +4078,13 @@ unsafe extern "C" fn shader_glsl_relop(
             b"%s %s %s ? 0xffffffffu : 0u\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     pointer: (scalar_op) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[1usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[1usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -4132,7 +4132,7 @@ unsafe extern "C" fn shader_glsl_cast(
                     integer: (component_count) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -4147,7 +4147,7 @@ unsafe extern "C" fn shader_glsl_cast(
                     pointer: (scalar_constructor) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -4207,7 +4207,7 @@ unsafe extern "C" fn shader_glsl_if(
                 pointer: (condition) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -4272,7 +4272,7 @@ unsafe extern "C" fn shader_glsl_switch(
         b"switch (%s)\n\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -4299,7 +4299,7 @@ unsafe extern "C" fn shader_glsl_case(
         b"case %s:\n\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -4461,7 +4461,7 @@ unsafe extern "C" fn shader_glsl_ld(
     }
     resource_type_info = shader_glsl_get_resource_type_info(resource_type);
     if !resource_type_info.is_null() {
-        coord_size = (*resource_type_info).coord_size as ::core::ffi::c_uint;
+        coord_size = (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint;
         array = (*resource_type_info).array;
     } else {
         vkd3d_glsl_compiler_error_(
@@ -4515,7 +4515,7 @@ unsafe extern "C" fn shader_glsl_ld(
         b", %s\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*coord.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(coord.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -4795,7 +4795,7 @@ unsafe extern "C" fn shader_glsl_sample(
     }
     resource_type_info = shader_glsl_get_resource_type_info(resource_type);
     if !resource_type_info.is_null() {
-        coord_size = (*resource_type_info).coord_size as ::core::ffi::c_uint;
+        coord_size = (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint;
         array = (*resource_type_info).array;
     } else {
         vkd3d_glsl_compiler_error_(
@@ -5407,7 +5407,7 @@ unsafe extern "C" fn shader_glsl_load_uav_typed(
     resource_type_info = shader_glsl_get_resource_type_info(resource_type);
     if !resource_type_info.is_null() {
         coord_mask = vkd3d_write_mask_from_component_count(
-            (*resource_type_info).coord_size as ::core::ffi::c_uint,
+            (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint,
         ) as uint32_t;
     } else {
         vkd3d_glsl_compiler_error_(
@@ -5440,7 +5440,7 @@ unsafe extern "C" fn shader_glsl_load_uav_typed(
         b", %s)\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*coord.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(coord.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -5766,7 +5766,7 @@ unsafe extern "C" fn shader_glsl_store_uav_typed(
     resource_type_info = shader_glsl_get_resource_type_info(resource_type);
     if !resource_type_info.is_null() {
         coord_mask = vkd3d_write_mask_from_component_count(
-            (*resource_type_info).coord_size as ::core::ffi::c_uint,
+            (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint,
         ) as uint32_t;
     } else {
         vkd3d_glsl_compiler_error_(
@@ -5806,7 +5806,7 @@ unsafe extern "C" fn shader_glsl_store_uav_typed(
         b", %s, %s);\n\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*image_coord.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(image_coord.str)).buffer) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
                 pointer: ((*image_data).buffer) as *const ::core::ffi::c_void,
@@ -5842,7 +5842,7 @@ unsafe extern "C" fn shader_glsl_unary_op(
                 pointer: (op) as *const ::core::ffi::c_void,
             },
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -5871,7 +5871,7 @@ unsafe extern "C" fn shader_glsl_mov(
         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                pointer: ((*src.str).buffer) as *const ::core::ffi::c_void,
+                pointer: ((*crate::required(src.str)).buffer) as *const ::core::ffi::c_void,
             },
         ]
             .as_ptr(),
@@ -5940,7 +5940,7 @@ unsafe extern "C" fn shader_glsl_movc(
                     integer: (component_count) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -5959,7 +5959,7 @@ unsafe extern "C" fn shader_glsl_movc(
                     pointer: ((*src1).buffer) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*src[0usize].str).buffer) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(src[0usize].str)).buffer) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -6662,7 +6662,7 @@ unsafe extern "C" fn vkd3d_glsl_handle_instruction(
     mut r#gen: *mut vkd3d_glsl_generator,
     mut ins: *const vkd3d_shader_instruction,
 ) {
-    (*r#gen).location = (*ins).location;
+    (*r#gen).location = (*crate::required(ins)).location;
     match (*ins).opcode {
         vkd3d_shader_opcode::VSIR_OP_ABS => {
             shader_glsl_intrinsic(
@@ -7270,7 +7270,7 @@ unsafe extern "C" fn shader_glsl_generate_uav_declaration(
     }
     resource_type_info = shader_glsl_get_resource_type_info((*uav).resource_type);
     if !resource_type_info.is_null() {
-        image_type = (*resource_type_info).type_suffix;
+        image_type = (*crate::required(resource_type_info)).type_suffix;
     } else {
         vkd3d_glsl_compiler_error_(
             r#gen,
@@ -7692,7 +7692,7 @@ unsafe extern "C" fn shader_glsl_generate_sampler_declaration(
             );
             return;
         }
-        shadow = (*sampler).flags
+        shadow = (*crate::required(sampler)).flags
             & vkd3d_shader_descriptor_info_flag::VKD3D_SHADER_DESCRIPTOR_INFO_FLAG_SAMPLER_COMPARISON_MODE
                 .0 != 0;
     }
@@ -7722,7 +7722,7 @@ unsafe extern "C" fn shader_glsl_generate_sampler_declaration(
         );
         return;
     }
-    resource_type = (*srv).resource_type;
+    resource_type = (*crate::required(srv)).resource_type;
     if (*srv).sample_count == 1 as ::core::ffi::c_uint {
         if resource_type.0
             == vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_TEXTURE_2DMS.0
@@ -7736,7 +7736,7 @@ unsafe extern "C" fn shader_glsl_generate_sampler_declaration(
     }
     resource_type_info = shader_glsl_get_resource_type_info(resource_type);
     if !resource_type_info.is_null() {
-        sampler_type = (*resource_type_info).type_suffix;
+        sampler_type = (*crate::required(resource_type_info)).type_suffix;
         if shadow as ::core::ffi::c_int != 0 && !(*resource_type_info).shadow {
             vkd3d_glsl_compiler_error_(
                 r#gen,
@@ -8091,7 +8091,7 @@ unsafe extern "C" fn shader_glsl_get_interpolation(
     >();
     e = signature_get_element_by_location(signature, location);
     if !e.is_null() {
-        m = (*e).interpolation_mode;
+        m = (*crate::required(e)).interpolation_mode;
     } else {
         m = vkd3d_shader_interpolation_mode::VKD3DSIM_NONE;
     }

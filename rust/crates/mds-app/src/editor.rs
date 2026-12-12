@@ -161,7 +161,7 @@ impl Editor {
             mme: Mme::autoload_in(&doc, path.as_deref(), &dir).0,
             last_reload_ms: 0,
             assets: Assets::load(&doc, &dir)?,
-            wave: wave_of(&doc, &dir),
+            wave: wave_of(&mut doc, &dir),
             recording: None,
             camera: scene::camera_frame(frame),
             camera_offset: frame.offset,
@@ -234,6 +234,7 @@ impl Editor {
         let mut log = old.log.take();
         log.append(new.log.get_mut());
         *new.log.get_mut() = log;
+        audio::stop();
         *self = fresh;
         Ok(())
     }
@@ -380,6 +381,7 @@ impl Editor {
             match w {
                 Ok(wave) => self.wave = Some(Arc::new(wave)),
                 Err(mds_media::wav::Reject::NotPcm) => {
+                    self.modified |= dirty;
                     return Err("WAVE: WAVE(PCM)ファイルではありません".into());
                 }
                 Err(_) => {}
@@ -409,7 +411,9 @@ impl Editor {
             self.assets.set_edge_scales(&self.doc);
             self.sync_keys()?;
             if follow && !self.playing() {
-                self.physics.seek(self.current_frame());
+                let frame = self.current_frame();
+                self.physics.seek(frame);
+                audio::frame_moved(self.wave.as_ref(), frame);
             }
         }
         if prepare {
@@ -453,12 +457,19 @@ impl Editor {
         &self.camera
     }
 
+    pub(crate) fn wave_read_failed(&mut self) {
+        audio::stop();
+        self.wave = None;
+        disable_wave(&mut self.doc);
+        self.modified = true;
+    }
+
     /// The world again from the document, after a new scene.
     fn rebuild(&mut self) -> Result<(), String> {
         self.playback = None;
         self.camera_track = Default::default();
         audio::stop();
-        self.wave = wave_of(&self.doc, &self.dir);
+        self.wave = wave_of(&mut self.doc, &self.dir);
         self.models_changed()?;
         self.assets = Assets::load(&self.doc, &self.dir)?;
         self.options = Options::of(&self.doc.pmm.timeline);
@@ -1044,13 +1055,25 @@ fn cursor_frame(cursor: f32) -> u32 {
 }
 
 /// The document's WAV, read from its path, when it is enabled and loads.
-fn wave_of(doc: &Document, dir: &Path) -> Option<Arc<Wave>> {
+fn wave_of(doc: &mut Document, dir: &Path) -> Option<Arc<Wave>> {
     let w = &doc.pmm.wave;
     if w.enabled == 0 {
         return None;
     }
-    let bytes = std::fs::read(scene::resolve(dir, &w.path.text)).ok()?;
-    Wave::from_bytes(bytes).ok().map(Arc::new)
+    match Wave::load(scene::resolve(dir, &w.path.text)) {
+        Ok(wave) => Some(Arc::new(wave)),
+        Err(_) => {
+            disable_wave(doc);
+            None
+        }
+    }
+}
+
+fn disable_wave(doc: &mut Document) {
+    let w = &mut doc.pmm.wave;
+    w.enabled = 0;
+    w.path.text.clear();
+    w.path.raw.fill(0);
 }
 
 /// The files a document names: when they change, the derived meshes are loaded again.

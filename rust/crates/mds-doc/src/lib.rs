@@ -118,6 +118,7 @@ pub mod global;
 pub mod history;
 mod lip_sync;
 pub mod model;
+pub mod navigation;
 pub mod new_scene;
 mod order;
 pub mod outside_parent;

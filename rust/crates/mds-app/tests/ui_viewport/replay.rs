@@ -70,3 +70,43 @@ fn viewoffset_txt_saves_the_bytes_of_the_cpp_application() {
     assert_eq!((drags, files), (6, 4));
     assert!(!r.e.modified, "a view drag is not a scene edit");
 }
+
+#[test]
+fn camera_drag_selects_the_camera_row_unless_the_accessory_coordinate_is_active() {
+    use mds_app::ui::timeline;
+    let mut rig = Rig::new(super::startup());
+    let light = [false, true, false, false];
+    let camera = [true, false, false, false];
+    rig.apply(mds_doc::Command::LoadAccessory {
+        path: "tri.x".into(),
+        data: std::fs::read(fixtures().join("script/inputs/tri.x")).unwrap(),
+    });
+    let rows = timeline::rows(&rig.e.doc, &[]);
+    let select_light = |rig: &mut Rig| {
+        rig.with(|ctx| timeline::click_name(ctx, &rows[1], false))
+            .unwrap();
+        rig.with(|ctx| timeline::click_name(ctx, &rows[4], true))
+            .unwrap();
+    };
+    select_light(&mut rig);
+    rig.pass(drag("middle", "none", [2, 1]));
+    assert_eq!(rig.with(|c| timeline::panel(c).global_rows), light);
+    rig.pass(drag("right", "ctrl", [0, 4]));
+    let panel = rig.with(|c| timeline::panel(c));
+    assert_eq!(panel.global_rows, camera);
+    assert!(panel.accessory_rows.is_empty());
+
+    rig.with(|ctx| timeline::click_name(ctx, &rows[1], true))
+        .unwrap();
+    rig.pass(drag("right", "none", [3, 1]));
+    assert_eq!(
+        rig.with(|c| timeline::panel(c).global_rows),
+        [true, true, false, false]
+    );
+
+    rig.run("key:L");
+    rig.run("key:L");
+    select_light(&mut rig);
+    rig.pass(drag("right", "shift", [2, 1]));
+    assert_eq!(rig.with(|c| timeline::panel(c).global_rows), light);
+}

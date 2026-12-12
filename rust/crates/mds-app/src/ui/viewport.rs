@@ -30,6 +30,7 @@
 //! [`RecordTarget`] the dialog area keeps with [`set_record_target`].
 
 mod geometry;
+mod information;
 
 use super::{button, Ctx};
 use crate::actions::Action;
@@ -1318,6 +1319,11 @@ fn picture(ui: &mut egui::Ui, ctx: &mut Ctx) {
         for (b, a) in ViewButton::ALL.into_iter().zip(ACTIONS) {
             button(ui, ctx, a.id, b.label());
         }
+        let mut info = ctx.editor.doc.pmm.view.fps_overlay != 0;
+        let label = super::help::pick(ui.ctx(), "情報", "info");
+        if ui.checkbox(&mut info, label).changed() {
+            ctx.run("ctl:551");
+        }
     });
     let ppp = ui.ctx().pixels_per_point();
     let available = ui.available_rect_before_wrap();
@@ -1422,6 +1428,9 @@ fn draw(painter: egui::Painter, rect: Rect, ctx: &Ctx) {
     let size = [rect.width() as i32, rect.height() as i32];
     if size[0] <= 0 || size[1] <= 0 {
         return;
+    }
+    if editor.doc.pmm.view.fps_overlay != 0 {
+        information::draw(&painter, editor);
     }
     if editor.doc.edit.physics_scratch.is_none() {
         if super::physics::bodies_shown(painter.ctx(), editor) {

@@ -5,25 +5,22 @@ use mds_shader::vkd3d::Target;
 use std::{env, process::Command};
 
 #[test]
+fn compile_constant_table() {
+    let source = "uniform float4 color = float4(1.0, 1.25, 1.5, 1.75);
+                  float4 main() : COLOR0 { return color; }";
+    let vk = common::vkd3d();
+    let asm = vk
+        .compile_hlsl(source, "color.hlsl", "ps_3_0", "main", Target::D3dAsm)
+        .unwrap();
+    let asm = std::str::from_utf8(&asm).unwrap();
+    assert!(asm.contains("mov oC0.xyzw, c0.xyzw"), "{asm}");
+}
+
+#[test]
 fn ctab_logs_each_byte_with_two_hex_digits() {
     // vkd3d はログ設定を最初の呼び出しで保持するため、別プロセスで採取する。
-    const CHILD: &str = "MDS_TEST_CTAB_TRACE";
-    if env::var_os(CHILD).is_some() {
-        let source = "uniform float4 color = float4(1.0, 1.25, 1.5, 1.75);
-                      float4 main() : COLOR0 { return color; }";
-        let vk = common::vkd3d();
-        vk.compile_hlsl(source, "color.hlsl", "ps_3_0", "main", Target::D3dAsm)
-            .unwrap();
-        return;
-    }
-
     let child = Command::new(env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "ctab_logs_each_byte_with_two_hex_digits",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
+        .args(["--exact", "compile_constant_table", "--nocapture"])
         .env("VKD3D_SHADER_DEBUG", "trace")
         .env("LC_ALL", "C")
         .output()

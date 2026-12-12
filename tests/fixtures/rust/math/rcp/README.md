@@ -6,6 +6,13 @@ host `nanoha-lan`: 12th Gen Intel Core i9-12900K, MSVC 19.44
 `0x1F80`. Each file starts with a header that records the CPU, compiler, and
 MXCSR.
 
+同じ測定を現在のツールで実行するには、x86-64 の PowerShell でリポジトリのルートから次のようにビルドする。出力の表とダイジェストは実行した CPU の命令を測定する。ヘッダーの `compiler` はビルドに使用した rustc のバージョンを示す。
+
+```powershell
+$env:RCP_RUSTC_VERSION = rustc +1.95.0 --version
+rustc +1.95.0 --edition 2021 -O tools/oracle/rcp_table.rs -o rcp_table.exe
+```
+
 ```
 rcp_table.exe table  > rcp-table.txt
 rcp_table.exe digest > rcp-digests.txt

@@ -38,3 +38,33 @@ fn writes_the_cpp_trace_and_preserves_files_on_failure() {
     );
     std::fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn missing_or_corrupt_accessories_leave_the_previous_trace_intact() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/rust");
+    let tmp = std::env::temp_dir().join(format!("mds-trace-assets-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for name in ["accessory.pmm", "cube.bmp"] {
+        std::fs::copy(fixtures.join("golden2").join(name), tmp.join(name)).unwrap();
+    }
+    std::fs::copy(fixtures.join("chain8.pmx"), tmp.join("chain8.pmx")).unwrap();
+    std::fs::copy(fixtures.join("accessory/cube.x"), tmp.join("cube.x")).unwrap();
+    let scene = tmp.join("accessory.pmm");
+    let out = tmp.join("scene.trace");
+    let floor = tmp.join("floor.x");
+    std::fs::write(&out, b"old").unwrap();
+    assert!(!trace(&scene, &out, "1").success());
+    assert_eq!(std::fs::read(&out).unwrap(), b"old");
+    std::fs::write(&floor, b"xof broken").unwrap();
+    assert!(!trace(&scene, &out, "1").success());
+    assert_eq!(std::fs::read(&out).unwrap(), b"old");
+    std::fs::copy(fixtures.join("golden2/floor.x"), &floor).unwrap();
+    assert!(trace(&scene, &out, "1").success());
+    let expected = std::fs::read(&out).unwrap();
+    assert_ne!(expected, b"old");
+    // A suffix on a 250-character basename would exceed NAME_MAX.
+    let long = tmp.join("a".repeat(250));
+    assert!(trace(&scene, &long, "1").success());
+    assert_eq!(std::fs::read(long).unwrap(), expected);
+    std::fs::remove_dir_all(tmp).unwrap();
+}

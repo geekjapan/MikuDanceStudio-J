@@ -25,6 +25,7 @@
 //! `src/window/ui_editor_click.cpp`, `src/window/command_frame_edit.cpp`,
 //! `src/window/command_view_menu.cpp`.
 
+use mds_bullet_core::math::Basis;
 use mds_bullet_sys as sys;
 use mds_formats::pmm::Pmm;
 use mds_math::{Mat4, Quat, Vec3};
@@ -713,13 +714,10 @@ impl PhysicsScene {
 pub type BodyPose = ([f32; 3], [f32; 4]);
 
 fn body_pose(body: *mut sys::mds_mmd_body) -> Result<BodyPose, String> {
-    let (mut origin, mut rotation) = ([0.0f32; 3], [0.0f32; 4]);
-    // SAFETY: a live body; 3 and 4 floats.
-    check(
-        unsafe { sys::mds_mmd_body_pose(body, origin.as_mut_ptr(), rotation.as_mut_ptr()) },
-        "body pose",
-    )?;
-    Ok((origin, rotation))
+    let Mat4(m) = body_matrix(body)?;
+    // A Bullet basis row is a D3DX matrix column.
+    let basis = Basis([[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]]);
+    Ok(([m[12], m[13], m[14]], basis.rotation().0))
 }
 
 /// `BuildFollowMatrix`: `Rz * Rx * Ry * T(rigid)`, then
@@ -1164,6 +1162,41 @@ mod tests {
         assert_eq!(ops(&s), [Sync, Pose(0, 0), Pose(1, 0)]);
     }
 
+    #[test]
+    fn body_pose_matches_native_for_every_basis_diagonal() {
+        let scene = open(1);
+        let body = scene.bodies[0][0];
+        for [x, y, z] in [
+            [1.0, 1.0, 1.0],
+            [1.0, -1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [-1.0, -1.0, 1.0],
+        ] {
+            let matrix = [
+                x, 0.125, 0.25, 0.0, -0.25, y, 0.375, 0.0, 0.5, -0.625, z, 0.0, -0.0, 4.0, -5.0,
+                1.0,
+            ];
+            let (mut origin, mut rotation) = ([0.0; 3], [0.0; 4]);
+            // SAFETY: the scene owns the body and the matrix and pose buffers span the call.
+            unsafe {
+                assert_eq!(
+                    sys::mds_mmd_body_reseat(body, matrix.as_ptr()),
+                    sys::MDS_BT_OK
+                );
+                assert_eq!(
+                    sys::mds_mmd_body_pose(body, origin.as_mut_ptr(), rotation.as_mut_ptr()),
+                    sys::MDS_BT_OK,
+                );
+            }
+            let (actual_origin, actual_rotation) = super::body_pose(body).unwrap();
+            assert_eq!(actual_origin.map(f32::to_bits), origin.map(f32::to_bits));
+            assert_eq!(
+                actual_rotation.map(f32::to_bits),
+                rotation.map(f32::to_bits)
+            );
+        }
+    }
+
     /// Drops a unit box (half extent 1) from y = 20, away from the model and
     /// colliding with the ground alone, for two seconds; its final pose.
     fn drop_box(s: &PhysicsScene) -> ([f32; 3], [f32; 4]) {
@@ -1193,12 +1226,7 @@ mod tests {
         for _ in 0..120 {
             s.world_step(SUBSTEP).unwrap();
         }
-        let (mut origin, mut rotation) = ([0.0; 3], [0.0; 4]);
-        // SAFETY: a live body of this world.
-        let code =
-            unsafe { sys::mds_mmd_body_pose(body, origin.as_mut_ptr(), rotation.as_mut_ptr()) };
-        assert_eq!(code, sys::MDS_BT_OK);
-        (origin, rotation)
+        super::body_pose(body).unwrap()
     }
 
     #[test]

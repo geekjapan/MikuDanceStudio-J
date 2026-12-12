@@ -617,8 +617,8 @@ pub enum Command {
     /// the model directory; that check is the caller's.
     SetToonFileNames(Vec<String>),
     /// The OK of the physics model dialog (menu 262, `CommitPhysicsEdits`,
-    /// `physics_model_dialog.cpp` 1129-1295) on the selected PMD: the rigid
-    /// bodies and joints as the dialog left them, in file form.
+    /// `physics_model_dialog.cpp` 1129-1295). Positions are bone-relative
+    /// in the dialog and converted back to absolute positions for a PMX.
     SetPhysicsModel {
         rigids: Vec<mds_formats::pmd::Rigid>,
         joints: Vec<mds_formats::pmd::Joint>,
@@ -927,6 +927,9 @@ pub struct EditState {
     /// (`%3.2f` sizes and positions, `%5.4f` joint positions), and clears
     /// it when it closes.
     pub physics_scratch: Option<(Vec<mds_formats::pmd::Rigid>, Vec<mds_formats::pmd::Joint>)>,
+    /// Original PMX rows after dialog deletions. The editable lists omit the
+    /// English names and joint kind, which stay on the original rows.
+    pub physics_sources: Option<[Vec<usize>; 2]>,
     /// `AccessoryApplyGate`: 630 or 632 of the outside-parent dialog ran.
     pub outside_parent_applied: bool,
 }

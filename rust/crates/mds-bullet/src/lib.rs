@@ -1,4 +1,4 @@
-//! Safe wrapper over the vendored Bullet 2.75.
+//! Safe wrapper over the Rust port of Bullet 2.75.
 //!
 //! A [`World`] owns every body and joint made through it and frees them when
 //! dropped. [`BodyId`] and [`JointId`] are plain indices tagged with their
@@ -17,7 +17,7 @@ pub enum Error {
     /// A value is non-finite, out of range, or unsupported for this call.
     InvalidArgument,
     OutOfMemory,
-    /// Bullet threw an exception.
+    /// The physics engine failed.
     Internal,
 }
 

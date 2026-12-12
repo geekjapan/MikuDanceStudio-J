@@ -67,7 +67,7 @@ jobs:
           graph="$(mktemp)"
           cargo +1.95.0 tree --locked --target "$TARGET" -p mds-app -e normal,build --prefix none --format '{p}' > "$graph"
           if grep -E '^mds-bullet-sys v' "$graph"; then
-            echo '::error::mds-app depends on the native Bullet library.'
+            echo '::error::mds-app depends on the C compatibility layer instead of the Rust physics core.'
             exit 1
           fi
       - name: Test asset paths and physics traces on the native host
@@ -98,6 +98,7 @@ jobs:
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --lib mme::tests:: -- --test-threads=1
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-mmert --lib model::tests::toon_resolution_keeps_shared_names_out_of_the_model_directory -- --exact --test-threads=1
           run_cpu_tests 2 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-physics --test l2_parity --test mmd_dynamics -- --test-threads=1
+          CXX=false run_cpu_tests 3 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-bullet -p mds-bullet-sys --test world --test mmd_abi --test handles -- --test-threads=1
       - name: Build the Rust workspace
         working-directory: rust
         run: cargo build --locked --release --workspace --target ${{ matrix.target }}

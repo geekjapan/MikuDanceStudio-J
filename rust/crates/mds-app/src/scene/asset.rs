@@ -1,0 +1,144 @@
+//! PMM の読み込みで使うファイルの探索。旧版が作業ディレクトリを変更する箇所は
+//! 実行ファイルの親を明示し、ほかのウィンドウや並行読み込みの基準を変えない。
+
+use mds_formats::path::{resolve_ci, resolve_path_ci};
+use std::path::{Path, PathBuf};
+
+/// PMM 内の文字列を変えず、モデル・アクセサリ・背景・音声が実際にある場所を返す。
+pub fn resolve(project: &Path, stored: &str) -> PathBuf {
+    let exe = std::env::current_exe().ok();
+    locate(
+        project,
+        stored,
+        exe.as_deref().and_then(Path::parent),
+        false,
+    )
+}
+
+/// 旧診断では実行ファイルの隣から読めた相対名が FX の名前と列挙順にも使われる。
+pub(crate) fn effect_source(project: &Path, stored: &str, diagnostic: Option<&Path>) -> PathBuf {
+    if let Some(app) = diagnostic {
+        return locate(project, stored, Some(app), true);
+    }
+    let path = resolve(project, stored);
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+fn direct(base: &Path, stored: &str) -> Option<PathBuf> {
+    let native = stored.replace('\\', std::path::MAIN_SEPARATOR_STR);
+    let paths = [base.join(stored), base.join(native)];
+    if paths[1].is_absolute() && !paths[0].is_absolute() {
+        // Unix で `\tmp\...` を起動ディレクトリ内の一つのファイル名として探さない。
+        return resolve_path_ci(&paths[1]);
+    }
+    paths
+        .iter()
+        .find(|p| p.is_file())
+        .cloned()
+        .or_else(|| paths.iter().find_map(|p| resolve_path_ci(p)))
+}
+
+fn locate(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool) -> PathBuf {
+    // ResolveUserFilePath は保存された絶対名がまだ有効な場合も UserFile を先に試す。
+    if let Some(index) = stored.find("UserFile") {
+        for base in app.into_iter().chain([project]) {
+            if let Some(file) = direct(base, &stored[index..]) {
+                return file;
+            }
+        }
+    }
+
+    let native = stored.replace('\\', std::path::MAIN_SEPARATOR_STR);
+    let absolute = Path::new(&native).is_absolute();
+    let drive = stored.as_bytes().get(1) == Some(&b':');
+    if absolute {
+        if let Some(file) = direct(Path::new(""), stored) {
+            return file;
+        }
+    } else if !drive {
+        if let Some(file) = app.and_then(|root| direct(root, stored)) {
+            return if keep_relative { stored.into() } else { file };
+        }
+    }
+
+    let name = stored.rsplit(['\\', '/']).next().unwrap_or(stored);
+    if let Some(app) = app.filter(|_| stored.contains('\\')) {
+        let folder = match name.rsplit_once('.').map(|(_, ext)| ext) {
+            Some("pmd" | "PMD") => Some("Model"),
+            Some("wav" | "WAV") => Some("Wave"),
+            Some("vac" | "VAC") => Some("Accessory"),
+            _ => None,
+        };
+        if let Some(file) = folder.and_then(|d| direct(&app.join("UserFile").join(d), name)) {
+            return file;
+        }
+    }
+
+    // 別の OS に移したプロジェクトは PMM からの相対名と同じファイル名でも開ける。
+    if !absolute && !drive {
+        if let Some(file) = direct(project, stored) {
+            return file;
+        }
+    }
+    resolve_ci(project, name).unwrap_or_else(|| project.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn put(root: &Path, name: &str) -> PathBuf {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"asset").unwrap();
+        file
+    }
+
+    #[test]
+    fn userfile_moves_with_the_app_then_with_the_project_before_the_original() {
+        let dir = std::env::temp_dir().join(format!("mds-userfile-{}", std::process::id()));
+        let app = dir.join("app");
+        let project = dir.join("project");
+        let name = "UserFile/Model/A.pmx";
+        let original = put(&dir.join("old"), name);
+        let stored = original.to_str().unwrap();
+        let a = put(&app, name);
+        let b = put(&project, name);
+        assert_eq!(locate(&project, stored, Some(&app), true), a);
+        fs::remove_file(a).unwrap();
+        assert_eq!(locate(&project, stored, Some(&app), false), b);
+        fs::remove_file(b).unwrap();
+        assert_eq!(locate(&project, stored, Some(&app), false), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_folders_are_selected_by_extension_and_portable_paths_keep_their_subfolders() {
+        let dir = std::env::temp_dir().join(format!("mds-legacy-{}", std::process::id()));
+        let app = dir.join("app");
+        let project = dir.join("project");
+        let find = |name: &str| locate(&project, name, Some(&app), false);
+        for (folder, name) in [
+            ("Model", "a.pmd"),
+            ("Wave", "a.WAV"),
+            ("Accessory", "a.vac"),
+        ] {
+            let full = put(&app.join("UserFile").join(folder), name);
+            put(&project, name);
+            assert_eq!(find(&format!(r"C:\Old\{name}")), full);
+        }
+        let portable = put(&project, "sub/chain.pmx");
+        let plain = put(&project, "chain.pmx");
+        put(&app, "UserFile/Model/chain.pmx");
+        assert_eq!(find(r"sub\chain.pmx"), portable);
+        assert_eq!(find(r"C:\Old\chain.pmx"), plain);
+        let local = put(&app, "sub/chain.pmx");
+        assert_eq!(find(r"sub\chain.pmx"), local);
+        assert_eq!(
+            effect_source(&project, r"sub\chain.pmx", Some(&app)),
+            Path::new(r"sub\chain.pmx")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -7,24 +7,19 @@
 //!   projection is the one `SetupFrameWorldTransform` installs.
 //! * The objects ([`Host::add`]): PMX and PMD models, posed every frame through `mds-skin` from
 //!   the bone matrices and morph values of `mds-pose`, and accessories.
-//! * A frame ([`Host::render`]): each offscreen turn's objects, then the scene: per object and
-//!   material subset the object pass, then the edge pass, each with the technique
-//!   `SasSelectTechnique` picks; a post effect draws the objects at its `ScriptExternal`; the
-//!   animated textures tick at the end.
+//! * 影マップを一度作り、オフスクリーンと主シーンで共有する。各描画先で
+//!   地面影、本体、輪郭の順に材質ごとの手法を実行する。後処理の ScriptExternal も
+//!   同じ描画を呼び出す。
 //! * What each subset of an object draws in a target follows the draw gate of `callbacks.cpp`
 //!   (`MmeHandleDrawIndexedPrimitive`): a hidden subset nothing; a subset with an effect that
 //!   loads and has a technique for it, that effect; every other subset is the host's own draw,
 //!   the raw draw the C++ forwards. In an offscreen turn the target's rows and the mapping
 //!   dialog's overrides ([`Frame::offscreen`]) say which effect, as [`crate::scene`] resolves.
-//! * The host's own draws are `mds-render`'s standard MMD shading of those subsets (a mesh whose
-//!   other subsets are left out), on the runtime's device, composited into the target before the
-//!   effects draw; their depth goes into the target's depth stencil with MME's matrices, so an
-//!   effect object behind them is hidden as in MMEffect, where both share one depth buffer.
-//!
-//! 未移植の箇所は、エフェクト対象の物体の下に落ちる地面影と次の輪郭処理。
-//! the host's edge pass of a subset whose effect has no edge technique (`mds-render` draws the
-//! edge with the object). The models are skinned by `mds-render` for the host's draws and here
-//! for the effects' and the depth's: `mds-render` takes no skinned vertices.
+//! * 標準描画には本体と輪郭を別々に指定する。MME の深度とステンシルには同じ
+//!   頂点を描き、地面影の重複と裏に回った物体の上書きを防ぐ。
+
+mod depth;
+use depth::{Depth, Pass};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -37,21 +32,25 @@ use mds_formats::pmx::Pmx;
 use mds_math::Mat4;
 use mds_mme::sas::SEM_OFFSCREEN;
 use mds_pose::model::Model as Posed;
-use mds_render::{AccessoryDraw, AccessoryMesh, CameraFrame, Light, Mesh, Pose, Renderer, Stage};
+use mds_render::{
+    AccessoryDraw, AccessoryMesh, CameraFrame, Light, MaterialPasses, Mesh, Pose, Renderer, Stage,
+    StandardDraw,
+};
 use mds_shader::vkd3d::Vkd3d;
 use mds_skin::Skin;
 
 use crate::bind::{look_at_lh, mul, perspective_lh, Mat, DRAW_OBJECT};
 use crate::control::{Controls, Object};
 use crate::emm::Assignment;
-use crate::model::STRIDE;
 use crate::scene::{turn_binding, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
 use crate::{DrawInput, Effect, Gpu, LoadError, Model, Scene, Target};
 
 /// MMEffect `SasMmdPass`: the draw modes `plan::select` takes.
 const PASS_OBJECT: i32 = 0;
 const PASS_OBJECT_SS: i32 = 1;
+const PASS_GROUND: i32 = 2;
 const PASS_EDGE: i32 = 3;
+const PASS_ZPLOT: i32 = 4;
 
 /// The multisampling of the host's own draws: WebGPU guarantees 4 for their formats.
 const STANDARD_SAMPLES: u32 = 4;
@@ -161,12 +160,6 @@ pub struct OffscreenTarget {
     pub carriers: Vec<bool>,
 }
 
-/// A model file, kept for the meshes that draw only some of its subsets.
-enum File {
-    Pmx(Box<Pmx>),
-    Pmd(Box<Pmd>),
-}
-
 /// A model's pose inputs and its standard-shading meshes.
 struct Shape {
     skin: Skin,
@@ -174,28 +167,11 @@ struct Shape {
     edge_scale: f32,
     bones: Vec<String>,
     morphs: Vec<String>,
-    file: File,
-    /// The texture files by the name the model stores, as read at load.
-    // ponytail: the bytes stay in memory for the partial meshes; keep the reader instead if
-    // models with large textures make this matter.
-    textures: HashMap<String, Option<Vec<u8>>>,
-    /// The meshes of some subsets, by the mask of the subsets drawn; dropped after a frame that
-    /// does not draw them.
-    partial: HashMap<Vec<bool>, Mesh>,
-    used: HashSet<Vec<bool>>,
-}
-
-struct AccessoryShape {
-    mesh: AccessoryMesh,
-    source: Accessory,
-    textures: HashMap<String, Option<Vec<u8>>>,
-    partial: HashMap<Vec<bool>, AccessoryMesh>,
-    used: HashSet<Vec<bool>>,
 }
 
 enum Kind {
     Model(Box<Shape>),
-    Accessory(Box<AccessoryShape>),
+    Accessory(Box<AccessoryMesh>),
     Missing,
 }
 
@@ -218,6 +194,8 @@ struct Standard {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StandardPass {
     Scene,
+    Background,
+    Foreground,
     Offscreen,
     ShadowMap,
 }
@@ -264,6 +242,8 @@ pub struct Host {
     standard: Option<Standard>,
     blit: Option<Blit>,
     depth: Option<Depth>,
+    zplot: Option<Target>,
+    last_light_view_projection: Mat,
     target: Option<Target>,
     carriers: Vec<bool>,
 }
@@ -357,12 +337,9 @@ struct Drawn<'a> {
 impl Drawn<'_> {
     // RenderModelsEffect と RenderAccessoriesEffectRange は対象ごとに固定描画へ戻る。
     // 距離は影の範囲を変えるが、MME の手法を選ぶ条件には入らない。
-    fn object_pass(&self, o: usize) -> i32 {
-        if self.stage.self_shadow.is_none_or(|shadow| shadow.mode == 0) {
-            return PASS_OBJECT;
-        }
+    fn shadow_enabled(&self, o: usize) -> bool {
         let models = &self.f.pmm.models;
-        let enabled = if let Some(model) = models.get(o) {
+        if let Some(model) = models.get(o) {
             model.toon == 1
         } else {
             let index = o - models.len();
@@ -379,23 +356,81 @@ impl Drawn<'_> {
                     .and_then(Option::as_ref)
                     .is_some_and(|(state, _)| state.shadow_enabled)
             }
-        };
-        if enabled {
+        }
+    }
+
+    fn object_pass(&self, o: usize) -> i32 {
+        if self.stage.self_shadow.is_some_and(|s| s.mode != 0) && self.shadow_enabled(o) {
             PASS_OBJECT_SS
         } else {
             PASS_OBJECT
         }
     }
+
+    // 固定描画に切り替えても GetLightViewProjMatrix は最後に設定した行列を読む。
+    // RenderModelsEffect はモデルの後に描いたアクセサリーで matLightViewProj を上書きする。
+    fn final_light_matrix(&self, lvp: Mat) -> Mat {
+        let pmm = self.f.pmm;
+        let split = pmm.physics.accessory_render_order.clamp(0, 255) as u8;
+        pmm.accessories
+            .iter()
+            .zip(&self.accessories)
+            .enumerate()
+            .rev()
+            .filter_map(|(i, (a, state))| {
+                let (state, world) = state.as_ref()?;
+                ((split..255).contains(&a.order)
+                    && state.visible
+                    && self.shadow_enabled(pmm.models.len() + i))
+                .then_some((a.order, world))
+            })
+            .max_by_key(|&(order, _)| order)
+            .map_or(lvp, |(_, world)| mul(world, &lvp))
+    }
+
+    fn outlines(&self, o: usize) -> bool {
+        !self.stage.suppress_outlines
+            && self
+                .f
+                .pmm
+                .models
+                .get(o)
+                .is_some_and(|m| m.edge_scale > 0.0 && m.post_load != 1)
+    }
+
+    fn projected(&self) -> bool {
+        self.stage.ground_shadow.is_some() && self.f.light[4] < 0.0
+    }
+
+    fn visible(&self, o: usize) -> bool {
+        o.checked_sub(self.f.pmm.models.len()).is_none_or(|i| {
+            self.accessories
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|(s, _)| s.visible)
+        })
+    }
 }
 
-/// What one object draws into one target: the subsets the host draws, and each effect with the
-/// subsets it draws.
+#[derive(Clone, Copy, PartialEq)]
+enum Subset {
+    Hide,
+    Host,
+    Effect(usize),
+}
+
 #[derive(Clone)]
 struct Plan {
     o: usize,
     object_pass: i32,
-    host: Vec<bool>,
-    effects: Vec<(usize, Vec<bool>)>,
+    subsets: Vec<Subset>,
+    host: Vec<MaterialPasses>,
+}
+
+impl Plan {
+    fn has_standard(&self) -> bool {
+        self.host.iter().any(|p| p.body || p.edge)
+    }
 }
 
 impl Host {
@@ -409,6 +444,8 @@ impl Host {
             standard: None,
             blit: None,
             depth: None,
+            zplot: None,
+            last_light_view_projection: [0.0; 16],
             target: None,
             carriers: Vec::new(),
         }
@@ -518,7 +555,7 @@ impl Host {
         let target = self.target.as_ref().ok_or("no frame drawn")?;
         let src = target.color.create_view(&Default::default());
         let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
-        blit.run(gpu, &src, dst, false);
+        blit.run(gpu, &src, dst, BlitMode::Opaque, None);
         Ok(())
     }
 
@@ -627,11 +664,6 @@ impl Host {
         let mut poses = Vec::with_capacity(self.objects.len());
         for (o, item) in self.objects.iter_mut().enumerate() {
             item.skinned = false;
-            if let Kind::Model(shape) = &mut item.kind {
-                shape.used.clear();
-            } else if let Kind::Accessory(shape) = &mut item.kind {
-                shape.used.clear();
-            }
             let posed = f
                 .pmm
                 .models
@@ -654,11 +686,11 @@ impl Host {
         if std::mem::replace(&mut item.skinned, true) {
             return;
         }
-        let (Kind::Model(shape), Some(model), Some(pose)) =
-            (&mut item.kind, &mut item.model, drawn.poses[o].as_ref())
-        else {
+        let (Kind::Model(shape), Some(model)) = (&mut item.kind, &mut item.model) else {
             return;
         };
+        let bind_pose = Pose::default();
+        let pose = drawn.poses[o].as_ref().unwrap_or(&bind_pose);
         // A pose shorter or longer than the model's tables is padded or cut, as `mds-render`
         // pads it.
         let skin = &mut shape.skin;
@@ -679,7 +711,7 @@ impl Host {
                 camera_position: drawn.f.camera.target,
                 camera_fov: drawn.f.camera.fov_deg,
                 edge_scale: shape.edge_scale,
-                self_shadow: drawn.stage.self_shadow.is_some_and(|s| s.shades()),
+                self_shadow: drawn.f.pmm.self_shadow_mode != 0,
             },
         );
         model.update(&gpu.queue, skin);
@@ -760,6 +792,35 @@ impl Host {
         };
         let [r, g, b, a] = mds_render::scene::clear_color(f.pmm);
         scene.background = u32::from_be_bytes([a, r, g, b]);
+        scene.ground_shadow = stage.ground_shadow;
+        let view = f.camera.view_with_offset(f.view_offset, f.size.0, f.size.1);
+        let [r, g, b, x, y, z] = f.light;
+        let light = Light {
+            color: [r, g, b],
+            direction: [x, y, z],
+        };
+        // MmhComputeLightViewProjMatrix は影の描画と同じ行列を分解して VIEW と PROJECTION に渡す。
+        let probe = view.shadow_probe(
+            &light,
+            stage.self_shadow.unwrap_or(mds_render::SelfShadow {
+                mode: 0,
+                distance: 0.0,
+            }),
+        );
+        scene.effect_shading = stage.self_shadow.is_some_and(|s| s.mode != 0);
+        let lvp = if scene.effect_shading {
+            probe.projection.as_flattened().try_into().unwrap()
+        } else {
+            self.last_light_view_projection
+        };
+        scene.light_view = mul(
+            &frame_world,
+            probe.light_view.as_flattened().first_chunk().unwrap(),
+        );
+        scene.light_projection = Mat4(scene.light_view)
+            .inverse()
+            .map_or([0.0; 16], |(inv, _)| mul(&inv.0, &lvp));
+        scene.light_view_projection = Some(lvp);
         if self
             .target
             .as_ref()
@@ -865,6 +926,61 @@ impl Host {
         };
         let mut skipped = Vec::new();
 
+        let mut plans = Vec::new();
+        for o in (0..self.objects.len()).filter(|&o| !carriers[o] && model_visible(o)) {
+            let Some(model) = &self.objects[o].model else {
+                continue;
+            };
+            let a = assignment(o);
+            let draws = (0..model.materials.len() as i32)
+                .map(|s| {
+                    if !a.subset_shown(s) {
+                        return (TurnDraw::Hide, -1);
+                    }
+                    let p = a
+                        .subsets
+                        .get(&s)
+                        .filter(|p| !p.is_empty() && !failed_subsets.contains(&(o, s)));
+                    let subset = if p.is_some() { s } else { -1 };
+                    let file = p.unwrap_or(&a.effect);
+                    let draw = if file.is_empty() {
+                        TurnDraw::Host
+                    } else {
+                        TurnDraw::Effect((f.resolve)(file))
+                    };
+                    (draw, subset)
+                })
+                .collect();
+            plans.push(self.plan((gpu, vk), &drawn, o, None, draws, &mut report));
+        }
+        if scene.effect_shading {
+            self.last_light_view_projection = drawn.final_light_matrix(lvp);
+            let size = f.shadow_map.texels();
+            let map = self
+                .zplot
+                .take()
+                .filter(|m| m.color.width() == size)
+                .unwrap_or_else(|| Target::zplot(gpu, size));
+            map.clear_turn(gpu, Some(u32::MAX), 1.0, false);
+            for p in &plans {
+                if p.o < n_models && p.object_pass == PASS_OBJECT_SS {
+                    skipped.extend(self.draw_pass(gpu, &map, p, &drawn, &base, PASS_ZPLOT));
+                }
+            }
+            let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
+            // D3D9 の R32F には PS の出力が入る。深度テストの値とは別物。
+            blit.run(
+                gpu,
+                &map.color.create_view(&Default::default()),
+                &map.depth,
+                BlitMode::Depth,
+                None,
+            );
+            self.zplot = Some(map);
+        } else {
+            self.zplot = None;
+        }
+
         // The offscreen turns: each target of each loaded effect, every object drawn as its rows
         // and the dialog's overrides say.
         // MmeSortPlanObjects は非表示の親子もたどって制御値を更新する。
@@ -943,33 +1059,6 @@ impl Host {
         // objects draw into the back buffer after the host's clear.
         let target = self.target.take().expect("target created above");
         target.clear_turn(gpu, Some(scene.background), 1.0, true);
-        let mut plans = Vec::new();
-        for o in (0..self.objects.len()).filter(|&o| !carriers[o] && model_visible(o)) {
-            let Some(model) = &self.objects[o].model else {
-                continue;
-            };
-            let a = assignment(o);
-            let draws = (0..model.materials.len() as i32)
-                .map(|s| {
-                    if !a.subset_shown(s) {
-                        return (TurnDraw::Hide, -1);
-                    }
-                    let p = a
-                        .subsets
-                        .get(&s)
-                        .filter(|p| !p.is_empty() && !failed_subsets.contains(&(o, s)));
-                    let subset = if p.is_some() { s } else { -1 };
-                    let file = p.unwrap_or(&a.effect);
-                    let draw = if file.is_empty() {
-                        TurnDraw::Host
-                    } else {
-                        TurnDraw::Effect((f.resolve)(file))
-                    };
-                    (draw, subset)
-                })
-                .collect();
-            plans.push(self.plan((gpu, vk), &drawn, o, None, draws, &mut report));
-        }
         if posts.is_empty() {
             skipped.extend(self.draw_plans(gpu, &target, &plans, &drawn, &base, None));
         }
@@ -978,9 +1067,11 @@ impl Host {
             // object effects.
             let mut post = self.effects.remove(p);
             let mut plans = plans.clone();
-            for (e, _) in plans.iter_mut().flat_map(|plan| &mut plan.effects) {
-                if *e > p {
-                    *e -= 1;
+            for subset in plans.iter_mut().flat_map(|plan| &mut plan.subsets) {
+                if let Subset::Effect(e) = subset {
+                    if *e > p {
+                        *e -= 1;
+                    }
                 }
             }
             // シーン効果も割り当て先の材質を参照する。所有者は ScriptExternal の
@@ -1005,32 +1096,13 @@ impl Host {
             skipped.extend(r.skipped);
             skipped.extend(inner);
         }
-        // shortcut: the map uses posed mesh geometry; use effect depth passes for vertex deformations.
         if f.shadow_map_display
             && drawn
                 .stage
                 .self_shadow
                 .is_some_and(|shadow| shadow.shades() && shadow.distance > 0.0)
         {
-            let masks: Vec<_> = (0..self.objects.len())
-                .filter(|&o| !carriers[o] && model_visible(o) && assignment(o).shown)
-                .filter_map(|o| {
-                    self.objects[o].model.as_ref().map(|m| {
-                        (
-                            o,
-                            (0..m.materials.len())
-                                .map(|s| assignment(o).subset_shown(s as i32))
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                })
-                .collect();
-            let list: Vec<_> = masks
-                .iter()
-                .map(|(o, mask)| (*o, mask.as_slice()))
-                .collect();
-            if let Err(e) = self.draw_standard(gpu, &target, &list, &drawn, StandardPass::ShadowMap)
-            {
+            if let Err(e) = self.draw_standard(gpu, &target, &[], &drawn, StandardPass::ShadowMap) {
                 skipped.push(e);
             }
         }
@@ -1045,14 +1117,6 @@ impl Host {
                     .log
                     .push(sas.log[l.log_size..].replace(&sas.path, &l.file.to_string_lossy()));
                 l.log_size = sas.log.len();
-            }
-        }
-        for item in &mut self.objects {
-            if let Kind::Model(shape) = &mut item.kind {
-                let Shape { partial, used, .. } = &mut **shape;
-                partial.retain(|mask, _| used.contains(mask));
-            } else if let Kind::Accessory(shape) = &mut item.kind {
-                shape.partial.retain(|mask, _| shape.used.contains(mask));
             }
         }
         self.target = Some(target);
@@ -1073,55 +1137,40 @@ impl Host {
         draws: Vec<(TurnDraw, i32)>,
         report: &mut FrameReport,
     ) -> Plan {
-        let n = draws.len();
         let object_pass = drawn.object_pass(o);
-        let mut plan = Plan {
+        let mut subsets = Vec::with_capacity(draws.len());
+        let mut host = Vec::with_capacity(draws.len());
+        for (s, (d, subset)) in draws.into_iter().enumerate() {
+            let binding = match d {
+                TurnDraw::Hide => Subset::Hide,
+                TurnDraw::Host => Subset::Host,
+                TurnDraw::Effect(file) => self
+                    .effect_for(gpu, vk, &file, o, Binding { turn, subset }, report)
+                    .filter(|&e| !self.effects[e].effect.sas.run_failed)
+                    .map_or(Subset::Host, Subset::Effect),
+            };
+            let m = &self.objects[o].model.as_ref().unwrap().materials[s];
+            let standard = |mode| match binding {
+                Subset::Hide => false,
+                Subset::Host => true,
+                Subset::Effect(e) => {
+                    select_technique(&self.effects[e].effect, mode, s, m).is_none()
+                }
+            };
+            host.push(MaterialPasses {
+                body: standard(object_pass),
+                edge: m.edge && drawn.outlines(o) && standard(PASS_EDGE),
+            });
+            subsets.push(binding);
+        }
+        Plan {
             o,
             object_pass,
-            host: vec![false; n],
-            effects: Vec::new(),
-        };
-        for (s, (d, subset)) in draws.into_iter().enumerate() {
-            match d {
-                TurnDraw::Hide => {}
-                TurnDraw::Host => plan.host[s] = true,
-                TurnDraw::Effect(file) => {
-                    match self.effect_for(gpu, vk, &file, o, Binding { turn, subset }, report) {
-                        Some(e) if !self.effects[e].effect.sas.run_failed => {
-                            // 本体の手法がない場合もパラメーター束縛と輪郭は独立している。
-                            plan.host[s] = !self.has_technique(e, o, s, object_pass);
-                            match plan.effects.iter_mut().find(|(x, _)| *x == e) {
-                                Some((_, mask)) => mask[s] = true,
-                                None => {
-                                    let mut mask = vec![false; n];
-                                    mask[s] = true;
-                                    plan.effects.push((e, mask));
-                                }
-                            }
-                        }
-                        _ => plan.host[s] = true,
-                    }
-                }
-            }
+            host,
+            subsets,
         }
-        plan
     }
 
-    /// Whether effect `e` has an object technique for subset `s` of object `o`.
-    fn has_technique(&self, e: usize, o: usize, s: usize, mode: i32) -> bool {
-        let Some(m) = self.objects[o]
-            .model
-            .as_ref()
-            .and_then(|m| m.materials.get(s))
-        else {
-            return false;
-        };
-        select_technique(&self.effects[e].effect, mode, s, m).is_some()
-    }
-
-    /// The draws of `plans` into `target`: the host's subsets, their depth when an effect draws
-    /// after them, then each effect's subsets. `turn` is the owner of the offscreen target being
-    /// drawn, whose size is the effects' `VIEWPORTPIXELSIZE`.
     fn draw_plans(
         &mut self,
         gpu: &Gpu,
@@ -1132,55 +1181,182 @@ impl Host {
         turn: Option<usize>,
     ) -> Vec<String> {
         let mut skipped = Vec::new();
-        let host: Vec<(usize, &[bool])> = plans
-            .iter()
-            .filter(|p| p.host.contains(&true))
-            .map(|p| (p.o, &p.host[..]))
-            .collect();
-        let pass = if turn.is_some() {
+        let input = DrawInput {
+            offscreen_owner: turn,
+            ..*base
+        };
+        let projected = drawn.projected()
+            && plans
+                .iter()
+                .any(|p| p.subsets.iter().any(|s| *s != Subset::Hide));
+        let pass = if projected {
+            if turn.is_none() {
+                if let Err(e) =
+                    self.draw_standard(gpu, target, &[], drawn, StandardPass::Background)
+                {
+                    skipped.push(e);
+                }
+            }
+            // RenderProjectedGroundShadowPass はアクセサリを先に、続いてモデルを同じ
+            // ステンシルに描く。影を落とすモデルに輪郭フラグは要らない。
+            let models = drawn.f.pmm.models.len();
+            for accessory in [true, false] {
+                for p in plans.iter().filter(|p| (p.o >= models) == accessory) {
+                    if !accessory || drawn.shadow_enabled(p.o) {
+                        skipped.extend(self.draw_pass(gpu, target, p, drawn, &input, PASS_GROUND));
+                    }
+                }
+            }
+            StandardPass::Foreground
+        } else if turn.is_some() {
             StandardPass::Offscreen
         } else {
             StandardPass::Scene
         };
-        if let Err(e) = self.draw_standard(gpu, target, &host, drawn, pass) {
+
+        // 標準の本体と輪郭を合成する位置を決める。手前の物体は地面影の印を消す。
+        if projected
+            || plans
+                .iter()
+                .flat_map(|p| &p.subsets)
+                .any(|s| matches!(s, Subset::Effect(_)))
+        {
+            for p in plans
+                .iter()
+                .filter(|p| p.has_standard() && drawn.visible(p.o))
+            {
+                self.skin(gpu, p.o, drawn);
+                let model = self.objects[p.o].model.as_ref().unwrap();
+                let scene = &drawn.scenes[p.o];
+                let opacity =
+                    p.o.checked_sub(drawn.f.pmm.models.len())
+                        .and_then(|i| drawn.accessories[i].as_ref())
+                        .map_or(1.0, |(s, _)| s.opacity);
+                let depth = self.depth.get_or_insert_with(|| Depth::new(&gpu.device));
+                depth.draw(
+                    gpu,
+                    target,
+                    model,
+                    scene,
+                    Pass::Body,
+                    (0..p.host.len()).filter(|&s| {
+                        p.host[s].body && model.materials[s].diffuse[3] * opacity > 0.0
+                    }),
+                );
+                depth.draw(
+                    gpu,
+                    target,
+                    model,
+                    scene,
+                    Pass::Edge,
+                    (0..p.host.len())
+                        .filter(|&s| p.host[s].edge && model.materials[s].edge_color[3] > 0.0),
+                );
+            }
+        }
+        if let Err(e) = self.draw_standard(gpu, target, plans, drawn, pass) {
             skipped.push(e);
         }
-        if !host.is_empty() && plans.iter().any(|p| !p.effects.is_empty()) {
-            self.draw_depth(gpu, target, &host, drawn);
-        }
-        let viewport = (target.color.width(), target.color.height());
-        for p in plans {
-            if !p.effects.is_empty() {
-                self.skin(gpu, p.o, drawn);
+        for edge in [false, true] {
+            for p in plans
+                .iter()
+                .filter(|p| p.subsets.iter().any(|s| matches!(s, Subset::Effect(_))))
+            {
+                let mode = if edge { PASS_EDGE } else { p.object_pass };
+                skipped.extend(self.draw_pass(gpu, target, p, drawn, &input, mode));
             }
-            let scene = Scene {
-                viewport: if turn.is_some() {
-                    viewport
-                } else {
-                    drawn.scenes[p.o].viewport
-                },
-                ..drawn.scenes[p.o].clone()
+        }
+        skipped
+    }
+
+    fn draw_pass(
+        &mut self,
+        gpu: &Gpu,
+        target: &Target,
+        p: &Plan,
+        drawn: &Drawn,
+        base: &DrawInput,
+        mode: i32,
+    ) -> Vec<String> {
+        let mut skipped = Vec::new();
+        if !drawn.visible(p.o)
+            || (mode == PASS_EDGE && !drawn.outlines(p.o))
+            || p.subsets.iter().all(|s| *s == Subset::Hide)
+        {
+            return skipped;
+        }
+        self.skin(gpu, p.o, drawn);
+        let model = self.objects[p.o].model.as_ref().unwrap();
+        let mut scene = drawn.scenes[p.o].clone();
+        if base.offscreen_owner.is_some() {
+            scene.viewport = (target.color.width(), target.color.height());
+        }
+        if mode == p.object_pass {
+            let models = &drawn.f.pmm.models;
+            scene.additive_blend = if let Some(m) = models.get(p.o) {
+                m.post_load == 1
+            } else {
+                drawn.accessories[p.o - models.len()]
+                    .as_ref()
+                    .is_some_and(|(s, _)| s.additive_blend)
             };
-            for (e, mask) in &p.effects {
+        }
+        if mode == PASS_GROUND {
+            let plane = mds_render::probe::ground_plane(scene.light_direction);
+            scene.world = mul(&scene.world, plane.as_flattened().first_chunk().unwrap());
+            scene.light_ambient = base.scene.light_ambient;
+            scene.light_diffuse = base.scene.light_diffuse;
+        }
+        let mut fallback = Vec::new();
+        let mut flush = |subsets: &mut Vec<usize>| {
+            if !subsets.is_empty() {
+                let depth = self.depth.get_or_insert_with(|| Depth::new(&gpu.device));
+                let pass = if mode == PASS_ZPLOT {
+                    Pass::Zplot
+                } else {
+                    Pass::Ground
+                };
+                depth.draw(gpu, target, model, &scene, pass, subsets.drain(..));
+            }
+        };
+        for (s, (&binding, m)) in p.subsets.iter().zip(&model.materials).enumerate() {
+            if binding == Subset::Hide
+                || m.count == 0
+                || match mode {
+                    PASS_ZPLOT => !m.casts_shadow(),
+                    PASS_EDGE => !m.edge,
+                    PASS_GROUND => !m.projects_ground(),
+                    _ => false,
+                }
+            {
+                continue;
+            }
+            if let Subset::Effect(e) = binding {
+                let effect = &mut self.effects[e].effect;
                 let input = DrawInput {
-                    scene: &scene,
                     owner: Some(p.o),
-                    offscreen_owner: turn,
+                    scene: &scene,
+                    geometry: Some((model, s)),
+                    draw_type: (mode + 1) as u8,
                     ..*base
                 };
-                let effect = &mut self.effects[*e].effect;
-                let item = &self.objects[p.o];
-                skipped.extend(draw_object(
-                    gpu,
-                    effect,
-                    item,
-                    p.object_pass,
-                    &|s| mask[s],
-                    target,
-                    &input,
-                ));
+                // MmeApplyModelRenderSnapshot は手法のない場合もパラメーターを束縛する。
+                effect.bind(&input);
+                let tech = select_technique(effect, mode, s, m)
+                    .and_then(|h| effect.sas.techniques.iter().position(|t| t.fx == h));
+                if let Some(tech) = tech {
+                    // 投影は先にステンシルを取った材質が残るため、標準描画も材質順を守る。
+                    flush(&mut fallback);
+                    let r = effect.draw_technique(gpu, target, &input, tech);
+                    skipped.extend(r.skipped);
+                    continue;
+                }
+            }
+            if matches!(mode, PASS_GROUND | PASS_ZPLOT) {
+                fallback.push(s);
             }
         }
+        flush(&mut fallback);
         skipped
     }
 
@@ -1193,64 +1369,39 @@ impl Host {
         &mut self,
         gpu: &Gpu,
         target: &Target,
-        list: &[(usize, &[bool])],
+        plans: &[Plan],
         drawn: &Drawn,
         pass: StandardPass,
     ) -> Result<(), String> {
         let display = pass == StandardPass::ShadowMap;
         // DrawPreModelQuads は MME が全材質を描く場合も、シーン冒頭に一度実行する。
-        let background = pass == StandardPass::Scene
-            && (drawn.stage.picture.is_some() || drawn.stage.movie.is_some());
-        let grid = pass == StandardPass::Scene && drawn.stage.grid;
-        if list.is_empty() && !display && !grid && !background {
+        let main = matches!(pass, StandardPass::Scene | StandardPass::Background);
+        let background = main && (drawn.stage.picture.is_some() || drawn.stage.movie.is_some());
+        let grid = main && drawn.stage.grid;
+        if !plans.iter().any(Plan::has_standard) && !display && !grid && !background {
             return Ok(());
-        }
-        for &(o, mask) in list {
-            if let Kind::Model(shape) = &mut self.objects[o].kind {
-                if !mask.contains(&false) {
-                    continue;
-                }
-                if !shape.partial.contains_key(mask) {
-                    let mesh = partial_mesh(shape, mask)?;
-                    shape.partial.insert(mask.to_vec(), mesh);
-                }
-                shape.used.insert(mask.to_vec());
-            } else if let Kind::Accessory(shape) = &mut self.objects[o].kind {
-                if !mask.contains(&false) {
-                    continue;
-                }
-                shape.partial.entry(mask.to_vec()).or_insert_with(|| {
-                    let mut acc = shape.source.clone();
-                    for (face, &material) in acc.face_material.iter().enumerate() {
-                        if !mask.get(material as usize).copied().unwrap_or(false) {
-                            acc.indices[face * 3..face * 3 + 3].fill(0);
-                        }
-                    }
-                    let mut mesh = AccessoryMesh::new(acc);
-                    mesh.load_textures(|n| shape.textures.get(n).cloned().flatten());
-                    mesh
-                });
-                shape.used.insert(mask.to_vec());
-            }
         }
         let f = drawn.f;
         let n_models = f.pmm.models.len();
         let mut models = Vec::new();
         let mut accessories = Vec::new();
-        for &(o, mask) in list {
+        let mut model_masks = Vec::new();
+        let mut accessory_masks = Vec::new();
+        for p in plans.iter().filter(|p| p.has_standard()) {
+            let o = p.o;
             match &self.objects[o].kind {
                 Kind::Model(shape) => {
-                    let mesh = shape.partial.get(mask).unwrap_or(&shape.mesh);
-                    models.push((mesh, drawn.poses[o].as_ref()));
+                    models.push((&shape.mesh, drawn.poses[o].as_ref()));
+                    model_masks.push(p.host.as_slice());
                 }
-                Kind::Accessory(shape) => {
-                    let mesh = shape.partial.get(mask).unwrap_or(&shape.mesh);
+                Kind::Accessory(mesh) => {
                     if let Some(Some((state, world))) = drawn.accessories.get(o - n_models) {
                         accessories.push(AccessoryDraw {
                             mesh,
                             state,
                             world: *world,
                         });
+                        accessory_masks.push(p.host.as_slice());
                     }
                 }
                 Kind::Missing => {}
@@ -1278,6 +1429,7 @@ impl Host {
         };
         let stage = Stage {
             accessories: &accessories,
+            ground_shadow: None,
             shadow_map: f.shadow_map,
             shadow_map_display: display.then_some([0.0, 0.0, w as f32, h as f32]),
             grid,
@@ -1322,128 +1474,28 @@ impl Host {
             .as_ref()
             .expect("scratch created above")
             .create_view(&Default::default());
-        standard
-            .renderer
-            .render_into_with(&view, &frame, &stage, STANDARD_SAMPLES)?;
+        let shadow = self
+            .zplot
+            .as_ref()
+            .map(|m| m.depth.create_view(&Default::default()));
+        standard.renderer.render_selected(
+            &view,
+            &frame,
+            &stage,
+            STANDARD_SAMPLES,
+            StandardDraw {
+                models: &model_masks,
+                accessories: &accessory_masks,
+                shadow_map: shadow.as_ref(),
+            },
+        )?;
         let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
-        blit.run(gpu, &view, &target.color, true);
+        let stencil = (pass == StandardPass::Foreground
+            && target.depth.format().has_stencil_aspect())
+        .then_some(&target.depth);
+        blit.run(gpu, &view, &target.color, BlitMode::Over, stencil);
         Ok(())
     }
-
-    /// The depth of the host's subsets `list` gives into `target`'s depth stencil, from their
-    /// posed vertices and the `WORLDVIEWPROJECTION` an effect gets.
-    fn draw_depth(&mut self, gpu: &Gpu, target: &Target, list: &[(usize, &[bool])], drawn: &Drawn) {
-        let n_models = drawn.f.pmm.models.len();
-        for &(o, _) in list {
-            self.skin(gpu, o, drawn);
-        }
-        let format = target.depth.format();
-        let depth = self.depth.get_or_insert_with(|| Depth::new(&gpu.device));
-        let mut draws = Vec::new();
-        for &(o, mask) in list {
-            let Some(model) = &self.objects[o].model else {
-                continue;
-            };
-            let hidden = o
-                .checked_sub(n_models)
-                .is_some_and(|a| !matches!(&drawn.accessories[a], Some((s, _)) if s.visible));
-            if hidden {
-                continue;
-            }
-            let s = &drawn.scenes[o];
-            let wvp = mul(&s.world, &mul(&s.view, &s.projection));
-            let bytes: Vec<u8> = wvp.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let uniform = crate::model::buffer(&gpu.device, wgpu::BufferUsages::UNIFORM, &bytes);
-            let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("host depth"),
-                layout: &depth.layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                }],
-            });
-            let opacity = o
-                .checked_sub(n_models)
-                .and_then(|a| drawn.accessories.get(a))
-                .and_then(|a| a.as_ref())
-                .map_or(1.0, |(s, _)| s.opacity);
-            draws.push((model, mask, group, opacity));
-        }
-        for cull in [true, false] {
-            depth.pipeline(&gpu.device, format, cull);
-        }
-        let view = target.depth.create_view(&Default::default());
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("host depth"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: format.has_stencil_aspect().then_some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            for (model, mask, group, opacity) in &draws {
-                rp.set_bind_group(0, group, &[]);
-                rp.set_vertex_buffer(0, model.vertices.slice(..));
-                rp.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
-                for (m, _) in model.materials.iter().zip(*mask).filter(|(_, &on)| on) {
-                    if m.diffuse[3] * opacity <= 0.0 {
-                        continue;
-                    }
-                    let cull = !m.double_sided;
-                    rp.set_pipeline(&depth.pipelines[&(format, cull)]);
-                    rp.draw_indexed(m.start..m.start + m.count, 0, 0..1);
-                }
-            }
-        }
-        gpu.queue.submit([enc.finish()]);
-    }
-}
-
-/// The mesh of `shape` that draws only the subsets of `mask`: the faces of the others are made
-/// degenerate, so the material indices and the material morphs stay as they are.
-fn partial_mesh(shape: &Shape, mask: &[bool]) -> Result<Mesh, String> {
-    let on = |k: usize| mask.get(k).copied().unwrap_or(false);
-    let mut mesh = match &shape.file {
-        File::Pmx(pmx) => {
-            let mut pmx = (**pmx).clone();
-            let mut start = 0usize;
-            for (k, m) in pmx.materials.iter().enumerate() {
-                let end = (start + m.face_vertex_count.max(0) as usize).min(pmx.indices.len());
-                if !on(k) {
-                    pmx.indices[start..end].fill(0);
-                }
-                start = end;
-            }
-            Mesh::from_pmx(&pmx)?
-        }
-        File::Pmd(pmd) => {
-            let mut pmd = (**pmd).clone();
-            let mut start = 0usize;
-            for (k, m) in pmd.materials.iter().enumerate() {
-                let end = (start + m.face_vertex_count as usize).min(pmd.indices.len());
-                if !on(k) {
-                    pmd.indices[start..end].fill(0);
-                }
-                start = end;
-            }
-            Mesh::from_pmd(&pmd)?
-        }
-    };
-    mesh.load_textures(|n| shape.textures.get(n).cloned().flatten());
-    mesh.set_edge_scale(shape.edge_scale);
-    Ok(mesh)
 }
 
 fn load(
@@ -1460,14 +1512,13 @@ fn load(
             .or_insert_with(|| read(n))
             .clone()
     };
-    let (mut model, skin, mut mesh, bones, morphs, file) = match source {
+    let (mut model, skin, mut mesh, bones, morphs) = match source {
         Source::Pmx(pmx) => (
             Model::from_pmx(&gpu.device, pmx)?,
             Skin::from_pmx(pmx)?,
             Mesh::from_pmx(pmx)?,
             pmx.bones.iter().map(|b| b.name.text.clone()).collect(),
             pmx.morphs.iter().map(|m| m.name.text.clone()).collect(),
-            File::Pmx(Box::new(pmx.clone())),
         ),
         Source::Pmd(pmd) => (
             Model::from_pmd(&gpu.device, pmd)?,
@@ -1475,23 +1526,13 @@ fn load(
             Mesh::from_pmd(pmd)?,
             pmd.bones.iter().map(|b| b.name.text.clone()).collect(),
             pmd.morphs.iter().map(|m| m.name.text.clone()).collect(),
-            File::Pmd(Box::new(pmd.clone())),
         ),
         Source::Accessory(acc) => {
             let mut model = Model::from_accessory(&gpu.device, &acc)?;
-            let mut mesh = AccessoryMesh::new(acc.clone());
+            let mut mesh = AccessoryMesh::new(acc);
             mesh.load_textures(&mut fetch);
             model.load_textures(gpu, &mut fetch, shared);
-            return Ok((
-                Some(model),
-                Kind::Accessory(Box::new(AccessoryShape {
-                    mesh,
-                    source: acc,
-                    textures,
-                    partial: HashMap::new(),
-                    used: HashSet::new(),
-                })),
-            ));
+            return Ok((Some(model), Kind::Accessory(Box::new(mesh))));
         }
         Source::Missing => return Ok((None, Kind::Missing)),
     };
@@ -1504,10 +1545,6 @@ fn load(
         edge_scale,
         bones,
         morphs,
-        file,
-        textures,
-        partial: HashMap::new(),
-        used: HashSet::new(),
     };
     Ok((Some(model), Kind::Model(Box::new(shape))))
 }
@@ -1531,150 +1568,19 @@ fn select_technique(
     .0
 }
 
-/// The object and edge passes of `item` with `effect` into `target`, over the subsets `subset`
-/// admits.
-fn draw_object(
-    gpu: &Gpu,
-    effect: &mut Effect,
-    item: &Item,
-    object_pass: i32,
-    subset: &dyn Fn(usize) -> bool,
-    target: &Target,
-    input: &DrawInput,
-) -> Vec<String> {
-    let mut skipped = Vec::new();
-    let Some(model) = &item.model else {
-        return skipped;
-    };
-    for mode in [object_pass, PASS_EDGE] {
-        // RenderSnapshot の draw_type は MmdPass の番号に 1 を加えた値。
-        let draw_type = (mode + 1) as u8;
-        for (s, m) in model.materials.iter().enumerate() {
-            if !subset(s) || (mode == PASS_EDGE && !m.edge) {
-                continue;
-            }
-            let input = DrawInput {
-                geometry: Some((model, s)),
-                draw_type,
-                ..*input
-            };
-            // Every host draw binds the effect's parameters, whether a technique takes it or not
-            // (MmeApplyModelRenderSnapshot).
-            effect.bind(&input);
-            let Some(h) = select_technique(effect, mode, s, m) else {
-                continue;
-            };
-            let Some(tech) = effect.sas.techniques.iter().position(|t| t.fx == h) else {
-                continue;
-            };
-            let r = effect.draw_technique(gpu, target, &input, tech);
-            skipped.extend(r.skipped);
-        }
-    }
-    skipped
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum BlitMode {
+    Over,
+    Opaque,
+    Depth,
 }
 
-/// The depth-only draw of the host's subsets: position alone, `LESSEQUAL` as Direct3D 9's
-/// default `D3DRS_ZFUNC`, the back faces culled unless the material is double sided.
-// ponytail: the faces only, without the edge hull, and texture alpha does not cut the depth;
-// add them when a scene shows the difference.
-struct Depth {
-    shader: wgpu::ShaderModule,
-    layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
-    pipelines: HashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
-}
-
-/// The matrix is uploaded as Direct3D's rows, which WGSL reads as columns: `m * v` is D3D's
-/// `mul(v, m)`.
-const DEPTH: &str = "
-@group(0) @binding(0) var<uniform> wvp: mat4x4<f32>;
-@vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
-    return wvp * vec4<f32>(p, 1.0);
-}
-";
-
-impl Depth {
-    fn new(device: &wgpu::Device) -> Depth {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("host depth"),
-            source: wgpu::ShaderSource::Wgsl(DEPTH.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("host depth"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("host depth"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        Depth {
-            shader,
-            layout,
-            pipeline_layout,
-            pipelines: HashMap::new(),
-        }
-    }
-
-    fn pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, cull: bool) {
-        let (shader, layout) = (&self.shader, &self.pipeline_layout);
-        self.pipelines.entry((format, cull)).or_insert_with(|| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("host depth"),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: STRIDE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x3,
-                            offset: 0,
-                            shader_location: 0,
-                        }],
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    front_face: wgpu::FrontFace::Cw,
-                    cull_mode: cull.then_some(wgpu::Face::Back),
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: None,
-                multiview_mask: None,
-                cache: None,
-            })
-        });
-    }
-}
-
-/// Copies a texture into a render target of another format at the same pixels: `over` blends
-/// it as premultiplied color (and leaves the pixels it does not cover), otherwise it replaces
-/// the target, opaque.
 struct Blit {
     shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    pipelines: HashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
+    pipelines:
+        HashMap<(wgpu::TextureFormat, BlitMode, Option<wgpu::TextureFormat>), wgpu::RenderPipeline>,
 }
 
 const BLIT: &str = "
@@ -1687,6 +1593,9 @@ const BLIT: &str = "
     let c = textureLoad(src, vec2<i32>(p.xy), 0);
     if c.a == 0.0 { discard; }
     return c;
+}
+@fragment fn depth(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
+    return textureLoad(src, vec2<i32>(p.xy), 0).r;
 }
 @fragment fn opaque(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(textureLoad(src, vec2<i32>(p.xy), 0).rgb, 1.0);
@@ -1725,42 +1634,83 @@ impl Blit {
         }
     }
 
-    fn run(&mut self, gpu: &Gpu, src: &wgpu::TextureView, dst: &wgpu::Texture, over: bool) {
+    fn run(
+        &mut self,
+        gpu: &Gpu,
+        src: &wgpu::TextureView,
+        dst: &wgpu::Texture,
+        mode: BlitMode,
+        stencil: Option<&wgpu::Texture>,
+    ) {
+        let depth = mode == BlitMode::Depth;
+        let over = mode == BlitMode::Over;
         let format = dst.format();
         let blendable = format
             .guaranteed_format_features(gpu.features)
             .flags
             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
         let (shader, layout) = (&self.shader, &self.pipeline_layout);
-        let pipeline = self.pipelines.entry((format, over)).or_insert_with(|| {
-            gpu.device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("blit"),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: shader,
-                        entry_point: Some("vs"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: shader,
-                        entry_point: Some(if over { "over" } else { "opaque" }),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: (over && blendable)
-                                .then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-        });
+        let pipeline = self
+            .pipelines
+            .entry((format, mode, stencil.map(wgpu::Texture::format)))
+            .or_insert_with(|| {
+                let targets = [Some(wgpu::ColorTargetState {
+                    format,
+                    blend: (over && blendable)
+                        .then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })];
+                let stencil_test = wgpu::StencilFaceState {
+                    compare: wgpu::CompareFunction::NotEqual,
+                    ..Default::default()
+                };
+                let depth_stencil = if depth || stencil.is_some() {
+                    Some(wgpu::DepthStencilState {
+                        format: stencil.map_or(format, wgpu::Texture::format),
+                        depth_write_enabled: Some(depth),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: if depth {
+                            Default::default()
+                        } else {
+                            wgpu::StencilState {
+                                front: stencil_test,
+                                back: stencil_test,
+                                read_mask: 0xff,
+                                write_mask: 0,
+                            }
+                        },
+                        bias: Default::default(),
+                    })
+                } else {
+                    None
+                };
+                gpu.device
+                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("blit"),
+                        layout: Some(layout),
+                        vertex: wgpu::VertexState {
+                            module: shader,
+                            entry_point: Some("vs"),
+                            compilation_options: Default::default(),
+                            buffers: &[],
+                        },
+                        primitive: Default::default(),
+                        depth_stencil,
+                        multisample: Default::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: shader,
+                            entry_point: Some(match mode {
+                                BlitMode::Over => "over",
+                                BlitMode::Opaque => "opaque",
+                                BlitMode::Depth => "depth",
+                            }),
+                            compilation_options: Default::default(),
+                            targets: if depth { &[] } else { &targets },
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+            });
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blit"),
             layout: &self.layout,
@@ -1773,24 +1723,39 @@ impl Blit {
             mip_level_count: Some(1),
             ..Default::default()
         });
+        let mask = stencil.map(|texture| texture.create_view(&Default::default()));
+        let colors = [Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })];
+        let depth_view = if depth { Some(&view) } else { mask.as_ref() };
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blit"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
+                color_attachments: if depth { &[] } else { &colors },
+                depth_stencil_attachment: depth_view.map(|view| {
+                    wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: depth.then_some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }
+                }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if stencil.is_some() {
+                rp.set_stencil_reference(2);
+            }
             rp.set_pipeline(pipeline);
             rp.set_bind_group(0, &group, &[]);
             rp.draw(0..3, 0..1);

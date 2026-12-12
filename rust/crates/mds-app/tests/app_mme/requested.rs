@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "shadows.rs"]
+mod shadows;
+
 const FLAGS: [&str; 2] = ["--mds-frame-dump", "--mds-frame-dump-4096"];
 const DIAGNOSTICS: [&str; 3] = [FLAGS[0], FLAGS[1], "--mds-mme-dump"];
 

@@ -4,7 +4,8 @@ use crate::picture::{byte, le16, le32, pixel_count};
 use image::RgbaImage;
 
 pub fn decode(file: &[u8]) -> Option<RgbaImage> {
-    if le32(file, 4)? != 124 || le32(file, 76)? != 32 {
+    // ファイル先頭の dwSize によらず DDS_PIXELFORMAT は固定位置にある。
+    if le32(file, 76)? != 32 {
         return None;
     }
     let w = le32(file, 16)?;
@@ -19,43 +20,16 @@ pub fn decode(file: &[u8]) -> Option<RgbaImage> {
             _ => floats(bytes, count, le32(file, 84)?)?,
         }
     } else {
-        let bits = le32(file, 88)?;
-        if !matches!(bits, 8 | 16 | 24 | 32) {
-            return None;
-        }
-        let stride = (bits / 8) as usize;
+        let (stride, masks) = layout(file, flags)?;
         let bytes = bytes.get(..count.checked_mul(stride)?)?;
-        let r = le32(file, 92)?;
-        let a = if flags & 3 != 0 { le32(file, 104)? } else { 0 };
-        let masks = if flags & 0x40 != 0 {
-            let (g, b) = (le32(file, 96)?, le32(file, 100)?);
-            // 10:10:10:2 のマスクは D3DX9 が赤と青を逆に解釈する。
-            if a == 0xc0000000
-                && g == 0xffc00
-                && matches!((r, b), (0x3ff, 0x3ff00000) | (0x3ff00000, 0x3ff))
-            {
-                [b, g, r, a]
+        let channels = masks.map(|mask| {
+            if mask == 0 {
+                (0, 0)
             } else {
-                [r, g, b, a]
+                let shift = mask.trailing_zeros();
+                (shift, mask >> shift)
             }
-        } else if flags & 0x20000 != 0 {
-            [r, r, r, a]
-        } else if flags & 2 != 0 && a != 0 {
-            [0, 0, 0, a]
-        } else {
-            return None;
-        };
-        let mut channels = [(0, 0); 4];
-        for (m, channel) in masks.into_iter().zip(&mut channels) {
-            if m != 0 {
-                let shift = m.trailing_zeros();
-                let max = m >> shift;
-                if m.leading_zeros() < 32 - bits || max.count_ones() > 16 || max & (max + 1) != 0 {
-                    return None;
-                }
-                *channel = (shift, max);
-            }
-        }
+        });
         let mut out = Vec::with_capacity(count * 4);
         for pixel in bytes.chunks_exact(stride) {
             let mut padded = [0; 4];
@@ -64,13 +38,58 @@ pub fn decode(file: &[u8]) -> Option<RgbaImage> {
             for (i, (shift, max)) in channels.iter().copied().enumerate() {
                 let c = ((v >> shift & max) * 255 + max / 2)
                     .checked_div(max)
-                    .unwrap_or(if i == 3 { 255 } else { 0 });
+                    .unwrap_or(if i == 3 || flags != 2 { 255 } else { 0 });
                 out.push(c as u8);
             }
         }
         out
     };
     RgbaImage::from_raw(w, h, data)
+}
+
+// D3DX9 は RGB の全マスクを既知の形式と照合する。輝度形式の幅は
+// マスクから決まり、RGBBitCount は使わない。未使用のマスクは無視する。
+fn layout(file: &[u8], flags: u32) -> Option<(usize, [u32; 4])> {
+    let bits = le32(file, 88)?;
+    let r = le32(file, 92)?;
+    let g = le32(file, 96)?;
+    let b = le32(file, 100)?;
+    let a = le32(file, 104)?;
+    match flags {
+        2 if bits == 8 && a == 0xff => Some((1, [0, 0, 0, a])),
+        0x20000 if matches!(r, 0xff | 0xffff) => {
+            Some((if r == 0xff { 1 } else { 2 }, [r, r, r, 0]))
+        }
+        0x20001 if matches!((r, a), (0xf, 0xf0) | (0xff, 0xff00)) => {
+            Some((if r == 0xf { 1 } else { 2 }, [r, r, r, a]))
+        }
+        0x40 | 0x41 => {
+            let alpha = if flags == 0x40 {
+                0
+            } else if a != 0 {
+                a
+            } else {
+                return None;
+            };
+            let masks = match (bits, r, g, b, alpha) {
+                (8, 0xe0, 0x1c, 3, 0)
+                | (16, 0xe0, 0x1c, 3, 0xff00)
+                | (16, 0xf800, 0x7e0, 0x1f, 0)
+                | (16, 0x7c00, 0x3e0, 0x1f, 0 | 0x8000)
+                | (16, 0xf00, 0xf0, 0xf, 0 | 0xf000)
+                | (24, 0xff0000, 0xff00, 0xff, 0)
+                | (32, 0xff0000, 0xff00, 0xff, 0 | 0xff000000)
+                | (32, 0xff, 0xff00, 0xff0000, 0 | 0xff000000)
+                | (32, 0xffff, 0xffff0000, 0, 0) => [r, g, b, alpha],
+                // 10:10:10:2 のマスクは D3DX9 が赤と青を逆に解釈する。
+                (32, 0x3ff, 0xffc00, 0x3ff00000, 0xc0000000)
+                | (32, 0x3ff00000, 0xffc00, 0x3ff, 0xc0000000) => [b, g, r, alpha],
+                _ => return None,
+            };
+            Some(((bits / 8) as usize, masks))
+        }
+        _ => None,
+    }
 }
 
 fn floats(bytes: &[u8], count: usize, format: u32) -> Option<Vec<u8>> {

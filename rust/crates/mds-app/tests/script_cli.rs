@@ -276,3 +276,31 @@ fn reloads_saved_project_with_models_resolved_beside_the_executable() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn script_drag_uses_the_hidden_window_coordinates() {
+    let input = fixtures().join("camera-drag");
+    let dir = std::env::temp_dir().join(format!("mds-script-bounds-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let result = invoke(
+        Path::new(env!("CARGO_BIN_EXE_mds-app")),
+        &input.join("bounds.txt"),
+        &dir,
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut checked = 0;
+    for line in fs::read_to_string(input.join("bounds.sha256"))
+        .unwrap()
+        .lines()
+    {
+        let (digest, file) = line.split_once("  ").unwrap();
+        assert_eq!(hash(&fs::read(dir.join(file)).unwrap()), digest, "{file}");
+        checked += 1;
+    }
+    assert_eq!(checked, 12);
+    fs::remove_dir_all(dir).unwrap();
+}

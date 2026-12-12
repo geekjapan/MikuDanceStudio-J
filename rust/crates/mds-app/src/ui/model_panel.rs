@@ -210,12 +210,14 @@ fn register_display(ctx: &mut Ctx) -> Result<(), String> {
 
 fn load_dialog(ctx: &mut Ctx) -> Result<(), String> {
     let Some(path) = FileDialog::new()
+        .set_directory(super::file::model_folder())
         .set_title("load model")
         .add_filter("All Model files(*.pmd,*.pmx)", &["pmd", "pmx"])
         .pick_file()
     else {
         return Ok(());
     };
+    super::file::remember_model(&path);
     let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     load(ctx, &path.to_string_lossy(), data)
 }
@@ -232,7 +234,6 @@ pub fn load(ctx: &mut Ctx, path: &str, data: Vec<u8>) -> Result<(), String> {
 }
 
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
-    let playing = ctx.editor.playing();
     ui.horizontal(|ui| {
         button(ui, ctx, "ctl:435", "load");
         let camera = ctx.editor.doc.pmm.settings.options[0] != 0;
@@ -245,7 +246,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     });
     let (cursor, len) = (combo_cursor(&ctx.editor.doc), combo_len(&ctx.editor.doc));
     let mut picked = None;
-    ui.add_enabled_ui(!playing, |ui| {
+    ui.add_enabled_ui(can_cycle(ui.ctx(), ctx), |ui| {
         egui::ComboBox::from_id_salt("model-combo")
             .selected_text(combo_text(&ctx.editor.doc, cursor))
             .show_ui(ui, |ui| {

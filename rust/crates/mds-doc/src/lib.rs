@@ -900,6 +900,8 @@ pub enum SelectAll {
 /// Edit state the C++ keeps outside the file.
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
+    /// WM_CLOSE の EnhancedModelDirty。通常のシーン変更とは独立。
+    pub enhanced_model_dirty: bool,
     /// One per `pmm.models` entry.
     pub models: Vec<ModelEdit>,
     pub model_clipboard: ModelClipboard,
@@ -1192,22 +1194,26 @@ impl Document {
         pose_file::save_vpd(&self.pmm.models[i], &s, &self.edit.models[i], mode)
     }
 
-    /// "Save enhanced model" (menu 263, `SaveEnhancedModel`) of the selected
-    /// PMD model to `path`, which becomes the model's path. The C++ writer
-    /// reads PMD-only data and ends the process on a PMX model, so a PMX
-    /// model is refused.
+    /// Menu 263 writes the selected PMD, then replaces its path.
     pub fn save_pmd(&mut self, path: &str) -> Result<Vec<u8>, Error> {
-        let i = self.active_model()?;
-        let ModelFile::Pmd(pmd) = &mut self.models[i] else {
-            return Err(not("the PMD writer on a model that is not a PMD"));
-        };
-        let bytes = pose_file::save_pmd(pmd)?;
+        self.save_pmd_with(path, Ok)
+    }
+
+    /// enhance_model_io.cpp 373 はファイル出力の後でモデルの保存先を更新する。
+    pub fn save_pmd_with<T>(
+        &mut self,
+        path: &str,
+        write: impl FnOnce(Vec<u8>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let (i, pmd) = self.selected_pmd()?;
+        let result = write(pose_file::encode_pmd(pmd)?)?;
+        pose_file::apply_base_morph(pmd);
         let slot = self.pmm.models[i].slot;
         self.apply(Command::SetModelPath {
             slot,
             path: path.to_string(),
         })?;
-        Ok(bytes)
+        Ok(result)
     }
 
     /// The model-mode name check of `LoadVmdMotion` (`src/model/vmd_load.cpp`
@@ -2392,7 +2398,9 @@ impl Document {
 fn parse_model(path: &str, data: &[u8]) -> Result<ModelFile, Error> {
     let format = |e: mds_formats::Error| Error::Format(format!("{path}: {e}"));
     Ok(if data.starts_with(b"Pmd") {
-        ModelFile::Pmd(Box::new(Pmd::read(data).map_err(format)?))
+        let mut pmd = Pmd::read(data).map_err(format)?;
+        pmd_edit::prepare_extensions(&mut pmd);
+        ModelFile::Pmd(Box::new(pmd))
     } else {
         ModelFile::Pmx(Box::new(Pmx::read(data).map_err(format)?))
     })

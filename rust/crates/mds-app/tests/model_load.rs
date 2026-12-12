@@ -53,13 +53,20 @@ fn a_rejected_mesh_leaves_the_selection_and_the_saved_scene_intact() {
     let mut editor = Editor::empty();
     editor.apply(load("a.pmx", fixture("chain8.pmx"))).unwrap();
     let before = editor.doc.save().unwrap();
+    editor.modified = false;
+    let poses = trace(&editor);
+    let opens = editor.physics_opens;
     let mut bad = Pmx::read(&fixture("morph4.pmx")).unwrap();
     bad.indices[0] = bad.vertices.len() as i32;
     let result = editor.apply(load("b.pmx", bad.write().unwrap()));
-    assert!(result.is_err());
+    assert_eq!(result, Err("vertex index 4 out of range".into()));
+    assert!(!editor.modified);
+    assert_eq!(editor.physics_opens, opens);
+    assert_eq!(trace(&editor), poses);
     assert_eq!(editor.doc.pmm.selected_model_slot, 0);
     assert!(editor.doc.save().unwrap() == before);
-    editor.apply(load("c.pmx", fixture("morph4.pmx"))).unwrap();
+    editor.apply(load("b.pmx", fixture("morph4.pmx"))).unwrap();
+    assert!(editor.modified);
     assert_eq!(editor.doc.pmm.selected_model_slot, 1);
     assert_eq!(editor.physics.scene.models.len(), 2);
 }

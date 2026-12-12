@@ -250,6 +250,42 @@ fn viewport_active(egui: &egui::Context) -> bool {
     egui.input(|i| i.viewport().focused.unwrap_or(i.focused)) && shortcuts_available(egui)
 }
 
+/// Tab で移動する前後の編集を別々のパスで処理する。egui は同じパスの文字を
+/// すべて現在の欄に渡すため、数値と Tab がまとめて届くと入力先が入れ替わる。
+pub fn split_tab_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let id = Id::unique("mds-tab-events");
+    let pending = ctx.data_mut(|d| d.remove_temp::<Vec<Event>>(id));
+    if !raw.focused && raw.viewport().focused != Some(true) {
+        return;
+    }
+    if let Some(mut events) = pending {
+        events.append(&mut raw.events);
+        raw.events = events;
+    }
+    let mut last = None;
+    for (i, e) in raw.events.iter().enumerate() {
+        let tab = match e {
+            Event::Key {
+                key, pressed: true, ..
+            } => *key == Key::Tab,
+            Event::Text(_)
+            | Event::Paste(_)
+            | Event::Cut
+            | Event::Copy
+            | Event::Ime(_)
+            | Event::PointerButton { pressed: true, .. } => false,
+            _ => continue,
+        };
+        if last == Some(true) || tab && last.is_some() {
+            let tail = raw.events.split_off(i);
+            ctx.data_mut(|d| d.insert_temp(id, tail));
+            ctx.request_repaint();
+            break;
+        }
+        last = Some(tab);
+    }
+}
+
 // PumpPanelFocusChain の循環順は描画順と異なる。次のパスのキー処理は
 // 描画より先なので、フォーカスのある欄だけ前後の移動先を記録しておく。
 fn tab_group(ui: &egui::Ui, ids: &[Id]) {

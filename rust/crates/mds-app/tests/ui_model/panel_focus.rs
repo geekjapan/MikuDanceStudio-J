@@ -90,6 +90,7 @@ impl Panel {
             ..RawInput::default()
         };
         raw.viewports.get_mut(&raw.viewport_id).unwrap().focused = Some(true);
+        ui::split_tab_input(&self.egui, &mut raw);
         let mut out = self.egui.run_ui(raw, |ui| {
             let mut c = ctx(&mut self.editor, &mut status);
             c.egui = Some(ui.ctx().clone());
@@ -361,4 +362,57 @@ fn holding_tab_advances_once() {
     assert_eq!(p.focused(), Some(fields[1]));
     p.draw(vec![press(Key::Tab, Modifiers::NONE)]);
     assert_eq!(p.focused(), Some(fields[1]));
+}
+
+#[test]
+fn rapid_text_and_tabs_stay_in_their_fields() {
+    let mut p = Panel::new("play");
+    let fields = p.fields();
+    p.focus(fields[1]);
+    p.tab(false);
+    let mut events = Vec::new();
+    for (text, modifiers) in [("15", Modifiers::NONE), ("158", Modifiers::SHIFT)] {
+        events.extend(text.chars().map(|c| Event::Text(c.to_string())));
+        let tab = press(Key::Tab, modifiers);
+        let mut release = tab.clone();
+        if let Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        events.extend([tab, release]);
+    }
+    p.draw(events);
+    for _ in 0..4 {
+        p.draw(vec![]);
+    }
+    assert_eq!(p.editor.options.start_frame, 15);
+    assert_eq!(p.editor.options.stop_frame, 158);
+    assert_eq!(p.focused(), Some(fields[0]));
+}
+
+#[test]
+fn queued_edit_precedes_new_input_and_expires_on_focus_loss() {
+    let ctx = egui::Context::default();
+    let mut raw = RawInput {
+        events: vec![press(Key::Tab, Modifiers::NONE), Event::Paste("12".into())],
+        ..RawInput::default()
+    };
+    ui::split_tab_input(&ctx, &mut raw);
+    assert_eq!(raw.events, vec![press(Key::Tab, Modifiers::NONE)]);
+    raw.events = vec![
+        Event::Text("3".into()),
+        press(Key::Tab, Modifiers::SHIFT),
+        Event::Text("4".into()),
+    ];
+    ui::split_tab_input(&ctx, &mut raw);
+    assert_eq!(
+        raw.events,
+        vec![Event::Paste("12".into()), Event::Text("3".into())]
+    );
+    raw.events.clear();
+    raw.focused = false;
+    ui::split_tab_input(&ctx, &mut raw);
+    assert!(raw.events.is_empty());
+    raw.focused = true;
+    ui::split_tab_input(&ctx, &mut raw);
+    assert!(raw.events.is_empty());
 }

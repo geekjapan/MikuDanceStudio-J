@@ -146,9 +146,6 @@ impl Session {
             return Err(format!("input file not found: {}", path.display()));
         }
         let txt = path.with_extension("txt");
-        if txt.is_file() {
-            std::fs::remove_file(&txt).map_err(|e| e.to_string())?;
-        }
         if self.editor.doc.pmm.settings.options[0] != 0 {
             if !dropped {
                 return Err("menu item 224 is disabled".into());
@@ -167,6 +164,8 @@ impl Session {
         if dropped && !name.contains(".vsq") {
             return Ok(());
         }
+        // 旧版の先行削除は、入力が .txt のとき入力自体も消す。変換後の出力だけを扱う。
+        let generated = mds_vsq::txt_file(&path).ok_or("a VSQ path without .vsq")?;
         let result = self.editor.lip_sync(&path, dropped)?;
         if let Err(stop) = result {
             let mds_vsq::Stop::Rejected(reject) = stop else {
@@ -181,7 +180,6 @@ impl Session {
             self.messages.push((caption, text.replace('\n', "\\n")));
         }
         // 読込側は最初の .vsq を置換し、KeepLipSyncText は末尾の拡張子で探す。
-        let generated = mds_vsq::txt_file(&path).ok_or("a VSQ path without .vsq")?;
         let mut bytes = std::fs::read(&generated).map_err(|e| e.to_string())?;
         // C++ が "wt" で書き、出力先にコピーする Windows の改行。
         if !cfg!(windows) {

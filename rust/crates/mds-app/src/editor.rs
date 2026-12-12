@@ -630,7 +630,10 @@ impl Editor {
             }
             text.push(b);
         }
-        std::fs::write(&txt, text).map_err(|e| format!("{}: {e}", txt.display()))?;
+        file::write_atomic(&txt, |writer| {
+            use std::io::Write;
+            writer.write_all(&text).map_err(|e| e.to_string())
+        })?;
         Ok(run.outcome.map(|_| ()))
     }
 

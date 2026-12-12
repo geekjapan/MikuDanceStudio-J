@@ -627,3 +627,25 @@ fn trace_replaces_an_existing_name_without_truncating_other_files() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_refused_lip_sync_preserves_the_input_and_its_neighbor() {
+    let dir = std::env::temp_dir().join(format!("mds-script-vsq-keep-{}", std::process::id()));
+    let input = dir.join("input");
+    let exe = stage(&input, "script3");
+    let script = dir.join("runner.txt");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    for name in ["notes.txt", "basic.txt"] {
+        fs::write(input.join(name), b"unrelated").unwrap();
+    }
+    for name in ["notes.txt", "basic.vsq"] {
+        fs::write(&script, format!("load lip sync {name}\n")).unwrap();
+        let result = invoke(&exe, &script, &out);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert_eq!(fs::read(input.join("notes.txt")).unwrap(), b"unrelated");
+        assert_eq!(fs::read(input.join("basic.txt")).unwrap(), b"unrelated");
+        assert!(entries(&out).is_empty());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

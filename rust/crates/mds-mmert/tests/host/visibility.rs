@@ -3,7 +3,7 @@ use super::*;
 use mds_mmert::Gpu;
 use mds_pose::model::Model;
 
-fn models(gpu: &Gpu) -> (Host, Pmm, Vec<Model>) {
+pub(super) fn models(gpu: &Gpu) -> (Host, Pmm, Vec<Model>) {
     let fixtures = common::fixtures();
     let mut project =
         Pmm::read(&std::fs::read(fixtures.join("mmegold/control.pmm")).unwrap()).unwrap();

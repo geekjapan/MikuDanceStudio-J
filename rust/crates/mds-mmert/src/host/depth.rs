@@ -1,7 +1,8 @@
 //! 標準描画と効果が共有する深度。地面影と影マップでは、手法のない材質の色も書き込む。
 use crate::bind::mul;
+use crate::exec::SceneTarget;
 use crate::model::{EDGE_STRIDE, STRIDE};
-use crate::{Gpu, Model, Scene, Target};
+use crate::{Gpu, Model, Scene};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,7 +178,7 @@ impl Depth {
     pub(super) fn draw(
         &mut self,
         gpu: &Gpu,
-        target: &Target,
+        target: SceneTarget<'_>,
         model: &Model,
         scene: &Scene,
         pass: Pass,
@@ -210,6 +211,8 @@ impl Depth {
                 resource: uniform.as_entire_binding(),
             }],
         });
+        let (w, h) = target.size();
+        let target = target.base;
         let depth = target.depth.create_view(&Default::default());
         let output = matches!(pass, Pass::Ground | Pass::Zplot)
             .then(|| target.color.create_view(&Default::default()));
@@ -252,14 +255,7 @@ impl Depth {
                 rp.set_stencil_reference(if pass == Pass::Ground { 2 } else { 1 });
             }
             let [x, y] = mds_render::PIXEL_OFFSET_D3D9;
-            rp.set_viewport(
-                x,
-                y,
-                target.color.width() as f32,
-                target.color.height() as f32,
-                0.0,
-                1.0,
-            );
+            rp.set_viewport(x, y, w as f32, h as f32, 0.0, 1.0);
             rp.set_bind_group(0, &group, &[]);
             rp.set_vertex_buffer(0, hull.unwrap_or(&model.vertices).slice(..));
             rp.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);

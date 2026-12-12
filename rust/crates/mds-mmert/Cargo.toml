@@ -17,6 +17,9 @@ naga = { version = "=30.0.1", features = ["spv-in", "wgsl-out"] }
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 pollster = "1"
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+oxideav-hdr = { version = "=0.0.7", default-features = false }
+half = "2"
 encoding_rs = "0.8"
 weezl = "0.1"
 # The host (`host`): the posed models and their vertices, the accessories, and the standard

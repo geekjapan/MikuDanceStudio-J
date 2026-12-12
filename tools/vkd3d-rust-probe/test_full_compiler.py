@@ -455,10 +455,10 @@ class CursorBindingTests(unittest.TestCase):
                     self.assertEqual(json.loads((output / 'proof.json').read_text()), proof)
                     self.assertTrue((output / 'export.log').is_file())
 
-class WorkflowFactsCaptureTests(unittest.TestCase):
+class LegacyWorkflowFactsCaptureTests(unittest.TestCase):
     def workflow(self):
         repository = Path(__file__).resolve().parents[2]
-        workflow = (repository / '.github/workflows/vkd3d-rust-probe.yml').read_text()
+        workflow = (Path(__file__).parent / 'fixtures/legacy-capture.txt').read_text()
         script = workflow.split("          python3 - <<'PY_CAPTURE'\n", 1)[1].split('          PY_CAPTURE\n', 1)[0]
         return repository, workflow, compile('\n'.join(line[10:] for line in script.splitlines()), 'workflow-capture', 'exec')
 

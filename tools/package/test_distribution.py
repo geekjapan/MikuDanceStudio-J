@@ -106,9 +106,17 @@ class Distribution(unittest.TestCase):
         a.write_bytes(b"1\n")
         smoke.require_equal(a, b)
 
+    def test_mme_uses_an_absolute_effect_for_native_and_continuous_modes(self):
+        project = self.root / "試験 用"
+        project.mkdir()
+        smoke.prepare(project)
+        effect = (project / "mme/anime.fx").resolve()
+        self.assertTrue(effect.is_file())
+        lines = (project / "mme/anime.emm").read_bytes().decode("cp932").splitlines()
+        self.assertIn(f"Pmd0 = {effect}", lines)
+
     def test_disabled_runtime_must_cause_failure_without_output_change(self):
         smoke.prepare(self.root)
-        self.assertIn(b"Pmd0 = anime.fx", (self.root / "mme/anime.emm").read_bytes())
         library = self.root / "libvkd3d-shader.so.1"
         library.write_bytes(b"compiler")
 

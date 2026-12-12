@@ -182,7 +182,11 @@ impl Mme {
         Self::autoload_in(doc, pmm, dir)
     }
 
-    pub(crate) fn autoload_in(doc: &Document, pmm: Option<&Path>, dir: &Path) -> Mme {
+    pub(crate) fn autoload_in(
+        doc: &Document,
+        pmm: Option<&Path>,
+        dir: &Path,
+    ) -> (Mme, Option<String>) {
         let mut mme = Mme::none(dir);
         mme.assign_beside(doc);
         if let Some(path) = pmm.map(emm_path).and_then(|p| {

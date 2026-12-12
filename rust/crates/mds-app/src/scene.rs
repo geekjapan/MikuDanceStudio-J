@@ -134,34 +134,42 @@ pub fn accessory(dir: &Path, stored: &str) -> Option<AccessoryMesh> {
     Some(mesh)
 }
 
-/// PMM 復元時は表示フラグを読む前に AVI と画像を開く。無人実行はダイアログで停止する。
-pub(crate) fn checked_media(doc: &Document, dir: &Path) -> Result<Option<Arc<Image>>, String> {
-    use mds_media::wav::{Reject, Wave};
+pub(crate) enum MediaIssue {
+    Wave(mds_media::wav::Error),
+    Movie(mds_media::movie::MovieError),
+    Picture(String),
+}
+
+/// PMM の復元では、WAV は有効時だけ、AVI と画像は表示フラグにかかわらず開く。
+pub(crate) fn checked_media(
+    doc: &Document,
+    dir: &Path,
+) -> Result<Option<Arc<Image>>, (PathBuf, MediaIssue)> {
+    use mds_media::movie::{Movie, MovieError};
+    use mds_media::wav::{Error, Reject, Wave};
 
     let pmm = &doc.pmm;
     if pmm.wave.enabled != 0 {
         let path = resolve(dir, &pmm.wave.path.text);
-        let bytes = std::fs::read(&path)
-            .map_err(|_| "message box: WAVE読込: WAVEファイルが見つかりません")?;
-        if let Err(Reject::NotPcm) = Wave::validate(&bytes) {
-            return Err("message box: WAVE: WAVE(PCM)ファイルではありません".into());
+        let bytes = std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Wave(e.into())))?;
+        if let Err(e @ Reject::NotPcm) = Wave::validate(&bytes) {
+            return Err((path, MediaIssue::Wave(Error::Reject(e))));
         }
     }
     if !pmm.avi.path.text.is_empty() {
         let path = resolve(dir, &pmm.avi.path.text);
         let file = std::fs::File::open(&path)
-            .map_err(|_| "message box: AVIデータ読込: AVIファイルが読み込めません")?;
-        mds_media::movie::Movie::open(file)
-            .map_err(|e| format!("message box: AVIデータ読込: {}", e.message(false)))?;
+            .map_err(|_| (path.clone(), MediaIssue::Movie(MovieError::Open)))?;
+        Movie::open(file).map_err(|e| (path, MediaIssue::Movie(e)))?;
     }
     let picture = &pmm.picture;
     if picture.path.text.is_empty() {
         return Ok(None);
     }
     let path = resolve(dir, &picture.path.text);
-    let error = "message box: BMPファイル読込: BMPファイルを読み込めませんでした";
-    let bytes = std::fs::read(&path).map_err(|_| error)?;
-    let image = Image::decode(&bytes).map_err(|_| error)?;
+    let bytes =
+        std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Picture(e.to_string())))?;
+    let image = Image::decode(&bytes).map_err(|e| (path, MediaIssue::Picture(e.to_string())))?;
     Ok((picture.enabled != 0).then(|| Arc::new(image)))
 }
 

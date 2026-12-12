@@ -271,7 +271,8 @@ impl Host for Session {
         let mut doc = self.editor.doc.clone();
         doc.load_scene_with_assets(data, &mut *read, |asset| self.project_asset(asset))
             .map_err(|e| e.to_string())?;
-        crate::scene::checked_media(&doc, &self.root)?;
+        crate::scene::checked_media(&doc, &self.root)
+            .map_err(|(_, e)| media_message(e, self.english))?;
         if doc.pmm.settings.options[0] != 0 {
             let frame = f64::from(doc.pmm.timeline.current_frame);
             if let Some(light) = mds_scene::track::evaluate_light(
@@ -285,6 +286,27 @@ impl Host for Session {
         self.editor
             .adopt(Editor::build_in(doc, Some(path), true, self.root.clone())?)
     }
+}
+
+fn media_message(issue: crate::scene::MediaIssue, english: bool) -> String {
+    use crate::scene::MediaIssue;
+    use mds_media::wav::Error;
+    let text = match (issue, english) {
+        (MediaIssue::Wave(Error::Io(_)), true) => "open wave: Cannot find Wave file!!",
+        (MediaIssue::Wave(Error::Io(_)), false) => "WAVE読込: WAVEファイルが見つかりません",
+        (MediaIssue::Wave(Error::Reject(_)), true) => "WAVE: This is not WAVE(PCM) file",
+        (MediaIssue::Wave(Error::Reject(_)), false) => "WAVE: WAVE(PCM)ファイルではありません",
+        (MediaIssue::Picture(_), true) => "open BMP file: Cannot open BMP file",
+        (MediaIssue::Picture(_), false) => "BMPファイル読込: BMPファイルを読み込めませんでした",
+        (MediaIssue::Movie(e), _) => {
+            return format!(
+                "message box: {}: {}",
+                e.caption(english),
+                e.message(english)
+            )
+        }
+    };
+    format!("message box: {text}")
 }
 
 fn resolve(root: &Path, out: &Path, name: &str) -> PathBuf {

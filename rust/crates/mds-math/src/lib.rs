@@ -20,7 +20,7 @@ pub struct Mat4(pub [f32; 16]);
 // Hardware approximations. D3DX takes the 12-bit `rcpss` or `rsqrtss` estimate
 // and refines it with one Newton step. The estimates below reproduce those of
 // the i9-12900K that wrote the vectors for all 2^32 inputs, from the tables in
-// `tests/fixtures/rust/math/rcp/` and the rules of `tools/oracle/rcp_table.cpp`.
+// `tests/fixtures/rust/math/rcp/` and the rules measured by `tools/oracle/rcp_table.rs`.
 // ---------------------------------------------------------------------------
 
 mod estimate_table;

@@ -1,0 +1,27 @@
+{
+  "aabb_sha256": "eef920630bb31e0acd65c43965a3acfc24b3149d6a3544c4482b5d9b97cc43d3",
+  "captures": {
+    "aarch64-apple-darwin": {
+      "artifact": 12696947211,
+      "compatibility": "PASS",
+      "sha256": "2e0bc574e5f8b9f60bd6939fdc4aebadc71c145f2712956a0ae773d3d6f959f8"
+    },
+    "aarch64-unknown-linux-gnu": {
+      "artifact": 12697876291,
+      "compatibility": "PASS",
+      "sha256": "9ba7e2c5e23ecef77dcc1f5cb576e822a49593ba66d1e5eeabbe4192911add09"
+    },
+    "x86_64-pc-windows-msvc": {
+      "artifact": 12697766260,
+      "compatibility": "FAIL",
+      "sha256": "c58d7ed793ea0e6471be613f6908ddd2a26e8961f2b8355b7e55cf993184217e"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "artifact": 12697607637,
+      "compatibility": "PASS",
+      "sha256": "de0a66385c138847cb8c35a70572b09954b9b31cf6d300f467520cab3d99f6d0"
+    }
+  },
+  "commit": "7a44a3e4762c108b824fe44af9cd78a0dcd1a839",
+  "run": 40419352187
+}

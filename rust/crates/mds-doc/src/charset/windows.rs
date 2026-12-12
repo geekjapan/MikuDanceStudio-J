@@ -24,7 +24,8 @@ unsafe extern "system" {
 }
 
 // 個別のロケールだけを使い、プロセスの setlocale は変更しない。
-#[link(name = "ucrtbase", kind = "raw-dylib")]
+// MSVC では通常ビルドと静的 CRT 版で、それぞれの CRT に 3 関数を解決させる。
+#[cfg_attr(not(target_env = "msvc"), link(name = "ucrtbase", kind = "raw-dylib"))]
 unsafe extern "C" {
     fn _create_locale(category: c_int, locale: *const c_char) -> *mut c_void;
     fn _free_locale(locale: *mut c_void);

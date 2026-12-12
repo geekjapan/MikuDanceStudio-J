@@ -482,6 +482,160 @@ fn undo_and_redo_of_a_register() {
     assert!(!d.edit.models[0].history.redo_dirty);
 }
 
+fn scale_bones() -> mds_ops::RangeScale {
+    mds_ops::RangeScale {
+        start: 1,
+        end: 300,
+        scale: 0.01,
+        bones: true,
+        morphs: false,
+        display: false,
+    }
+}
+
+#[test]
+fn range_scale_restores_both_sides_of_the_edit_across_slot_zero() {
+    for cursor in [0, 28, 29] {
+        let mut d = doc();
+        run(&mut d, [Command::SetFrame(28)]);
+        let h = &mut d.edit.models[0].history;
+        h.cursor = cursor;
+        h.latest = cursor;
+        let original = bone_records(&d);
+        let pose = d.pmm.models[0].bone_pose[1].translation;
+        run(&mut d, [Command::ScaleFrames(scale_bones())]);
+        let h = &d.edit.models[0].history;
+        let first = (cursor + 1) % 30;
+        let last = (cursor + 2) % 30;
+        assert_eq!((h.cursor, h.latest), (last, last));
+        let Entry::ChainedBoneKeys { keys: removed, .. } = &h.undo[first] else {
+            panic!("削除側の履歴がない")
+        };
+        let Entry::BoneKeys { keys: inserted, .. } = &h.undo[last] else {
+            panic!("登録側の履歴がない")
+        };
+        for records in [removed, inserted] {
+            assert!(!records.is_empty());
+            assert!(records.windows(2).all(|w| w[0].0 < w[1].0));
+        }
+        let changed = format!("{:?}", bone_records(&d));
+        assert_ne!(changed, format!("{original:?}"));
+        run(&mut d, [Command::SetFrame(300), Command::Undo]);
+        assert_eq!(d.pmm.timeline.current_frame, 28);
+        assert_eq!(d.pmm.models[0].bone_pose[1].translation, pose);
+        let h = &d.edit.models[0].history;
+        assert_eq!(h.cursor, cursor);
+        assert!(h.redo_dirty && !h.undo_dirty);
+        let restored = bone_records(&d);
+        assert_eq!(restored.len(), original.len());
+        for ((i, k), (j, old)) in restored.iter().zip(&original) {
+            assert_eq!(
+                (i, k.frame, k.previous, k.next),
+                (j, old.frame, old.previous, old.next)
+            );
+            assert_eq!(k.interpolation, old.interpolation);
+            assert_eq!(k.position, old.position);
+            assert_eq!(k.rotation, old.rotation);
+            if old.frame > 0 {
+                assert_eq!(k.allocated, 1);
+            }
+        }
+        validate(&d);
+        run(&mut d, [Command::Redo]);
+        assert_eq!(format!("{:?}", bone_records(&d)), changed);
+        let h = &d.edit.models[0].history;
+        assert_eq!(h.cursor, last);
+        assert!(h.undo_dirty && !h.redo_dirty);
+        validate(&d);
+    }
+}
+
+#[test]
+fn fifteen_range_scales_fill_the_ring_and_an_edit_cancels_redo() {
+    let mut d = doc();
+    let mut scale = scale_bones();
+    scale.scale = 1.25;
+    for _ in 0..15 {
+        run(&mut d, [Command::ScaleFrames(scale)]);
+    }
+    let after = format!("{:?}", bone_records(&d));
+    for _ in 0..15 {
+        run(&mut d, [Command::Undo]);
+    }
+    assert!(!d.edit.models[0].history.undo_dirty);
+    for _ in 0..15 {
+        run(&mut d, [Command::Redo]);
+    }
+    assert_eq!(format!("{:?}", bone_records(&d)), after);
+    assert!(!d.edit.models[0].history.redo_dirty);
+    run(
+        &mut d,
+        [
+            Command::Undo,
+            Command::Undo,
+            Command::ScaleFrames(scale_bones()),
+        ],
+    );
+    assert_eq!(
+        d.apply(Command::Redo),
+        Err(Error::NotApplicable("nothing to redo"))
+    );
+    validate(&d);
+}
+
+#[test]
+fn rejected_range_does_not_seek_or_erase_an_unregistered_pose() {
+    let mut d = doc();
+    d.pmm.models[0].bone_pose[1].translation = [3.0, 4.0, 5.0];
+    for p in [
+        mds_ops::RangeScale {
+            start: 300,
+            ..scale_bones()
+        },
+        mds_ops::RangeScale {
+            scale: 1.0,
+            ..scale_bones()
+        },
+        mds_ops::RangeScale {
+            scale: 0.0,
+            ..scale_bones()
+        },
+    ] {
+        assert!(matches!(
+            d.apply(Command::ScaleFrames(p)),
+            Err(Error::NotApplicable(_))
+        ));
+        assert_eq!(d.pmm.models[0].bone_pose[1].translation, [3.0, 4.0, 5.0]);
+        assert!(!d.edit.models[0].history.undo_dirty);
+    }
+}
+
+#[test]
+fn range_scale_without_bone_keys_preserves_redo() {
+    let mut d = doc();
+    run(&mut d, [Command::ScaleFrames(scale_bones()), Command::Undo]);
+    for scale in [
+        mds_ops::RangeScale {
+            start: 900,
+            end: 1000,
+            ..scale_bones()
+        },
+        mds_ops::RangeScale {
+            bones: false,
+            morphs: true,
+            display: true,
+            ..scale_bones()
+        },
+    ] {
+        run(&mut d, [Command::ScaleFrames(scale)]);
+        let h = &d.edit.models[0].history;
+        assert_eq!((h.cursor, h.latest), (0, 2));
+        assert!(!h.undo_dirty && h.redo_dirty);
+    }
+    run(&mut d, [Command::Redo]);
+    validate(&d);
+}
+
 #[test]
 fn a_rigid_body_bone_registers_the_zeroed_physics_pose_before_any_physics_step() {
     // RegisterBonePoseAtFrame (model_keyframe_edit.cpp 262-275) stores
@@ -767,4 +921,32 @@ fn a_vpd_pose_on_a_fixed_axis_bone_gets_the_twist_correction() {
     for (a, b) in q.iter().zip(want) {
         assert!((a - b).abs() < 1e-6, "{q:?}");
     }
+}
+
+#[test]
+fn range_scale_keeps_the_pose_after_deletion_if_only_the_second_slot_survives() {
+    let mut d = mds_doc::script::Runner::new();
+    let read = &mut |name: &str| std::fs::read(dir().join(name)).ok();
+    for line in [
+        "load model chain8_ik.pmx",
+        "load vmd swing600.vmd",
+        "frame 17",
+        "scale range 5 210 2 on off off",
+    ] {
+        d.run_line(line, read).unwrap();
+    }
+    for _ in 0..29 {
+        d.run_line("line insert bone", read).unwrap();
+    }
+    for _ in 0..30 {
+        d.run_line("undo", read).unwrap();
+    }
+    let m = &d.doc.pmm.models[0];
+    assert!(m.bone_keys.records().iter().all(|(_, k)| k.frame == 0));
+    for p in &m.bone_pose {
+        assert_eq!(p.translation, [0.0; 3]);
+        assert_eq!(p.rotation, [0.0, 0.0, 0.0, 1.0]);
+    }
+    assert!(!d.doc.edit.models[0].history.undo_dirty);
+    validate(&d.doc);
 }

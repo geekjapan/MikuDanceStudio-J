@@ -1,6 +1,6 @@
 //! The P1 prototype scene: a kinematic root capsule on a polynomial path, 8
 //! capsules hanging from it on 6DOF spring joints, and a static plane.
-//! `shim/bench_main.cpp` in mds-bullet-sys is the C++ twin; keep them in step.
+//! Shared with the chain8_bench executable.
 //!
 //! Prints `final <hash>` and `mean_step_us <microseconds>`. Bullet's float
 //! math comes from mds-crtmath, which matches the MSVC x64 UCRT, so the hash
@@ -91,7 +91,7 @@ impl Chain8 {
     }
 }
 
-fn main() {
+pub fn main() {
     let mut scene = build();
     let mut total = Duration::ZERO;
     for frame in 0..FRAMES {

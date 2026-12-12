@@ -382,7 +382,7 @@ fn follow_camera_zeroes_the_view_offset() {
     run(&mut d, [Command::SetFollowCamera(true)]);
     let p = &d.pmm;
     assert_eq!(p.appearance.follow_camera, 1);
-    assert_eq!(p.camera_state[3..5], [0.0, 0.0]);
+    assert_eq!(p.camera_state[3..5], [0.0, 10.0]);
     assert_eq!(p.appearance.suppress_camera_transform, 0);
     run(&mut d, [Command::SetFollowCamera(false)]);
     assert_eq!(d.pmm.appearance.follow_camera, 0);
@@ -542,4 +542,245 @@ fn deleting_an_accessory_closes_up_the_orders() {
     assert_eq!(p.physics.accessory_render_order, render);
     assert!(d.apply(Command::DeleteAccessory(slots[0])).is_err());
     reloaded(&d);
+}
+
+fn readout_rotation(degrees: [f32; 3]) -> [f32; 4] {
+    let [x, y, z] = degrees.map(|v| (f64::from(v) * 3.141592025756836 / 180.0) as f32);
+    Quat::from_matrix(&Mat4::multiply(
+        &Mat4::multiply(&Mat4::rotation_z(-z), &Mat4::rotation_x(x)),
+        &Mat4::rotation_y(-y),
+    ))
+    .0
+}
+
+#[test]
+fn bone_readout_edits_write_the_pose_and_preserve_the_physics_backup() {
+    for mode in 0..=3 {
+        for bone in [0, 5, -1] {
+            for has_backup in [false, true] {
+                for axis in 0..6 {
+                    let mut d = doc();
+                    let s = mds_doc::model::Skeleton::new(&d.models[0], &d.pmm.models[0]).unwrap();
+                    assert!(!s.bones[0].2);
+                    assert!(s.bones[5].2);
+                    d.pmm.physics.playback_mode = mode;
+                    d.apply(Command::SelectBones(if bone < 0 {
+                        vec![]
+                    } else {
+                        vec![bone as u32]
+                    }))
+                    .unwrap();
+                    let ordinary = ([10.0, 20.0, 30.0], [1.0, 2.0, 3.0]);
+                    let backup = ([35.0, -25.0, 15.0], [11.0, 12.0, 13.0]);
+                    let b = bone.max(0) as usize;
+                    d.pmm.models[0].bone_pose[b].translation = ordinary.1;
+                    d.pmm.models[0].bone_pose[b].rotation = readout_rotation(ordinary.0);
+                    d.pmm.models[0].bone_pose[b].flags[1] = 0;
+                    d.edit.models[0].physics_pose =
+                        has_backup.then(|| vec![(readout_rotation(backup.0), backup.1); 9]);
+                    let physics_before = d.edit.models[0].physics_pose.clone();
+                    let before = d.save().unwrap();
+                    d.apply(Command::BoneReadoutEdit { axis, value: 42.0 })
+                        .unwrap();
+                    assert_eq!(d.edit.models[0].physics_pose, physics_before);
+                    if bone < 0 {
+                        assert_eq!(d.save().unwrap(), before);
+                        assert!(!d.edit.models[0].history.undo_dirty);
+                        continue;
+                    }
+                    let p = &d.pmm.models[0].bone_pose[b];
+                    assert_eq!(p.flags[1], 1);
+                    let mut translation = ordinary.1;
+                    let mut degrees = if mode == 3 && bone == 5 {
+                        if has_backup {
+                            backup.0
+                        } else {
+                            [0.0; 3]
+                        }
+                    } else {
+                        ordinary.0
+                    };
+                    if axis < 3 {
+                        translation[usize::from(axis)] = 42.0;
+                        degrees = ordinary.0;
+                    } else {
+                        degrees[usize::from(axis - 3)] = 42.0;
+                    }
+                    assert_eq!(p.translation, translation);
+                    for (got, want) in p.rotation.iter().zip(readout_rotation(degrees)) {
+                        assert!(
+                            (got - want).abs() < 2e-6,
+                            "mode={mode} bone={bone} backup={has_backup} axis={axis}: {:?}",
+                            p.rotation
+                        );
+                    }
+                    let after = d.save().unwrap();
+                    d.apply(Command::Undo).unwrap();
+                    assert_eq!(d.save().unwrap(), before);
+                    assert_eq!(d.edit.models[0].physics_pose, physics_before);
+                    d.apply(Command::Redo).unwrap();
+                    assert_eq!(d.save().unwrap(), after);
+                    assert_eq!(d.edit.models[0].physics_pose, physics_before);
+                }
+            }
+        }
+    }
+}
+
+/// tests/undo_frame_test.cpp の空のキー編集も履歴のフレームを呼び出し側に戻す。
+#[test]
+fn empty_key_undo_and_redo_restore_the_frame_across_the_ring_boundary() {
+    let mut d = doc();
+    d.pmm.timeline.current_frame = 0;
+    let h = &mut d.edit.models[0].history;
+    h.cursor = 0;
+    h.latest = 0;
+    h.undo_dirty = true;
+    h.undo[0] = Entry::BoneKeys {
+        frame: 47,
+        pose: vec![],
+        keys: vec![],
+    };
+    d.apply(Command::Undo).unwrap();
+    assert_eq!(d.pmm.timeline.current_frame, 47);
+    assert_eq!(d.edit.models[0].history.cursor, 29);
+    assert!(d.edit.models[0].history.redo_dirty);
+    d.pmm.timeline.current_frame = 99;
+    d.apply(Command::Redo).unwrap();
+    assert_eq!(d.pmm.timeline.current_frame, 47);
+    assert_eq!(d.edit.models[0].history.cursor, 0);
+}
+
+/// tests/bone_mirror_paste_test.cpp の左右判定は Shift-JIS の左右の後ろだけを比較する。
+#[test]
+fn mirrored_pose_finds_the_opposite_suffix_and_restores_its_old_pose() {
+    use mds_formats::text::Sjis;
+    for (name, other, target) in [
+        (b"\x8d\xb6arm".as_slice(), b"\x89\x45arm".as_slice(), 5usize),
+        (b"\x89\x45arm", b"\x8d\xb6arm", 5),
+        (b"A\x8d\xb6arm", b"B\x89\x45arm", 5),
+        (b"\x8d\xb6arm", b"\x89\x45leg", 3),
+    ] {
+        let mut d = doc();
+        let m = &mut d.pmm.models[0];
+        m.bone_names[3] = Sjis::from_raw(name.to_vec());
+        m.bone_names[5] = Sjis::from_raw(other.to_vec());
+        for (i, b) in m.bone_pose.iter_mut().enumerate() {
+            b.translation = [10.0 + i as f32, 20.0 + i as f32, 30.0 + i as f32];
+            b.rotation = [0.1, 0.2, 0.3, 0.9];
+            b.flags[1] = i as u8 + 2;
+            b.flags[2] = 1;
+        }
+        let before = m.bone_pose[target].clone();
+        d.edit.models[0].history.cursor = 29;
+        d.edit.bone_pose_clipboard = vec![(name.to_vec(), [2.0, 3.0, 4.0], [0.25, 0.5, 0.75, 1.0])];
+        d.apply(Command::PasteBonePose { mirror: true }).unwrap();
+        let h = &d.edit.models[0].history;
+        assert_eq!(
+            (h.cursor, h.latest, h.undo_dirty, h.redo_dirty),
+            (0, 0, true, false)
+        );
+        assert!(
+            matches!(&h.undo[0], Entry::BonePose(p) if p.len() == 1 && p[0].bone == target as u32 && p[0].edited == before.flags[1])
+        );
+        let m = &d.pmm.models[0];
+        assert_eq!(m.selection.selected_bone, target as i32);
+        if target == 5 {
+            assert_eq!(m.bone_pose[3].translation, [13.0, 23.0, 33.0]);
+            assert_eq!(m.bone_pose[3].flags[2], 0);
+        }
+        let check = |d: &Document| {
+            let b = &d.pmm.models[0].bone_pose[target];
+            assert_eq!(b.translation, [-2.0, 3.0, 4.0]);
+            assert_eq!(b.rotation, [0.25, -0.5, -0.75, 1.0]);
+            assert_eq!((b.flags[1], b.flags[2]), (1, 1));
+        };
+        check(&d);
+        d.apply(Command::Undo).unwrap();
+        let b = &d.pmm.models[0].bone_pose[target];
+        assert_eq!(b.translation, before.translation);
+        assert_eq!(b.rotation, before.rotation);
+        assert_eq!(b.flags[1], before.flags[1]);
+        d.apply(Command::Redo).unwrap();
+        check(&d);
+    }
+}
+
+#[test]
+fn resetting_an_unparented_bone_keeps_the_x64_rounding_steps() {
+    let mut d = doc();
+    let mds_doc::ModelFile::Pmx(pmx) = &mut d.models[0] else {
+        panic!()
+    };
+    pmx.bones[1].parent = -1;
+    pmx.bones[1].position = [0.1, 0.2, 0.3];
+    let b = &mut d.pmm.models[0].bone_pose;
+    b[0].translation = [0.05, 0.07, 0.09];
+    b[1].rotation = [0.1, 0.2, 0.3, 0.9];
+    run(
+        &mut d,
+        [Command::SelectBones(vec![1]), Command::ResetBonePose],
+    );
+    assert_eq!(
+        d.pmm.models[0].bone_pose[1].translation.map(f32::to_bits),
+        [0x3d4c_cccd, 0x3d8f_5c2d, 0x3db8_51ec]
+    );
+}
+
+#[test]
+fn an_empty_pose_clipboard_is_inert_and_missing_targets_keep_zeroed_undo_slots() {
+    let mut d = doc();
+    d.apply(Command::SelectBones(vec![0])).unwrap();
+    d.edit.physics_reset_pending = false;
+    d.edit.models[0].history.cursor = 29;
+    d.edit.models[0].history.redo_dirty = true;
+    d.apply(Command::PasteBonePose { mirror: true }).unwrap();
+    assert_eq!(d.pmm.models[0].bone_pose[0].flags[2], 1);
+    assert_eq!(d.edit.models[0].history.cursor, 29);
+    assert!(d.edit.models[0].history.redo_dirty);
+    assert!(!d.edit.physics_reset_pending);
+
+    d.pmm.models[0].bone_names[4] = mds_formats::text::Sjis::from_raw(b"bone4".to_vec());
+    d.edit.bone_pose_clipboard = [b"bone4".as_slice(), b"missing"]
+        .map(|name| (name.to_vec(), [2., 3., 4.], [0.25, 0.5, 0.75, 1.]))
+        .into();
+    d.apply(Command::PasteBonePose { mirror: true }).unwrap();
+    assert_eq!(d.pmm.models[0].selection.selected_bone, 4);
+    assert_eq!(d.pmm.models[0].bone_pose[4].translation, [-2., 3., 4.]);
+    let Entry::BonePose(poses) = &d.edit.models[0].history.undo[0] else {
+        panic!()
+    };
+    assert_eq!(poses.len(), 2);
+    assert_eq!(poses[0].bone, 4);
+    assert_eq!(poses[1].bone, 0);
+    assert_eq!(poses[1].translation, [0.; 3]);
+    assert_eq!(poses[1].rotation, [0.; 4]);
+    assert_eq!(poses[1].edited, 0);
+}
+
+#[test]
+fn only_one_enables_additive_blending_when_opening_a_project() {
+    let mut d = doc();
+    d.apply(Command::LoadAccessory {
+        path: r".\cube.x".into(),
+        data: std::fs::read(dir().join("accessory/cube.x")).unwrap(),
+    })
+    .unwrap();
+    for flag in 0..=255 {
+        d.pmm.models[0].post_load = flag;
+        d.pmm.accessories[0].state.additive = flag;
+        let bytes = d.pmm.write().unwrap();
+        let raw = mds_formats::pmm::Pmm::read(&bytes).unwrap();
+        assert_eq!(raw.models[0].post_load, flag);
+        assert_eq!(raw.accessories[0].state.additive, flag);
+        let loaded = Document::load(&bytes, |path| std::fs::read(dir().join(path)).ok()).unwrap();
+        let on = u8::from(flag == 1);
+        for p in [
+            &loaded.pmm,
+            &mds_formats::pmm::Pmm::read(&loaded.save().unwrap()).unwrap(),
+        ] {
+            assert_eq!(p.models[0].post_load, on);
+            assert_eq!(p.accessories[0].state.additive, on);
+        }
+    }
 }

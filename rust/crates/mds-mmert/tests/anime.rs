@@ -124,3 +124,46 @@ fn corpus_gifs_decode() {
         );
     }
 }
+
+/// tests/mme_anime_timeline_test.cpp と同じ絶対時刻を使う。
+#[test]
+fn loop_count_uses_all_32_bits_and_holding_does_not_prevent_a_backward_seek() {
+    use mds_mmert::anime::Timeline;
+    for loops in [0, 1, 2, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff] {
+        let timeline = Timeline::apng(&[(1, 4), (1, 2), (1, 4)], loops);
+        assert_eq!(timeline.starts, [0., 0.25, 0.75]);
+        assert_eq!(timeline.total, 1.);
+        let once = loops == 1;
+        let twice_or_less = once || loops == 2;
+        for (time, index) in [
+            (-1., 0),
+            (0., 0),
+            (0.25_f64.next_down(), 0),
+            (0.25, 1),
+            (0.75_f64.next_down(), 1),
+            (0.75, 2),
+            (1.0_f64.next_down(), 2),
+            (1., if once { 2 } else { 0 }),
+            (1.25, if once { 2 } else { 1 }),
+            (2., if twice_or_less { 2 } else { 0 }),
+            (2147483646.25, if twice_or_less { 2 } else { 1 }),
+            (
+                2147483647.,
+                if twice_or_less || loops == 0x7fff_ffff {
+                    2
+                } else {
+                    0
+                },
+            ),
+            (0.25, 1),
+        ] {
+            for _ in 0..2 {
+                assert_eq!(timeline.frame(time, 0., 1.), index, "{loops:#x} at {time}");
+            }
+        }
+    }
+    let shifted = Timeline::apng(&[(1, 4), (1, 2), (1, 4)], 0x8000_0000);
+    for (time, index) in [(1., 0), (2.125, 1), (2.375, 2), (2.5, 0)] {
+        assert_eq!(shifted.frame(time, 2., 2.), index);
+    }
+}

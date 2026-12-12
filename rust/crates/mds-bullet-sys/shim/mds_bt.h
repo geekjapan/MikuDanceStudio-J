@@ -1,7 +1,6 @@
-/* C ABI over the vendored Bullet 2.75. Handles are opaque. The world owns every
- * body and joint it creates and frees them in mds_bt_world_destroy. Every
- * function checks its handles and arguments and returns a status code; none
- * lets a C++ exception escape. Quaternions are x, y, z, w. */
+/* C ABI of the Rust port of Bullet 2.75. Handles are opaque. The world owns
+ * every body and joint it creates and frees them in mds_bt_world_destroy.
+ * Calls on the same world must be serialized. Quaternions are x, y, z, w. */
 #ifndef MDS_BT_H
 #define MDS_BT_H
 

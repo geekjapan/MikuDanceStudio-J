@@ -61,10 +61,14 @@ use mds_doc::{Command, Document, GlobalTrack, ModelFile, Track};
 use mds_formats::key_pool::{Key as PoolKey, KeyPool};
 
 const ACTIONS: &[Action] = &[
-    Action::run("ctl:400", undo, true),
-    Action::run("ctl:401", redo, true),
-    Action::run("key:Ctrl+Z", undo, true),
-    Action::run("key:Ctrl+X", redo, true),
+    Action::run("ctl:400", |ctx| ctx.editor.apply(Command::UndoButton), true)
+        .when(|ctx| ctx.editor.doc.history_enabled(&Command::UndoButton)),
+    Action::run("ctl:401", |ctx| ctx.editor.apply(Command::RedoButton), true)
+        .when(|ctx| ctx.editor.doc.history_enabled(&Command::RedoButton)),
+    Action::run("key:Ctrl+Z", |ctx| ctx.editor.apply(Command::Undo), true)
+        .when(|ctx| ctx.editor.doc.history_enabled(&Command::Undo)),
+    Action::run("key:Ctrl+X", |ctx| ctx.editor.apply(Command::Redo), true)
+        .when(|ctx| ctx.editor.doc.history_enabled(&Command::Redo)),
     Action::run("ctl:415", select_range, true),
     Action::run("ctl:416", sync_marks, true),
     Action::inline("ctl:417"),
@@ -623,14 +627,6 @@ fn set_global_selected(p: &mut Panel, g: GlobalTrack, on: bool) {
 
 // ---- the actions ------------------------------------------------------------------------
 
-fn undo(ctx: &mut Ctx) -> Result<(), String> {
-    ctx.editor.apply(Command::Undo)
-}
-
-fn redo(ctx: &mut Ctx) -> Result<(), String> {
-    ctx.editor.apply(Command::Redo)
-}
-
 fn previous(ctx: &mut Ctx) -> Result<(), String> {
     ctx.editor.step_frame(false)
 }
@@ -897,13 +893,17 @@ fn targets(doc: &Document) -> Vec<GlobalTrack> {
     v
 }
 
+impl Panel {
+    pub(super) fn select_only(&mut self, target: GlobalTrack) {
+        self.global_rows = [false; 4];
+        self.accessory_rows.clear();
+        set_global_selected(self, target, true);
+    }
+}
+
 /// Selects one camera-mode row alone.
 fn select_target(ctx: &mut Ctx, g: GlobalTrack) -> Result<(), String> {
-    update(ctx, |p| {
-        p.global_rows = [false; 4];
-        p.accessory_rows.clear();
-        set_global_selected(p, g, true);
-    });
+    update(ctx, |p| p.select_only(g));
     match g {
         GlobalTrack::Accessory(s) => ctx.editor.apply(Command::SelectAccessory(s)),
         _ => Ok(()),
@@ -1451,13 +1451,18 @@ pub fn frame_field(ctx: &Ctx) -> u32 {
     ctx.editor.shown_frame()
 }
 
-fn tb(ui: &mut egui::Ui, ctx: &Ctx, run: &mut Vec<&'static str>, id: &'static str, label: &str) {
-    if ui
-        .add_enabled(ctx.enabled(id), egui::Button::new(label))
-        .clicked()
-    {
+fn tb(
+    ui: &mut egui::Ui,
+    ctx: &Ctx,
+    run: &mut Vec<&'static str>,
+    id: &'static str,
+    label: &str,
+) -> Id {
+    let r = ui.add_enabled(ctx.enabled(id), egui::Button::new(label));
+    if r.clicked() {
         run.push(id);
     }
+    r.id
 }
 
 fn toolbar(
@@ -1479,11 +1484,19 @@ fn toolbar(
         // only changes when playback stops).
         let mut frame = frame_field(ctx);
         let t = &ctx.editor.doc.pmm.timeline;
-        let last = (t.last_registered_frame.max(t.play_stop_frame).max(0) as u32).max(frame);
+        let last = t.last_registered_frame.max(t.play_stop_frame).max(0) as u32;
         let changed = ui
             .add_enabled_ui(!playing, |ui| {
-                ui.add(egui::DragValue::new(&mut frame).range(0..=99_999))
-                    .changed()
+                // 現在欄は 7 桁まで入力できる。コマ送りで上限を超えても描画時に戻さない。
+                let current = ui.add(
+                    egui::DragValue::new(&mut frame)
+                        .range(0..=9_999_999)
+                        .clamp_existing_to_range(false),
+                );
+                super::tab_to(ui, current.id, current.id);
+                // 現在欄から入力した値を、変更前のスライダーの上限で切り詰めない。
+                let last = last.max(frame);
+                current.changed()
                     | ui.add(egui::Slider::new(&mut frame, 0..=last).show_value(false))
                         .changed()
             })
@@ -1495,37 +1508,51 @@ fn toolbar(
         tb(ui, ctx, run, "ctl:532", ">.");
         tb(ui, ctx, run, "ctl:559", ">|");
         ui.separator();
-        ui.add_enabled(
+        let goto = ui.add_enabled(
             !playing,
-            egui::DragValue::new(&mut p.goto).range(0..=99_999),
+            // 553 reads nine digits. 555 copies the current frame verbatim.
+            egui::DragValue::new(&mut p.goto)
+                .range(0..=999_999_999)
+                .clamp_existing_to_range(false),
         );
+        super::tab_to(ui, goto.id, goto.id);
         tb(ui, ctx, run, "ctl:553", "Go");
         tb(ui, ctx, run, "ctl:555", "ｾｯﾄ");
         tb(ui, ctx, run, "ctl:429", "現フレーム");
     });
     ui.horizontal(|ui| {
-        tb(ui, ctx, run, "ctl:415", "範囲選択");
+        let select = tb(ui, ctx, run, "ctl:415", "範囲選択");
         tb(ui, ctx, run, "ctl:416", "縦選択");
-        ui.add_enabled_ui(!playing, |ui| {
-            ui.add(egui::DragValue::new(&mut p.range[0]).range(0..=99_999));
-            ui.label("～");
-            ui.add(egui::DragValue::new(&mut p.range[1]).range(0..=99_999));
-            let names = scopes(&ctx.editor.doc);
-            p.scope = p.scope.min(names.len().saturating_sub(1));
-            egui::ComboBox::from_id_salt("timeline scope")
-                .selected_text(names.get(p.scope).cloned().unwrap_or_default())
-                .show_ui(ui, |ui| {
-                    for (i, n) in names.iter().enumerate() {
-                        ui.selectable_value(&mut p.scope, i, n);
-                    }
-                });
-        });
+        let first = ui
+            .add_enabled_ui(!playing, |ui| {
+                let start = ui.add(egui::DragValue::new(&mut p.range[0]).range(0..=99_999));
+                ui.label("～");
+                let stop = ui.add(egui::DragValue::new(&mut p.range[1]).range(0..=99_999));
+                super::tab_group(ui, &[start.id, stop.id]);
+                let names = scopes(&ctx.editor.doc);
+                p.scope = p.scope.min(names.len().saturating_sub(1));
+                egui::ComboBox::from_id_salt("timeline scope")
+                    .selected_text(names.get(p.scope).cloned().unwrap_or_default())
+                    .show_ui(ui, |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            ui.selectable_value(&mut p.scope, i, n);
+                        }
+                    });
+                start.id
+            })
+            .inner;
         ui.separator();
         tb(ui, ctx, run, "ctl:420", "コピー");
         tb(ui, ctx, run, "ctl:421", "ﾍﾟｰｽﾄ");
         tb(ui, ctx, run, "ctl:422", "反転P");
         tb(ui, ctx, run, "ctl:423", "削　除");
-        tb(ui, ctx, run, "ctl:424", "拡大縮小");
+        let scale = tb(ui, ctx, run, "ctl:424", "拡大縮小");
+        super::tab_to(ui, scale, first);
+        super::tab_to(
+            ui,
+            select,
+            if ctx.enabled("ctl:424") { scale } else { first },
+        );
     });
     ui.horizontal(|ui| {
         ui.label("補間曲線");
@@ -1672,7 +1699,9 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     install_japanese_font(ui.ctx());
     let id = Id::unique("timeline-arrows");
     let mut s: Arrows = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    let free = !ui.ctx().egui_wants_keyboard_input() && !ctx.editor.playing();
+    let free = super::keyboard_active(ui.ctx())
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !ctx.editor.playing();
     let (dt, ctrl, keys) = ui.input(|i| {
         let ctrl = i.modifiers.command || i.modifiers.ctrl;
         let keys = [

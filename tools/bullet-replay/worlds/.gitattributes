@@ -1,0 +1,5 @@
+*.xz binary
+*.txt text eol=lf
+*.json text eol=lf
+*.rs text eol=lf
+*.py text eol=lf

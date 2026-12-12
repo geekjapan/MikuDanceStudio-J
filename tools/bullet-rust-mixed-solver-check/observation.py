@@ -61,12 +61,21 @@ def captures(out):
     return {name:digest(out/name) for name in ['inputs.tsv','original.tsv','native.tsv','rust.tsv','native.trace','rust.trace']}
 
 
+def compiler_profiles(profile):
+    yield profile
+    for banner in profile.get('measured_banners', []):
+        yield {**profile, 'name': banner['name'],
+               'identity': {**profile['identity'], 'compiler-banner.txt': banner['text']},
+               'identity_raw': {**profile['identity_raw'], 'compiler-banner.txt': banner['sha256']}}
+
+
 def select_profile(out,profiles):
     observed_identity=identity(out)
     from integrity import regular_path
     here=Path(__file__).resolve().parent;root=here.parents[1]
     candidates=[json.loads(regular_path(profiles.parent,p).read_text()) for p in profiles.glob('*.json')]
-    candidates=[p for p in candidates if p['identity']==observed_identity]
+    candidates=[p for base in candidates for p in compiler_profiles(base)
+                if p['identity']==observed_identity]
     if not candidates:raise ValueError('unknown or ambiguous arithmetic observation host/toolchain profile')
     source_manifest=json.loads((out/'source-sha256.json').read_text())
     normalized={name.replace('\\','/'):value for name,value in source_manifest.items()}

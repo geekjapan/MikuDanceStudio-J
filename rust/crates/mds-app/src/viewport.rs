@@ -78,13 +78,18 @@ impl Viewport {
             let shot = editor.view(editor.shown_frame(), size, elapsed)?;
             let (doc, physics) = (&editor.doc, &editor.physics);
             editor.with_stage(size, &[[0.0, 0.0]], |_, stage| {
+                let stage = if editor.playing() {
+                    *stage
+                } else {
+                    crate::mme::edit_stage(doc, *stage)
+                };
                 editor.mme.render_into_with_stage(
                     (&self.device, &self.queue),
                     doc,
                     physics,
                     &shot,
                     texture,
-                    *stage,
+                    stage,
                 )
             })??;
             return Ok((texture, view, resized));
@@ -126,6 +131,13 @@ impl WindowViewport {
             egui: egui.clone(),
             texture: None,
         })
+    }
+
+    pub(crate) fn prepare_models<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = &'a mds_render::Mesh>,
+    ) -> Result<(), mds_render::ModelUploadError> {
+        self.viewport.renderer.prepare_models(meshes)
     }
 
     /// Draws the editor's frame at `size` pixels and returns the egui texture that shows it.

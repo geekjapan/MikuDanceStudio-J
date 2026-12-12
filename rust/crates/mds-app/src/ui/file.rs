@@ -338,14 +338,89 @@ fn ask(ctx: &Ctx, caption: &str, text: &str) -> bool {
 
 /// An OK box; without a window, the status line.
 fn tell(ctx: &mut Ctx, caption: &str, text: &str) {
-    if ctx.egui.is_some() {
+    *ctx.status = notice(ctx.egui.is_some(), caption, text);
+}
+
+fn notice(window: bool, caption: &str, text: &str) -> String {
+    if window {
         MessageDialog::new()
             .set_title(caption)
             .set_description(text)
             .set_buttons(MessageButtons::Ok)
             .show();
     }
-    *ctx.status = format!("{caption}: {text}");
+    format!("{caption}: {text}")
+}
+
+/// 起動時は戻る作業がないので、描画できない PMM を保存先に残さず空の編集画面を開く。
+pub fn prepare_startup(
+    editor: Editor,
+    egui: Option<&egui::Context>,
+    viewport: &mut crate::viewport::WindowViewport,
+) -> (Editor, String) {
+    match prepare_models(egui, Some(viewport), editor.meshes()) {
+        Ok(()) => {
+            let status = editor
+                .path
+                .as_ref()
+                .map_or_else(String::new, |p| p.display().to_string());
+            (editor, status)
+        }
+        Err(e) => (Editor::empty(), e),
+    }
+}
+
+pub(super) fn prepare_models<'a>(
+    egui: Option<&egui::Context>,
+    viewport: Option<&mut crate::viewport::WindowViewport>,
+    meshes: impl IntoIterator<Item = &'a mds_render::Mesh>,
+) -> Result<(), String> {
+    let Some(viewport) = viewport else {
+        return Ok(());
+    };
+    viewport.prepare_models(meshes).map_err(|e| {
+        eprintln!("mds-app: {e}");
+        let en = egui.is_some_and(super::help::english);
+        let (caption, text) = model_failure(e.resource, en);
+        notice(egui.is_some(), caption, text)
+    })
+}
+
+fn model_failure(resource: mds_render::ModelResource, en: bool) -> (&'static str, &'static str) {
+    use mds_render::ModelResource::*;
+    let caption = match resource {
+        Indices => "CreateIndexBuffer",
+        IndexData => "pIndBuf->Lock",
+        _ if en => "open file",
+        EdgeVertices => "ファイル読込2",
+        _ => "ファイル読込",
+    };
+    let text = if en {
+        "The performance of the graphics card doesn't suffice."
+    } else {
+        "グラフィックカードの性能が足りません"
+    };
+    (caption, text)
+}
+
+#[test]
+fn model_failure_matches_the_pmx_dialogs() {
+    use mds_render::ModelResource::*;
+    for (resource, ja, en) in [
+        (Vertices, "ファイル読込", "open file"),
+        (EdgeVertices, "ファイル読込2", "open file"),
+        (Indices, "CreateIndexBuffer", "CreateIndexBuffer"),
+        (IndexData, "pIndBuf->Lock", "pIndBuf->Lock"),
+    ] {
+        assert_eq!(
+            model_failure(resource, false),
+            (ja, "グラフィックカードの性能が足りません")
+        );
+        assert_eq!(
+            model_failure(resource, true),
+            (en, "The performance of the graphics card doesn't suffice.")
+        );
+    }
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -380,7 +455,13 @@ fn open(ctx: &mut Ctx) -> Result<(), String> {
 /// or simulate a model without its file, and the document has no call that replaces or drops a
 /// model record, which the dialog's locate and skip need.
 pub fn open_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    ctx.editor.adopt(Editor::open(path)?)?;
+    let fresh = Editor::open(path)?;
+    prepare_models(
+        ctx.egui.as_ref(),
+        ctx.viewport.as_deref_mut(),
+        fresh.meshes(),
+    )?;
+    ctx.editor.adopt(fresh)?;
     *ctx.status = path.display().to_string();
     Ok(())
 }
@@ -577,9 +658,17 @@ fn load_wave(ctx: &mut Ctx) -> Result<(), String> {
 
 /// `LoadWaveFile`, then `SceneModified`; the editor plays it from then on ([`crate::audio`]).
 pub fn load_wave_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|_| {
+        ctx.editor.wave_read_failed();
+        if english(ctx) {
+            "open wave: Cannot find Wave file!!"
+        } else {
+            "WAVE読込: WAVEファイルが見つかりません"
+        }
+    })?;
     ctx.editor.apply(Command::LoadWave {
         path: path.to_string_lossy().into_owned(),
-        data: read(path)?,
+        data,
     })
 }
 
@@ -672,7 +761,12 @@ pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
                 }
                 open_path(ctx, path)
             }
-            "pmd" | "pmx" => ctx.editor.load_model(path),
+            "pmd" | "pmx" => {
+                let name = path.to_string_lossy();
+                ctx.editor
+                    .model_data(&name)
+                    .and_then(|data| super::model_panel::load(ctx, &name, data))
+            }
             "vpd" if ctx.editor.doc.pmm.settings.options[0] != 0 => {
                 let (caption, text) = match en {
                     true => ("open pose data", "Not selected model!"),

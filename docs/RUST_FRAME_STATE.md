@@ -6,10 +6,12 @@
 
 ```sh
 cargo +1.95.0 test --locked -p mds-app --test ui_timeline --test script_cli frame_state
+cargo +1.95.0 test --locked -p mds-app --test ui_model tab_keeps_a_typed_frame
 cargo +1.95.0 test --locked -p mds-doc --test commands --test script
 ```
 
 - `crates/mds-app/tests/ui_timeline/frame_state.rs` では、30 枠をすべて戻した後の連続 Undo、ボタンが無効でも使える Ctrl+X、追従時の姿勢、0 からの戻り、99,999 を越えた後の再描画を確認する。
+- `crates/mds-app/tests/ui_model/panel_focus.rs` は初期値 31 の現在欄に 100,000 と 9,999,999 を入力し、Tab と Shift+Tab の後も表示と実際のフレームが一致していることを確認する。
 - `crates/mds-app/tests/script_cli.rs` では、再生中の 400、401、417、418、419、424 とカメラモードの 424 が無効になり、後続の保存先を変更しないことを確認する。
 
 ## 旧版との照合

@@ -259,7 +259,9 @@ fn sampled_slots_follow_the_draw_snapshot_without_sticking() {
             },
         );
         assert_eq!(skin.main[6], p.vertices[0].uv[0] + 0.5);
+        skin.materials[0].edge_color = [0.25, 0.5, 1.0, 0.75];
         first.update(&gpu.queue, &skin);
+        assert_eq!(first.materials[0].edge_color, skin.materials[0].edge_color);
         assert_eq!(
             first
                 .materials

@@ -192,7 +192,24 @@ fn a_turn_draws_its_objects_into_the_offscreen_target() {
             panic!("chain8.pmx has draw.fx");
         };
         let mut drawer = Effect::load(&gpu, &vk, &path, &data(), MAIN).unwrap();
+        let scene_map = carrier
+            .sas
+            .resources
+            .iter()
+            .position(|r| r.name == "ScnMap")
+            .unwrap();
+        let scene_color = carrier.created[scene_map]
+            .as_ref()
+            .unwrap()
+            .texture
+            .clone()
+            .unwrap();
         let target = carrier.begin_offscreen(&gpu, r).unwrap();
+        let saved = Target {
+            color: scene_color,
+            depth: target.depth.clone(),
+        };
+        saved.clear_turn(&gpu, Some(0xffff_00ff), 1.0, false);
         assert_eq!((target.color.width(), target.color.height()), (64, 32));
         let mut scene = Scene::default_view(64, 32);
         scene.view = look_at_lh([0.0, 4.0, 20.0], [0.0, 4.0, 0.0], [0.0, 1.0, 0.0]);
@@ -207,6 +224,20 @@ fn a_turn_draws_its_objects_into_the_offscreen_target() {
         let report = drawer.draw(&gpu, &target, &input);
         assert_eq!((report.draws, report.drawn), (1, 1), "{:?}", report.skipped);
         let turn = target.read(&gpu).unwrap();
+        let next = carrier.begin_offscreen(&gpu, r).unwrap();
+        assert_eq!(next.color, target.color);
+        assert!(next
+            .read(&gpu)
+            .unwrap()
+            .chunks_exact(4)
+            .all(|p| p == [0, 0, 255, 255]));
+        assert_eq!(drawer.draw(&gpu, &next, &input).drawn, 1);
+        assert_eq!(next.read(&gpu).unwrap(), turn);
+        assert!(saved
+            .read(&gpu)
+            .unwrap()
+            .chunks_exact(4)
+            .all(|p| p == [255, 0, 255, 255]));
 
         let main = Target::new(&gpu, MAIN);
         let mut scene = Scene::default_view(MAIN.0, MAIN.1);
@@ -502,4 +533,31 @@ fn draw_buffer_respects_the_hosts_scissor_and_the_turn_size() {
         }
     });
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn ray_material_map_selects_the_sky_effects_and_hides_its_owner() {
+    let Some(root) = common::corpus() else { return };
+    let ray = load(&root, "ray.fx");
+    let material = ray
+        .resources
+        .iter()
+        .find(|r| r.name == "MaterialMap")
+        .unwrap();
+    let main = Assignment::default();
+    let owner = TurnObject {
+        owner: true,
+        ..object("ray.x", &main)
+    };
+    assert_eq!(turn_draw(material, &owner, None), TurnDraw::Hide);
+    for (model, child) in [
+        ("Time of day fast.pmx", "material_2.0.fx"),
+        ("Sky with box.pmx", "material_skybox.fx"),
+    ] {
+        let TurnDraw::Effect(path) = turn_draw(material, &object(model, &main), None) else {
+            panic!("{model} の子エフェクトが見つかりません");
+        };
+        assert!(path.ends_with(child), "{path:?}");
+        assert!(path.is_file(), "{path:?}");
+    }
 }

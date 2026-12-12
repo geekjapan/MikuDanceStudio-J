@@ -39,9 +39,10 @@
 //! # Not ported
 //!
 //! - Texture shaders (`Function`/`Target`; `mds-mme` does not model them), the effect cache and
-//!   context (`effect_engine.cpp`, `mme_context.cpp`), multisampled targets (`AntiAlias`),
-//!   automatic mip generation of `Miplevels=0` targets.
-//! - `Draw=Geometry` の画素中心は未補正。`Draw=Buffer` は D3D9 の整数座標に合わせる。
+//!   context (`effect_engine.cpp`, `mme_context.cpp`).
+//! - メイン画面の通常の `Draw=Geometry` は画素中心を補正しない。
+//! - 自動 mip は 2D 描画先に対応する。オフスクリーンの `AntiAlias` は 4 倍 MSAA を
+//!   解決できる描画形式で有効になる。
 
 pub mod anime;
 pub mod bind;
@@ -55,6 +56,7 @@ pub mod resource;
 pub mod scene;
 pub mod shader;
 mod state;
+mod target;
 
 pub use bind::Scene;
 pub use exec::{Device, DrawInput, Effect, LoadError, Program, Run, RunState, Target};
@@ -146,10 +148,7 @@ impl Effect {
             return None;
         }
         let c = self.created[r].as_ref()?;
-        let target = Target {
-            color: c.texture.clone()?,
-            depth: c.depth.clone()?,
-        };
+        let target = c.begin_turn()?;
         // Without a ClearDepth the Z clear reads 0, the original's uninitialised field.
         target.clear_turn(
             gpu,

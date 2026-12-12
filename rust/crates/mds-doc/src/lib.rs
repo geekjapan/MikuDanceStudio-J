@@ -45,7 +45,7 @@
 //!   redo slots, a cursor, the latest cursor, and the two dirty flags that
 //!   gate Ctrl+Z and Ctrl+X. Only bone keys and the saved bone pose are
 //!   undoable, as in the C++: morph, display and camera-mode edits push
-//!   nothing.
+//!   nothing. A bone range scale uses two slots for a single undo.
 //!
 //! # Saving
 //!
@@ -90,7 +90,6 @@
 //!   world it has; a failing motion load requests no settle.
 //! * The model-name fallbacks of the loaders (unmappable characters, the
 //!   `Null_NN` names of textures and materials).
-//! * Range scaling (`ChainedBoneKeys` undo entries).
 //! * Bone matrices are those of the saved pose without physics, and
 //!   without outside parents in other models, wherever the C++ reads the
 //!   frame loop's `matInit` ([`Command::SetCameraReference`],
@@ -2043,8 +2042,32 @@ impl Document {
             }
             Command::ScaleFrames(p) => {
                 let (i, f) = self.ops_model()?;
-                let r = mds_ops::scale_frame_range(&mut self.pmm, &f, &p).map_err(ops);
-                self.seek(i);
+                let e = &mut self.edit.models[i];
+                let mut range = mds_ops::RangeEdit {
+                    auto_interpolation: self.edit.auto_interpolation,
+                    search_cursor: e.search_cursor,
+                    undo: None,
+                };
+                let r = mds_ops::scale_frame_range_with_history(&mut self.pmm, &f, &p, &mut range)
+                    .map_err(ops);
+                e.search_cursor = range.search_cursor;
+                if let Some([removed, inserted]) = range.undo {
+                    let m = &self.pmm.models[i];
+                    let pose = history::snapshot(m, 0..m.bone_pose.len());
+                    e.history.push(history::Entry::ChainedBoneKeys {
+                        frame,
+                        pose: pose.clone(),
+                        keys: removed,
+                    });
+                    e.history.push(history::Entry::BoneKeys {
+                        frame,
+                        pose,
+                        keys: inserted,
+                    });
+                }
+                if matches!(r, Ok(()) | Err(Error::Edit(mds_edit::Error::Full { .. }))) {
+                    self.seek(i);
+                }
                 r?;
             }
             Command::ClickFrame(f) => self.click_frame(f, pose)?,

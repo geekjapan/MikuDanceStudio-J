@@ -287,6 +287,11 @@ mod script2 {
     }
 
     #[test]
+    fn range_undo() {
+        assert_eq!(super::replay("script2", "range-undo").unwrap(), 6);
+    }
+
+    #[test]
     fn unused() {
         check_in("script2", "unused");
     }

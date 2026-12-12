@@ -42,6 +42,11 @@ jobs:
           cd rust/ports/vkd3d-shader
           cargo +1.95.0 build --locked --release
           "$RUNNER_TEMP/verify" "$PWD" "$CARGO_TARGET_DIR"
+      - name: 配布版の書式とホストの可変長引数カーソルを検査
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/port-format"
+          cargo +1.95.0 test --offline --locked \
+            --manifest-path tools/vkd3d-rust-probe/port-format-tests/Cargo.toml -- --show-output
 
   format-graph:
     runs-on: ubuntu-24.04

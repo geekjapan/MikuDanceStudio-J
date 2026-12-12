@@ -13,6 +13,8 @@ use mds_render::Camera;
 use mds_scene::track::{evaluate_camera, evaluate_light, CameraMode, LightMode};
 
 mod common;
+#[path = "host/visibility.rs"]
+mod visibility;
 
 const W: u32 = 640;
 const H: u32 = 360;
@@ -185,6 +187,18 @@ fn draw_scene(
     poses: &[mds_pose::model::Model],
     assignments: &[Assignment],
 ) -> Vec<u8> {
+    draw_scene_with_map(gpu, vk, host, pmm, poses, assignments, false)
+}
+
+fn draw_scene_with_map(
+    gpu: &mds_mmert::Gpu,
+    vk: &mds_shader::vkd3d::Vkd3d,
+    host: &mut Host,
+    pmm: &Pmm,
+    poses: &[mds_pose::model::Model],
+    assignments: &[Assignment],
+    shadow_map_display: bool,
+) -> Vec<u8> {
     let effects = common::fixtures().join("mme/effects");
     let resolve = |p: &str| effects.join(p);
     let c = evaluate_camera(&pmm.camera, 0.0, CameraMode::Playback).unwrap();
@@ -201,7 +215,7 @@ fn draw_scene(
         camera: &camera.into(),
         view_offset: [0.0; 2],
         shadow_map: Default::default(),
-        shadow_map_display: false,
+        shadow_map_display,
         light: evaluate_light(&pmm.light, 0.0, LightMode::Playback).unwrap(),
         frame: 0,
         elapsed: 0.0,

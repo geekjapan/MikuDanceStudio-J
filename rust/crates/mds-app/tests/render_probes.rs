@@ -61,17 +61,7 @@ fn edge_and_ground_reports_match_the_native_draws_and_transforms() {
         }
     }
     let out = dir.join("report.txt");
-    for (kind, scene, frames) in [
-        ("edge", "accessory", &["0", "30"][..]),
-        ("edge", "background", &["0"]),
-        ("edge", "groundshadow", &["0", "30"]),
-        ("edge", "perspective", &["0", "30"]),
-        ("edge", "selfshadow", &["0", "30"]),
-        ("edge", "skin", &["0", "30"]),
-        ("edge", "swing600-golden", &["0", "150", "300", "599"]),
-        ("ground", "groundshadow", &["0", "30"]),
-    ] {
-        let expected = std::fs::read_to_string(golden.join(format!("{scene}.{kind}.txt"))).unwrap();
+    let run = |kind: &str, scene: &str, frames: &[&str]| {
         let result = command(&format!("--mds-{kind}-probe"))
             .arg(dir.join(format!("{scene}.pmm")))
             .arg(&out)
@@ -85,9 +75,39 @@ fn edge_and_ground_reports_match_the_native_draws_and_transforms() {
             String::from_utf8_lossy(&result.stderr)
         );
         let got = std::fs::read_to_string(&out).unwrap();
-        assert_eq!(got, expected, "{scene}.{kind}");
         std::fs::remove_file(&out).unwrap();
+        got
+    };
+    for (kind, scene, frames) in [
+        ("edge", "accessory", &["0", "30"][..]),
+        ("edge", "background", &["0"]),
+        ("edge", "groundshadow", &["0", "30"]),
+        ("edge", "perspective", &["0", "30"]),
+        ("edge", "selfshadow", &["0", "30"]),
+        ("edge", "skin", &["0", "30"]),
+        ("edge", "swing600-golden", &["0", "150", "300", "599"]),
+        ("ground", "groundshadow", &["0", "30"]),
+    ] {
+        let expected = std::fs::read_to_string(golden.join(format!("{scene}.{kind}.txt"))).unwrap();
+        assert_eq!(run(kind, scene, frames), expected, "{scene}.{kind}");
     }
+    // WriteEdgeProbe は非表示も含む全スロット、WriteGroundProbe は実際の描画だけ。
+    let mut project =
+        mds_formats::pmm::Pmm::read(&std::fs::read(dir.join("perspective.pmm")).unwrap()).unwrap();
+    for m in &mut project.models[..2] {
+        m.selection.load_complete = 0;
+        m.display_keys.heads_mut()[0].visible = 0;
+    }
+    std::fs::write(dir.join("third.pmm"), project.write().unwrap()).unwrap();
+    let full = std::fs::read_to_string(golden.join("perspective.edge.txt")).unwrap();
+    assert_eq!(run("edge", "third", &["0", "30"]), full);
+    let report = run("ground", "third", &["0", "30"]);
+    let draws: Vec<_> = report
+        .lines()
+        .filter(|row| row.contains(" body ") || row.contains(" edge "))
+        .map(|row| row.split_whitespace().nth(3).unwrap())
+        .collect();
+    assert_eq!(draws, ["2"; 4]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

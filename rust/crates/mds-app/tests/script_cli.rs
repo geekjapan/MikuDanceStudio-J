@@ -251,7 +251,7 @@ fn reloads_saved_project_with_models_resolved_beside_the_executable() {
         assert_eq!(hash(&fs::read(out.join(name)).unwrap()), digest);
     }
     // 別のプロセスが前回の出力を開く場合も out/ は同じ場所を指す。
-    fs::write(&script, "load pmm out/source.pmm\nsave pmm second.pmm").unwrap();
+    fs::write(&script, "load pmm out/SOURCE.PMM\nsave pmm second.pmm").unwrap();
     assert!(invoke(&exe, &script, &out).status.success());
     assert_eq!(hash(&fs::read(out.join("second.pmm")).unwrap()), digest);
     // 0001 の欠損 PMD をファイル選択で指定し直した場合。上と同じ x64 Release で採取。
@@ -346,6 +346,36 @@ fn disabled_controls_and_oversized_dialog_inputs_stop_before_saving() {
     let out = dir.join("out");
     fs::create_dir(&out).unwrap();
     for (commands, message) in [
+        ("save vmd empty.vmd", "モーションデータ保存"),
+        (
+            "select all gravity\nsave vmd empty.vmd",
+            "モーションデータ保存",
+        ),
+        (
+            "load model chain8.pmx\nsave vmd empty.vmd",
+            "モーションデータ保存",
+        ),
+        (
+            "load model chain8.pmd\nsave vmd empty.vmd",
+            "モーションデータ保存",
+        ),
+        (
+            "accessory order open\ndialog cancel",
+            "menu item 249 is disabled",
+        ),
+        (
+            "model draw order open\ndialog cancel",
+            "menu item 288 is disabled",
+        ),
+        (
+            "model calc order open\ndialog cancel",
+            "menu item 289 is disabled",
+        ),
+        (
+            "load model chain8.pmx\ndrop camera3.pmm",
+            "保存していない変更点",
+        ),
+        ("load model morph4.pmx\ndrop swing600.vmd", "chain8"),
         ("paste", "control 421 is disabled"),
         ("copy\npaste", "control 421 is disabled"),
         ("paste reverse", "control 422 is disabled"),
@@ -482,5 +512,36 @@ fn script_uses_the_handler_and_copy_paths_for_a_repeated_vsq_extension() {
         fs::read(out.join("menu.pmm")).unwrap(),
         fs::read(expected.join("menu.pmm")).unwrap(),
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn invalid_drops_report_the_original_dialog_without_a_host_path() {
+    let dir = std::env::temp_dir().join(format!("mds-script-bad-drop-{}", std::process::id()));
+    let input = dir.join("input");
+    let exe = stage(&input, "script");
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    let script = dir.join("drops.txt");
+    for (ext, ja, en) in [
+        ("pmx", "ファイル読込\tこのファイルはPloygon Movie Maker用モデルファイルではありません", "open file\tThis file is not for Ploygon Movie Maker !!"),
+        ("pmm", "ファイル読込\tこのファイルはPolygon Movie Maker用ファイルではありません", "open file\tThis isn't the data for Polygon Movie Maker!"),
+        ("x", "アクセサリ読込\t正しいｘファイルではありません", "load accessory\tThis is not x_file.\\n\\nIf Japanese font is included in the filename,please rewrite it in English font."),
+        ("wav", "WAVE\tWAVE(PCM)ファイルではありません", "WAVE\tThis is not WAVE(PCM) file"),
+        ("bmp", "BMPファイル読込\tBMPファイルを読み込めませんでした", "open BMP file\tCannot open BMP file"),
+        ("avi", "AVIデータ読込\tAVIファイルが読み込めません", "open AVI file\tCannot open AVI file!!"),
+        ("vmd", "モーションデータ読込\tこのファイルは Vocaloid Motion Data file ではありません", "load motion file\tThis is not Vocaloid Motion Data file !!"),
+    ] {
+        fs::write(input.join(format!("invalid.{ext}")), b"this is not an MMD file!").unwrap();
+        fs::write(&script, format!("drop invalid.{ext}\nsave pmm got.pmm\n")).unwrap();
+        for (language, message) in [(0,ja), (1,en)] {
+            fs::write(input.join("Data/mmconfig.ini"), format!("0 0 2560 1410 0 640 360 250 {language}\n")).unwrap();
+            let result = invoke(&exe, &script, &out);
+            assert!(result.status.success(), "{ext} {result:?}");
+            let log = out.join("messages.tsv");
+            assert_eq!(fs::read_to_string(&log).unwrap(), format!("step\tcaption\ttext\n1\t{message}\n"), "{ext}");
+            fs::remove_file(log).unwrap();
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }

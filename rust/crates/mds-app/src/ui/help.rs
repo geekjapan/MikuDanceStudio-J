@@ -54,14 +54,14 @@ pub fn actions() -> &'static [Action] {
 /// WindowInit の言語欄。末尾のフォルダ名は UTF-8 とは限らない。
 pub fn startup_english(dir: &Path) -> bool {
     if let Ok(bytes) = std::fs::read(dir.join("Data/mmconfig.ini")) {
-        let value = bytes
+        let mut words = bytes
             .split(u8::is_ascii_whitespace)
-            .filter(|word| !word.is_empty())
-            .nth(8)
-            .and_then(|word| std::str::from_utf8(word).ok())
-            .and_then(|word| word.parse::<i32>().ok());
-        if let Some(value) = value {
-            return value != 0;
+            .filter(|word| !word.is_empty());
+        let number = |word: &[u8]| std::str::from_utf8(word).ok()?.parse::<i32>().ok();
+        // fscanf_s が 0 を返した場合、言語欄の変数には最大化フラグが残る。
+        let maximized = words.nth(4).and_then(number).unwrap_or(0);
+        if let Some(word) = words.nth(3) {
+            return number(word).unwrap_or(maximized) != 0;
         }
     }
     system_english()

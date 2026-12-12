@@ -13,7 +13,7 @@ use crate::core::world_objects::{BodyDesc, JointDesc, Pose};
 use std::fmt::Write;
 
 const DT: f32 = 1.0 / 60.0;
-const ITERATIONS: u32 = 7;
+pub(crate) const ITERATIONS: u32 = 7;
 // The fixture registers the ground, A, then B. Solver slot zero has no body.
 const IDS: [i32; 3] = [3456789, 1234567, 2345678];
 const FRAME: Pose = Pose {
@@ -214,7 +214,7 @@ fn run(spring: bool, solver: bool) -> Output {
                 joints: constraints,
                 manifolds: island.manifolds,
             };
-            let mut group = GroupSolver::setup_with_iterations(
+            let mut group = GroupSolver::setup(
                 &mut workspace,
                 objects,
                 bodies,
@@ -223,7 +223,6 @@ fn run(spring: bool, solver: bool) -> Output {
                 selection,
                 DT,
                 SolverMode::Simd,
-                ITERATIONS,
             )
             .unwrap();
             if spring {

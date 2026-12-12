@@ -108,6 +108,7 @@ pub mod background;
 mod bulk;
 mod camera;
 mod camera_reference;
+mod charset;
 pub use camera::{
     camera_anchors, CameraAnchors, CameraBone, CameraControls, CameraFrame, CameraPoseProvider,
     CameraPoseRequest, CameraViewPreset,
@@ -1012,13 +1013,13 @@ impl Document {
         let mut pmm = parsed.map_err(|e| Error::Format(e.to_string()))?;
         for (slot, path) in replacements {
             if let Some(model) = pmm.models.iter_mut().find(|m| m.slot == slot) {
-                model.path = accessory::fixed(&path);
+                model.path = charset::fixed_path(&path);
             }
         }
         // LoadAccessoryObject opens each file in the order of records in the project.
         for a in &mut pmm.accessories {
             if let Some(path) = replacement(ProjectAsset::Accessory(a))? {
-                a.path = accessory::fixed(&path);
+                a.path = charset::fixed_path(&path);
             }
             accessory::record_name(a);
         }

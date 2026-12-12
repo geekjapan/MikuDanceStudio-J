@@ -25,6 +25,22 @@ const MATERIAL_BYTES: u64 = 80;
 /// (one mesh can be drawn twice with two poses).
 type Key = (u64, u32);
 
+/// 効果に置き換えられず、標準描画に残った材質ごとのパス。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MaterialPasses {
+    pub body: bool,
+    pub edge: bool,
+}
+
+/// MME が割り当てごとに選んだ標準描画。並びは Frame.models と Stage.accessories に対応する。
+/// 影マップは zplot の出力を深度に写したもの。指定のないときは通常の描画と同じ。
+#[derive(Clone, Copy, Default)]
+pub struct StandardDraw<'a> {
+    pub models: &'a [&'a [MaterialPasses]],
+    pub accessories: &'a [&'a [MaterialPasses]],
+    pub shadow_map: Option<&'a wgpu::TextureView>,
+}
+
 /// モデル読込中に作成・転送できなかったリソース。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelResource {
@@ -316,13 +332,25 @@ impl Renderer {
         stage: &Stage,
         sample_count: u32,
     ) -> Result<(), String> {
+        self.render_selected(target, frame, stage, sample_count, StandardDraw::default())
+    }
+
+    /// MME が材質ごとに本体と輪郭を別々に描画する場合の標準パス。
+    pub fn render_selected(
+        &mut self,
+        target: &wgpu::TextureView,
+        frame: &Frame,
+        stage: &Stage,
+        sample_count: u32,
+        draw: StandardDraw<'_>,
+    ) -> Result<(), String> {
         check(frame)?;
         if !matches!(sample_count, 1 | 2 | 4 | 8) {
             return Err(format!("unsupported sample count {sample_count}"));
         }
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         self.upload(frame, stage).map_err(|e| e.to_string())?;
-        let encoder = self.encode(target, frame, stage, None, sample_count, None);
+        let encoder = self.encode(target, frame, stage, (None, sample_count), draw, None);
         self.queue.submit([encoder.finish()]);
         finish(error_scope)
     }
@@ -372,7 +400,14 @@ impl Renderer {
         let mut sum = vec![0f32; (width * height * 4) as usize];
         for sample in frame.samples {
             let shift = sample_shift(frame.pixel_offset, *sample);
-            let mut encoder = self.encode(&target_view, frame, stage, Some(shift), 1, None);
+            let mut encoder = self.encode(
+                &target_view,
+                frame,
+                stage,
+                (Some(shift), 1),
+                StandardDraw::default(),
+                None,
+            );
             encoder.copy_texture_to_buffer(
                 target.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -453,7 +488,14 @@ impl Renderer {
         });
         let view = target.create_view(&Default::default());
         let mut draws = Vec::new();
-        let encoder = self.encode(&view, frame, stage, None, 1, Some(&mut draws));
+        let encoder = self.encode(
+            &view,
+            frame,
+            stage,
+            (None, 1),
+            StandardDraw::default(),
+            Some(&mut draws),
+        );
         self.queue.submit([encoder.finish()]);
         finish(scope)?;
         Ok(draws)
@@ -1167,8 +1209,8 @@ impl Renderer {
         target: &wgpu::TextureView,
         frame: &Frame,
         stage: &Stage,
-        sample_shift: Option<[f32; 2]>,
-        samples: u32,
+        (sample_shift, samples): (Option<[f32; 2]>, u32),
+        draw: StandardDraw<'_>,
         mut observer: Option<&mut Vec<Draw>>,
     ) -> wgpu::CommandEncoder {
         let world = frame.view.edge_world;
@@ -1209,7 +1251,10 @@ impl Renderer {
             None => (target, None, wgpu::StoreOp::Store),
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if self_shadow_map(stage).is_some() {
+        let projected = draw
+            .shadow_map
+            .map(|map| scene_group(&self.device, &self.scene_layout, &self.scene_buf, map));
+        if projected.is_none() && self_shadow_map(stage).is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("self-shadow map"),
                 color_attachments: &[],
@@ -1269,7 +1314,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.scene_group, &[]);
+            pass.set_bind_group(0, projected.as_ref().unwrap_or(&self.scene_group), &[]);
             if let (Some(_), Some((_, _, group))) = (&stage.picture, &self.picture) {
                 pass.set_pipeline(&pipelines.picture);
                 pass.set_bind_group(1, group, &[]);
@@ -1317,6 +1362,9 @@ impl Renderer {
             // Native draw order: all bodies precede the edge pass, including
             // when two different models overlap in the same frame.
             for kind in [Kind::Body, Kind::Edge] {
+                if kind == Kind::Edge && stage.suppress_outlines {
+                    continue;
+                }
                 for (index, (&(mesh, _), key)) in
                     frame.models.iter().zip(Self::keys(frame)).enumerate()
                 {
@@ -1328,13 +1376,23 @@ impl Renderer {
                         &res.edge_vertices
                     };
                     pass.set_vertex_buffer(0, vertices.slice(..));
-                    for ((m, (_, group)), (&alpha, &has_edge)) in mesh
+                    for (subset, ((m, (_, group)), (&alpha, &has_edge))) in mesh
                         .materials
                         .iter()
                         .zip(&res.materials)
                         .zip(res.alpha.iter().zip(&res.edge_drawn))
+                        .enumerate()
                     {
-                        if m.count == 0 {
+                        let enabled = draw.models.get(index).is_none_or(|row| {
+                            row.get(subset).is_some_and(|pass| {
+                                if kind == Kind::Body {
+                                    pass.body
+                                } else {
+                                    pass.edge
+                                }
+                            })
+                        });
+                        if m.count == 0 || !enabled {
                             continue;
                         }
                         let pipeline = match kind {
@@ -1356,17 +1414,30 @@ impl Renderer {
                 }
             }
             pass.set_pipeline(&pipelines.accessory);
-            for (a, key) in stage.accessories.iter().zip(Self::accessory_keys(stage)) {
+            for (index, (a, key)) in stage
+                .accessories
+                .iter()
+                .zip(Self::accessory_keys(stage))
+                .enumerate()
+            {
                 if !a.state.visible {
                     continue;
                 }
                 let res = &self.models[&key];
                 pass.set_index_buffer(res.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, res.vertices.slice(..));
-                for ((&(start, count), (_, group)), &alpha) in
-                    res.ranges.iter().zip(&res.materials).zip(&res.alpha)
+                for (subset, ((&(start, count), (_, group)), &alpha)) in res
+                    .ranges
+                    .iter()
+                    .zip(&res.materials)
+                    .zip(&res.alpha)
+                    .enumerate()
                 {
-                    if count > 0 && alpha > 0.0 {
+                    let enabled = draw
+                        .accessories
+                        .get(index)
+                        .is_none_or(|row| row.get(subset).is_some_and(|pass| pass.body));
+                    if enabled && count > 0 && alpha > 0.0 {
                         pass.set_bind_group(1, group, &[]);
                         pass.draw_indexed(start..start + count, 0, 0..1);
                         note(None, Kind::Other, start, count / 3, &|| {
@@ -1642,15 +1713,24 @@ fn shadow_map(
             view_formats: &[],
         })
         .create_view(&Default::default());
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let group = scene_group(device, scene_layout, scene_buf, &map);
+    (map, group)
+}
+
+fn scene_group(
+    device: &wgpu::Device,
+    scene_layout: &wgpu::BindGroupLayout,
+    scene_buf: &wgpu::Buffer,
+    map: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: scene_layout,
         entries: &[
             bind_entry(0, scene_buf.as_entire_binding()),
-            bind_entry(1, wgpu::BindingResource::TextureView(&map)),
+            bind_entry(1, wgpu::BindingResource::TextureView(map)),
         ],
-    });
-    (map, group)
+    })
 }
 
 fn empty_buffer(device: &wgpu::Device, usage: wgpu::BufferUsages, size: u64) -> wgpu::Buffer {

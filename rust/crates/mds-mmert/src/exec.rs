@@ -43,7 +43,25 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn new(gpu: &Gpu, (w, h): (u32, u32)) -> Target {
+    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Target {
+        Self::with_formats(gpu, size, MAIN_COLOR, MAIN_DEPTH)
+    }
+
+    pub(crate) fn zplot(gpu: &Gpu, size: u32) -> Target {
+        Self::with_formats(
+            gpu,
+            (size, size),
+            wgpu::TextureFormat::R32Float,
+            wgpu::TextureFormat::Depth32Float,
+        )
+    }
+
+    fn with_formats(
+        gpu: &Gpu,
+        (w, h): (u32, u32),
+        color: wgpu::TextureFormat,
+        depth: wgpu::TextureFormat,
+    ) -> Target {
         let t = |label, format, usage| {
             gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -61,11 +79,15 @@ impl Target {
             })
         };
         Target {
-            color: t("main", MAIN_COLOR, resource::COLOR_USAGE),
+            color: t("main", color, resource::COLOR_USAGE),
             depth: t(
                 "main.depth",
-                MAIN_DEPTH,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                depth,
+                if color == wgpu::TextureFormat::R32Float {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                },
             ),
         }
     }
@@ -175,6 +197,9 @@ struct PipelineKey {
     tech: usize,
     pass: usize,
     buffer: bool,
+    hull: bool,
+    projected: bool,
+    blend: Option<wgpu::BlendState>,
     cull: u32,
     z_func: wgpu::CompareFunction,
     colors: [Option<wgpu::TextureFormat>; 4],
@@ -638,7 +663,7 @@ impl Effect {
                             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
                         wgpu::ColorTargetState {
                             format,
-                            blend: st.blend.filter(|_| blendable),
+                            blend: key.blend.filter(|_| blendable),
                             write_mask: if written {
                                 st.write_mask[i]
                             } else {
@@ -662,13 +687,39 @@ impl Effect {
                 } else {
                     wgpu::CompareFunction::Always
                 }),
-                stencil: Default::default(),
+                stencil: if key.projected && format.has_stencil_aspect() {
+                    projected_stencil()
+                } else {
+                    Default::default()
+                },
                 bias: Default::default(),
             });
+            let edge_attributes: Vec<_>;
+            let (array_stride, attributes) = if key.hull {
+                edge_attributes =
+                    p.vs.inputs
+                        .iter()
+                        .map(|input| {
+                            let (offset, format) =
+                                p.vs.input_semantics.get(&input.location).map_or(
+                                    (16, wgpu::VertexFormat::Float32x4),
+                                    |(usage, index)| model::edge_element(usage, *index),
+                                );
+                            wgpu::VertexAttribute {
+                                format,
+                                offset,
+                                shader_location: input.location,
+                            }
+                        })
+                        .collect();
+                (model::EDGE_STRIDE, &edge_attributes)
+            } else {
+                (model::STRIDE, &p.attributes)
+            };
             let buffers = [Some(wgpu::VertexBufferLayout {
-                array_stride: model::STRIDE,
+                array_stride,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &p.attributes,
+                attributes,
             })];
             let pipe = gpu
                 .device
@@ -866,8 +917,8 @@ impl Effect {
                         param.and_then(|p| material_texture_slot(&self.sas.fx.params[p].semantic));
                     if let Some(material_slot) = semantic {
                         let texture = material.and_then(|m| match material_slot {
-                            0 if draw_type != bind::DRAW_EDGE => m.textures.texture.as_ref(),
-                            1 if draw_type != bind::DRAW_EDGE => m.textures.sphere.as_ref(),
+                            0 if draw_type <= bind::DRAW_OBJECT => m.textures.texture.as_ref(),
+                            1 if draw_type <= bind::DRAW_OBJECT => m.textures.sphere.as_ref(),
                             2 => m.textures.toon.as_ref(),
                             _ => None,
                         });
@@ -1299,6 +1350,21 @@ impl RunState {
     }
 }
 
+// SetProjectedStencil は参照値 2 を書き込み、同じ画素への重ね描きを防ぐ。
+pub(crate) fn projected_stencil() -> wgpu::StencilState {
+    let once = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Greater,
+        pass_op: wgpu::StencilOperation::Replace,
+        ..Default::default()
+    };
+    wgpu::StencilState {
+        front: once,
+        back: once,
+        read_mask: 0xff,
+        write_mask: 0xff,
+    }
+}
+
 /// What a draw puts on screen.
 pub struct DrawInput<'a> {
     pub scene: &'a bind::Scene,
@@ -1391,15 +1457,25 @@ impl Run<'_> {
         let colors = self.dev.colors();
         let depth = self.dev.depth_view(self.gpu);
         let program = self.effect.programs[tech][pass].as_ref().unwrap();
-        // The device state the host leaves for the draw: MikuMikuDance's edge preamble sets
-        // CULLMODE CW and ZFUNC LESS (`model_renderers.cpp`), the other passes CCW and LESSEQUAL.
         let edge = self.input.draw_type == bind::DRAW_EDGE;
+        let projected = self.input.draw_type == bind::DRAW_SHADOW;
+        let zplot = self.input.draw_type == bind::DRAW_ZPLOT;
+        let hull = (edge || projected) && geometry.is_some_and(|(m, _)| m.edge_vertices.is_some());
+        // 旧版の zplot の両面判定は輪郭ビットで、通常の両面描画ビットとは別。
         let cull = if buffer {
             1
         } else {
-            program.states.cull.unwrap_or(if edge { 2 } else { 3 })
+            program.states.cull.unwrap_or(
+                if projected || (zplot && material.is_some_and(|m| m.edge)) {
+                    1
+                } else if edge {
+                    2
+                } else {
+                    3
+                },
+            )
         };
-        let z_func = program.states.z_func.unwrap_or(if edge {
+        let z_func = program.states.z_func.unwrap_or(if edge || projected {
             wgpu::CompareFunction::Less
         } else {
             wgpu::CompareFunction::LessEqual
@@ -1408,6 +1484,13 @@ impl Run<'_> {
             tech,
             pass,
             buffer,
+            hull,
+            projected,
+            blend: program.states.blend_for(
+                !zplot
+                    && (!projected || self.input.scene.ground_shadow.is_none_or(|g| g.translucent)),
+                self.input.scene.additive_blend,
+            ),
             cull,
             z_func,
             colors: colors.map(|s| s.map(|i| self.dev.surfaces[i].format)),
@@ -1442,7 +1525,11 @@ impl Run<'_> {
             Some((m, s)) => {
                 let mat = &m.materials[s];
                 (
-                    &m.vertices,
+                    if hull {
+                        m.edge_vertices.as_ref().unwrap()
+                    } else {
+                        &m.vertices
+                    },
                     Some(&m.indices),
                     mat.start..mat.start + mat.count,
                 )
@@ -1505,10 +1592,13 @@ impl Run<'_> {
                 multiview_mask: None,
             });
         rp.set_pipeline(&pipeline);
+        if projected && stencil {
+            rp.set_stencil_reference(2);
+        }
         rp.set_bind_group(0, &groups[0], &[]);
         rp.set_bind_group(1, &groups[1], &[]);
         // Draw=Buffer の頂点や UV は変えず、D3D9 の整数画素中心を wgpu に合わせる。
-        let [dx, dy] = if buffer {
+        let [dx, dy] = if buffer || projected || edge || zplot {
             mds_render::PIXEL_OFFSET_D3D9
         } else {
             [0.0; 2]

@@ -63,7 +63,7 @@ mod view;
 pub use accessory::{AccessoryDraw, AccessoryMesh};
 use mds_formats::pmx::Pmx;
 pub use mesh::{Mesh, Pose};
-pub use renderer::{ModelResource, ModelUploadError, Renderer};
+pub use renderer::{MaterialPasses, ModelResource, ModelUploadError, Renderer, StandardDraw};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use texture::Image;
 pub use view::{Camera, CameraFrame, Light, View};
@@ -169,6 +169,8 @@ pub struct Frame<'a> {
 pub struct Stage<'a> {
     /// The projected ground shadow (the PMM view flag `ground_shadow`), or `None`.
     pub ground_shadow: Option<GroundShadow>,
+    /// 非再生でビューポートの操作対象がボーンのとき、輪郭の描画を省く。
+    pub suppress_outlines: bool,
     /// Self-shadow (modes 1 and 2), or `None` (mode 0).
     pub self_shadow: Option<SelfShadow>,
     /// The accessories, in draw order; [`scene::accessory_at`] places one.
@@ -224,6 +226,7 @@ impl Stage<'_> {
     pub fn legacy(frame: &Frame) -> Stage<'static> {
         Stage {
             ground_shadow: None,
+            suppress_outlines: false,
             self_shadow: frame.toon.then_some(SelfShadow {
                 mode: 2,
                 distance: 0.0,

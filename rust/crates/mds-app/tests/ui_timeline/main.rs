@@ -3,6 +3,7 @@
 //! operation, and expected values read off the C++ handlers where none does.
 
 mod drag;
+mod navigation;
 mod rig;
 mod scale;
 

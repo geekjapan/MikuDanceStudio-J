@@ -103,6 +103,21 @@ struct Runtime {
     host: Host,
     /// Built on a caller's device ([`Mme::render_into`]), not on one of its own.
     shared: bool,
+    last_warnings: Vec<String>,
+}
+
+// リソースの作成は失敗後も再試行する。連続する同一の警告は一度だけ確認する。
+fn queue_warnings(
+    pending: &mut VecDeque<String>,
+    previous: &mut Vec<String>,
+    current: Vec<String>,
+) {
+    for message in &current {
+        if !previous.contains(message) && !pending.contains(message) {
+            pending.push_back(message.clone());
+        }
+    }
+    *previous = current;
 }
 
 /// The objects of a document as the EMM sees them: the models, then the accessories.
@@ -456,6 +471,7 @@ impl Mme {
     /// Every effect and mesh again at the next frame (Reload All, 40004).
     pub fn unload(&self) {
         *self.runtime.borrow_mut() = None;
+        self.warnings.borrow_mut().clear();
         self.failed.set(false);
     }
 
@@ -590,7 +606,11 @@ impl Mme {
         let mut l = self.log.borrow_mut();
         l.extend(report.log);
         if rt.shared {
-            self.warnings.borrow_mut().extend(report.warnings);
+            queue_warnings(
+                &mut self.warnings.borrow_mut(),
+                &mut rt.last_warnings,
+                report.warnings,
+            );
         }
         if !report.skipped.is_empty() {
             l.push(format!("skipped draws: {:?}", report.skipped));
@@ -644,6 +664,7 @@ impl Mme {
             vk,
             host,
             shared: device.is_some(),
+            last_warnings: Vec::new(),
         })
     }
 }
@@ -697,6 +718,30 @@ fn shared_toon(name: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_keep_pending_warnings_in_order_and_report_a_new_failure_after_recovery() {
+        let mme = Mme::none(Path::new("."));
+        let mut last = Vec::new();
+        let mut frame = |messages: &[&str]| {
+            let current = messages.iter().map(|s| s.to_string()).collect();
+            queue_warnings(&mut mme.warnings.borrow_mut(), &mut last, current);
+        };
+        frame(&["A", "B"]);
+        frame(&["B", "A"]);
+        assert_eq!(mme.warnings.borrow_mut().pop_front().as_deref(), Some("A"));
+        frame(&["A", "C"]);
+        frame(&["B", "C"]);
+        assert_eq!(mme.warnings.borrow_mut().pop_front().as_deref(), Some("B"));
+        assert_eq!(mme.warnings.borrow_mut().pop_front().as_deref(), Some("C"));
+        frame(&["C"]);
+        assert!(mme.warnings.borrow().is_empty());
+        frame(&[]);
+        frame(&["C"]);
+        assert_eq!(mme.warnings.borrow().len(), 1);
+        mme.unload();
+        assert!(mme.warnings.borrow().is_empty());
+    }
 
     #[test]
     fn effect_paths_and_texture_reader_match_windows_case() {

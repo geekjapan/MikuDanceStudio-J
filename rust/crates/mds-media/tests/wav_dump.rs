@@ -202,3 +202,17 @@ fn negative_declared_size_is_rejected() {
     let r = Wave::from_bytes(header_only(400, 1, 0xFFFF_FFF0));
     assert!(matches!(r, Err(Reject::NoDataChunk)));
 }
+
+#[test]
+fn truncated_pcm_tag_keeps_its_low_byte() {
+    let mut header = b"RIFF".to_vec();
+    header.resize(20, 0);
+    assert_eq!(Wave::from_bytes(header.clone()).err(), Some(Reject::NotPcm));
+    header.push(1);
+    assert_eq!(
+        Wave::from_bytes(header.clone()).err(),
+        Some(Reject::NoDataChunk)
+    );
+    header.push(1);
+    assert_eq!(Wave::from_bytes(header).err(), Some(Reject::NotPcm));
+}

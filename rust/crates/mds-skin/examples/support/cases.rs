@@ -1,21 +1,30 @@
 use mds_formats::{pmd::Pmd, pmx::Pmx};
 use mds_skin::{Mat4, Skin, View};
-use std::fmt::Write;
+use std::io::Write;
 use std::path::Path;
-use std::str::SplitWhitespace;
 
-fn word<'a>(words: &mut SplitWhitespace<'a>) -> Result<&'a str, String> {
+fn word<'a>(words: &mut impl Iterator<Item = &'a [u8]>) -> Result<&'a [u8], String> {
     words.next().ok_or_else(|| "missing argument".into())
 }
 
-fn float(words: &mut SplitWhitespace) -> Result<f32, String> {
-    let text = word(words)?;
-    u32::from_str_radix(text, 16)
+fn text(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+fn float<'a>(words: &mut impl Iterator<Item = &'a [u8]>) -> Result<f32, String> {
+    let text = text(word(words)?)?;
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    u32::from_str_radix(digits, 16)
         .map(f32::from_bits)
         .map_err(|_| format!("bad float {text}"))
 }
 
-fn floats<const N: usize>(words: &mut SplitWhitespace) -> Result<[f32; N], String> {
+fn floats<'a, const N: usize>(
+    words: &mut impl Iterator<Item = &'a [u8]>,
+) -> Result<[f32; N], String> {
     let mut result = [0.0; N];
     for value in &mut result {
         *value = float(words)?;
@@ -23,7 +32,8 @@ fn floats<const N: usize>(words: &mut SplitWhitespace) -> Result<[f32; N], Strin
     Ok(result)
 }
 
-fn entry<'a, T>(items: &'a mut [T], index: &str) -> Result<&'a mut T, String> {
+fn entry<'a, T>(items: &'a mut [T], index: &[u8]) -> Result<&'a mut T, String> {
+    let index = text(index)?;
     index
         .parse::<usize>()
         .ok()
@@ -36,8 +46,18 @@ struct Model {
     pose: Option<mds_pose::model::Model>,
 }
 
-fn load(dir: &Path, file: &str) -> Result<(Model, Option<Pmx>), String> {
-    let data = std::fs::read(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
+fn load(dir: &Path, file: &[u8]) -> Result<(Model, Option<Pmx>), String> {
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        dir.join(std::ffi::OsStr::from_bytes(file))
+    };
+    #[cfg(not(unix))]
+    let path = match std::str::from_utf8(file) {
+        Ok(name) => dir.join(name),
+        Err(_) => dir.join(mds_formats::text::decode_sjis(file)),
+    };
+    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if data.starts_with(b"Pmd") {
         let pmd = Pmd::read(&data).map_err(|e| format!("{e:?}"))?;
         let skin = Skin::from_pmd(&pmd).map_err(|e| format!("{e:?}"))?;
@@ -55,13 +75,13 @@ fn load(dir: &Path, file: &str) -> Result<(Model, Option<Pmx>), String> {
     ))
 }
 
-fn hex(out: &mut String, values: impl IntoIterator<Item = f32>) {
+fn hex(out: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {
     for v in values {
         write!(out, " {:08x}", v.to_bits()).unwrap();
     }
 }
 
-fn print(out: &mut String, model: &Model) {
+fn print(out: &mut Vec<u8>, model: &Model) {
     let skin = &model.skin;
     let stride = skin.stride();
     for (i, edge) in skin.edge.iter().enumerate() {
@@ -79,7 +99,7 @@ fn print(out: &mut String, model: &Model) {
         hex(out, [m.specular_power]);
         hex(out, m.edge_color);
         hex(out, [m.edge_size]);
-        out.push('\n');
+        out.push(b'\n');
     }
     for (i, r) in model
         .pose
@@ -90,12 +110,12 @@ fn print(out: &mut String, model: &Model) {
         write!(out, "b {i} {}", r.bone_index).unwrap();
         hex(out, r.translation);
         hex(out, r.rotation);
-        out.push('\n');
+        out.push(b'\n');
     }
 }
 
-pub fn run(dir: &Path, cases: &str) -> Result<String, String> {
-    let mut out = String::new();
+pub fn run(dir: &Path, cases: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
     let mut model: Option<(Model, Option<Pmx>)> = None;
     let mut weights = Vec::new();
     let mut bones = Vec::new();
@@ -106,18 +126,23 @@ pub fn run(dir: &Path, cases: &str) -> Result<String, String> {
         edge_scale: 1.0,
         self_shadow: false,
     };
-    for line in cases.lines() {
-        let mut words = line.split_whitespace();
+    for line in cases.split(|b| *b == b'\n') {
+        let mut words = line
+            .split(u8::is_ascii_whitespace)
+            .filter(|s| !s.is_empty());
         let Some(op) = words.next() else { continue };
-        if op.starts_with('#') {
+        if op.starts_with(b"#") {
             continue;
         }
+        let op = text(op)?;
         if op == "model" {
             let file = word(&mut words)?;
             let (m, pmx) = load(dir, file)?;
             let kind = if m.skin.is_pmx() { "pmx" } else { "pmd" };
             let (n, stride) = (m.skin.vertex_count(), 4 * m.skin.stride());
-            writeln!(out, "model {file} {kind} vertices {n} stride {stride}").unwrap();
+            out.extend_from_slice(b"model ");
+            out.extend_from_slice(file);
+            writeln!(out, " {kind} vertices {n} stride {stride}").unwrap();
             weights = vec![0.0; m.skin.morph_count()];
             bones = vec![Mat4::IDENTITY; m.skin.bone_count()];
             model = Some((m, pmx));
@@ -136,7 +161,9 @@ pub fn run(dir: &Path, cases: &str) -> Result<String, String> {
                 m.skin = Skin::from_pmx(pmx).map_err(|e| format!("{e:?}"))?;
             }
             "case" => {
-                writeln!(out, "case {}", word(&mut words)?).unwrap();
+                out.extend_from_slice(b"case ");
+                out.extend_from_slice(word(&mut words)?);
+                out.push(b'\n');
                 weights = vec![0.0; m.skin.morph_count()];
                 bones = vec![Mat4::IDENTITY; m.skin.bone_count()];
                 view.world = Mat4::IDENTITY;
@@ -148,7 +175,7 @@ pub fn run(dir: &Path, cases: &str) -> Result<String, String> {
             }
             "edge" => view.edge_scale = float(&mut words)?,
             "shadow" => {
-                view.self_shadow = word(&mut words)?
+                view.self_shadow = text(word(&mut words)?)?
                     .parse::<i32>()
                     .map_err(|_| "bad shadow flag")? as u8
                     != 0
@@ -172,7 +199,12 @@ pub fn run(dir: &Path, cases: &str) -> Result<String, String> {
                 }
                 print(&mut out, m);
             }
-            _ => return Err(format!("unknown case line {line}")),
+            _ => {
+                return Err(format!(
+                    "unknown case line {}",
+                    String::from_utf8_lossy(line)
+                ))
+            }
         }
     }
     Ok(out)

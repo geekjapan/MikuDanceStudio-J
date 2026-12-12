@@ -17,6 +17,12 @@ for scene in v1_rig v1_scene v1_multi; do
     echo "not a regular file: $out/$scene.dump" >&2
     exit 1
   fi
-  mv "$tmp/$scene.dump" "$out/$scene.dump"
+done
+for scene in v1_rig v1_scene v1_multi; do
+  if [ -L "$out/$scene.dump" ]; then
+    cat "$tmp/$scene.dump" >"$out/$scene.dump"
+  else
+    mv "$tmp/$scene.dump" "$out/$scene.dump"
+  fi
   echo "$scene.dump $(shasum -a 256 "$out/$scene.dump" | cut -d' ' -f1)"
 done

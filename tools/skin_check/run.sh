@@ -16,5 +16,9 @@ else
   trap 'rm -f "$tmp"' EXIT
   trap 'exit 1' HUP INT TERM
   report >"$tmp"
-  mv "$tmp" "$1"
+  if [ -L "$1" ]; then
+    cat "$tmp" >"$1"
+  else
+    mv "$tmp" "$1"
+  fi
 fi

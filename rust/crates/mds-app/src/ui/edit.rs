@@ -36,10 +36,9 @@
 //! boxes 544 to 550 in a window (the text [`camera_panel::readout_text`] shows). In camera mode OK
 //! is one [`Command::SetCameraFromMenu`] with the conversions of the readout edits (a box left
 //! alone keeps the camera's exact value), and the scene is modified whatever was typed
-//! (`command_view_menu.cpp:1771`). In bone mode OK commits each box that was edited through
-//! [`camera_panel::set_readout`], one undo entry per edited box.
+//! (`command_view_menu.cpp:1771`). ボーンは全欄の編集を一度の取り消しで戻せる。
 
-use super::camera_panel::{atof, atol, readout_text, set_readout, window_text};
+use super::camera_panel::{atof, atol, readout_text, window_text};
 use super::{button, help, Ctx};
 use crate::actions::Action;
 use egui::Id;
@@ -445,6 +444,9 @@ fn numeric_input(ctx: &mut Ctx) -> Result<(), String> {
 const PI_LIT: f64 = 3.141592025756836;
 
 fn commit_numeric_input(ctx: &mut Ctx, fields: &[Field]) -> Result<(), String> {
+    if fields.iter().any(|f| f.edited() && !f.float().is_finite()) {
+        return Err("numeric input out of range".into());
+    }
     if camera_mode(ctx) {
         let s = ctx.editor.doc.pmm.camera_state;
         let flip = ctx.editor.doc.pmm.appearance.camera_parent_model >= 0;
@@ -467,10 +469,17 @@ fn commit_numeric_input(ctx: &mut Ctx, fields: &[Field]) -> Result<(), String> {
             distance: pick(6, s[5], &|v| (-v) as f32),
         });
     }
-    for (i, f) in fields.iter().enumerate().filter(|(_, f)| f.edited()) {
-        set_readout(ctx, i, f.number())?;
+    if !fields.iter().any(Field::edited) {
+        return Ok(());
     }
-    Ok(())
+    let bone = ctx
+        .editor
+        .doc
+        .selected_model()
+        .and_then(|m| usize::try_from(m.selection.selected_bone).ok())
+        .ok_or("no selected bone")?;
+    let values = std::array::from_fn(|i| fields.get(i).filter(|f| f.edited()).map(Field::number));
+    super::dialog::apply_bone_fields(ctx, bone, values)
 }
 
 /// Menu 222 (`command_file_menu.cpp:1118`): the redundant keys of the selected model go, and the

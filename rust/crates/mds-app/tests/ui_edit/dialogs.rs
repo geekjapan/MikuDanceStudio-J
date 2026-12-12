@@ -309,3 +309,34 @@ fn numeric_input_edits_the_selected_bone() {
     let y = rig.with_ctx(|ctx| camera_panel::readout_text(ctx, 4));
     assert_eq!(y, "30.0");
 }
+
+#[test]
+fn numeric_overflow_does_not_apply_an_earlier_field() {
+    let mut bone = Rig::open("swing600.pmm");
+    bone.editor.apply(Command::SelectBones(vec![1])).unwrap();
+    for mut rig in [bone, camera_rig()] {
+        let before = rig.editor.doc.save().unwrap();
+        assert!(rig.answer("menu:300", &["123", "2", "-1e200"]).is_err());
+        assert_eq!(rig.editor.doc.save().unwrap(), before);
+    }
+}
+
+#[test]
+fn one_undo_restores_all_the_bone_numeric_fields() {
+    let mut rig = Rig::open("swing600.pmm");
+    rig.editor.apply(Command::SelectBones(vec![1])).unwrap();
+    let before = rig.editor.doc.pmm.models[0].bone_pose[1].clone();
+    rig.answer("menu:300", &["3", "-4", "5", "10", "20", "30"])
+        .unwrap();
+    let after = rig.editor.doc.pmm.models[0].bone_pose[1].clone();
+    assert_eq!(after.translation, [3., -4., 5.]);
+    assert_ne!(after.rotation, before.rotation);
+    rig.editor.apply(Command::Undo).unwrap();
+    let undone = &rig.editor.doc.pmm.models[0].bone_pose[1];
+    assert_eq!(undone.translation, before.translation);
+    assert_eq!(undone.rotation, before.rotation);
+    rig.editor.apply(Command::Redo).unwrap();
+    let redone = &rig.editor.doc.pmm.models[0].bone_pose[1];
+    assert_eq!(redone.translation, after.translation);
+    assert_eq!(redone.rotation, after.rotation);
+}

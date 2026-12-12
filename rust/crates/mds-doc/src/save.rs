@@ -56,9 +56,13 @@ struct Scratch([u8; 256]);
 
 impl Scratch {
     /// `WideToSjis`, which leaves the buffer untouched for an empty path.
-    fn path(&mut self, raw: &[u8]) -> [u8; 256] {
-        let s = cstr(raw);
-        if !s.is_empty() {
+    fn path(&mut self, path: &FixedSjis<256>) -> [u8; 256] {
+        let s = cstr(&path.raw);
+        if s.is_empty() {
+            // 空のパスは前の値を残す。変換失敗なら NUL 後に接頭辞が残ることがある。
+            crate::charset::wide_to_sjis(&path.text, &mut self.0);
+        } else {
+            // 読み込んだ CP932 の生バイトは再エンコードしない。
             self.put(s);
         }
         self.0
@@ -72,11 +76,8 @@ impl Scratch {
 }
 
 /// A path written after `memset(text, 0, 0x100)`.
-fn zeroed_path(raw: &[u8; 256]) -> [u8; 256] {
-    let mut out = [0; 256];
-    let s = cstr(raw);
-    out[..s.len()].copy_from_slice(s);
-    out
+fn zeroed_path(path: &FixedSjis<256>) -> [u8; 256] {
+    Scratch([0; 256]).path(path)
 }
 
 /// The scene as `SaveSceneFile` writes it.
@@ -95,7 +96,7 @@ pub fn normalize(src: &Pmm) -> Pmm {
     for m in &mut p.models {
         name(&mut m.name);
         name(&mut m.name_en);
-        m.path = fixed(text.path(&m.path.raw));
+        m.path = fixed(text.path(&m.path));
         m.bone_names.iter_mut().for_each(name);
         m.morph_names.iter_mut().for_each(name);
         let s = &mut m.selection;
@@ -150,7 +151,7 @@ pub fn normalize(src: &Pmm) -> Pmm {
         a.list_name = fixed(raw);
     }
     for a in &mut p.accessories {
-        a.path = fixed(text.path(&a.path.raw));
+        a.path = fixed(text.path(&a.path));
         let key = |k: &mut mds_formats::pmm::AccessoryKey| {
             k.opacity_visible = opacity_byte(k.opacity_visible);
             flag(&mut k.shadow);
@@ -171,9 +172,9 @@ pub fn normalize(src: &Pmm) -> Pmm {
     t.play_start_frame = edit_readback(t.play_start_frame, 8);
     t.play_stop_frame = edit_readback(t.play_stop_frame, 8);
     flag(&mut p.wave.enabled);
-    p.wave.path = fixed(zeroed_path(&p.wave.path.raw));
-    p.avi.path = fixed(zeroed_path(&p.avi.path.raw));
-    p.picture.path = fixed(zeroed_path(&p.picture.path.raw));
+    p.wave.path = fixed(zeroed_path(&p.wave.path));
+    p.avi.path = fixed(zeroed_path(&p.avi.path));
+    p.picture.path = fixed(zeroed_path(&p.picture.path));
     p.picture.enabled = u32::from(p.picture.enabled != 0);
     flag(&mut p.view.fps_overlay);
     flag(&mut p.view.ground_grid);

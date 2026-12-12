@@ -3,31 +3,12 @@
 //! `pmx_load.cpp` and `pmd_load.cpp`, and the morph lanes of `PostLoadInit`
 //! (`src/model/post_load_init.cpp`), as far as the PMM model block holds them.
 
+use crate::charset::{fixed_path, sjis};
 use crate::{Error, ModelFile};
-use encoding_rs::SHIFT_JIS;
 use mds_formats::key_pool::{KeyPool, BONE_KEY_CAPACITY, DISPLAY_KEY_CAPACITY, MORPH_KEY_CAPACITY};
 use mds_formats::pmm::{self, BoneKey, BonePose, DisplayKey, MorphKey, Selection};
-use mds_formats::text::{FixedSjis, Sjis};
+use mds_formats::text::Sjis;
 use mds_pose::model::Model as PoseModel;
-
-/// `WideToSjis` (`src/main/charset_conv.cpp`): code page 932, cut to
-/// `width - 1` bytes (`strncpy_s` with `_TRUNCATE`).
-// ponytail: an unmappable character becomes '?'; the C++ falls back to its
-// locale chain instead. Port that chain when a model needs it.
-pub(crate) fn sjis(text: &str, width: usize) -> Sjis {
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4];
-    for c in text.chars() {
-        let (bytes, _, bad) = SHIFT_JIS.encode(c.encode_utf8(&mut buf));
-        if bad {
-            raw.push(b'?');
-        } else {
-            raw.extend_from_slice(&bytes);
-        }
-    }
-    raw.truncate(width - 1);
-    Sjis::from_raw(raw)
-}
 
 /// A fixed field up to its NUL.
 fn until_nul(raw: &[u8]) -> Sjis {
@@ -61,9 +42,8 @@ pub(crate) fn record(
     let format = |e: &str| Error::Format(format!("{path}: {e}"));
     let (name, name_en, bone_names, morphs) = match file {
         ModelFile::Pmx(p) => {
-            // The counter runs over the model names, then (skipping the
-            // texture and material names, which this port does not count)
-            // the bone and morph names in file order.
+            // LoadPMX の nullIdx はモデル名・ボーン名・モーフ名の日英で共有する。
+            // コメント、テクスチャ名、材質名は空でも番号を消費しない。
             let mut nulls = 0;
             let name = sjis(&pmx_text(&p.name.text, &mut nulls), 50);
             let name_en = sjis(&pmx_text(&p.name_en.text, &mut nulls), 50);
@@ -94,9 +74,6 @@ pub(crate) fn record(
         ModelFile::Missing => unreachable!(),
     };
     let bones = bone_names.len();
-    if bones == 0 {
-        return Err(format("a model without bones (not ported)"));
-    }
     let group_count = crate::model::group_count(file).unwrap_or(0);
     // `PostLoadInit`: each morph lane selects its first morph (panels 1..4).
     let mut selected_morphs = [-1; 4];
@@ -135,20 +112,14 @@ pub(crate) fn record(
         bones
     ];
     // The loader selects bone 0 (`boneSelection[0] = 1`).
-    bone_pose[0].flags[2] = 1;
+    if let Some(first) = bone_pose.first_mut() {
+        first.flags[2] = 1;
+    }
     Ok(pmm::Model {
         slot,
         name,
         name_en,
-        path: {
-            let mut raw = [0; 256];
-            let p = sjis(path, 256).raw;
-            raw[..p.len()].copy_from_slice(&p);
-            FixedSjis {
-                raw,
-                text: path.to_string(),
-            }
-        },
+        path: fixed_path(path),
         group_count,
         bone_names,
         morph_names: morphs.iter().map(|m| m.0.clone()).collect(),

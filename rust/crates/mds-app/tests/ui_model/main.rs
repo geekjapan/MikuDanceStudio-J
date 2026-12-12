@@ -4,6 +4,8 @@
 mod bone;
 mod common;
 mod delete;
+mod input;
 mod model;
 mod morph;
+mod panel_focus;
 mod window;

@@ -292,12 +292,46 @@ def check(tool, root, clang):
 
 
 
+def collect_cursor_fixture(tool, database, output, symbol):
+    from full_compiler import cursor_witness_receipt
+    from closed_variadic_plan import PlanError, prove_cursor_witness
+    output.mkdir(parents=True, exist_ok=False)
+    command = [str(tool), '--fail-on-error', '--disable-rustfmt', '--edition', '2024',
+               '--emit-cursor-witness', '--output-dir', str(output / 'raw'), str(database)]
+    exported = run(command, output / 'export.log', timeout=1800)
+    (output / 'export-result.json').write_text(json.dumps(exported, indent=2) + '\n')
+    if exported['exit_code']:
+        raise RuntimeError('paired cursor fixture export failed: ' + str(exported))
+    receipt = cursor_witness_receipt(tool, database, output / 'raw')
+    receipt['export_command'] = command
+    (output / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    inventories = [json.loads(Path(pair['inventory']).read_text()) for pair in receipt['pairs']]
+    witnesses = [json.loads(Path(pair['witness']).read_text()) for pair in receipt['pairs']]
+    try:
+        proof = prove_cursor_witness(inventories, witnesses, symbol)
+    except PlanError as error:
+        proof = {'schema': 1, 'authorization': 'witness_only', 'status': 'rejected', 'reason': str(error)}
+    (output / 'proof.json').write_text(json.dumps(proof, indent=2) + '\n')
+    return proof
+
+
+def require_cursor_collision_coverage(controls):
+    labels = [row['case'] for row in controls['mutations_rejected']]
+    incoming = [label for label in labels if label.startswith('incoming-outside-closure-type-collision-')]
+    builtin = [label for label in labels if label.startswith('builtin-input-outside-closure-type-collision-')]
+    if (len(incoming) != 2 or len(set(incoming)) != 2
+            or len(builtin) != 3 or len(set(builtin)) != 3
+            or 'builtin-input-outside-closure-type-collision-all' not in builtin):
+        raise RuntimeError('actual positive cursor fixture collision coverage incomplete or duplicated')
+
+
 def check_cursor_cases(tool, root, clang, stage):
-    from full_compiler import collect_cursor_witness
     fixture = Path(__file__).parent / 'fixtures/cursor-witness/pilot.c'
     results = {}
     for case in ('positive', 'ESCAPE', 'ASSIGNMENT', 'COPY', 'BRANCH', 'MISSING_END', 'UNKNOWN_CALL', 'UNKNOWN_BUILTIN',
-                 'FMT_REASSIGNMENT', 'FMT_ESCAPE', 'UNKNOWN_NON_CURSOR_CALL', 'MISSING_TERMINATOR'):
+                 'FMT_REASSIGNMENT', 'FMT_ESCAPE', 'UNKNOWN_NON_CURSOR_CALL', 'MISSING_TERMINATOR',
+                 'WRONG_SIGNATURE', 'WRONG_TAIL', 'GLOBAL_TAIL', 'WRONG_ENUM_OWNER', 'WRONG_RECORD_OWNER',
+                 'SAME_NAME_SHADOW', 'FUNCTION_POINTER', 'ASM_IDENTITY', 'EXTRA_TARGET_CALL'):
         case_root = root / ('cursor-' + case.lower())
         case_root.mkdir()
         source = case_root / 'pilot.c'
@@ -307,7 +341,7 @@ def check_cursor_cases(tool, root, clang, stage):
         argv = [clang, '-std=c11', *flags, '-c', str(source)]
         stage('cursor-' + case + '-syntax', [*argv, '-fsyntax-only'])
         database.write_text(json.dumps([{'directory': str(case_root), 'file': str(source), 'arguments': argv}]))
-        proof = collect_cursor_witness(tool.with_name('c2rust-transpile'), database, case_root / 'paired', run,
+        proof = collect_cursor_fixture(tool.with_name('c2rust-transpile'), database, case_root / 'paired',
                                        {'unit': str(source), 'static': 'vkd3d_spirv_build_op_member_name'})
         expected = 'witness_proven' if case == 'positive' else 'rejected'
         if proof['status'] != expected:
@@ -320,7 +354,10 @@ def check_cursor_cases(tool, root, clang, stage):
             pair = receipt['pairs'][0]
             original = json.loads(Path(pair['witness']).read_text())
             inventory = json.loads(Path(pair['inventory']).read_text())
-            mutations = {}
+            from test_closed_variadic_plan import exercise_actual_cursor_payload
+            payload_controls = exercise_actual_cursor_payload(inventory, original)
+            require_cursor_collision_coverage(payload_controls)
+            mutations = {'actual-payload-controls': payload_controls}
             for name in ('unknown-builtin', 'unknown-cursor-reference', 'incomplete-body', 'call-set'):
                 witness = copy.deepcopy(original)
                 function = next(f for f in witness['functions'] if f['symbol']['static'] == 'vkd3d_spirv_build_op_member_name')

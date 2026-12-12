@@ -1,0 +1,68 @@
+name: Bullet DBVT hosted profiles
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/bullet-dbvt-hosted.yml'
+      - 'tools/bullet-replay/dbvt/**'
+      - 'rust/crates/mds-bullet/src/core/**'
+      - 'rust/crates/mds-bullet/tests/dbvt*/**'
+      - 'rust/crates/mds-bullet/tests/pure_bullet/dbvt.rs'
+      - 'rust/crates/mds-crtmath/**'
+  pull_request:
+    paths:
+      - '.github/workflows/bullet-dbvt-hosted.yml'
+      - 'tools/bullet-replay/dbvt/**'
+      - 'rust/crates/mds-bullet/tests/dbvt/**'
+      - 'rust/crates/mds-bullet/src/core/dbvt.rs'
+      - 'rust/crates/mds-bullet/src/core/math.rs'
+      - 'rust/crates/mds-bullet/src/core/pair_cache.rs'
+      - 'rust/crates/mds-bullet/tests/dbvt_data/**'
+      - 'rust/crates/mds-bullet/tests/pure_bullet/dbvt.rs'
+      - 'rust/crates/mds-crtmath/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bullet-dbvt-hosted-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recorded:
+    name: DBVT recorded histories (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CXX: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Replay the recorded histories in Rust
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/dbvt-replay"
+          mkdir -p "$out"
+          { git rev-parse HEAD; rustup run 1.95.0 rustc -Vv; python3 --version; } | tee "$out/build.log"
+          python3 -I -B tools/bullet-replay/dbvt/test_check.py -v 2>&1 | tee "$out/helper-tests.log"
+          python3 -I -B -O tools/bullet-replay/dbvt/test_check.py -v 2>&1 | tee "$out/helper-tests-optimized.log"
+          python3 -I -B tools/bullet-replay/dbvt/check.py --out-dir "$out" 2>&1 | tee "$out/check.log"
+      - name: Save the replay reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dbvt-replay-${{ matrix.os }}
+          path: ${{ runner.temp }}/dbvt-replay
+          if-no-files-found: error

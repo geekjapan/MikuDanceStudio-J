@@ -1,5 +1,4 @@
-//! Device-independent bitmap rows to RGBA8, shared by the AVI frames and the
-//! BMP background picture.
+//! Device-independent bitmap rows of uncompressed AVI frames to RGBA8.
 
 /// Converts BI_RGB rows of 24 or 32 bits to top-down RGBA8 with opaque alpha.
 ///

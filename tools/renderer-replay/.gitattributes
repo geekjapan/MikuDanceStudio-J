@@ -1,0 +1,2 @@
+oracle/*.txt text eol=lf
+oracle/*.json text eol=lf

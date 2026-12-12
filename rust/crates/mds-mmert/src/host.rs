@@ -648,6 +648,18 @@ impl Host {
                 }
             }
         }
+        // MmeUpdateControlObjects は非表示の割り当てや、サブセットで隠れた
+        // 効果も更新する。描画時の行列と材質は実際に描いた場合だけ設定する。
+        for &(owner, index) in &assigned {
+            let effect = &mut self.effects[index].effect;
+            crate::control::resolve(
+                &effect.sas,
+                &mut effect.values,
+                &controls,
+                Some(owner),
+                None,
+            );
+        }
         let post = |effects: &[Loaded], e: usize| effects[e].effect.sas.script_class == 1;
         // A post effect's object carries it and draws as no object.
         let carriers: Vec<bool> = (0..self.objects.len())

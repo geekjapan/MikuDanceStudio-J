@@ -80,6 +80,8 @@ pub struct Mme {
     pub log: RefCell<Vec<String>>,
     /// The device, the compiler and the loaded effects, built at the first MME frame.
     runtime: RefCell<Option<Runtime>>,
+    /// 診断時にモデルと一緒に読み込み、EMM によって描画対象から外れた効果。
+    initial_effects: Vec<(PathBuf, mds_mme::sas::Sas)>,
     /// The runtime could not start (no adapter or no vkd3d-shader): the scene draws without
     /// effects until [`Mme::unload`], as the C++ draws when MMEffect does not initialize.
     failed: Cell<bool>,
@@ -152,6 +154,7 @@ impl Mme {
             offscreen: Offscreen::new(),
             log: RefCell::new(Vec::new()),
             runtime: RefCell::new(None),
+            initial_effects: Vec::new(),
             failed: Cell::new(false),
             backbuffer: None,
             vkd3d: None,
@@ -161,10 +164,14 @@ impl Mme {
     /// The assignment of `doc` when it was loaded from `pmm` (see the module doc); `None` is a
     /// scene not saved yet.
     pub fn autoload(doc: &Document, pmm: Option<&Path>) -> Mme {
-        Self::autoload_report(doc, pmm).0
+        Self::autoload_report(doc, pmm, None).0
     }
 
-    pub(crate) fn autoload_report(doc: &Document, pmm: Option<&Path>) -> (Mme, Option<String>) {
+    pub(crate) fn autoload_report(
+        doc: &Document,
+        pmm: Option<&Path>,
+        diagnostic: Option<(u32, u32)>,
+    ) -> (Mme, Option<String>) {
         let dir = pmm.and_then(Path::parent).unwrap_or(Path::new("."));
         let mut mme = Mme::none(dir);
         mme.assign_beside(doc);
@@ -178,10 +185,12 @@ impl Mme {
             mme.log
                 .borrow_mut()
                 .push(format!("AutoLoading: {}\n\n", path.display()));
-            let dialog = mme.load_mapping(doc, &path).unwrap_or_else(|e| {
-                mme.log.borrow_mut().push(e.clone());
-                Some(e)
-            });
+            let dialog = mme
+                .load_mapping(doc, &path, diagnostic)
+                .unwrap_or_else(|e| {
+                    mme.log.borrow_mut().push(e.clone());
+                    Some(e)
+                });
             return (mme, dialog);
         }
         (mme, None)
@@ -205,10 +214,28 @@ impl Mme {
 
     /// `MmeEmmLoad`: the rows of the EMM at `path` over the assignment.
     pub fn load_emm(&mut self, doc: &Document, path: &Path) -> Result<(), String> {
-        self.load_mapping(doc, path).map(|_| ())
+        self.load_mapping(doc, path, None).map(|_| ())
     }
 
-    fn load_mapping(&mut self, doc: &Document, path: &Path) -> Result<Option<String>, String> {
+    fn load_mapping(
+        &mut self,
+        doc: &Document,
+        path: &Path,
+        diagnostic: Option<(u32, u32)>,
+    ) -> Result<Option<String>, String> {
+        let mut automatic = Vec::new();
+        if let Some(size) = diagnostic.filter(|_| self.active()) {
+            let vk = self.compiler()?;
+            for (i, assignment) in self.assignments.iter().enumerate() {
+                if assignment.effect.is_empty() {
+                    continue;
+                }
+                let file = effect_file(&self.dir, &assignment.effect);
+                let sas = mds_mmert::Effect::inspect_file(&file, size, &vk)
+                    .map_err(|e| format!("Failed to load effect file: {}: {e}", file.display()))?;
+                automatic.push((i, file, sas));
+            }
+        }
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.to_string_lossy();
         let (parsed, log) = emm::parse_emm(&bytes, &name);
@@ -226,6 +253,11 @@ impl Mme {
         let (default, report) =
             emm::apply_emm(&parsed, &name, &live, &mut self.assignments, &cwd, &exists);
         self.default = default;
+        self.initial_effects = automatic
+            .into_iter()
+            .filter(|(i, _, _)| report.replaced.contains(i))
+            .map(|(_, file, sas)| (file, sas))
+            .collect();
         let dialog = dialog.or_else(|| {
             report
                 .log

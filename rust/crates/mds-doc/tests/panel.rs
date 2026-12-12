@@ -726,3 +726,34 @@ fn resetting_an_unparented_bone_keeps_the_x64_rounding_steps() {
         [0x3d4c_cccd, 0x3d8f_5c2d, 0x3db8_51ec]
     );
 }
+
+#[test]
+fn an_empty_pose_clipboard_is_inert_and_missing_targets_keep_zeroed_undo_slots() {
+    let mut d = doc();
+    d.apply(Command::SelectBones(vec![0])).unwrap();
+    d.edit.physics_reset_pending = false;
+    d.edit.models[0].history.cursor = 29;
+    d.edit.models[0].history.redo_dirty = true;
+    d.apply(Command::PasteBonePose { mirror: true }).unwrap();
+    assert_eq!(d.pmm.models[0].bone_pose[0].flags[2], 1);
+    assert_eq!(d.edit.models[0].history.cursor, 29);
+    assert!(d.edit.models[0].history.redo_dirty);
+    assert!(!d.edit.physics_reset_pending);
+
+    d.pmm.models[0].bone_names[4] = mds_formats::text::Sjis::from_raw(b"bone4".to_vec());
+    d.edit.bone_pose_clipboard = [b"bone4".as_slice(), b"missing"]
+        .map(|name| (name.to_vec(), [2., 3., 4.], [0.25, 0.5, 0.75, 1.]))
+        .into();
+    d.apply(Command::PasteBonePose { mirror: true }).unwrap();
+    assert_eq!(d.pmm.models[0].selection.selected_bone, 4);
+    assert_eq!(d.pmm.models[0].bone_pose[4].translation, [-2., 3., 4.]);
+    let Entry::BonePose(poses) = &d.edit.models[0].history.undo[0] else {
+        panic!()
+    };
+    assert_eq!(poses.len(), 2);
+    assert_eq!(poses[0].bone, 4);
+    assert_eq!(poses[1].bone, 0);
+    assert_eq!(poses[1].translation, [0.; 3]);
+    assert_eq!(poses[1].rotation, [0.; 4]);
+    assert_eq!(poses[1].edited, 0);
+}

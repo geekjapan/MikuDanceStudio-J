@@ -2,7 +2,8 @@
 //! D3D9-compatible render target emulated by mds-render, independent of the
 //! physical wgpu adapter (which may not support native 8x MSAA).
 use super::{
-    checked_assets, dump_view, requested_shadow, Mode, Request, HEIGHT, MME_BACKBUFFER, WIDTH,
+    checked_assets, dump_view, paths, requested_shadow, Mode, Request, HEIGHT, MME_BACKBUFFER,
+    WIDTH,
 };
 use crate::scene::{self, Shot};
 use mds_doc::Document;
@@ -17,16 +18,6 @@ use mds_render::Gpu;
 use std::io::Write;
 use std::path::Path;
 
-fn validate(pmm: &Path, out: &Path) -> Result<(), String> {
-    let source = pmm
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", pmm.display()))?;
-    if out.canonicalize().is_ok_and(|target| target == source) {
-        return Err("input PMM and output report are the same file".into());
-    }
-    Ok(())
-}
-
 pub fn run_msaa_probe(args: &[String]) -> Result<(), String> {
     let usage = "usage: mds-app --mds-msaa-probe <pmm> <out>";
     let [pmm, out] = args else {
@@ -35,12 +26,11 @@ pub fn run_msaa_probe(args: &[String]) -> Result<(), String> {
     if !pmm.to_ascii_lowercase().ends_with(".pmm") || out.is_empty() {
         return Err(usage.into());
     }
-    let (pmm, out) = (Path::new(pmm), Path::new(out));
-    validate(pmm, out)?;
-    super::trace::read_project(pmm)?;
+    let (pmm, out) = paths::prepare(Path::new(pmm), Path::new(out), paths::Output::Report)?;
+    super::trace::read_project(&pmm)?;
     let gpu = Gpu::new()?.ok_or("no wgpu adapter")?;
     let coverage = mds_render::probe::sample_masks(&gpu)?;
-    file::write_atomic(out, |writer| {
+    file::write_atomic(&out, |writer| {
         write_coverage(writer, &coverage).map_err(|e| e.to_string())
     })
 }
@@ -221,11 +211,15 @@ fn ground(out: &mut String, doc: &Document, n: u32, f: &Frame, draws: &[probe::D
 }
 
 pub fn run_probe(args: &[String], probe: Probe) -> Result<(), String> {
-    let mut request = super::parse(args)?;
+    let usage = match probe {
+        Probe::Edge => "usage: mds-app --mds-edge-probe <pmm> <out> <frame>...",
+        Probe::Ground => "usage: mds-app --mds-ground-probe <pmm> <out> <frame>...",
+    };
+    let mut request = super::parse_frames(args, usage)?;
     if let Some(v) = std::env::var_os("MDS_FRAME_DUMP_PICTURE_VIEWPORT") {
         request.picture_viewport = Some(super::parse_viewport(&v.to_string_lossy())?);
     }
-    validate(&request.pmm, &request.out)?;
+    (request.pmm, request.out) = paths::prepare(&request.pmm, &request.out, paths::Output::Report)?;
     let gpu = Gpu::new()?.ok_or("no wgpu adapter")?;
     render_probe(&gpu, &request, probe)
 }

@@ -172,17 +172,9 @@ impl Session {
             }
             self.messages.push((caption, text.replace('\n', "\\n")));
         }
-        let name = txt
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("invalid VSQ text path")?;
-        let copied = self.out.join(name);
-        if copied.is_file() || logs.hashes.contains_key(name) {
-            return Err(format!(
-                "{name} is already in <out-dir>; lip sync another VSQ file"
-            ));
-        }
-        let mut bytes = std::fs::read(&txt).map_err(|e| e.to_string())?;
+        // 読込側は最初の .vsq を置換し、KeepLipSyncText は末尾の拡張子で探す。
+        let generated = mds_vsq::txt_file(&path).ok_or("a VSQ path without .vsq")?;
+        let mut bytes = std::fs::read(&generated).map_err(|e| e.to_string())?;
         // C++ が "wt" で書き、出力先にコピーする Windows の改行。
         if !cfg!(windows) {
             let mut crlf = Vec::with_capacity(bytes.len());
@@ -193,7 +185,20 @@ impl Session {
                 crlf.push(b);
             }
             bytes = crlf;
-            write(&txt, &bytes)?;
+            write(&generated, &bytes)?;
+        }
+        if generated != txt {
+            return Ok(());
+        }
+        let name = txt
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("invalid VSQ text path")?;
+        let copied = self.out.join(name);
+        if copied.is_file() || logs.hashes.contains_key(name) {
+            return Err(format!(
+                "{name} is already in <out-dir>; lip sync another VSQ file"
+            ));
         }
         write(&copied, &bytes)?;
         logs.record(line, name, Sha256::new_with_prefix(&bytes));

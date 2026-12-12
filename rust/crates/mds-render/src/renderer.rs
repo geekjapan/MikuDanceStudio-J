@@ -5,6 +5,7 @@ use crate::mesh::{
     EdgeView, FLAG_DOUBLE_SIDED, FLAG_EDGE, FLAG_GROUND_SHADOW, FLAG_SHADOW_CAST,
     FLAG_SHADOW_RECEIVE,
 };
+use crate::probe::{self, Draw, Kind};
 use crate::Image;
 use crate::{
     linear_to_srgb, srgb_to_linear_table, view, Frame, Mesh, Stage, COLOR_FORMAT, DEPTH_FORMAT,
@@ -281,7 +282,7 @@ impl Renderer {
         }
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         self.upload(frame, stage);
-        let encoder = self.encode(target, frame, stage, frame.pixel_offset, sample_count);
+        let encoder = self.encode(target, frame, stage, frame.pixel_offset, sample_count, None);
         self.queue.submit([encoder.finish()]);
         finish(error_scope)
     }
@@ -330,11 +331,8 @@ impl Renderer {
         let to_linear = srgb_to_linear_table();
         let mut sum = vec![0f32; (width * height * 4) as usize];
         for sample in frame.samples {
-            let shift = [
-                frame.pixel_offset[0] - sample[0],
-                frame.pixel_offset[1] - sample[1],
-            ];
-            let mut encoder = self.encode(&target_view, frame, stage, shift, 1);
+            let shift = sample_shift(frame.pixel_offset, *sample);
+            let mut encoder = self.encode(&target_view, frame, stage, shift, 1, None);
             encoder.copy_texture_to_buffer(
                 target.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -393,6 +391,32 @@ impl Renderer {
                 (v * 255.0).round().clamp(0.0, 255.0) as u8
             })
             .collect())
+    }
+
+    pub(crate) fn observe(&mut self, frame: &Frame, stage: &Stage) -> Result<Vec<Draw>, String> {
+        check(frame)?;
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        self.upload(frame, stage);
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("draw observer"),
+            size: wgpu::Extent3d {
+                width: frame.width,
+                height: frame.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut draws = Vec::new();
+        let encoder = self.encode(&view, frame, stage, frame.pixel_offset, 1, Some(&mut draws));
+        self.queue.submit([encoder.finish()]);
+        finish(scope)?;
+        Ok(draws)
     }
 
     /// The keys of the models of `frame`, in order.
@@ -954,7 +978,20 @@ impl Renderer {
         stage: &Stage,
         shift: [f32; 2],
         samples: u32,
+        mut observer: Option<&mut Vec<Draw>>,
     ) -> wgpu::CommandEncoder {
+        let world = frame.view.edge_world;
+        let mut note = |model, kind, start, primitives, matrix: &dyn Fn() -> view::Mat| {
+            if let Some(draws) = observer.as_deref_mut() {
+                draws.push(Draw {
+                    model,
+                    kind,
+                    world: matrix(),
+                    start,
+                    primitives,
+                });
+            }
+        };
         let (width, height) = (frame.width, frame.height);
         self.ensure((width, height), samples);
         if stage.shadow_map != self.shadow_map_size {
@@ -996,13 +1033,15 @@ impl Renderer {
             pass.set_bind_group(0, &self.light_group, &[]);
             // Only the models: an accessory in the map (golden2 `selfshadow-*.png`, the floor)
             // widens the models' shadows on it by about a texel each side.
-            for (&(mesh, _), key) in frame.models.iter().zip(Self::keys(frame)) {
+            for (index, (&(mesh, _), key)) in frame.models.iter().zip(Self::keys(frame)).enumerate()
+            {
                 let res = &self.models[&key];
                 pass.set_index_buffer(res.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, res.vertices.slice(..));
                 for (m, &alpha) in mesh.materials.iter().zip(&res.alpha) {
                     if m.count > 0 && alpha > 0.0 && m.flags & FLAG_SHADOW_CAST != 0 {
                         pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
+                        note(Some(index), Kind::Body, m.start, m.count / 3, &|| world);
                     }
                 }
             }
@@ -1044,12 +1083,17 @@ impl Renderer {
             if stage.grid {
                 pass.set_pipeline(&pipelines.line);
                 pass.set_vertex_buffer(0, self.grid.slice(..));
-                pass.draw(0..grid_vertex_count(), 0..1);
+                let vertices = grid_vertex_count();
+                pass.draw(0..vertices, 0..1);
+                // Each native line primitive is expanded to a six-vertex quad.
+                note(None, Kind::Other, 0, vertices / 6, &|| world);
             }
             // The ground shadow first: the models then cover it where they stand in front of it.
             if stage.ground_shadow.is_some() && casts_ground_shadow(frame) {
                 pass.set_stencil_reference(0);
-                for (&(mesh, _), key) in frame.models.iter().zip(Self::keys(frame)) {
+                for (index, (&(mesh, _), key)) in
+                    frame.models.iter().zip(Self::keys(frame)).enumerate()
+                {
                     let res = &self.models[&key];
                     pass.set_index_buffer(res.indices.slice(..), wgpu::IndexFormat::Uint32);
                     // The edge buffer alone, the body not (winprobe2: `BeginProjectedGroundShadow`
@@ -1062,40 +1106,48 @@ impl Renderer {
                         if m.count > 0 && alpha > 0.0 && m.flags & FLAG_GROUND_SHADOW != 0 {
                             pass.set_bind_group(1, group, &[]);
                             pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
+                            note(Some(index), Kind::Edge, m.start, m.count / 3, &|| {
+                                probe::ground_world(&frame.view, &frame.light)
+                            });
                         }
                     }
                 }
             }
-            for (&(mesh, _), key) in frame.models.iter().zip(Self::keys(frame)) {
-                let res = &self.models[&key];
-                pass.set_index_buffer(res.indices.slice(..), wgpu::IndexFormat::Uint32);
-                let drawn = || {
-                    mesh.materials
+            // Native draw order: all bodies precede the edge pass, including
+            // when two different models overlap in the same frame.
+            for kind in [Kind::Body, Kind::Edge] {
+                for (index, (&(mesh, _), key)) in
+                    frame.models.iter().zip(Self::keys(frame)).enumerate()
+                {
+                    let res = &self.models[&key];
+                    pass.set_index_buffer(res.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    let vertices = if kind == Kind::Body {
+                        &res.vertices
+                    } else {
+                        &res.edge_vertices
+                    };
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    for ((m, (_, group)), (&alpha, &has_edge)) in mesh
+                        .materials
                         .iter()
                         .zip(&res.materials)
                         .zip(res.alpha.iter().zip(&res.edge_drawn))
-                        .filter(|((m, _), _)| m.count > 0)
-                };
-                // Materials in file order, then the edges of the materials that have one.
-                pass.set_vertex_buffer(0, res.vertices.slice(..));
-                for ((m, (_, group)), (&alpha, _)) in drawn() {
-                    if alpha <= 0.0 {
-                        continue;
-                    }
-                    pass.set_pipeline(if m.flags & FLAG_DOUBLE_SIDED != 0 {
-                        &pipelines.body_two_sided
-                    } else {
-                        &pipelines.body
-                    });
-                    pass.set_bind_group(1, group, &[]);
-                    pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
-                }
-                pass.set_pipeline(&pipelines.edge);
-                pass.set_vertex_buffer(0, res.edge_vertices.slice(..));
-                for ((m, (_, group)), (_, &has_edge)) in drawn() {
-                    if has_edge {
+                    {
+                        if m.count == 0 {
+                            continue;
+                        }
+                        let pipeline = match kind {
+                            Kind::Body if alpha > 0.0 && m.flags & FLAG_DOUBLE_SIDED != 0 => {
+                                &pipelines.body_two_sided
+                            }
+                            Kind::Body if alpha > 0.0 => &pipelines.body,
+                            Kind::Edge if has_edge => &pipelines.edge,
+                            _ => continue,
+                        };
+                        pass.set_pipeline(pipeline);
                         pass.set_bind_group(1, group, &[]);
                         pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
+                        note(Some(index), kind, m.start, m.count / 3, &|| world);
                     }
                 }
             }
@@ -1113,6 +1165,9 @@ impl Renderer {
                     if count > 0 && alpha > 0.0 {
                         pass.set_bind_group(1, group, &[]);
                         pass.draw_indexed(start..start + count, 0, 0..1);
+                        note(None, Kind::Other, start, count / 3, &|| {
+                            probe::accessory_world(&a.world, &frame.view)
+                        });
                     }
                 }
             }
@@ -1132,7 +1187,11 @@ fn check(frame: &Frame) -> Result<(), String> {
     Ok(())
 }
 
-fn finish(error_scope: wgpu::ErrorScopeGuard) -> Result<(), String> {
+pub(crate) fn sample_shift(offset: [f32; 2], sample: [f32; 2]) -> [f32; 2] {
+    [offset[0] - sample[0], offset[1] - sample[1]]
+}
+
+pub(crate) fn finish(error_scope: wgpu::ErrorScopeGuard) -> Result<(), String> {
     match pollster::block_on(error_scope.pop()) {
         Some(e) => Err(format!("wgpu: {e}")),
         None => Ok(()),

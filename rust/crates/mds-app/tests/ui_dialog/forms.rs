@@ -254,3 +254,28 @@ fn editing_dialogs_do_not_open_while_playing() {
         rig.cancel();
     }
 }
+
+/// tests/option_dialog_test.cpp の重力設定と同じく、操作した軸だけを更新する。
+#[test]
+fn gravity_direction_updates_only_the_edited_axis() {
+    let mut rig = Rig::open("swing600.pmm");
+    let mut direction = [0., -1., 0.];
+    rig.editor.doc.pmm.physics.gravity_direction = direction;
+    rig.run("dlg:IDD_GRAVITY").unwrap();
+    for axis in 0..3 {
+        for (input, expected) in [("0.25", 0.25), ("-0.50", -0.5)] {
+            rig.type_into(axis + 1, input);
+            direction[axis] = expected;
+            assert_eq!(rig.editor.doc.pmm.physics.gravity_direction, direction);
+            for (other, value) in direction.into_iter().enumerate() {
+                assert_eq!(rig.field(other + 1), format!("{value:.2}"));
+            }
+        }
+    }
+    // SetGravityChannel はゼロベクトルを Y=0.1 に補正する。
+    for field in 1..=3 {
+        rig.type_into(field, "0.00");
+    }
+    assert_eq!(rig.editor.doc.pmm.physics.gravity_direction, [0., 0.1, 0.]);
+    rig.cancel();
+}

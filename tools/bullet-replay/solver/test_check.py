@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build import Build, observe_simplex, overlay
+from build import Build, diagnostic_solver, observe_simplex, overlay
 import check
 import common
 import mixed
@@ -36,6 +36,13 @@ class ArchiveChecks(unittest.TestCase):
         self.assertEqual(len(self.data["persistent"]), 84)
         self.assertEqual(sum(v["stdout"].count("G ") for v in self.data["persistent"].values()), 288)
         self.assertEqual(self.index["host"], common.LOCAL)
+
+    def test_diagnostics_require_both_iteration_sites(self):
+        source = (common.CORE / "solver.rs").read_text(encoding="utf-8")
+        for anchor in ("                    iterations: 10,", "        for iteration in 0..10 {"):
+            for changed in (source.replace(anchor, ""), source + "\n" + anchor):
+                with self.subTest(anchor=anchor), self.assertRaises(ValueError):
+                    diagnostic_solver(changed)
 
     def test_host_signatures(self):
         case = self.data["mixed"]

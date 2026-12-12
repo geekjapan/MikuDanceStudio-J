@@ -3187,7 +3187,7 @@ unsafe extern "C" fn shader_glsl_print_src(
         size,
     );
     if !scalar {
-        shader_glsl_print_swizzle(buffer, (*vsir_src).swizzle, mask);
+        shader_glsl_print_swizzle(buffer, (*crate::required(vsir_src)).swizzle, mask);
     }
     vkd3d_string_buffer_release(&raw mut (*r#gen).string_buffers, register_name);
 }
@@ -3324,8 +3324,8 @@ unsafe extern "C" fn shader_glsl_print_raw_structured_address(
         v_index = 0 as ::core::ffi::c_int;
     } else if (*crate::required(index)).reg.r#type.0 == vsir_register_type::VSIR_REGISTER_IMMCONST.0 {
         const_index = r#true != 0;
-        swizzle = vsir_swizzle_get_component((*index).swizzle, vkd3d_ctz(index_mask));
-        v_index = ((*index).reg.u.immconst_u32[swizzle as usize] as size_t)
+        swizzle = vsir_swizzle_get_component((*crate::required(index)).swizzle, vkd3d_ctz(index_mask));
+        v_index = ((*crate::required(index)).reg.u.immconst_u32[swizzle as usize] as size_t)
             .wrapping_mul(stride) as ::core::ffi::c_int;
     }
     if (*offset).reg.r#type.0 == vsir_register_type::VSIR_REGISTER_IMMCONST.0 {
@@ -4462,7 +4462,7 @@ unsafe extern "C" fn shader_glsl_ld(
     resource_type_info = shader_glsl_get_resource_type_info(resource_type);
     if !resource_type_info.is_null() {
         coord_size = (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint;
-        array = (*resource_type_info).array;
+        array = (*crate::required(resource_type_info)).array;
     } else {
         vkd3d_glsl_compiler_error_(
             r#gen,
@@ -4796,7 +4796,7 @@ unsafe extern "C" fn shader_glsl_sample(
     resource_type_info = shader_glsl_get_resource_type_info(resource_type);
     if !resource_type_info.is_null() {
         coord_size = (*crate::required(resource_type_info)).coord_size as ::core::ffi::c_uint;
-        array = (*resource_type_info).array;
+        array = (*crate::required(resource_type_info)).array;
     } else {
         vkd3d_glsl_compiler_error_(
             r#gen,
@@ -6663,7 +6663,7 @@ unsafe extern "C" fn vkd3d_glsl_handle_instruction(
     mut ins: *const vkd3d_shader_instruction,
 ) {
     (*r#gen).location = (*crate::required(ins)).location;
-    match (*ins).opcode {
+    match (*crate::required(ins)).opcode {
         vkd3d_shader_opcode::VSIR_OP_ABS => {
             shader_glsl_intrinsic(
                 r#gen,
@@ -7723,7 +7723,7 @@ unsafe extern "C" fn shader_glsl_generate_sampler_declaration(
         return;
     }
     resource_type = (*crate::required(srv)).resource_type;
-    if (*srv).sample_count == 1 as ::core::ffi::c_uint {
+    if (*crate::required(srv)).sample_count == 1 as ::core::ffi::c_uint {
         if resource_type.0
             == vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_TEXTURE_2DMS.0
         {
@@ -7737,7 +7737,7 @@ unsafe extern "C" fn shader_glsl_generate_sampler_declaration(
     resource_type_info = shader_glsl_get_resource_type_info(resource_type);
     if !resource_type_info.is_null() {
         sampler_type = (*crate::required(resource_type_info)).type_suffix;
-        if shadow as ::core::ffi::c_int != 0 && !(*resource_type_info).shadow {
+        if shadow as ::core::ffi::c_int != 0 && !(*crate::required(resource_type_info)).shadow {
             vkd3d_glsl_compiler_error_(
                 r#gen,
                 vkd3d_shader_error::VKD3D_SHADER_ERROR_GLSL_UNSUPPORTED,
@@ -7783,7 +7783,7 @@ unsafe extern "C" fn shader_glsl_generate_sampler_declaration(
         sampler_type = b"<unhandled sampler type>\0".as_ptr()
             as *const ::core::ffi::c_char;
     }
-    match (*srv).resource_data_type {
+    match (*crate::required(srv)).resource_data_type {
         vsir_data_type::VSIR_DATA_F32
         | vsir_data_type::VSIR_DATA_SNORM
         | vsir_data_type::VSIR_DATA_UNORM => {
@@ -7806,12 +7806,12 @@ unsafe extern "C" fn shader_glsl_generate_sampler_declaration(
                 [
                     crate::c2rust_stable_varargs::Slot {
                         pointer: (vsir_data_type_get_name(
-                            (*srv).resource_data_type,
+                            (*crate::required(srv)).resource_data_type,
                             b"<unknown>\0".as_ptr() as *const ::core::ffi::c_char,
                         )) as *const ::core::ffi::c_void,
                     },
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*srv).resource_data_type.0) as u32 as u64,
+                        integer: ((*crate::required(srv)).resource_data_type.0) as u32 as u64,
                     },
                     crate::c2rust_stable_varargs::Slot {
                         integer: ((*crs).resource_index) as u32 as u64,

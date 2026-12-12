@@ -3213,10 +3213,10 @@ unsafe extern "C" fn rb_postorder_next(mut iter: *mut rb_entry) -> *mut rb_entry
     if (*crate::required(iter)).parent.is_null() {
         return ::core::ptr::null_mut::<rb_entry>();
     }
-    if iter == (*(*iter).parent).right || (*(*iter).parent).right.is_null() {
-        return (*iter).parent;
+    if iter == (*(*crate::required(iter)).parent).right || (*(*crate::required(iter)).parent).right.is_null() {
+        return (*crate::required(iter)).parent;
     }
-    return rb_postorder_head((*(*iter).parent).right);
+    return rb_postorder_head((*(*crate::required(iter)).parent).right);
 }
 #[inline]
 unsafe extern "C" fn rb_postorder(
@@ -3850,7 +3850,7 @@ unsafe extern "C" fn hlsl_block_add_instr(
     mut instr: *mut hlsl_ir_node,
 ) {
     list_add_tail(&raw mut (*block).instrs, &raw mut (*crate::required(instr)).entry);
-    (*block).value = if !(*instr).data_type.is_null() {
+    (*block).value = if !(*crate::required(instr)).data_type.is_null() {
         instr
     } else {
         ::core::ptr::null_mut::<hlsl_ir_node>()
@@ -6369,8 +6369,8 @@ pub unsafe extern "C" fn hlsl_scope_add_type(
     }
     rb_put(
         &raw mut (*scope).types,
-        (*r#type).name as *const ::core::ffi::c_void,
-        &raw mut (*r#type).scope_entry,
+        (*crate::required(r#type)).name as *const ::core::ffi::c_void,
+        &raw mut (*crate::required(r#type)).scope_entry,
     );
     return r#true != 0;
 }
@@ -6513,7 +6513,7 @@ pub unsafe extern "C" fn hlsl_new_synthetic_var_named(
         } else {
             list_add_tail(&raw mut (*(*ctx).globals).vars, &raw mut (*crate::required(var)).scope_entry);
         }
-        (*var).set_is_synthetic(r#true as uint32_t as uint32_t);
+        (*crate::required(var)).set_is_synthetic(r#true as uint32_t as uint32_t);
     }
     return var;
 }
@@ -6672,7 +6672,7 @@ unsafe extern "C" fn hlsl_new_store_index(
     hlsl_src_from_node(&raw mut (*store).rhs, rhs);
     if writemask == 0 && type_is_single_reg((*crate::required(rhs)).data_type) as ::core::ffi::c_int != 0
     {
-        writemask = (((1 as ::core::ffi::c_int) << (*(*rhs).data_type).e.numeric.dimx)
+        writemask = (((1 as ::core::ffi::c_int) << (*(*crate::required(rhs)).data_type).e.numeric.dimx)
             - 1 as ::core::ffi::c_int) as ::core::ffi::c_uint;
     }
     (*store).writemask = writemask as ::core::ffi::c_uchar;
@@ -7709,14 +7709,14 @@ pub unsafe extern "C" fn hlsl_block_add_resource_load(
         return (*ctx).error_instr;
     }
     if (*crate::required(load)).sampling_dim.0 == hlsl_sampler_dim::HLSL_SAMPLER_DIM_STRUCTURED_BUFFER.0
-        || (*(*load).resource.var).is_tgsm() as ::core::ffi::c_int != 0
+        || (*(*crate::required(load)).resource.var).is_tgsm() as ::core::ffi::c_int != 0
     {
         hlsl_src_from_node(
-            &raw mut (*load).byte_offset,
+            &raw mut (*crate::required(load)).byte_offset,
             hlsl_block_add_uint_constant(ctx, block, 0 as ::core::ffi::c_uint, loc),
         );
     }
-    return append_new_instr(ctx, block, &raw mut (*load).node);
+    return append_new_instr(ctx, block, &raw mut (*crate::required(load)).node);
 }
 unsafe extern "C" fn hlsl_new_resource_store(
     mut ctx: *mut hlsl_ctx,
@@ -7814,7 +7814,7 @@ pub unsafe extern "C" fn hlsl_new_swizzle(
     if (*(*crate::required(val)).data_type).class.0 == hlsl_type_class::HLSL_CLASS_ERROR.0 {
         return val;
     }
-    if !((*(*val).data_type).class.0 <= hlsl_type_class::HLSL_CLASS_VECTOR.0) {
+    if !((*(*crate::required(val)).data_type).class.0 <= hlsl_type_class::HLSL_CLASS_VECTOR.0) {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -7840,11 +7840,11 @@ pub unsafe extern "C" fn hlsl_new_swizzle(
     if component_count > 1 as ::core::ffi::c_uint {
         r#type = hlsl_get_vector_type(
             ctx,
-            (*(*val).data_type).e.numeric.r#type,
+            (*(*crate::required(val)).data_type).e.numeric.r#type,
             component_count,
         );
     } else {
-        r#type = hlsl_get_scalar_type(ctx, (*(*val).data_type).e.numeric.r#type);
+        r#type = hlsl_get_scalar_type(ctx, (*(*crate::required(val)).data_type).e.numeric.r#type);
     }
     init_node(&raw mut (*swizzle).node, hlsl_ir_node_type::HLSL_IR_SWIZZLE, r#type, loc);
     hlsl_src_from_node(&raw mut (*swizzle).val, val);
@@ -7898,11 +7898,11 @@ pub unsafe extern "C" fn hlsl_new_matrix_swizzle(
     if component_count > 1 as ::core::ffi::c_uint {
         r#type = hlsl_get_vector_type(
             ctx,
-            (*(*val).data_type).e.numeric.r#type,
+            (*(*crate::required(val)).data_type).e.numeric.r#type,
             component_count,
         );
     } else {
-        r#type = hlsl_get_scalar_type(ctx, (*(*val).data_type).e.numeric.r#type);
+        r#type = hlsl_get_scalar_type(ctx, (*(*crate::required(val)).data_type).e.numeric.r#type);
     }
     init_node(&raw mut (*swizzle).node, hlsl_ir_node_type::HLSL_IR_SWIZZLE, r#type, loc);
     hlsl_src_from_node(&raw mut (*swizzle).val, val);
@@ -8899,17 +8899,17 @@ unsafe extern "C" fn clone_compile(
         },
         value: ::core::ptr::null_mut::<hlsl_ir_node>(),
     };
-    hlsl_clone_block(ctx, &raw mut initializers, &raw mut (*compile).initializers);
+    hlsl_clone_block(ctx, &raw mut initializers, &raw mut (*crate::required(compile)).initializers);
     compile = new_compile(
         ctx,
-        (*compile).profile,
-        (*compile).decl,
+        (*crate::required(compile)).profile,
+        (*crate::required(compile)).decl,
         &raw mut initializers,
-        (*compile).node.data_type,
-        (*compile).output.stream,
-        (*compile).output.count as size_t,
-        &raw mut (*compile).output.decls as *mut *const ::core::ffi::c_char,
-        &raw mut (*compile).node.loc,
+        (*crate::required(compile)).node.data_type,
+        (*crate::required(compile)).output.stream,
+        (*crate::required(compile)).output.count as size_t,
+        &raw mut (*crate::required(compile)).output.decls as *mut *const ::core::ffi::c_char,
+        &raw mut (*crate::required(compile)).node.loc,
     );
     hlsl_block_cleanup(&raw mut initializers);
     return if !compile.is_null() {
@@ -9418,7 +9418,7 @@ pub unsafe extern "C" fn hlsl_get_func_decl(
     }
     decl = ((*crate::required(func)).overloads.next as *mut ::core::ffi::c_char)
         .offset(-(32 as ::core::ffi::c_ulong as isize)) as *mut hlsl_ir_function_decl;
-    while &raw mut (*decl).entry != &raw mut (*func).overloads {
+    while &raw mut (*decl).entry != &raw mut (*crate::required(func)).overloads {
         if func_decl_matches(decl, parameters) {
             return decl;
         }
@@ -13706,7 +13706,7 @@ unsafe extern "C" fn hlsl_ctx_parse(
                 .as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*profile).name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(profile)).name) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -13725,7 +13725,7 @@ unsafe extern "C" fn hlsl_ctx_parse(
                 .as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*profile).name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(profile)).name) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -13743,7 +13743,7 @@ unsafe extern "C" fn hlsl_ctx_parse(
                 .as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*profile).name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(profile)).name) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -13761,7 +13761,7 @@ unsafe extern "C" fn hlsl_ctx_parse(
                 .as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*profile).name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(profile)).name) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -13958,7 +13958,7 @@ pub unsafe extern "C" fn hlsl_compile_effect(
             b"Unknown target profile '%s'.\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*hlsl_source_info).profile) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(hlsl_source_info)).profile) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -14166,7 +14166,7 @@ pub unsafe extern "C" fn hlsl_parse(
             b"Unknown target profile '%s'.\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*hlsl_source_info).profile) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(hlsl_source_info)).profile) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -14175,8 +14175,8 @@ pub unsafe extern "C" fn hlsl_parse(
     }
     version = vkd3d_shader_version {
         r#type: (*crate::required(profile)).r#type,
-        major: (*profile).major_version as uint8_t,
-        minor: (*profile).minor_version as uint8_t,
+        major: (*crate::required(profile)).major_version as uint8_t,
+        minor: (*crate::required(profile)).minor_version as uint8_t,
     };
     normalisation_level = vsir_normalisation_level::VSIR_NORMALISED_SM4;
     if (version.major as ::core::ffi::c_int) < 4 as ::core::ffi::c_int
@@ -14209,8 +14209,8 @@ pub unsafe extern "C" fn hlsl_parse(
         vsir_program_cleanup(program);
         return ret;
     }
-    entry_point = if !(*hlsl_source_info).entry_point.is_null() {
-        (*hlsl_source_info).entry_point
+    entry_point = if !(*crate::required(hlsl_source_info)).entry_point.is_null() {
+        (*crate::required(hlsl_source_info)).entry_point
     } else {
         b"main\0".as_ptr() as *const ::core::ffi::c_char
     };
@@ -14219,7 +14219,7 @@ pub unsafe extern "C" fn hlsl_parse(
         decl = ((*crate::required(func)).overloads.next as *mut ::core::ffi::c_char)
             .offset(-(32 as ::core::ffi::c_ulong as isize))
             as *mut hlsl_ir_function_decl;
-        while &raw mut (*decl).entry != &raw mut (*func).overloads {
+        while &raw mut (*decl).entry != &raw mut (*crate::required(func)).overloads {
             if (*decl).has_body {
                 if (*decl).storage_modifiers & HLSL_STORAGE_STATIC as uint32_t == 0 {
                     if !entry_func.is_null() {

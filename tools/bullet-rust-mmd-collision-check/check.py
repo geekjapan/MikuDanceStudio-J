@@ -19,10 +19,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BASE = 'f6ab4feef335e76d590c3f8a9c5f532dec73ba70'
 BASE_TREE = '005ae1183e9972df56689796cf87589117418e7d'
-FOLDERS = ['recipes/bullet275/bullet-src/src', 'rust/crates/mds-bullet/src/core',
+FOLDERS = ['recipes/bullet275/bullet-src/src', 'rust/crates/mds-bullet/src/core', 'rust/crates/mds-bullet-sys/src',
+           'rust/crates/mds-bullet-core/src',
            'rust/crates/mds-bullet/tests', 'rust/crates/mds-bullet-sys/shim',
            'rust/crates/mds-crtmath/src', 'tools/bullet-rust-mmd-collision-check']
-EXTRA = ['.github/workflows/bullet-mmd-collision-world.yml', 'rust/crates/mds-bullet-sys/build.rs',
+EXTRA = ['.github/workflows/bullet-mmd-collision-world.yml', 'rust/crates/mds-bullet-sys/Cargo.toml',
+         'rust/crates/mds-bullet-core/Cargo.toml',
          'rust/crates/mds-bullet/Cargo.toml', 'rust/Cargo.lock', '.gitattributes', 'rust/.gitattributes',
          'tools/bullet-rust-dbvt-check/fixtures.rs',
          'tools/bullet-rust-dbvt-check/native-topdown-nontermination.tsv']

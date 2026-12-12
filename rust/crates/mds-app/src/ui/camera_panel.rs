@@ -112,7 +112,12 @@ pub(super) fn window_text(text: &str, size: usize) -> &str {
 /// An edit box, committed as the C++ edit subclass commits (`EditSubclassProc`,
 /// `src/window/ui_edit_commit.cpp:459`): on Enter or when the box loses focus. Shows `shown`
 /// until it is edited; returns the text when an edit is committed.
-pub(super) fn edit_box(ui: &mut egui::Ui, key: &str, shown: &str, width: f32) -> Option<String> {
+pub(super) fn edit_box(
+    ui: &mut egui::Ui,
+    key: &str,
+    shown: &str,
+    width: f32,
+) -> (egui::Id, Option<String>) {
     let id = egui::Id::unique(("mds-edit-box", key));
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
@@ -123,11 +128,18 @@ pub(super) fn edit_box(ui: &mut egui::Ui, key: &str, shown: &str, width: f32) ->
             .desired_width(width),
     );
     if r.has_focus() {
+        if r.gained_focus() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+            let mut state = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::select_all_str(&text)));
+            state.store(ui.ctx(), r.id);
+        }
         ui.data_mut(|d| d.insert_temp(id, text));
-        return None;
+        return (r.id, None);
     }
     ui.data_mut(|d| d.remove::<String>(id));
-    (r.lost_focus() && text != shown).then_some(text)
+    (r.id, (r.lost_focus() && text != shown).then_some(text))
 }
 
 /// A push-like check box (`toggle` in the inventory) for the action `id`.
@@ -339,13 +351,15 @@ fn euler_degrees(q: [f32; 4]) -> [f32; 3] {
 }
 
 /// A text edit of the readout that commits through `commit`.
-fn readout_edit(ui: &mut egui::Ui, ctx: &mut Ctx, field: usize) {
+fn readout_edit(ui: &mut egui::Ui, ctx: &mut Ctx, field: usize) -> egui::Id {
     let shown = readout_text(ctx, field);
-    if let Some(text) = edit_box(ui, &format!("readout-{field}"), &shown, 56.0) {
+    let (id, text) = edit_box(ui, &format!("readout-{field}"), &shown, 56.0);
+    if let Some(text) = text {
         if let Err(e) = commit_readout(ctx, field, &text) {
             *ctx.status = e;
         }
     }
+    id
 }
 
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
@@ -376,7 +390,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                         *ctx.status = e;
                     }
                 }
-                if let Some(text) = edit_box(ui, "fov", &format!("{:3}", fov as i32), 36.0) {
+                if let (_, Some(text)) = edit_box(ui, "fov", &format!("{:3}", fov as i32), 36.0) {
                     if let Err(e) = commit_fov(ctx, &text) {
                         *ctx.status = e;
                     }
@@ -387,20 +401,22 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
     let camera = in_camera_mode(ctx);
     ui.add_enabled_ui(!playing, |ui| {
+        let mut fields = [egui::Id::NULL; 7];
         egui::Grid::new("camera-readout").show(ui, |ui| {
             for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
                 button(ui, ctx, &format!("ctl:{}", 537 + axis), name);
-                readout_edit(ui, ctx, axis);
+                fields[axis] = readout_edit(ui, ctx, axis);
                 button(ui, ctx, &format!("ctl:{}", 540 + axis), name);
-                readout_edit(ui, ctx, 3 + axis);
+                fields[3 + axis] = readout_edit(ui, ctx, 3 + axis);
                 ui.end_row();
             }
             if camera {
                 button(ui, ctx, "ctl:543", "dist");
-                readout_edit(ui, ctx, 6);
+                fields[6] = readout_edit(ui, ctx, 6);
                 ui.end_row();
             }
         });
+        super::tab_group(ui, &fields[..if camera { 7 } else { 6 }]);
     });
 }
 

@@ -6,8 +6,78 @@
 use super::{atol, e};
 use crate::{Command, Document, EnglishName, ModelFile, OutsideParent};
 
-fn item(s: &str) -> Result<usize, String> {
-    s.parse().map_err(|_| format!("bad item {s}"))
+#[derive(Clone, Copy)]
+pub(super) enum Action<'a> {
+    Click,
+    Edit { text: &'a str, enter: bool },
+    Select(usize),
+    Confirm,
+    Cancel,
+}
+
+use Action::*;
+
+/// DialogControl と DialogSelect は数値で操作し、診断には先頭の 0 も含め
+/// 入力された表記を使う。モーダルとモードレスの両方でこの変換を一度だけ行う。
+#[derive(Clone, Copy)]
+pub(super) struct DialogInput<'a> {
+    pub(super) id: u16,
+    pub(super) action: Action<'a>,
+    pub(super) id_text: &'a str,
+    item_text: &'a str,
+}
+
+impl<'a> DialogInput<'a> {
+    pub(super) fn parse(words: &[&'a str]) -> Result<Self, String> {
+        let id_text = words.get(1).copied().unwrap_or_default();
+        let id = match words.get(1) {
+            Some(s) => s
+                .parse()
+                .map_err(|_| format!("the dialog has no control {s}"))?,
+            None => 0,
+        };
+        let item_text = words.get(2).copied().unwrap_or_default();
+        let action = match words {
+            ["text" | "edit", _, text] => Edit {
+                text,
+                enter: words[0] == "edit",
+            },
+            ["click", _] => match id {
+                1 => Confirm,
+                2 => Cancel,
+                _ => Click,
+            },
+            ["select", _, item] => Select(item.parse().map_err(|_| format!("bad item {item}"))?),
+            ["ok"] => Confirm,
+            ["cancel"] => Cancel,
+            _ => return Err("bad dialog command".into()),
+        };
+        Ok(Self {
+            id,
+            action,
+            id_text,
+            item_text,
+        })
+    }
+
+    /// 順序と外部親の各ダイアログはこのボタン群を LOWORD(wParam) だけで
+    /// 判定する。DialogSelect も WM_COMMAND を送るため通知コードは問わない。
+    fn modal_action(self) -> Action<'a> {
+        match (self.id, self.action) {
+            (2, Select(_)) => Cancel,
+            (630..=633 | 670 | 671, Select(_)) => Click,
+            _ => self.action,
+        }
+    }
+
+    pub(super) fn missing_item(self) -> String {
+        let kind = if self.id == 628 { "list" } else { "combo" };
+        format!("{kind} {} has no item {}", self.id_text, self.item_text)
+    }
+
+    pub(super) fn disabled(self) -> String {
+        format!("dialog control {} is disabled", self.id_text)
+    }
 }
 
 /// The list box rows of the order dialogs, up (630) and down (631).
@@ -18,9 +88,9 @@ struct Rows {
 }
 
 impl Rows {
-    fn select(&mut self, i: usize) -> Result<(), String> {
+    fn select(&mut self, i: usize, input: DialogInput<'_>) -> Result<(), String> {
         if i >= self.slots.len() {
-            return Err(format!("no row {i}"));
+            return Err(input.missing_item());
         }
         self.sel = Some(i);
         Ok(())
@@ -61,12 +131,16 @@ impl ModelOrderDialog {
         }
     }
 
-    pub(super) fn run(&mut self, doc: &mut Document, w: &[&str]) -> Result<bool, String> {
-        match w {
-            ["select", "628", i] => self.rows.select(item(i)?)?,
-            ["click", "630"] => self.rows.step(true),
-            ["click", "631"] => self.rows.step(false),
-            ["click", "632"] => {
+    pub(super) fn run(
+        &mut self,
+        doc: &mut Document,
+        input: DialogInput<'_>,
+    ) -> Result<bool, String> {
+        match (input.id, input.modal_action()) {
+            (628, Select(i)) => self.rows.select(i, input)?,
+            (630, Click) => self.rows.step(true),
+            (631, Click) => self.rows.step(false),
+            (632, Click) => {
                 let slots = std::mem::take(&mut self.rows.slots);
                 let cmd = match self.calc {
                     true => Command::SetModelCalcOrder(slots),
@@ -75,8 +149,9 @@ impl ModelOrderDialog {
                 doc.apply(cmd).map_err(e)?;
                 return Ok(true);
             }
-            ["cancel"] => return Ok(true),
-            _ => return Err("not ported".into()),
+            (_, Cancel) => return Ok(true),
+            // DialogControl が存在を確認済み。対応する通知を処理しない欄は変化しない。
+            _ => {}
         }
         Ok(false)
     }
@@ -123,33 +198,36 @@ impl AccessoryOrderDialog {
         self.rows.sel = (n < count).then_some(n as usize);
     }
 
-    pub(super) fn run(&mut self, doc: &mut Document, w: &[&str]) -> Result<bool, String> {
-        match w {
-            ["select", "628", i] => {
-                let i = item(i)?;
-                self.rows.select(i)?;
+    pub(super) fn run(
+        &mut self,
+        doc: &mut Document,
+        input: DialogInput<'_>,
+    ) -> Result<bool, String> {
+        match (input.id, input.modal_action()) {
+            (628, Select(i)) => {
+                self.rows.select(i, input)?;
                 self.name = self.names[i].clone();
             }
-            ["click", c @ ("630" | "631")] => {
+            (c @ (630 | 631), Click) => {
                 let before = self.rows.sel;
-                self.rows.step(*c == "630");
+                self.rows.step(c == 630);
                 if let (Some(a), Some(b)) = (before, self.rows.sel) {
                     self.names.swap(a, b);
                 }
             }
-            ["text", "629", t] => self.name = t.to_string(),
-            ["text", "635", t] => {
+            (629, Edit { text: t, .. }) => self.name = t.to_string(),
+            (635, Edit { text: t, .. }) => {
                 self.split = t.to_string();
                 self.split_changed();
             }
             // The click focuses the button, so the focus is not on 635.
-            ["click", "633"] => {
+            (633, Click) => {
                 let text = super::edit_text(&self.name, 256);
                 if let Some(s) = self.rows.sel.filter(|_| !text.is_empty()) {
                     self.names[s] = text.to_string();
                 }
             }
-            ["click", "632"] => {
+            (632, Click) => {
                 for (&slot, name) in self.rows.slots.iter().zip(&self.names) {
                     let a = doc.pmm.accessories.iter().find(|a| a.slot == slot);
                     if a.is_some_and(|a| a.list_name.text != *name) {
@@ -167,8 +245,9 @@ impl AccessoryOrderDialog {
                     .map_err(e)?;
                 return Ok(true);
             }
-            ["cancel"] => return Ok(true),
-            _ => return Err("not ported".into()),
+            (_, Cancel) => return Ok(true),
+            // DialogControl が存在を確認済み。対応する通知を処理しない欄は変化しない。
+            _ => {}
         }
         Ok(false)
     }
@@ -254,24 +333,41 @@ impl OutsideParentDialog {
             .ok_or_else(|| "no such selector".into())
     }
 
-    pub(super) fn run(&mut self, doc: &mut Document, w: &[&str]) -> Result<bool, String> {
-        match w {
-            ["select", "669", i] => {
-                let i = item(i)?;
+    pub(super) fn run(
+        &mut self,
+        host: &mut impl super::Host,
+        input: DialogInput<'_>,
+    ) -> Result<bool, String> {
+        let doc = host.borrow();
+        if input.id == 630 && self.selector == 0 {
+            return Err(input.disabled());
+        }
+        match (input.id, input.modal_action()) {
+            (arrow @ (670 | 671), Click) => {
+                let next = if arrow == 670 {
+                    self.selector + 1
+                } else {
+                    self.selector.saturating_sub(1)
+                };
+                if next < self.records.len() {
+                    self.selector = next;
+                    self.sync(doc);
+                }
+            }
+            (669, Select(i)) => {
                 if i >= self.records.len() {
-                    return Err(format!("no selector {i}"));
+                    return Err(input.missing_item());
                 }
                 self.selector = i;
                 self.sync(doc);
             }
             // `RebuildTargetBoneList` with the selection reset: bone 0.
-            ["select", "673", i] => {
-                let i = item(i)?;
+            (673, Select(i)) => {
                 let record = match i.checked_sub(2) {
                     None if i == 0 => OutsideParent::None,
                     None => OutsideParent::Ground,
                     Some(k) => OutsideParent::Bone {
-                        model: *self.models.get(k).ok_or("no such model")?,
+                        model: *self.models.get(k).ok_or_else(|| input.missing_item())?,
                         bone: 0,
                     },
                 };
@@ -280,31 +376,31 @@ impl OutsideParentDialog {
                 self.target_bones(doc);
             }
             // `CommitTargetBonePick`.
-            ["select", "677", i] => {
-                let i = item(i)?;
-                let bone = *self.bones.get(i).ok_or("no such bone")?;
+            (677, Select(i)) => {
+                let bone = *self.bones.get(i).ok_or_else(|| input.missing_item())?;
                 if let OutsideParent::Bone { bone: b, .. } = self.record()? {
                     *b = bone;
                 }
             }
-            ["click", "630"] => {
+            (630, Click) => {
                 let parent = *self.record()?;
                 let cmd = Command::ApplyOutsideParent {
                     selector: self.selector as u32,
                     parent,
                 };
-                doc.apply(cmd).map_err(e)?;
+                host.apply_command(cmd)?;
             }
-            ["click", "632"] => {
+            (632, Click) => {
                 let cmd = Command::RegisterOutsideParents(self.records.clone());
-                doc.apply(cmd).map_err(e)?;
+                host.apply_command(cmd)?;
             }
             // Its cancel ends the dialog with IDOK.
-            ["cancel"] => {
-                doc.apply(Command::CloseOutsideParentDialog).map_err(e)?;
+            (_, Cancel) => {
+                host.apply_command(Command::CloseOutsideParentDialog)?;
                 return Ok(true);
             }
-            _ => return Err("not ported".into()),
+            // DialogControl が存在を確認済み。対応する通知を処理しない欄は変化しない。
+            _ => {}
         }
         Ok(false)
     }
@@ -320,54 +416,40 @@ pub(super) struct EnglishDialog {
     counts: [usize; 3],
 }
 
-const ENGLISH_EDITS: [&str; 5] = ["667", "668", "672", "676", "680"];
+const ENGLISH_EDITS: [u16; 5] = [667, 668, 672, 676, 680];
 
 impl EnglishDialog {
     /// `InitEnglishNameDialog` (`english_name_dialog.cpp` 254-323): the
     /// boxes, the edit mode 0, and bone 0 alone selected.
     pub(super) fn open(doc: &mut Document) -> Result<EnglishDialog, String> {
         let i = doc.active().ok_or("no model selected")?;
-        let ModelFile::Pmd(pmd) = &doc.models[i] else {
-            return Err("the English name dialog on a model that is not a PMD".into());
-        };
-        let en = pmd
-            .extension
-            .as_ref()
-            .and_then(|x| x.english.as_ref())
-            .ok_or("a PMD without English names")?;
-        let first = |v: Option<&String>| v.cloned().unwrap_or_default();
-        let comment = en.comment.text.replace("\r\n", "\n").replace('\n', "\r\n");
+        let names = doc.models[i].english_names().ok_or("no English names")?;
+        let comment = names.comment.replace("\r\n", "\n").replace('\n', "\r\n");
+        let first = |c: usize| names.lists[c].first().cloned().unwrap_or_default();
         let d = EnglishDialog {
             texts: [
                 doc.pmm.models[i].name_en.text.clone(),
                 comment,
-                first(en.bone_names.first().map(|n| &n.text)),
-                first(en.morph_names.first().map(|n| &n.text)),
-                first(en.group_names.first().map(|n| &n.text)),
+                first(0),
+                first(1),
+                first(2),
             ],
             cursors: [0; 3],
-            counts: [
-                en.bone_names.len(),
-                en.morph_names.len(),
-                en.group_names.len(),
-            ],
+            counts: names.lists.each_ref().map(Vec::len),
         };
         doc.apply(Command::SetEditMode(0)).map_err(e)?;
         doc.apply(Command::SelectBones(vec![0])).map_err(e)?;
         Ok(d)
     }
 
-    /// The names of combo `c` of the selected PMD.
-    fn names(doc: &Document, c: usize) -> Vec<String> {
-        let e = doc.active().and_then(|i| match &doc.models[i] {
-            ModelFile::Pmd(p) => p.extension.as_ref()?.english.as_ref(),
-            _ => None,
-        });
-        let Some(e) = e else { return Vec::new() };
-        match c {
-            0 => e.bone_names.iter().map(|n| n.text.clone()).collect(),
-            1 => e.morph_names.iter().map(|n| n.text.clone()).collect(),
-            _ => e.group_names.iter().map(|n| n.text.clone()).collect(),
+    // 英名編集中の PMM 読込は入力済みの名前を保持する。旧版の固定配列で
+    // 書き込んでも新しいモデルには保存されない項目を、Rust 側では除く。
+    pub(super) fn retarget(&mut self, doc: &Document) {
+        let Some(names) = doc.active().and_then(|i| doc.models[i].english_names()) else {
+            return;
+        };
+        for (count, list) in self.counts.iter_mut().zip(names.lists) {
+            *count = (*count).min(list.len());
         }
     }
 
@@ -381,7 +463,7 @@ impl EnglishDialog {
             3 => EnglishName::Morph(self.cursors[1] as u32 + 1),
             _ => EnglishName::Group(self.cursors[2] as u32),
         };
-        if which >= 2 && self.counts[which - 2] == 0 {
+        if which >= 2 && self.cursors[which - 2] >= self.counts[which - 2] {
             return Ok(());
         }
         let text = super::edit_text(&self.texts[which], 256).to_string();
@@ -395,28 +477,56 @@ impl EnglishDialog {
             .try_for_each(|which| self.commit(doc, which))
     }
 
-    pub(super) fn run(&mut self, doc: &mut Document, w: &[&str]) -> Result<bool, String> {
-        match w {
-            ["text", c, t] => {
+    pub(super) fn run(
+        &mut self,
+        doc: &mut Document,
+        input: DialogInput<'_>,
+    ) -> Result<bool, String> {
+        match (input.id, input.action) {
+            (c, Edit { text: t, enter }) if ENGLISH_EDITS.contains(&c) => {
                 let k = ENGLISH_EDITS
                     .iter()
-                    .position(|id| id == c)
-                    .ok_or("not ported")?;
+                    .position(|&id| id == c)
+                    .ok_or("no English name edit")?;
                 self.texts[k] = t.to_string();
+                // Only the four name edits have EnglishNameEditSubclassProc.
+                // Enter commits those immediately. The comment waits for close.
+                if enter && k != 1 {
+                    self.commit(doc, k)?;
+                }
+            }
+            // EnglishNameDlgProc の前・次は両端で一周し、選択変更と同じ処理を行う。
+            (c @ (670 | 671 | 674 | 675 | 678 | 679), Click | Select(_)) => {
+                let button = usize::from(c - 670);
+                let combo = button / 4;
+                let count = self.counts[combo];
+                if count > 0 {
+                    let delta = if button % 4 == 0 { 1 } else { count - 1 };
+                    let index = (self.cursors[combo] + delta) % count;
+                    let id = [669, 673, 677][combo];
+                    return self.run(
+                        doc,
+                        DialogInput {
+                            id,
+                            action: Select(index),
+                            ..input
+                        },
+                    );
+                }
             }
             // `SelectEnglishNameBone`, `Morph`, `Group` (364-450): the box
             // of the old entry committed, then the new entry shown.
-            ["select", c @ ("669" | "673" | "677"), i] => {
-                let combo = ["669", "673", "677"].iter().position(|x| x == c).unwrap();
-                let i = item(i)?;
+            (c @ (669 | 673 | 677), Select(i)) => {
+                let combo = usize::from((c - 669) / 4);
                 if i >= self.counts[combo] {
-                    return Err(format!("no item {i}"));
+                    return Err(input.missing_item());
                 }
                 self.commit(doc, 2 + combo)?;
                 self.cursors[combo] = i;
-                self.texts[2 + combo] = Self::names(doc, combo)[i].clone();
+                let m = doc.active().ok_or("no model selected")?;
+                let names = doc.models[m].english_names().ok_or("no English names")?;
+                self.texts[2 + combo] = names.lists[combo].get(i).ok_or("no such item")?.clone();
                 if combo == 0 {
-                    let m = doc.active().ok_or("no model selected")?;
                     let kind = match &doc.models[m] {
                         ModelFile::Pmd(p) => p.bones.get(i).map_or(0, |b| b.kind),
                         _ => 0,
@@ -429,11 +539,13 @@ impl EnglishDialog {
                     doc.apply(Command::SelectBones(bones)).map_err(e)?;
                 }
             }
-            ["ok"] | ["cancel"] => {
+            // EnglishNameDlgProc は通知コードを見ず IDOK を受け取る。
+            (_, Confirm | Cancel) | (1, Select(_)) => {
                 self.apply(doc)?;
                 return Ok(true);
             }
-            _ => return Err("not ported".into()),
+            // DialogControl が存在を確認済み。対応する通知を処理しない欄は変化しない。
+            _ => {}
         }
         Ok(false)
     }

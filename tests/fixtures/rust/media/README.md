@@ -11,22 +11,19 @@ Inputs and the oracle dump of the WAV loading code: `src/media/wave_audio.cpp`
 | `wav/*.wav` | The 25 inputs; hashes in `SHA256SUMS`. | |
 | `wave-dump.txt` | What the real C++ computes for them. | `240319fe79869e725298c616df08c2cba0d834a6ec2b78eba3e37eaa5d03be6b` |
 
-## Regenerate
+## 検証手順
 
-From the repository root, on a host with `clang++` and `python3`:
+`wave-dump.txt` は旧 C++ 版の `ScanWaveDataChunk` と `LoadWaveFile` の実測値。
+`tools/wave_check/run.sh` は Rust の読み込み結果を同じ形式で標準出力へ書く。
 
-    python3 tests/fixtures/rust/media/gen_wav.py tests/fixtures/rust/media/wav
-    tools/wave_check/run.sh tests/fixtures/rust/media/wav > tests/fixtures/rust/media/wave-dump.txt
-    (cd tests/fixtures/rust/media/wav && shasum -a 256 *.wav) > tests/fixtures/rust/media/SHA256SUMS
+```sh
+tools/wave_check/run.sh tests/fixtures/rust/media/wav | diff -u tests/fixtures/rust/media/wave-dump.txt -
+(cd tests/fixtures/rust/media/wav && shasum -a 256 -c ../SHA256SUMS)
+(cd rust && cargo test --locked -p mds-media --test wav_dump)
+```
 
-`tools/wave_check/run.sh` compiles the real `wave_data_chunk.cpp`,
-`wave_audio.cpp`, and `subsystem_init.cpp` against the shim headers in
-`tools/wave_check/shim` (POSIX files stand in for Win32 files, GDI calls do
-nothing, a fake `IDirectSound` records the buffer size) with AddressSanitizer.
-Two runs give the same bytes.
-
-`cargo test -p mds-media` (in `rust/`) loads the same files with the Rust code
-and compares every field of the dump.
+入力を再生成するには `python3 tests/fixtures/rust/media/gen_wav.py tests/fixtures/rust/media/wav` を使う。
+[旧 C++ 版の再実行手順](../../../../tools/oracle/fixture-reports.md)も参照。
 
 ## Dump format
 

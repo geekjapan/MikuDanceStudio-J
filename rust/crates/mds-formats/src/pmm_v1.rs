@@ -480,6 +480,7 @@ fn camera_key(r: &mut Reader) -> Result<CameraKey> {
 pub(crate) fn read(
     r: &mut Reader,
     mut model_file: impl FnMut(u8, &[u8; 20], &FixedSjis<256>) -> Option<Pmd>,
+    shadow_ambient: f32,
 ) -> Result<Pmm> {
     let mut header = [0; 30];
     header[..24].copy_from_slice(b"Polygon Movie maker 0002");
@@ -622,7 +623,7 @@ pub(crate) fn read(
         view,
         physics: Physics {
             accessory_render_order: 0,
-            projected_shadow_ambient: 0.0,
+            projected_shadow_ambient: shadow_ambient,
             projected_shadow_blend: 0,
             playback_mode: 2,
             gravity_magnitude: 9.8,

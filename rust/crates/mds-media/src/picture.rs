@@ -2,21 +2,18 @@
 //!
 //! The C++ (`src/media/media_load.cpp:LoadBackgroundPicture`, VA 0x4337A0)
 //! hands the file to `D3DXCreateTextureFromFileExW`, which picks the decoder
-//! by content: bmp, dib, jpg, png, tga, dds, pfm. This port decodes BMP/DIB
-//! (24 and 32 bit `BI_RGB`), JPEG and PNG, chosen by magic bytes, and
-//! reports the rest as [`PictureError::Unsupported`].
+//! by content. JPEG and PNG use the media decoders. BMP, DIB, TGA,
+//! DDS, Radiance HDR and PFM use the shared D3DX9 picture reader.
 //!
 //! The C++ asks D3DX for a 1024x1024 texture (then 512x512 with one mip
 //! level) and keeps the image's own size from `D3DXIMAGE_INFO` for the
 //! placement. [`Picture`] is the decoded image at its own size; the resize to
 //! the texture is the renderer's.
 
-use crate::dib::rgba_from_dib;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::JpegDecoder;
 
-/// A decoded picture: `width * height * 4` bytes, top-down RGBA8. BMP and
-/// JPEG are opaque; PNG keeps its alpha.
+/// A decoded picture: `width * height * 4` bytes, top-down RGBA8 with straight alpha.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
     pub width: u32,
@@ -24,12 +21,12 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PictureError {
     /// The file is missing (`WsOpenOk` fails) or its decoder fails (both
     /// `D3DXCreateTextureFromFileExW` tries fail): the C++ shows one message.
     Open,
-    /// A format D3DX reads and this port does not; the text names it.
+    /// Unknown file signature.
     Unsupported(String),
 }
 
@@ -69,52 +66,21 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// Decodes a picture file.
 pub fn decode(file: &[u8]) -> Result<Picture, PictureError> {
-    if file.starts_with(b"BM") {
-        decode_bmp(file)
-    } else if file.starts_with(&[0xFF, 0xD8]) {
+    if file.starts_with(&[0xFF, 0xD8]) {
         decode_jpeg(file)
     } else if file.starts_with(PNG_SIGNATURE) {
         decode_png(file)
-    } else if file.starts_with(b"DDS ") {
-        Err(PictureError::Unsupported("DDS".into()))
     } else {
-        Err(PictureError::Unsupported(
-            "not BMP, JPEG or PNG; TGA and DDS are not supported".into(),
-        ))
+        let image = mds_image::decode(file).map_err(|e| match e {
+            mds_image::Error::Invalid => PictureError::Open,
+            mds_image::Error::Unsupported => PictureError::Unsupported("unknown".into()),
+        })?;
+        Ok(Picture {
+            width: image.width(),
+            height: image.height(),
+            rgba: image.into_raw(),
+        })
     }
-}
-
-fn le32(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
-}
-
-/// A BMP file: 14-byte file header, then a `BITMAPINFOHEADER` or later one
-/// (only its first 40 bytes are read), then the pixel array at `bfOffBits`.
-fn decode_bmp(file: &[u8]) -> Result<Picture, PictureError> {
-    let bad = || PictureError::Open;
-    let off_bits = le32(file, 10).ok_or_else(bad)? as usize;
-    let (size, w, h) = (
-        le32(file, 14).ok_or_else(bad)?,
-        le32(file, 18).ok_or_else(bad)?,
-        le32(file, 22).ok_or_else(bad)? as i32,
-    );
-    if size < 40 {
-        return Err(PictureError::Unsupported("OS/2 bitmap".into()));
-    }
-    let bpp = u16::from_le_bytes(file.get(28..30).ok_or_else(bad)?.try_into().unwrap());
-    let comp = le32(file, 30).ok_or_else(bad)?;
-    if comp != 0 || !matches!(bpp, 24 | 32) {
-        return Err(PictureError::Unsupported(format!(
-            "{bpp}-bit BMP, compression {comp}"
-        )));
-    }
-    let bits = file.get(off_bits..).ok_or_else(bad)?;
-    let rgba = rgba_from_dib(w, h, bpp, bits).ok_or_else(bad)?;
-    Ok(Picture {
-        width: w,
-        height: h.unsigned_abs(),
-        rgba,
-    })
 }
 
 /// JPEG to RGBA8 (opaque), with the size from the header.

@@ -4,10 +4,26 @@
 `4105040`, using its vendored Bullet 2.75, scalar SSE emulation and pure Rust UCRT
 math replacements. No native source was changed for this capture.
 
-From the repository root, regenerate it with:
+現行の `free_sphere_oracle` は Rust の公開 API を使う。C++ の記録と比較するには、
+リポジトリのルートで次のコマンドを実行する。出力先は固定データと別にする。
 
 ```sh
-cargo run --manifest-path rust/Cargo.toml -p mds-bullet --example free_sphere_oracle --release > rust/crates/mds-bullet/tests/data/free-sphere-native.tsv
+set -eu
+out=$(mktemp -d)
+CXX=false cargo +1.95.0 run --manifest-path rust/Cargo.toml --locked --release \
+  -p mds-bullet --example free_sphere_oracle > "$out/current.tsv"
+cmp rust/crates/mds-bullet/tests/data/free-sphere-native.tsv "$out/current.tsv"
+```
+
+Linux x64 で旧シムの計測まで確認するときは、上の `out` と、採取用の example が
+追加された時点の履歴を使う。現在の Rust 版が出力した値で旧記録を更新しない。
+
+```sh
+mkdir "$out/source"
+git archive 48b361eb6b71d4522eb685eb4cc7f3919649f5cb rust recipes/bullet275/bullet-src | tar -xf - -C "$out/source"
+(cd "$out/source/rust" && CXX=clang++ cargo +1.95.0 run --locked --release \
+  --target-dir "$out/old-target" -p mds-bullet --example free_sphere_oracle) > "$out/old.tsv"
+cmp rust/crates/mds-bullet/tests/data/free-sphere-native.tsv "$out/old.tsv"
 ```
 
 Each row contains the case index, frame index, unclamped native substep count,
@@ -23,29 +39,13 @@ Masses, damping factors and rotations differ across the three bodies. These are
 noncolliding, gravity-driven spheres. This fixture does not validate collisions,
 constraints, sleeping or angular velocity driven by torque.
 
-`free_sphere_native.rs` checks the live native shim against this recording.
-`pure_bullet.rs` checks the native-free Rust pilot against the same recording.
-The existing public World still uses the native shim.
-
-The pure checks can run without compiling or linking Bullet or any C++ code:
+`free_sphere_native.rs` は公開 API から、`pure_bullet.rs` はコアから同じ記録を検査する。
+Windows x64、Linux x64・ARM64、macOS ARM64 で、Rust 1.95.0 と Python 3.10 以降を使用する。
 
 ```sh
-rustc --edition=2021 --crate-name mds_crtmath --crate-type rlib -O rust/crates/mds-crtmath/src/lib.rs -o /tmp/libmds_crtmath_pure.rlib
-rustc --edition=2021 --test -O rust/crates/mds-bullet/tests/pure_bullet.rs --extern mds_crtmath=/tmp/libmds_crtmath_pure.rlib -o /tmp/pure_bullet
-/tmp/pure_bullet
+python3 -I -B tools/bullet-replay/primitives/check.py --out-dir out/bullet-primitives
+CXX=false cargo +1.95.0 test --manifest-path rust/Cargo.toml --locked --release -p mds-bullet --test free_sphere_native
 ```
-
-The combined `pure_bullet.rs` executable also runs the math and shape fixtures.
-Use the pinned, native-free command on Windows x64, macOS ARM64, Linux x64 or
-Linux ARM64 (Python 3 and Rust 1.95.0 required):
-
-```sh
-python3 tools/bullet-rust-math-check/check.py --rust-only
-```
-
-The dedicated `bullet-primitives.yml` workflow runs these six tests on all four
-supported hosts, and recaptures math and shapes from native sources on Linux x64.
-Workflow configuration is not evidence that those hosted jobs have passed.
 
 The translated core retains the full Bullet zlib notice in `src/core/mod.rs`.
 Pilot math/body/time operations were compared with stock Bullet 2.75 non-x86

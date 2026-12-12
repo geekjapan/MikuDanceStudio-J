@@ -352,6 +352,24 @@ fn notice(window: bool, caption: &str, text: &str) -> String {
     format!("{caption}: {text}")
 }
 
+/// 起動時は戻る作業がないので、描画できない PMM を保存先に残さず空の編集画面を開く。
+pub fn prepare_startup(
+    editor: Editor,
+    egui: Option<&egui::Context>,
+    viewport: &mut crate::viewport::WindowViewport,
+) -> (Editor, String) {
+    match prepare_models(egui, Some(viewport), editor.meshes()) {
+        Ok(()) => {
+            let status = editor
+                .path
+                .as_ref()
+                .map_or_else(String::new, |p| p.display().to_string());
+            (editor, status)
+        }
+        Err(e) => (Editor::empty(), e),
+    }
+}
+
 pub(super) fn prepare_models<'a>(
     egui: Option<&egui::Context>,
     viewport: Option<&mut crate::viewport::WindowViewport>,

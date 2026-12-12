@@ -142,28 +142,78 @@ fn rendering_a_rejected_mesh_twice_reports_the_same_allocation_error() {
     viewport.show(&editor, SIZE).unwrap();
 }
 
+struct Project {
+    dir: std::path::PathBuf,
+}
+
+impl Project {
+    fn new(kind: &str) -> Project {
+        let dir = std::env::temp_dir().join(format!("mds-pmx-{kind}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let project = Project { dir };
+        let mut source = Editor::empty();
+        for (name, data) in [
+            ("first.pmx", fixture("chain8.pmx")),
+            ("too-large.pmx", too_many_indices(4)),
+        ] {
+            std::fs::write(project.dir.join(name), &data).unwrap();
+            source.apply(load(name, data)).unwrap();
+        }
+        std::fs::write(project.file(), source.doc.save().unwrap()).unwrap();
+        project
+    }
+
+    fn file(&self) -> std::path::PathBuf {
+        self.dir.join("large.pmm")
+    }
+
+    fn model(&self) -> std::path::PathBuf {
+        self.dir.join("too-large.pmx")
+    }
+
+    fn repair(&self) {
+        std::fs::write(self.model(), fixture("chain8.pmx")).unwrap();
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const INDEX_FAILURE: &str = "CreateIndexBuffer: グラフィックカードの性能が足りません";
+
+#[test]
+fn failed_startup_leaves_an_empty_editor_with_no_save_target() {
+    let Some(mut viewport) = viewport() else {
+        return;
+    };
+    let project = Project::new("startup");
+    let saved = std::fs::read(project.file()).unwrap();
+    let editor = Editor::startup(&project.file()).unwrap();
+    let (empty, status) = file::prepare_startup(editor, None, &mut viewport);
+    assert_eq!(status, INDEX_FAILURE);
+    assert!(empty.path.is_none());
+    assert!(!empty.modified);
+    assert!(empty.physics.scene.models.is_empty());
+    viewport.show(&empty, SIZE).unwrap();
+    assert!(std::fs::read(project.file()).unwrap() == saved);
+    project.repair();
+    let editor = Editor::startup(&project.file()).unwrap();
+    let (fixed, status) = file::prepare_startup(editor, None, &mut viewport);
+    assert_eq!(status, project.file().display().to_string());
+    assert_eq!(fixed.path, Some(project.file()));
+    assert_eq!(fixed.physics.scene.models.len(), 2);
+    viewport.show(&fixed, SIZE).unwrap();
+}
+
 #[test]
 fn dropping_a_model_or_opening_a_project_checks_the_gpu_before_replacing_work() {
     let Some(mut viewport) = viewport() else {
         return;
     };
-    struct Files(std::path::PathBuf);
-    impl Drop for Files {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let folder = std::env::temp_dir().join(format!("mds-pmx-limit-{}", std::process::id()));
-    std::fs::create_dir(&folder).unwrap();
-    let _files = Files(folder.clone());
-    let pmx = folder.join("too-large.pmx");
-    let project = folder.join("large.pmm");
-    std::fs::write(&pmx, too_many_indices(4)).unwrap();
-    let mut source = Editor::empty();
-    source
-        .apply(load("too-large.pmx", too_many_indices(4)))
-        .unwrap();
-    std::fs::write(&project, source.doc.save().unwrap()).unwrap();
+    let project = Project::new("drop");
     let mut editor = Editor::empty();
     editor.apply(load("a.pmx", fixture("chain8.pmx"))).unwrap();
     let before = editor.doc.save().unwrap();
@@ -175,20 +225,18 @@ fn dropping_a_model_or_opening_a_project_checks_the_gpu_before_replacing_work() 
         viewport: Some(&mut viewport),
         status: &mut status,
     };
-    for path in [&pmx, &project] {
+    for path in [project.model(), project.file()] {
         ctx.status.clear();
-        file::drop_files(&mut ctx, std::slice::from_ref(path));
-        assert_eq!(
-            ctx.status,
-            "CreateIndexBuffer: グラフィックカードの性能が足りません"
-        );
+        file::drop_files(&mut ctx, &[path]);
+        assert_eq!(ctx.status, INDEX_FAILURE);
         assert!(ctx.editor.doc.save().unwrap() == before);
         assert!(ctx.editor.modified);
         assert!(ctx.editor.path.is_none());
     }
-    std::fs::write(&pmx, fixture("chain8.pmx")).unwrap();
-    file::open_path(&mut ctx, &project).unwrap();
-    assert_eq!(ctx.editor.path.as_ref(), Some(&project));
+    project.repair();
+    file::open_path(&mut ctx, &project.file()).unwrap();
+    assert_eq!(ctx.editor.path, Some(project.file()));
     assert!(!ctx.editor.modified);
+    assert_eq!(ctx.editor.physics.scene.models.len(), 2);
     viewport.show(&editor, SIZE).unwrap();
 }

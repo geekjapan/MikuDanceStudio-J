@@ -67,12 +67,40 @@ pub struct ViewOptions {
     pub fullscreen: bool,
     /// 描画と視点操作を別窓に移す（メニュー 280）。
     pub separate_window: bool,
+    /// 通常表示のタイムライン幅と主窓に対する比率。別窓の幅は保存しない。
+    pub sidebar: Option<Sidebar>,
     /// Menu 281: that window above the others.
     pub on_top: bool,
     /// `FrameVolumeControlEnabled` (menu 299, check box 552).
     pub low_power: bool,
     /// `FrameNormalization`, 0 to 100; slider 534 shows `100 - FrameNormalization`.
     pub frame_normalization: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sidebar {
+    pub width: i32,
+    pub ratio: f32,
+}
+
+impl Sidebar {
+    pub fn from_drag(x: i32, window: i32) -> Self {
+        let width = x.max(250).min((window - 5).max(0));
+        Self {
+            width,
+            ratio: width as f32 / window.max(1) as f32,
+        }
+    }
+
+    pub fn resized(self, window: i32) -> i32 {
+        ((f64::from(self.ratio) * f64::from(window)) as i32).max(250)
+    }
+}
+
+pub(super) fn set_sidebar(ctx: &Ctx, sidebar: Sidebar) {
+    if let Some(egui) = &ctx.egui {
+        with(egui, ctx.editor, |o| o.sidebar = Some(sidebar));
+    }
 }
 
 impl ViewOptions {

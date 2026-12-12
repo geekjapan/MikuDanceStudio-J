@@ -416,3 +416,23 @@ fn queued_edit_precedes_new_input_and_expires_on_focus_loss() {
     ui::split_tab_input(&ctx, &mut raw);
     assert!(raw.events.is_empty());
 }
+
+#[test]
+fn losing_and_regaining_focus_in_one_batch_discards_the_pending_paste() {
+    let mut p = Panel::new("play");
+    let fields = p.fields();
+    p.focus(fields[0]);
+    let tab = press(Key::Tab, Modifiers::NONE);
+    let mut release = tab.clone();
+    if let Event::Key { pressed, .. } = &mut release {
+        *pressed = false;
+    }
+    p.draw(vec![tab, release, Event::Paste("88".into())]);
+    p.draw(vec![
+        Event::WindowFocused(false),
+        Event::WindowFocused(true),
+        Event::Text("37".into()),
+    ]);
+    p.tab(false);
+    assert_eq!(p.editor.options.stop_frame, 37);
+}

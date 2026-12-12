@@ -53,6 +53,24 @@ jobs:
           args=(--release --locked --offline --manifest-path docs/prototypes/p1-bullet/rs/Cargo.toml)
           cargo +1.95.0 test "${args[@]}" -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bullet-pure/p1-det.log"
           cargo +1.95.0 test "${args[@]}" --no-default-features -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bullet-pure/p1-plain.log"
+      - name: Check relative output directories with CDPATH set
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/p1-cdpath"
+          proto="$PWD/docs/prototypes/p1-bullet"
+          for mode in plain det; do
+            mkdir -p "$base/alternate/out/p1/run-$(uname -m)-$mode"
+          done
+          cd "$base"
+          CDPATH="$base/alternate" sh "$proto/linux_run.sh" out/p1
+          for mode in plain det; do
+            trace="out/p1/run-$(uname -m)-$mode/trace.txt"
+            test ! -e "alternate/$trace"
+            fixture="$mode"
+            if [[ $mode == plain ]]; then fixture=linux-plain; fi
+            head -n 600 "$proto/rs/tests/fixtures/$fixture.txt" | cmp - "$trace"
+          done
       - name: Save native-free evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

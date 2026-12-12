@@ -38,23 +38,22 @@ fn scene(name: &str) -> Pmm {
 fn the_oracle_dumps_match() {
     for name in ORACLE {
         let path = dir().join("expected").join(format!("{name}.dump"));
-        let expected =
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let expected = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let got = render(&scene(name));
-        if let Some((n, (a, b))) = expected
-            .lines()
-            .zip(got.lines())
-            .enumerate()
-            .find(|(_, (a, b))| a != b)
-        {
-            panic!("{name}: line {}\n oracle: {a}\n   rust: {b}", n + 1);
-        }
-        assert_eq!(
-            expected.lines().count(),
-            got.lines().count(),
-            "{name}: line count"
-        );
+        let mismatch = expected.iter().zip(&got).position(|(a, b)| a != b);
+        assert_eq!(mismatch, None, "{name}: first differing byte");
+        assert_eq!(expected.len(), got.len(), "{name}: byte count");
     }
+}
+
+#[test]
+fn report_preserves_shift_jis_until_the_first_nul() {
+    let mut p = scene("v1_scene");
+    let path = b"\x89\xb9\x90\xbaA.wav\0hidden";
+    p.wave.path.raw[..path.len()].copy_from_slice(path);
+    let report = render(&p);
+    let field = b" s:\x89\xb9\x90\xbaA.wav\n";
+    assert!(report.windows(field.len()).any(|w| w == field));
 }
 
 #[test]

@@ -38,7 +38,7 @@ struct Model {
 
 fn load(dir: &Path, file: &str) -> Result<(Model, Option<Pmx>), String> {
     let data = std::fs::read(dir.join(file)).map_err(|e| format!("{file}: {e}"))?;
-    if file.ends_with(".pmd") {
+    if data.starts_with(b"Pmd") {
         let pmd = Pmd::read(&data).map_err(|e| format!("{e:?}"))?;
         let skin = Skin::from_pmd(&pmd).map_err(|e| format!("{e:?}"))?;
         return Ok((Model { skin, pose: None }, None));

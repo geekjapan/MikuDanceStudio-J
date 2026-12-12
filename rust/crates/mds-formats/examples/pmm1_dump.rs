@@ -4,6 +4,7 @@ mod pmm1;
 
 use mds_formats::{pmd::Pmd, pmm::Pmm};
 use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -26,7 +27,10 @@ fn main() -> ExitCode {
     };
     match read(Path::new(dir), Path::new(name)) {
         Some(pmm) => {
-            print!("{}", pmm1::render(&pmm));
+            if let Err(e) = io::stdout().lock().write_all(&pmm1::render(&pmm)) {
+                eprintln!("pmm1_dump: {e}");
+                return ExitCode::FAILURE;
+            }
             ExitCode::SUCCESS
         }
         None => {

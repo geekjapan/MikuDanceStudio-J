@@ -94,6 +94,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let l = ctx.editor.doc.pmm.light_state;
     let playing = ctx.editor.playing();
     ui.add_enabled_ui(!playing, |ui| {
+        let mut fields = [egui::Id::NULL; 6];
         egui::Grid::new("light-panel").show(ui, |ui| {
             for (c, name) in ["R", "G", "B"].into_iter().enumerate() {
                 ui.label(name);
@@ -107,7 +108,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                     }
                 }
                 let shown = format!("{:3}", color_level(l[c]));
-                if let Some(text) = edit_box(ui, &format!("light-color-{c}"), &shown, 44.0) {
+                let (id, text) = edit_box(ui, &format!("light-color-{c}"), &shown, 44.0);
+                fields[c] = id;
+                if let Some(text) = text {
                     if let Err(e) = color_edit(ctx, c, &text) {
                         *ctx.status = e;
                     }
@@ -126,7 +129,9 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                     }
                 }
                 let shown = format!("{:+.1}", l[3 + a]);
-                if let Some(text) = edit_box(ui, &format!("light-dir-{a}"), &shown, 44.0) {
+                let (id, text) = edit_box(ui, &format!("light-dir-{a}"), &shown, 44.0);
+                fields[3 + a] = id;
+                if let Some(text) = text {
                     if let Err(e) = direction_edit(ctx, a, &text) {
                         *ctx.status = e;
                     }
@@ -134,6 +139,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 ui.end_row();
             }
         });
+        super::tab_group(ui, &fields);
         ui.horizontal(|ui| {
             button(ui, ctx, "ctl:467", "reset");
             button(ui, ctx, "ctl:468", "register");

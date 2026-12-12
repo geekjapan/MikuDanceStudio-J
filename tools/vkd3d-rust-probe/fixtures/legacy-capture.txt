@@ -1,0 +1,125 @@
+      - name: Build the pinned official C2Rust tool once
+        id: tool
+        timeout-minutes: 12
+        run: |
+          exec > >(tee "$RUNNER_TEMP/vkd3d-probe/logs/c2rust.log") 2>&1
+          git init "$RUNNER_TEMP/c2rust-src"
+          git -C "$RUNNER_TEMP/c2rust-src" remote add origin https://github.com/immunant/c2rust.git
+          git -C "$RUNNER_TEMP/c2rust-src" fetch --depth 1 origin "$C2RUST_REV"
+          git -C "$RUNNER_TEMP/c2rust-src" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/c2rust-src" rev-parse HEAD)" = "$C2RUST_REV"
+          python3 tools/vkd3d-rust-probe/apply_c2rust_patch.py \
+            --source "$RUNNER_TEMP/c2rust-src" --artifacts "$RUNNER_TEMP/vkd3d-probe/logs"
+          cargo +1.95.0 install --locked --path "$RUNNER_TEMP/c2rust-src/c2rust" --root "$RUNNER_TEMP/vkd3d-probe/tool"
+          python3 tools/vkd3d-rust-probe/apply_c2rust_patch.py \
+            --source "$RUNNER_TEMP/c2rust-src" --artifacts "$RUNNER_TEMP/vkd3d-probe/logs" \
+            --tool "$RUNNER_TEMP/vkd3d-probe/tool"
+          python3 - <<'PY_CAPTURE'
+          import json, os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools/vkd3d-rust-probe')
+          from probe import run
+          from full_compiler import collect_cursor_witness
+          logs = Path(os.environ['RUNNER_TEMP']) / 'vkd3d-probe/logs'
+          tool = Path(os.environ['RUNNER_TEMP']) / 'vkd3d-probe/tool/bin/c2rust-transpile'
+          def capture(root, source, directory, flags):
+              database = root / 'compile_commands.json'
+              database.write_text(json.dumps([{'directory': str(directory), 'file': str(source),
+                  'arguments': ['/usr/bin/clang-18', *flags, '-c', str(source)]}]))
+              proof = collect_cursor_witness(tool, database, root / 'paired', run,
+                  {'unit': str(source), 'static': 'vkd3d_spirv_build_op_member_name'})
+              witnesses = sorted((root / 'paired/raw').rglob('*.cursor-witness.json'))
+              if len(witnesses) != 1:
+                  raise SystemExit('Native capture did not retain exactly one raw witness')
+              witness = witnesses[0]
+              raw = json.loads(witness.read_text())
+              prefix = witness.name.removesuffix('.cursor-witness.json')
+              if raw.get('schema') != 2 or raw.get('unit') != str(source) or not raw.get('native_inputs'):
+                  raise SystemExit('Native capture did not produce schema-2 input facts')
+              for suffix in ('.cursor.cbor', '.typed-ast.txt', '.variadic.json'):
+                  if not witness.with_name(prefix + suffix).is_file():
+                      raise SystemExit('Native capture missing paired raw artifact ' + suffix)
+              (root / 'capture.json').write_text(json.dumps({'status': 'raw_facts_captured',
+                  'authorization': 'witness_only', 'proof_status': proof['status']}, indent=2) + '\n')
+          root = (logs / 'cursor-native-facts').resolve()
+          root.mkdir(parents=True)
+          source = root / 'pilot.c'
+          shutil.copy2('tools/vkd3d-rust-probe/fixtures/cursor-witness/pilot.c', source)
+          capture(root, source, root, ['-std=c11'])
+          prepared = (Path(os.environ['MDS_VKD3D_OUT']) / 'work-linux-native/vkd3d-2.1').resolve()
+          root = (logs / 'cursor-production-facts').resolve()
+          root.mkdir(parents=True)
+          flags = ['-DHAVE_CONFIG_H', '-D_WIN32_WINNT=0x0600', '-std=c99']
+          flags += ['-I' + str(prepared / p) for p in ('.', 'include', 'include/private', 'libs/vkd3d-shader')]
+          flags += ['-I' + str(prepared.parent / p / 'include') for p in ('hdr', 'spv')]
+          flags += ['-DLIBVKD3D_SHADER_SOURCE', '-DVKD3D_DEBUG_ENV=VKD3D_SHADER_DEBUG']
+          capture(root, (prepared / 'libs/vkd3d-shader/spirv.c').resolve(), prepared, flags)
+          PY_CAPTURE
+          cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
+            -p c2rust-transpile --tests --no-run
+          cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
+            -p c2rust-transpile --lib win64_foreign_block_names_and_reexports
+          python3 tools/vkd3d-rust-probe/check_enum_constants.py \
+            --source "$RUNNER_TEMP/c2rust-src" \
+            --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
+            --clang /usr/bin/clang-18 \
+            --artifacts "$RUNNER_TEMP/vkd3d-probe/logs/enum-constants"
+          python3 tools/vkd3d-rust-probe/check_stable_boundaries.py \
+            --source "$RUNNER_TEMP/c2rust-src" \
+            --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
+            --clang /usr/bin/clang-18 \
+            --artifacts "$RUNNER_TEMP/vkd3d-probe/logs/stable-boundaries"
+          python3 tools/vkd3d-rust-probe/check_function_pointer_nulls.py \
+            --source "$RUNNER_TEMP/c2rust-src" \
+            --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
+            --clang /usr/bin/clang-18 \
+            --artifacts "$RUNNER_TEMP/vkd3d-probe/logs/function-pointer-nulls"
+          cargo +1.95.0 test --locked --manifest-path "$RUNNER_TEMP/c2rust-src/Cargo.toml" \
+            -p c2rust-transpile --lib closed_variadic_inventory_uses_promoted_ast_types_and_linker_identity
+          python3 tools/vkd3d-rust-probe/check_closed_variadic_inventory.py \
+            --c2rust "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" \
+            --clang /usr/bin/clang-18 \
+            --artifacts "$RUNNER_TEMP/vkd3d-probe/logs/closed-variadic-inventory"
+          cp "$RUNNER_TEMP/c2rust-src/Cargo.lock" "$RUNNER_TEMP/vkd3d-probe/logs/c2rust-Cargo.lock"
+          cp "$RUNNER_TEMP/c2rust-src/LICENSE" "$RUNNER_TEMP/vkd3d-probe/tool/LICENSE"
+          "$RUNNER_TEMP/vkd3d-probe/tool/bin/c2rust" --version
+          python3 tools/vkd3d-rust-probe/check_runtime.py \
+            --tool "$RUNNER_TEMP/vkd3d-probe/tool" --record
+          sha256sum "$RUNNER_TEMP/vkd3d-probe/tool/bin/"* > "$RUNNER_TEMP/vkd3d-probe/logs/c2rust-binaries-sha256.txt"
+      - name: Bundle prepared input and tool executables
+        id: bundle
+        timeout-minutes: 2
+        run: |
+          tar --exclude='*.o' --exclude='*.lo' --exclude='.libs' --exclude='.deps' \
+            -czf "$RUNNER_TEMP/vkd3d-probe/prepared.tar.gz" \
+            -C "$RUNNER_TEMP/vkd3d-probe" prepared/work-linux-native prepared/linux-native tool
+          sha256sum "$RUNNER_TEMP/vkd3d-probe/prepared.tar.gz" > "$RUNNER_TEMP/vkd3d-probe/logs/bundle-sha256.txt"
+      - name: Record setup status
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          PACKAGES_STATUS: ${{ steps.packages.outcome }}
+          RUST_STATUS: ${{ steps.rust.outcome }}
+          SOURCE_STATUS: ${{ steps.source.outcome }}
+          TOOL_STATUS: ${{ steps.tool.outcome }}
+          BUNDLE_STATUS: ${{ steps.bundle.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'vkd3d-probe/logs'
+          root.mkdir(parents=True, exist_ok=True)
+          result = {key: os.environ.get(key, 'unavailable') for key in ('JOB_STATUS', 'PACKAGES_STATUS', 'RUST_STATUS', 'SOURCE_STATUS', 'TOOL_STATUS', 'BUNDLE_STATUS', 'C2RUST_REV', 'GITHUB_SHA', 'ImageVersion')}
+          result['status'] = 'success' if result['JOB_STATUS'] == 'success' else 'setup_failure'
+          (root / 'setup.json').write_text(json.dumps(result, indent=2) + '\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              output.write('## Probe setup\n\n' + result['status'] + '\n')
+          PY
+      - name: Preserve setup evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vkd3d-probe-setup
+          path: ${{ runner.temp }}/vkd3d-probe/logs/
+          retention-days: 7
+          if-no-files-found: error

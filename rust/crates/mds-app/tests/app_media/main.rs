@@ -7,6 +7,7 @@ use mds_app::ui::Ctx;
 use std::path::{Path, PathBuf};
 
 mod audio;
+mod movie;
 mod record;
 
 pub fn fixtures() -> PathBuf {

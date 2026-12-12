@@ -1,5 +1,6 @@
 [package]
 name = "mds-scene"
+default-run = "mds-scene"
 description = "Bit-exact Rust port of the portable PMM scene evaluator (trace level L1)"
 version.workspace = true
 edition.workspace = true

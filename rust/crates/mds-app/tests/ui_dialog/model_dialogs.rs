@@ -534,13 +534,111 @@ fn a_failed_open_leaves_no_scratch_copy() {
     assert!(ctx.editor.doc.edit.physics_scratch.is_none());
 }
 
+/// 旧版では PMM から読み込んだ PMX も選択すれば物理設定を開ける。
 #[test]
-fn the_physics_dialog_needs_a_pmd_model() {
+fn the_physics_dialog_copies_the_selected_pmx() {
     let mut rig = Rig::open("swing600.pmm");
     rig.editor.apply(Command::SelectModel(0)).unwrap();
-    let e = rig.run("dlg:IDD_PHYSICS_MODEL").unwrap_err();
-    assert!(e.contains("PMD"), "{e}");
-    assert_eq!(rig.shown(), None);
+    let ModelFile::Pmx(p) = &rig.editor.doc.models[0] else {
+        unreachable!()
+    };
+    let counts = (p.rigids.len(), p.joints.as_ref().unwrap().len());
+    rig.run("dlg:IDD_PHYSICS_MODEL").unwrap();
+    assert_eq!(rig.shown(), Some("IDD_PHYSICS_MODEL"));
+    assert_eq!(rig.with(|c| dialog::physics_records(c)), Some(counts));
+    rig.cancel();
+    assert!(rig.editor.doc.edit.physics_scratch.is_none());
+}
+
+/// 変更がメモリ上の PMX と物理演算の両方に届き、キャンセル時には残らない。
+#[test]
+fn pmx_dialogs_edit_the_live_model_and_cancel_keeps_the_physics_world() {
+    let mut rig =
+        Rig::new(Editor::new(Document::startup(), Some(fixtures().join("scene.pmm"))).unwrap());
+    rig.editor
+        .apply(Command::LoadModel {
+            path: "chain8.pmx".into(),
+            data: std::fs::read(fixtures().join("chain8.pmx")).unwrap(),
+        })
+        .unwrap();
+    rig.fill("dlg:IDD_ENGLISH_NAMES", &["Chain", "Comment", "First"]);
+    rig.with(|c| dialog::names_select(c, 0, 1)).unwrap();
+    rig.cancel();
+    let ModelFile::Pmx(pmx) = &rig.editor.doc.models[0] else {
+        unreachable!()
+    };
+    assert_eq!(pmx.name_en.text, "Chain");
+    assert_eq!(pmx.bones[0].name_en.text, "First");
+    let prior = rig.editor.physics_opens;
+    let mass = rig.editor.physics.scene.models[0].rigids[1].mass;
+    for commit in [false, true] {
+        rig.run("dlg:IDD_PHYSICS_MODEL").unwrap();
+        rig.with(|c| dialog::physics_pick(c, 704, 1)).unwrap();
+        rig.with(|c| dialog::physics_text(c, 718, "4.25")).unwrap();
+        if commit {
+            rig.ok().unwrap();
+        } else {
+            rig.cancel();
+            assert_eq!(rig.editor.physics_opens, prior);
+            assert_eq!(rig.editor.physics.scene.models[0].rigids[1].mass, mass);
+        }
+    }
+    assert_eq!(rig.editor.physics_opens, prior + 1);
+    assert_eq!(rig.editor.physics.scene.models[0].rigids[1].mass, 4.25);
+    assert!(rig.editor.doc.edit.physics_scratch.is_none());
+}
+
+/// 剛体やジョイントの削除後も PMX 固有の英語名を同じレコードに残す。
+#[test]
+fn deleting_pmx_rows_keeps_the_metadata_of_the_surviving_records() {
+    let mut rig = Rig::open("swing600.pmm");
+    rig.editor.apply(Command::SelectModel(0)).unwrap();
+    let ModelFile::Pmx(p) = &mut rig.editor.doc.models[0] else {
+        unreachable!()
+    };
+    for (i, r) in p.rigids.iter_mut().enumerate() {
+        r.name_en.text = format!("Body{i}");
+        r.name_en.raw = r
+            .name_en
+            .text
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+    }
+    let joints = p.joints.as_mut().unwrap();
+    for (i, j) in joints.iter_mut().enumerate() {
+        j.name_en.text = format!("Joint{i}");
+        j.name_en.raw = j
+            .name_en
+            .text
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+    }
+    let surviving_names: Vec<_> = joints
+        .iter()
+        .filter(|j| j.rigid_a != 0 && j.rigid_b != 0)
+        .skip(1)
+        .map(|j| j.name_en.clone())
+        .collect();
+    assert!(!surviving_names.is_empty());
+    rig.run("dlg:IDD_PHYSICS_MODEL").unwrap();
+    for id in [706, 801, 737] {
+        rig.with(|c| dialog::physics_press(c, id)).unwrap();
+    }
+    rig.ok().unwrap();
+    let ModelFile::Pmx(p) = &rig.editor.doc.models[0] else {
+        unreachable!()
+    };
+    assert_eq!(p.rigids[0].name_en.text, "Body1");
+    let names: Vec<_> = p
+        .joints
+        .iter()
+        .flatten()
+        .map(|j| j.name_en.clone())
+        .collect();
+    assert_eq!(names, surviving_names);
+    assert!(rig.editor.doc.edit.physics_sources.is_none());
 }
 
 /// Add and delete bodies and joints on the scratch copy; the model keeps its records until OK,
@@ -742,4 +840,39 @@ fn the_physics_dialog_writes_the_names_in_shift_jis() {
     assert_eq!(body.text, "剛体");
     let joint = &p.joints.as_ref().unwrap()[0].name;
     assert_eq!(joint.raw[..6], [0x8a, 0xd6, 0x90, 0xdf, b'?', 0]);
+}
+
+#[test]
+fn the_physics_window_can_move_off_the_preview_without_changing_the_model() {
+    use egui::{Event, Id, Modifiers, PointerButton};
+    let mut rig = lips();
+    let saved = rig.saved();
+    rig.run("menu:262").unwrap();
+    let rect = |r: &Rig| {
+        r.egui.memory(|m| {
+            m.area_rect(Id::unique(("mds.dialog.window", "IDD_PHYSICS_MODEL")))
+                .unwrap()
+        })
+    };
+    let click = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for _ in 0..3 {
+        rig.draw(vec![]);
+    }
+    let initial = rect(&rig);
+    let p = initial.center_top() + egui::vec2(0., 15.);
+    let q = p - egui::vec2(420., 180.);
+    rig.draw(vec![Event::PointerMoved(p)]);
+    rig.draw(vec![click(p, true)]);
+    rig.draw(vec![Event::PointerMoved(q)]);
+    rig.draw(vec![click(q, false)]);
+    rig.draw(vec![]);
+    let moved = rect(&rig);
+    assert!(moved.right() < initial.left(), "{initial:?} {moved:?}");
+    assert!(rig.editor.doc.edit.physics_scratch.is_some());
+    assert_eq!(saved, rig.saved());
 }

@@ -26,7 +26,7 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
         },
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "MikuDanceStudio",
         options,
         Box::new(move |cc| {
@@ -65,7 +65,9 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
             }))
         }),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string());
+    mds_app::audio::close_device();
+    result
 }
 
 /// The features `mds-mmert` uses when the device has them (`mds_mmert::Gpu`), so the effects
@@ -185,6 +187,7 @@ impl Screenshot {
                     1
                 }
             };
+            mds_app::audio::close_device();
             std::process::exit(code);
         });
         true

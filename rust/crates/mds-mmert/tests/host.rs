@@ -17,6 +17,14 @@ mod common;
 const W: u32 = 640;
 const H: u32 = 360;
 
+// モデルの移動量や占有面積を背景との差から測るテストでは、固定の軸と格子を除く。
+fn objects_without_grid() -> Pmm {
+    let path = common::fixtures().join("mmegold/objects.pmm");
+    let mut pmm = Pmm::read(&std::fs::read(path).unwrap()).unwrap();
+    pmm.view.ground_grid = 0;
+    pmm
+}
+
 /// The mean x of the pixels that are not the corner's colour.
 fn mean_x(px: &[u8]) -> f32 {
     let bg = &px[..3];
@@ -33,7 +41,7 @@ fn a_posed_model_draws_in_its_pose() {
     let Some(gpu) = common::gpu() else { return };
     let Some(vk) = common::vkd3d() else { return };
     let fixtures = common::fixtures();
-    let pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let pmm = objects_without_grid();
     let pmx = Pmx::read(&std::fs::read(fixtures.join("chain8.pmx")).unwrap()).unwrap();
     let mut host = Host::new((W, H));
     host.add(&gpu, "chain8.pmx", Source::Pmx(&pmx), 1.0, |_| None)
@@ -95,7 +103,7 @@ fn draw_with_objects_fx(
     poses: &[mds_pose::model::Model],
 ) -> Vec<u8> {
     let fixtures = common::fixtures();
-    let pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let pmm = objects_without_grid();
     let c = evaluate_camera(&pmm.camera, 0.0, CameraMode::Playback).unwrap();
     let camera = Camera {
         target: c.position,
@@ -147,7 +155,7 @@ fn a_pmd_model_and_an_accessory_draw_through_their_effect() {
     host.add(&gpu, "chain8.pmd", Source::Pmd(&pmd), 1.0, |_| None)
         .unwrap();
     // The PMM's model slot, so the pose is found.
-    let pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let pmm = objects_without_grid();
     let mut posed = mds_pose::model::Model::from_pmd(pmm.models[0].slot, &pmd).unwrap();
     for b in &mut posed.bones {
         b.mat_init = Mat4::IDENTITY;
@@ -215,6 +223,43 @@ fn effect(path: &str) -> Assignment {
     }
 }
 
+#[test]
+fn grid_follows_the_project_in_the_scene_only() {
+    let Some(gpu) = common::gpu() else { return };
+    let Some(vk) = common::vkd3d() else { return };
+    let fixtures = common::fixtures();
+    let mut pmm =
+        Pmm::read(&std::fs::read(fixtures.join("mmegold/offscreen.pmm")).unwrap()).unwrap();
+    let pmx = Pmx::read(&std::fs::read(fixtures.join("chain8.pmx")).unwrap()).unwrap();
+    let mut host = Host::new((W, H));
+    host.add(&gpu, "chain8.pmx", Source::Pmx(&pmx), 1.0, |_| None)
+        .unwrap();
+    let assignments = [effect("offscreen.fx")];
+    let px = draw_scene(&gpu, &vk, &mut host, &pmm, &[], &assignments);
+    let pixel = |x: usize, y: usize| &px[(y * W as usize + x) * 4..][..3];
+    assert_eq!(pixel(320, 100), [0, 255, 0]);
+    assert_eq!(pixel(100, 311), [255, 0, 0]);
+    assert_eq!(pixel(500, 311), [180; 3]);
+
+    let fx = &host.effects()[0].effect;
+    let index = fx
+        .sas
+        .resources
+        .iter()
+        .position(|r| r.name == "MirrorRT")
+        .unwrap();
+    let mirror = fx.created[index].as_ref().unwrap();
+    let turn = mds_mmert::Target {
+        color: mirror.texture.clone().unwrap(),
+        depth: mirror.depth.clone().unwrap(),
+    };
+    assert_eq!(covered(&turn.read(&gpu).unwrap()), 0);
+
+    pmm.view.ground_grid = 0;
+    let off = draw_scene(&gpu, &vk, &mut host, &pmm, &[], &assignments);
+    assert_eq!(covered(&off), 0);
+}
+
 /// The pixels covered in `px` whose four neighbours are covered too: away from the
 /// antialiased silhouette.
 fn interior(px: &[u8]) -> Vec<usize> {
@@ -241,7 +286,7 @@ fn a_host_drawn_model_hides_an_effect_model_behind_it() {
     let Some(gpu) = common::gpu() else { return };
     let Some(vk) = common::vkd3d() else { return };
     let fixtures = common::fixtures();
-    let mut pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let mut pmm = objects_without_grid();
     let pmx = Pmx::read(&std::fs::read(fixtures.join("chain8.pmx")).unwrap()).unwrap();
     let mut b = pmm.models[0].clone();
     b.slot = pmm.models[0].slot + 1;
@@ -415,7 +460,7 @@ fn subsets_without_an_effect_draw_with_the_standard_shading() {
     let Some(gpu) = common::gpu() else { return };
     let Some(vk) = common::vkd3d() else { return };
     let fixtures = common::fixtures();
-    let pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let pmm = objects_without_grid();
     let mut pmx = Pmx::read(&std::fs::read(fixtures.join("chain8.pmx")).unwrap()).unwrap();
     // Its one material split in two halves of its faces.
     let mut second = pmx.materials[0].clone();
@@ -466,8 +511,7 @@ fn subsets_without_an_effect_draw_with_the_standard_shading() {
 fn an_accessory_effect_hides_only_its_selected_material() {
     let gpu = common::gpu().expect("GPU required for accessory subset regression");
     let vk = common::vkd3d().expect("vkd3d required for accessory subset regression");
-    let fixtures = common::fixtures();
-    let mut pmm = Pmm::read(&std::fs::read(fixtures.join("mmegold/objects.pmm")).unwrap()).unwrap();
+    let mut pmm = objects_without_grid();
     pmm.models.clear();
     pmm.accessories = vec![mds_formats::pmm::Accessory {
         list_name: mds_formats::text::FixedSjis {

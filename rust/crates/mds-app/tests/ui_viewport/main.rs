@@ -174,3 +174,36 @@ pub fn close(a: &[f32], b: &[f32], what: &str) {
         "{what}: {a:?} != {b:?}"
     );
 }
+
+#[test]
+fn media_uses_the_fitted_picture_in_physical_pixels() {
+    let mut rig = Rig::new(startup());
+    for (width, height) in [(640, 360), (360, 640)] {
+        rig.apply(Command::SetRenderSize { width, height });
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(1.5);
+        let mut output = rig.egui.clone().run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                rig.with(|ctx| viewport::show(ui, ctx));
+            });
+        });
+        output.textures_delta.clear();
+        let view = rig.e.doc.edit.viewport.unwrap();
+        let w = view.hide_left - view.hide_right;
+        let h = view.hide_bottom - view.hide_top;
+        assert!(w > 0 && h > 0);
+        assert!((w * height - h * width).abs() <= 2 * width.max(height));
+        assert!((view.hide_left + view.hide_right - 1200).abs() <= 1);
+        assert_eq!(view.view_scale, (f64::from(w) * 1.2 / 1280.0) as f32);
+    }
+}

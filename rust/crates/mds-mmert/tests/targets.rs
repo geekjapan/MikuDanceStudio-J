@@ -22,7 +22,11 @@ fn load(gpu: &Gpu, vk: &Vkd3d, source: &str) -> Result<Effect, mds_mmert::LoadEr
 }
 
 fn frame(gpu: &Gpu, effect: &mut Effect, draws: u32) -> Vec<u8> {
-    let scene = Scene::default_view(SIZE.0, SIZE.1);
+    frame_at(gpu, effect, draws, SIZE)
+}
+
+fn frame_at(gpu: &Gpu, effect: &mut Effect, draws: u32, size: (u32, u32)) -> Vec<u8> {
+    let scene = Scene::default_view(size.0, size.1);
     let input = DrawInput {
         scene: &scene,
         geometry: None,
@@ -31,7 +35,7 @@ fn frame(gpu: &Gpu, effect: &mut Effect, draws: u32) -> Vec<u8> {
         owner: None,
         offscreen_owner: None,
     };
-    let target = Target::new(gpu, SIZE);
+    let target = Target::new(gpu, size);
     let report = effect.frame(gpu, &target, &input);
     assert_eq!(
         (report.draws, report.drawn),
@@ -272,6 +276,33 @@ fn fixed_point_targets_keep_their_bit_depth() {
             let mut effect = load(&gpu, &vk, &source).unwrap();
             let pixels = frame(&gpu, &mut effect, 2);
             assert_eq!(pixels[..3], expected, "{format}");
+        }
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn buffer_threshold_uses_the_interpolated_clip_position() {
+    let Some(gpu) = common::gpu() else { return };
+    let Some(vk) = common::vkd3d() else { return };
+    let ((), errors) = gpu.scoped(|| {
+        let source = EFFECT
+            .replace(
+                "RenderColorTarget0=Work; Pass=Write; RenderColorTarget0=; ",
+                "",
+            )
+            .replace("float4(c.rgb,1)", "float4(i.Tex.x < 0.75,0,0,1)");
+        let mut effect = load(&gpu, &vk, &source).unwrap();
+        let pixels = frame_at(&gpu, &mut effect, 1, (640, 360));
+        // 境界上の補間の丸めはデバイスに依存する。Win64 と照合した環境では
+        // 旧版の 360 行すべてで x=480 が右側。ビューポート補正だと 270 行が左側。
+        let recorded = gpu.adapter == "llvmpipe (LLVM 20.1.2, 256 bits)|Vulkan";
+        for (y, row) in pixels.chunks_exact(640 * 4).enumerate() {
+            for (x, p) in row.chunks_exact(4).enumerate() {
+                if recorded || x != 480 {
+                    assert_eq!(p[0], if x < 480 { 255 } else { 0 }, "({x},{y})");
+                }
+            }
         }
     });
     assert!(errors.is_empty(), "{errors:?}");

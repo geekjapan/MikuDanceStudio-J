@@ -258,7 +258,7 @@ impl std::fmt::Display for LoadError {
     }
 }
 
-type ShaderCache = HashMap<(mds_fx::Entry, Stage), Result<std::sync::Arc<Shader>, String>>;
+type ShaderCache = HashMap<(mds_fx::Entry, Stage, bool), Result<std::sync::Arc<Shader>, String>>;
 
 /// One `ANIMATEDTEXTURE` (`MmeAnimeRegisterParsed`): the decoded file and its texture.
 pub struct AnimeTexture {
@@ -561,10 +561,12 @@ impl Effect {
             let entry = self
                 .entry(tech, pass, state)
                 .ok_or_else(|| format!("no {state} (fixed-function passes are not ported)"))?;
+            let buffer = stage == Stage::Vertex
+                && t.passes[pass].cmds.iter().any(|c| c.id == CMD_DRAW_BUFFER);
             cache
-                .entry((entry.clone(), stage))
+                .entry((entry.clone(), stage, buffer))
                 .or_insert_with(|| {
-                    shader::compile_for_effect(vk, &self.fx, &entry, stage, hlsl_error)
+                    shader::compile_for_effect(vk, &self.fx, &entry, stage, buffer, hlsl_error)
                         .map(std::sync::Arc::new)
                         .map_err(|e| format!("{} {}: {e}", entry.profile, entry.function))
                 })
@@ -600,7 +602,7 @@ impl Effect {
                     binding: slot.binding(),
                     visibility: vis,
                     ty: match slot {
-                        Slot::Uniform { .. } => wgpu::BindingType::Buffer {
+                        Slot::ClipOffset | Slot::Uniform { .. } => wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
                             min_binding_size: None,
@@ -860,7 +862,7 @@ impl Effect {
     fn bind_group(
         &mut self,
         gpu: &Gpu,
-        program: (usize, usize),
+        key: &PipelineKey,
         stage: Stage,
         dev: &mut Device,
         material: Option<&model::Material>,
@@ -871,6 +873,7 @@ impl Effect {
             View(wgpu::TextureView),
             Sampler(wgpu::Sampler),
         }
+        let program = (key.tech, key.pass);
         let mut resources = Vec::new();
         let slots = {
             let p = self.programs[program.0][program.1].as_ref().unwrap();
@@ -879,6 +882,22 @@ impl Effect {
         };
         for slot in &slots {
             let res = match slot {
+                Slot::ClipOffset => {
+                    let offset = if key.buffer {
+                        [1. / dev.vp.width as f32, -1. / dev.vp.height as f32, 0., 0.]
+                    } else {
+                        [0.; 4]
+                    };
+                    let bytes = offset
+                        .into_iter()
+                        .flat_map(f32::to_le_bytes)
+                        .collect::<Vec<_>>();
+                    Res::Buffer(model::buffer(
+                        &gpu.device,
+                        wgpu::BufferUsages::UNIFORM,
+                        &bytes,
+                    ))
+                }
                 Slot::Uniform { cb, rows } => {
                     let p = self.programs[program.0][program.1].as_ref().unwrap();
                     let s = if stage == Stage::Vertex { &p.vs } else { &p.ps };
@@ -1539,7 +1558,7 @@ impl Run<'_> {
         let groups = [
             self.effect.bind_group(
                 self.gpu,
-                (tech, pass),
+                &key,
                 Stage::Vertex,
                 self.dev,
                 material,
@@ -1547,7 +1566,7 @@ impl Run<'_> {
             ),
             self.effect.bind_group(
                 self.gpu,
-                (tech, pass),
+                &key,
                 Stage::Fragment,
                 self.dev,
                 material,
@@ -1632,9 +1651,9 @@ impl Run<'_> {
         }
         rp.set_bind_group(0, &groups[0], &[]);
         rp.set_bind_group(1, &groups[1], &[]);
-        // Draw=Buffer の頂点や UV は変えず、D3D9 の整数画素中心を wgpu に合わせる。
+        // Draw=Buffer はクリップ座標で補正済み。
         let [dx, dy] =
-            if buffer || projected || edge || zplot || self.input.offscreen_owner.is_some() {
+            if !buffer && (projected || edge || zplot || self.input.offscreen_owner.is_some()) {
                 mds_render::PIXEL_OFFSET_D3D9
             } else {
                 [0.0; 2]

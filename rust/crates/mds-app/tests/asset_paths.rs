@@ -306,12 +306,12 @@ fn trace_uses_the_executable_and_project_not_the_launch_directory() {
         .unwrap();
         file::write(&doc, &pmm).unwrap();
     };
-    let run = |success: bool| {
+    let run_path = |input: &Path, success: bool| {
         fs::write(&trace, b"keep").unwrap();
         let result = std::process::Command::new(&copy)
             .current_dir(&cwd)
             .arg("--mds-trace")
-            .arg(&pmm)
+            .arg(input)
             .arg(&trace)
             .arg("2")
             .output()
@@ -322,6 +322,7 @@ fn trace_uses_the_executable_and_project_not_the_launch_directory() {
         data
     };
 
+    let run = |success| run_path(&pmm, success);
     save("chain8.pmx");
     fs::write(app.join("chain8.pmx"), &bytes).unwrap();
     fs::write(cwd.join("chain8.pmx"), b"wrong model").unwrap();
@@ -349,7 +350,22 @@ fn trace_uses_the_executable_and_project_not_the_launch_directory() {
     assert_eq!(run(true), expected);
     fs::remove_file(local).unwrap();
     run(false);
-    fs::write(moved, &bytes).unwrap();
+    fs::write(&moved, &bytes).unwrap();
     assert_eq!(run(true), expected);
+
+    // PMM 自体が UserFile 配下なら、そのツリーのモデルが元の絶対名よりも優先される。
+    let original = dir.join("old/UserFile/Model/chain8.pmx");
+    fs::create_dir_all(original.parent().unwrap()).unwrap();
+    fs::write(&original, b"bad original").unwrap();
+    save(original.to_str().unwrap());
+    let nested = project.join("UserFile/Project/scene.pmm");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::copy(&pmm, &nested).unwrap();
+    run(false);
+    assert_eq!(run_path(&nested, true), expected);
+    fs::write(&original, &bytes).unwrap();
+    fs::write(&moved, b"bad relocated file").unwrap();
+    assert_eq!(run(true), expected);
+    run_path(&nested, false);
     fs::remove_dir_all(dir).unwrap();
 }

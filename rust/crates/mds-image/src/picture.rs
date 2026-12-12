@@ -1,5 +1,4 @@
-use image::{codecs::bmp::BmpDecoder, DynamicImage, ImageFormat, Rgba, RgbaImage};
-use std::io::Cursor;
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -18,7 +17,11 @@ pub fn decode(file: &[u8]) -> Result<RgbaImage, Error> {
         Some(DynamicImage::ImageRgba32F(hdr).into_rgba8())
     } else if file.starts_with(b"PF") || file.starts_with(b"Pf") {
         pfm(file)
-    } else if matches!(le32(file, 0), Some(12 | 40 | 52 | 56 | 108 | 124)) {
+    } else if matches!(le32(file, 0), Some(12 | 40 | 52 | 56 | 108 | 124))
+        || le32(file, 0).is_some_and(|size| {
+            (40..=file.len()).contains(&(size as usize)) && le16(file, 12) == Some(1)
+        })
+    {
         bitmap(file, 0)
     } else if matches!(file.get(2), Some(1..=3 | 9..=11)) {
         tga(file)
@@ -47,51 +50,76 @@ pub(super) fn pixel_count(w: u32, h: u32) -> Option<usize> {
 }
 
 fn bitmap(file: &[u8], offset: usize) -> Option<RgbaImage> {
+    if offset != 0 && le32(file, 2)? as usize > file.len() {
+        return None;
+    }
     let dib = file.get(offset..)?;
     let size = le32(dib, 0)? as usize;
-    let (w, h) = if size == 12 {
-        (u32::from(le16(dib, 4)?), i32::from(le16(dib, 6)?))
-    } else {
-        (le32(dib, 4)?, le32(dib, 8)? as i32)
+    let (w, h, bits, used, entry) = match size {
+        12 if le16(dib, 8)? == 1 => (
+            u32::from(le16(dib, 4)?),
+            i32::from(le16(dib, 6)?),
+            le16(dib, 10)?,
+            0,
+            3,
+        ),
+        40.. if le16(dib, 12)? == 1 && le32(dib, 16)? == 0 => (
+            le32(dib, 4)?,
+            le32(dib, 8)? as i32,
+            le16(dib, 14)?,
+            le32(dib, 32)? as usize,
+            4,
+        ),
+        _ => return None,
     };
-    let count = pixel_count(w, h.unsigned_abs())?;
-    if size >= 40 {
-        if le16(dib, 12)? != 1 || le32(dib, 16)? != 0 {
-            return None;
-        }
-        // D3DX9 の BI_RGB 32 は A8R8G8B8。AVI 用の X8R8G8B8 と区別する。
-        if le16(dib, 14)? == 32 {
-            let start = if offset == 0 {
-                size.checked_add((le32(dib, 32)? as usize).checked_mul(4)?)?
-            } else {
-                let start = le32(file, 10)? as usize;
-                if start < offset.checked_add(size)? {
-                    return None;
-                }
-                start
-            };
-            let data = file.get(start..)?.get(..count.checked_mul(4)?)?;
-            let opaque = data.chunks_exact(4).all(|p| p[3] == 0);
-            return Some(RgbaImage::from_fn(w, h.unsigned_abs(), |x, y| {
-                let y = if h > 0 { h as u32 - 1 - y } else { y };
-                let i = ((w * y + x) * 4) as usize;
-                Rgba([
-                    data[i + 2],
-                    data[i + 1],
-                    data[i],
-                    if opaque { 255 } else { data[i + 3] },
-                ])
-            }));
-        }
+    if !matches!(bits, 1 | 4 | 8 | 16 | 24 | 32) {
+        return None;
     }
-    let reader = Cursor::new(file);
-    let bmp = if offset == 0 {
-        BmpDecoder::new_without_file_header(reader)
+    let height = h.unsigned_abs();
+    pixel_count(w, height)?;
+    // D3DX9 は BMP の bfOffBits を使わず、DIB ヘッダーと色表の直後を読む。
+    let colors = if used == 0 && bits <= 8 {
+        1 << bits
     } else {
-        BmpDecoder::new(reader)
+        used
     };
-    let image = DynamicImage::from_decoder(bmp.ok()?).ok()?;
-    Some(image.into_rgba8())
+    let (palette, pixels) = dib
+        .get(size..)?
+        .split_at_checked(colors.checked_mul(entry)?)?;
+    let stride = (w as usize)
+        .checked_mul(bits as usize)?
+        .div_ceil(32)
+        .checked_mul(4)?;
+    let data = pixels.get(..stride.checked_mul(height as usize)?)?;
+    let opaque = bits == 32 && data.chunks_exact(4).all(|p| p[3] == 0);
+    Some(RgbaImage::from_fn(w, height, |x, y| {
+        let row = if h > 0 { height - 1 - y } else { y };
+        let line = &data[row as usize * stride..];
+        let x = x as usize;
+        let rgb = |p: &[u8]| Rgba([p[2], p[1], p[0], 255]);
+        match bits {
+            1 | 4 | 8 => {
+                let bit = x * bits as usize;
+                let index = (line[bit / 8] << (bit % 8)) >> (8 - bits);
+                let start = usize::from(index) * entry;
+                palette
+                    .get(start..start + entry)
+                    .map(rgb)
+                    .unwrap_or(Rgba([255; 4]))
+            }
+            16 => {
+                let value = u16::from_le_bytes([line[2 * x], line[2 * x + 1]]);
+                let c = |n: u32| ((((value >> n) & 31) * 255 + 15) / 31) as u8;
+                Rgba([c(10), c(5), c(0), 255])
+            }
+            24 => rgb(&line[3 * x..]),
+            32 => {
+                let p = &line[4 * x..];
+                Rgba([p[2], p[1], p[0], if opaque { 255 } else { p[3] }])
+            }
+            _ => unreachable!(),
+        }
+    }))
 }
 
 fn tga(file: &[u8]) -> Option<RgbaImage> {

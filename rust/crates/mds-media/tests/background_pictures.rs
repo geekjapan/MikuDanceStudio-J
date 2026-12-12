@@ -177,3 +177,95 @@ fn malformed_sizes_and_truncated_blocks_fail_before_allocation() {
         Err(PictureError::Open)
     );
 }
+
+#[test]
+fn dds_recognizes_the_full_pixel_format_before_reading_channels() {
+    let rgba = [0x41, 0, 32, 0xff, 0xff00, 0xff0000, 0xff000000];
+    for (index, value) in [
+        (3, 0),
+        (3, 127),
+        (4, 0xff),
+        (5, 0xff00),
+        (6, 0),
+        (6, 0xff0000),
+        (0, 0x43),
+        (2, 24),
+    ] {
+        let mut fmt = rgba;
+        fmt[index] = value;
+        assert_eq!(
+            decode(&dds(1, fmt, &[1, 2, 3, 4])),
+            Err(PictureError::Open),
+            "{fmt:?}"
+        );
+    }
+    let mut file = dds(1, rgba, &[1, 2, 3, 4]);
+    for size in [0u32, 123, 124, 125] {
+        file[4..8].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(decode(&file).unwrap().rgba, [1, 2, 3, 4]);
+    }
+    file[76] = 31;
+    assert_eq!(decode(&file), Err(PictureError::Open));
+}
+
+#[test]
+fn dds_luminance_uses_the_mask_to_determine_the_pixel_stride() {
+    let fmt = [0x20000, 0, 32, 0xff, 0xff00, 0xff0000, 0xff000000];
+    let file = dds(2, fmt, &[4, 8, 16, 32]);
+    assert_eq!(
+        decode(&file).unwrap().rgba,
+        [4, 4, 4, 255, 8, 8, 8, 255, 16, 16, 16, 255, 32, 32, 32, 255]
+    );
+    let rg = [0x40, 0, 32, 0xffff, 0xffff0000, 0, 0];
+    assert_eq!(
+        decode(&dds(1, rg, &[255, 0, 0, 255])).unwrap().rgba,
+        [1, 254, 255, 255]
+    );
+}
+
+fn bitmap(bits: u16, colors: u32, payload: &[u8]) -> Vec<u8> {
+    let mut b = vec![0u8; 54];
+    b[0..2].copy_from_slice(b"BM");
+    b[14..18].copy_from_slice(&40u32.to_le_bytes());
+    b[18..22].copy_from_slice(&2i32.to_le_bytes());
+    b[22..26].copy_from_slice(&1i32.to_le_bytes());
+    b[26] = 1;
+    b[28..30].copy_from_slice(&bits.to_le_bytes());
+    b[46..50].copy_from_slice(&colors.to_le_bytes());
+    b.extend(payload);
+    b
+}
+
+#[test]
+fn bitmap_starts_after_the_color_table_and_checks_the_file_size() {
+    let mut file = bitmap(32, 0, &[3, 2, 1, 4, 7, 6, 5, 8]);
+    let expected = [1, 2, 3, 4, 5, 6, 7, 8];
+    for offset in [0u32, 52, 54, 58, 62] {
+        file[10..14].copy_from_slice(&offset.to_le_bytes());
+        assert_eq!(decode(&file).unwrap().rgba, expected);
+        assert_eq!(decode(&file[14..]).unwrap().rgba, expected);
+    }
+    file[2] = 63;
+    assert_eq!(decode(&file), Err(PictureError::Open));
+    file.extend([0; 4]);
+    file[46] = 1;
+    assert_eq!(decode(&file).unwrap().rgba, [5, 6, 7, 8, 0, 0, 0, 0]);
+    file[46..50].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(decode(&file), Err(PictureError::Open));
+}
+
+#[test]
+fn indexed_bitmaps_use_white_for_an_absent_palette_entry() {
+    for (bits, indices) in [(1, [64, 0]), (4, [1, 0]), (8, [0, 1])] {
+        let file = bitmap(bits, 1, &[3, 2, 1, 0, indices[0], indices[1], 0, 0]);
+        assert_eq!(
+            decode(&file).unwrap().rgba,
+            [1, 2, 3, 255, 255, 255, 255, 255]
+        );
+        assert_eq!(
+            decode(&file[14..]).unwrap().rgba,
+            decode(&file).unwrap().rgba
+        );
+    }
+    assert_eq!(decode(&bitmap(2, 1, &[0; 8])), Err(PictureError::Open));
+}

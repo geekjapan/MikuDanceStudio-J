@@ -11,6 +11,6 @@ default = ["pixels"]
 pixels = ["dep:image", "dep:oxideav-hdr", "dep:half"]
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["bmp", "tga"], optional = true }
+image = { version = "0.25", default-features = false, features = ["tga"], optional = true }
 oxideav-hdr = { version = "=0.0.7", default-features = false, optional = true }
 half = { version = "2", optional = true }

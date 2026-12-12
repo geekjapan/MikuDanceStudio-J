@@ -694,9 +694,16 @@ impl<H: Host> Runner<H> {
             }
             ["model", which @ ("draw" | "calc"), "order", "open"] => {
                 let calc = *which == "calc";
+                if self.doc.borrow().pmm.models.is_empty() {
+                    let id = if calc { 289 } else { 288 };
+                    return Err(format!("menu item {id} is disabled"));
+                }
                 return self.open(|doc| Ok(Dialog::ModelOrder(ModelOrderDialog::open(doc, calc))));
             }
             ["accessory", "order", "open"] => {
+                if self.doc.borrow().pmm.accessories.is_empty() {
+                    return Err("menu item 249 is disabled".into());
+                }
                 return self
                     .open(|doc| Ok(Dialog::AccessoryOrder(AccessoryOrderDialog::open(doc))));
             }

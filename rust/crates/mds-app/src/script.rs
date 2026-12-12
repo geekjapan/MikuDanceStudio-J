@@ -1,4 +1,6 @@
 //! C++ の --mds-script と同じ手順で編集し、指定したディレクトリに結果を保存する。
+mod drop;
+
 use crate::{editor::Editor, file, mme};
 use mds_doc::frame::FrameLoop;
 use mds_doc::script::{
@@ -205,45 +207,18 @@ impl Session {
         Ok(())
     }
 
-    fn drop_file(&mut self, name: &str) -> Result<(), String> {
-        let path = resolve(&self.root, &self.out, name);
-        if !path.is_file() {
-            return Err(format!("input file not found: {}", path.display()));
-        }
-        // WM_DROPFILES はこれらのファイルに処理を持ち、それ以外は受け流す。
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if matches!(
-            ext.as_str(),
-            "pmm"
-                | "pmd"
-                | "pmx"
-                | "vmd"
-                | "vpd"
-                | "x"
-                | "vac"
-                | "wav"
-                | "avi"
-                | "bmp"
-                | "jpg"
-                | "oni"
-        ) {
-            let mut status = String::new();
-            let mut ctx = crate::ui::Ctx {
-                editor: &mut self.editor,
-                now_ms: self.now,
-                egui: None,
-                viewport: None,
-                status: &mut status,
-            };
-            crate::ui::file::drop_in_language(&mut ctx, &[path], self.english);
-            if let Some((title, text)) = status.split_once(": ") {
-                self.messages
-                    .push((title.to_owned(), text.replace('\n', "\\n")));
+    fn check_action(&self, name: &str) -> Result<(), String> {
+        let doc = &self.editor.doc;
+        let warning = match name {
+            "save vmd" => crate::ui::file::motion_warning(doc, self.english),
+            "save vpd" if doc.pmm.settings.options[0] != 0 => {
+                return Err("menu item 203 is disabled".into())
             }
+            "save vpd" => crate::ui::file::pose_warning(doc, self.english),
+            _ => None,
+        };
+        if let Some((title, text)) = warning {
+            return Err(format!("message box: {title}: {text}"));
         }
         Ok(())
     }
@@ -303,7 +278,7 @@ impl Host for Session {
 
 fn resolve(root: &Path, out: &Path, name: &str) -> PathBuf {
     match name.strip_prefix("out/") {
-        Some(name) => out.join(name),
+        Some(name) => mme::effect_file(out, name),
         None => mme::effect_file(root, name),
     }
 }
@@ -469,6 +444,7 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
         let result = (|| {
             check_dialog(step, out)?;
             let session = &mut runner.doc;
+            session.check_action(step.name)?;
             let editor = &mut session.editor;
             match step.name {
                 "answer file" => {
@@ -533,7 +509,7 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
                 "drop" if a[0].to_ascii_lowercase().ends_with(".vsq") => {
                     session.lip_sync(&a[0], true, step.line, &mut logs)?
                 }
-                "drop" => session.drop_file(&a[0])?,
+                "drop" => session.drop_file(&a[0], &mut read)?,
                 _ => {
                     if matches!(step.name, "save pmd" | "save pmd refused")
                         && resolve(root, out, &a[0]).is_file()

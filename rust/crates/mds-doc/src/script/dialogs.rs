@@ -328,48 +328,23 @@ impl EnglishDialog {
     /// boxes, the edit mode 0, and bone 0 alone selected.
     pub(super) fn open(doc: &mut Document) -> Result<EnglishDialog, String> {
         let i = doc.active().ok_or("no model selected")?;
-        let ModelFile::Pmd(pmd) = &doc.models[i] else {
-            return Err("the English name dialog on a model that is not a PMD".into());
-        };
-        let en = pmd
-            .extension
-            .as_ref()
-            .and_then(|x| x.english.as_ref())
-            .ok_or("a PMD without English names")?;
-        let first = |v: Option<&String>| v.cloned().unwrap_or_default();
-        let comment = en.comment.text.replace("\r\n", "\n").replace('\n', "\r\n");
+        let names = doc.models[i].english_names().ok_or("no English names")?;
+        let comment = names.comment.replace("\r\n", "\n").replace('\n', "\r\n");
+        let first = |c: usize| names.lists[c].first().cloned().unwrap_or_default();
         let d = EnglishDialog {
             texts: [
                 doc.pmm.models[i].name_en.text.clone(),
                 comment,
-                first(en.bone_names.first().map(|n| &n.text)),
-                first(en.morph_names.first().map(|n| &n.text)),
-                first(en.group_names.first().map(|n| &n.text)),
+                first(0),
+                first(1),
+                first(2),
             ],
             cursors: [0; 3],
-            counts: [
-                en.bone_names.len(),
-                en.morph_names.len(),
-                en.group_names.len(),
-            ],
+            counts: names.lists.each_ref().map(Vec::len),
         };
         doc.apply(Command::SetEditMode(0)).map_err(e)?;
         doc.apply(Command::SelectBones(vec![0])).map_err(e)?;
         Ok(d)
-    }
-
-    /// The names of combo `c` of the selected PMD.
-    fn names(doc: &Document, c: usize) -> Vec<String> {
-        let e = doc.active().and_then(|i| match &doc.models[i] {
-            ModelFile::Pmd(p) => p.extension.as_ref()?.english.as_ref(),
-            _ => None,
-        });
-        let Some(e) = e else { return Vec::new() };
-        match c {
-            0 => e.bone_names.iter().map(|n| n.text.clone()).collect(),
-            1 => e.morph_names.iter().map(|n| n.text.clone()).collect(),
-            _ => e.group_names.iter().map(|n| n.text.clone()).collect(),
-        }
     }
 
     /// `CollectEnglishNameEdit` of box `which` (0 model, 1 comment, 2 bone,
@@ -422,9 +397,10 @@ impl EnglishDialog {
                 }
                 self.commit(doc, 2 + combo)?;
                 self.cursors[combo] = i;
-                self.texts[2 + combo] = Self::names(doc, combo)[i].clone();
+                let m = doc.active().ok_or("no model selected")?;
+                let names = doc.models[m].english_names().ok_or("no English names")?;
+                self.texts[2 + combo] = names.lists[combo].get(i).ok_or("no such item")?.clone();
                 if combo == 0 {
-                    let m = doc.active().ok_or("no model selected")?;
                     let kind = match &doc.models[m] {
                         ModelFile::Pmd(p) => p.bones.get(i).map_or(0, |b| b.kind),
                         _ => 0,

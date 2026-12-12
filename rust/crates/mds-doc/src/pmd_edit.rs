@@ -1,11 +1,10 @@
-//! The model edits that the PMD writer ("save enhanced model", menu 263,
-//! `SaveEnhancedModel`, `src/window/enhance_model_io.cpp`) saves: the
-//! English names, the toon file names and the physics model of a PMD.
+//! Model edits made in the enhancement dialogs. Both PMX and PMD keep the
+//! edits in memory. Only a PMD can be saved with menu 263.
 
 use crate::add_model::sjis;
 use crate::{not, Document, Error, ModelFile, PhysicsField};
 use mds_formats::pmd::{Joint, Pmd, Rigid};
-use mds_formats::text::{decode_sjis, FixedSjis};
+use mds_formats::text::{decode_sjis, FixedSjis, PmxText};
 
 /// The English name the dialog of menu 259 edits
 /// (`CollectEnglishNameEdit`, `src/window/english_name_dialog.cpp` 118-205,
@@ -18,11 +17,69 @@ pub enum EnglishName {
     Comment,
     /// Bone `n`, at most 19 bytes.
     Bone(u32),
-    /// Morph `n` of the PMD, `n >= 1` (the base morph has none), at most 19
-    /// bytes.
+    /// Morph `n`, at most 19 bytes. The combo skips slot zero in both formats.
     Morph(u32),
-    /// Bone group `n` of the PMD (`Pmd::bone_groups`), at most 49 bytes.
+    /// Editable group `n`, after the fixed display groups, at most 49 bytes.
     Group(u32),
+}
+
+/// Comment and combo entries of the English name dialog. The model name
+/// itself comes from the current project, which can override the model file.
+pub struct EnglishNames {
+    pub comment: String,
+    pub lists: [Vec<String>; 3],
+}
+
+impl ModelFile {
+    /// `InitEnglishNameDialog` skips morph zero and the fixed display groups.
+    /// In pmx_load.cpp editable groups start at PMX frame 2, with or without
+    /// the extra Facial group inserted into the runtime table.
+    pub fn english_names(&self) -> Option<EnglishNames> {
+        match self {
+            Self::Pmd(p) => {
+                let e = p.extension.as_ref()?.english.as_ref()?;
+                Some(EnglishNames {
+                    comment: e.comment.text.clone(),
+                    lists: [
+                        e.bone_names.iter().map(|n| n.text.clone()).collect(),
+                        e.morph_names.iter().map(|n| n.text.clone()).collect(),
+                        e.group_names.iter().map(|n| n.text.clone()).collect(),
+                    ],
+                })
+            }
+            Self::Pmx(p) => Some(EnglishNames {
+                comment: p.comment_en.text.clone(),
+                lists: [
+                    p.bones.iter().map(|b| b.name_en.text.clone()).collect(),
+                    if p.frames.iter().flat_map(|f| &f.entries).any(|e| e.0 != 0) {
+                        p.morphs
+                            .iter()
+                            .skip(1)
+                            .map(|m| m.name_en.text.clone())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    p.frames
+                        .iter()
+                        .skip(2)
+                        .map(|g| g.name_en.text.clone())
+                        .collect(),
+                ],
+            }),
+            Self::Missing => None,
+        }
+    }
+}
+
+/// PMX writers emit the raw bytes, so a changed name needs both representations.
+fn pmx_text(text: String, encoding: u8) -> PmxText {
+    let raw = if encoding == 0 {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    } else {
+        text.as_bytes().to_vec()
+    };
+    PmxText { raw, text }
 }
 
 /// `strcpy_s`: the bytes and a NUL; the rest of the buffer keeps what it
@@ -55,49 +112,86 @@ impl Document {
         }
     }
 
-    /// [`crate::Command::SetEnglishName`]. The C++ writes the name on OK and
-    /// on cancel alike; a PMX model takes only [`EnglishName::Model`], which
-    /// the PMM saves (its other English names are never saved).
+    /// OK and cancel both commit the boxes. The project mirrors only the
+    /// model name. Other changes stay with the loaded model.
     pub(crate) fn set_english_name(&mut self, name: EnglishName, text: &str) -> Result<(), Error> {
         let i = self.active_model()?;
+        let limit = match name {
+            EnglishName::Comment => 255,
+            EnglishName::Group(_) => 49,
+            _ => 19,
+        };
+        let mut raw = cut(text, limit);
+        if name == EnglishName::Comment {
+            raw.retain(|&b| b != b'\r');
+        }
+        if let ModelFile::Pmx(p) = &mut self.models[i] {
+            let target = match name {
+                EnglishName::Model => &mut p.name_en,
+                EnglishName::Comment => &mut p.comment_en,
+                EnglishName::Bone(n) => {
+                    &mut p
+                        .bones
+                        .get_mut(n as usize)
+                        .ok_or(not("no such bone"))?
+                        .name_en
+                }
+                EnglishName::Morph(n) => {
+                    if n == 0 || !p.frames.iter().flat_map(|f| &f.entries).any(|e| e.0 != 0) {
+                        return Err(not("no editable morph"));
+                    }
+                    &mut p
+                        .morphs
+                        .get_mut(n as usize)
+                        .ok_or(not("no such morph"))?
+                        .name_en
+                }
+                EnglishName::Group(n) => {
+                    &mut p
+                        .frames
+                        .get_mut(2..)
+                        .and_then(|groups| groups.get_mut(n as usize))
+                        .ok_or(not("no such bone group"))?
+                        .name_en
+                }
+            };
+            if target.text != text {
+                *target = pmx_text(decode_sjis(&raw), p.globals[0]);
+            }
+        } else {
+            let (_, pmd) = self.selected_pmd()?;
+            let e = pmd
+                .extension
+                .as_mut()
+                .and_then(|x| x.english.as_mut())
+                .ok_or(not("a PMD without English names"))?;
+            match name {
+                EnglishName::Model => strcpy(&mut e.name, &raw)?,
+                EnglishName::Comment => strcpy(&mut e.comment, &raw)?,
+                EnglishName::Bone(n) => strcpy(
+                    e.bone_names
+                        .get_mut(n as usize)
+                        .ok_or(not("no such bone"))?,
+                    &raw,
+                )?,
+                EnglishName::Morph(n) => strcpy(
+                    n.checked_sub(1)
+                        .and_then(|n| e.morph_names.get_mut(n as usize))
+                        .ok_or(not("no such morph"))?,
+                    &raw,
+                )?,
+                EnglishName::Group(n) => strcpy(
+                    e.group_names
+                        .get_mut(n as usize)
+                        .ok_or(not("no such bone group"))?,
+                    &raw,
+                )?,
+            }
+        }
         if name == EnglishName::Model {
-            self.pmm.models[i].name_en = mds_formats::text::Sjis::from_raw(cut(text, 19));
-            if !matches!(self.models[i], ModelFile::Pmd(_)) {
-                return Ok(());
-            }
+            self.pmm.models[i].name_en = mds_formats::text::Sjis::from_raw(raw);
         }
-        let (_, pmd) = self.selected_pmd()?;
-        let e = pmd
-            .extension
-            .as_mut()
-            .and_then(|x| x.english.as_mut())
-            .ok_or(not("a PMD without English names"))?;
-        let at = |n: u32| n as usize;
-        match name {
-            EnglishName::Model => strcpy(&mut e.name, &cut(text, 19)),
-            EnglishName::Comment => {
-                let mut raw = cut(text, 255);
-                raw.retain(|&b| b != b'\r');
-                strcpy(&mut e.comment, &raw)
-            }
-            EnglishName::Bone(n) => strcpy(
-                e.bone_names.get_mut(at(n)).ok_or(not("no such bone"))?,
-                &cut(text, 19),
-            ),
-            EnglishName::Morph(n) => strcpy(
-                at(n)
-                    .checked_sub(1)
-                    .and_then(|n| e.morph_names.get_mut(n))
-                    .ok_or(not("no such morph"))?,
-                &cut(text, 19),
-            ),
-            EnglishName::Group(n) => strcpy(
-                e.group_names
-                    .get_mut(at(n))
-                    .ok_or(not("no such bone group"))?,
-                &cut(text, 49),
-            ),
-        }
+        Ok(())
     }
 
     /// [`crate::Command::SetToonFileNames`].

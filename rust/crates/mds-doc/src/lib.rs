@@ -136,7 +136,7 @@ pub use accessory::vac_mesh_name;
 pub use global::{GlobalClipboard, GlobalTrack};
 pub use model::ModelClipboard;
 pub use panel::{ModelFlag, ViewOption};
-pub use pmd_edit::EnglishName;
+pub use pmd_edit::{EnglishName, EnglishNames};
 
 use mds_formats::pmd::Pmd;
 use mds_formats::pmm::Pmm;

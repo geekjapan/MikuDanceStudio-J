@@ -506,10 +506,10 @@ fn ground_shadow_edit_keeps_the_slider_and_the_projected_material_separate() {
     for (text, expected) in [
         ("1.2345678", 1.23456),
         ("-0.25", -0.25),
-        ("2.5", 2.5),
         ("  .75x", 0.75),
         ("1e-2", 0.01),
         ("abc", 0.0),
+        ("2.5", 2.5),
     ] {
         let previous = value(&rig);
         draw(&mut rig, vec![request(field, Action::Focus, None)]);
@@ -529,6 +529,10 @@ fn ground_shadow_edit_keeps_the_slider_and_the_projected_material_separate() {
         assert_eq!(bar.numeric_value(), Some(200.0));
         assert!(rig.saved() == original);
     }
+    draw(&mut rig, vec![request(field, Action::Focus, None)]);
+    draw(&mut rig, vec![Event::Text("9".into())]);
+    draw(&mut rig, vec![request(slider, Action::Focus, None)]);
+    assert_eq!(value(&rig), 2.5);
     assert!(!rig.editor.modified);
     let Some(gpu) = mds_render::Gpu::new().unwrap() else {
         eprintln!("SKIP: no wgpu adapter");

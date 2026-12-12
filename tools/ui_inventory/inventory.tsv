@@ -35,10 +35,10 @@ menu:251	menu	ﾎﾞｰﾝﾌﾚｰﾑ位置角度補正(Rｷｰ)	multiply of bo
 menu:252	menu	表情大きさ補正(&T)	multiply of facial expression(&T)	src/window/command_view_menu.cpp:814	edit	ui::edit::multiply_morph
 menu:219	menu	ｾﾝﾀｰ位置ﾊﾞｲｱｽ付加(&B)	apply center position bias(&B)	src/window/command_file_menu.cpp:1042	edit	ui::edit::center_bias
 menu:212	menu	出力サイズ(&O)	screen size(&O)	src/window/command_file_menu.cpp:1008	view	ui::view::screen_size
-menu:280	menu	別窓(&W)	separate window(&W)	src/window/command_view_menu.cpp:1367	view	
-menu:281	menu	別窓最前列表示(&F)	to the fore(&F)	src/window/command_view_menu.cpp:1380	view	
+menu:280	menu	別窓(&W)	separate window(&W)	src/window/command_view_menu.cpp:1367	view	ui::view::update
+menu:281	menu	別窓最前列表示(&F)	to the fore(&F)	src/window/command_view_menu.cpp:1380	view	ui::view::update
 menu:247	menu	ﾓﾃﾞﾙ編集時ｶﾒﾗ･照明追従(&C)	camera & lighting tracking(&C)	src/window/command_file_menu.cpp:1769	view	ui::view::toggle_follow_camera
-menu:211	menu	情報表示(&D)	information display(&D)	src/window/command_dispatch.cpp:487	view	
+menu:211	menu	情報表示(&D)	information display(&D)	src/window/command_dispatch.cpp:487	view	Command::SetViewOption
 menu:215	menu	座標軸表示(&G)	display coordinate axis(&G)	src/window/command_dispatch.cpp:528	view	Command::SetViewOption
 menu:221	menu	地面影表示(&S)	display ground shadow(&S)	src/window/command_file_menu.cpp:1095	view	Command::SetViewOption
 menu:248	menu	地面影色設定(&X)	ground shadow color(&X)	src/window/command_file_menu.cpp:2097	view	ui::view::open_shadow_color
@@ -253,7 +253,7 @@ ctl:547	edit	<kReadoutRotXEdit>	<kReadoutRotXEdit>	src/window/command_frame_regi
 ctl:548	edit	<kReadoutRotYEdit>	<kReadoutRotYEdit>	src/window/command_frame_register.cpp:691	camera-panel	ui::camera_panel::commit_readout
 ctl:549	edit	<kReadoutRotZEdit>	<kReadoutRotZEdit>	src/window/command_frame_register.cpp:692	camera-panel	ui::camera_panel::commit_readout
 ctl:550	edit	<kReadoutDistEdit>	<kReadoutDistEdit>	src/window/command_frame_register.cpp:693	camera-panel	ui::camera_panel::commit_readout
-ctl:551	toggle	情　報	info	src/window/command_frame_register.cpp:835	view	
+ctl:551	toggle	情　報	info	src/window/command_frame_register.cpp:835	view	Command::SetViewOption
 ctl:552	toggle	省エネ	low pow	src/window/command_frame_register.cpp:849	view	ui::view::update
 ctl:553	button	Go	Go	src/window/command_frame_register.cpp:697	timeline	ui::timeline::go
 ctl:554	edit	<kGotoFrameEdit>	<kGotoFrameEdit>	src/window/command_frame_register.cpp:861	timeline	ui::timeline::toolbar

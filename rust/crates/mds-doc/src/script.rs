@@ -142,8 +142,16 @@ fn e(e: Error) -> String {
     e.to_string()
 }
 
+const SCRIPT_CENTER: (i32, i32) = (1265, 515);
+
 /// A document-only replay and the application's live editor share the command handlers.
 pub trait Host: BorrowMut<Document> {
+    /// Win32 points in the hidden script window, independent of the
+    /// dimensions used to position media in a host's back buffer.
+    fn drag_center(&self) -> (i32, i32) {
+        SCRIPT_CENTER
+    }
+
     fn apply_command(&mut self, cmd: Command) -> Result<(), String> {
         self.borrow_mut().apply(cmd).map_err(e)
     }
@@ -166,7 +174,16 @@ pub trait Host: BorrowMut<Document> {
         frames.pump(self.borrow_mut(), 1.0 / 30.0, read)
     }
 }
-impl Host for Document {}
+impl Host for Document {
+    fn drag_center(&self) -> (i32, i32) {
+        self.edit.viewport.map_or(SCRIPT_CENTER, |v| {
+            (
+                v.hide_right.midpoint(v.hide_left),
+                v.hide_top.midpoint(v.hide_bottom),
+            )
+        })
+    }
+}
 
 impl Runner {
     /// The scene the application starts with.
@@ -685,13 +702,7 @@ impl<H: Host> Runner<H> {
                     _ => return Err(format!("bad view drag modifier {modifier}")),
                 };
                 let pixels = |v: &str| v.parse::<i32>().map_err(|_| format!("bad pixel delta {v}"));
-                // Use the measured Win32 script window centre when no host supplies a viewport.
-                let (x, y) = self.doc.edit.viewport.map_or((1265, 515), |v| {
-                    (
-                        v.hide_right.midpoint(v.hide_left),
-                        v.hide_top.midpoint(v.hide_bottom),
-                    )
-                });
+                let (x, y) = self.doc.drag_center();
                 let (dx, dy) = (drag_delta(x, pixels(dx)?), drag_delta(y, pixels(dy)?));
                 // ViewDrag advances one frame each on press, hold and release.
                 self.frame(read)?;

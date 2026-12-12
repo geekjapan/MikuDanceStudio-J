@@ -4952,12 +4952,12 @@ unsafe extern "C" fn vsir_operand_is_descriptor(
 }
 #[inline]
 unsafe extern "C" fn vsir_operand_is_constant(mut operand: *const vsir_operand) -> bool {
-    return (*operand).r#type.0 == vsir_register_type::VSIR_REGISTER_IMMCONST.0
+    return (*crate::required(operand)).r#type.0 == vsir_register_type::VSIR_REGISTER_IMMCONST.0
         || (*operand).r#type.0 == vsir_register_type::VSIR_REGISTER_IMMCONST64.0;
 }
 #[inline]
 unsafe extern "C" fn vsir_operand_is_undef(mut operand: *const vsir_operand) -> bool {
-    return (*operand).r#type.0 == vsir_register_type::VSIR_REGISTER_UNDEF.0;
+    return (*crate::required(operand)).r#type.0 == vsir_register_type::VSIR_REGISTER_UNDEF.0;
 }
 #[inline]
 unsafe extern "C" fn vsir_operand_is_constant_or_undef(
@@ -32763,7 +32763,7 @@ unsafe extern "C" fn rb_postorder_head(mut iter: *mut rb_entry) -> *mut rb_entry
 }
 #[inline]
 unsafe extern "C" fn rb_postorder_next(mut iter: *mut rb_entry) -> *mut rb_entry {
-    if (*iter).parent.is_null() {
+    if (*crate::required(iter)).parent.is_null() {
         return ::core::ptr::null_mut::<rb_entry>();
     }
     if iter == (*(*iter).parent).right || (*(*iter).parent).right.is_null() {
@@ -33586,7 +33586,7 @@ unsafe extern "C" fn spirv_parser_parse_operand(
         );
         return r#false != 0;
     }
-    if (*info).category.0
+    if (*crate::required(info)).category.0
         == spirv_parser_operand_category::SPIRV_PARSER_OPERAND_CATEGORY_BIT_ENUM.0
     {
         word = spirv_parser_read_u32(parser);
@@ -33613,7 +33613,7 @@ unsafe extern "C" fn spirv_parser_parse_operand(
                 parser,
                 buffer,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                (*e).name,
+                (*crate::required(e)).name,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             j = 0 as uint32_t;
@@ -33662,7 +33662,7 @@ unsafe extern "C" fn spirv_parser_parse_operand(
                 } else {
                     b" \0".as_ptr() as *const ::core::ffi::c_char
                 },
-                (*e).name,
+                (*crate::required(e)).name,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             i = i.wrapping_add(1);
@@ -33691,7 +33691,7 @@ unsafe extern "C" fn spirv_parser_parse_operand(
                 return r#false != 0;
             }
             j = 0 as uint32_t;
-            while (j as size_t) < (*e).parameter_count {
+            while (j as size_t) < (*crate::required(e)).parameter_count {
                 if !spirv_parser_parse_operand(
                     parser,
                     buffer,
@@ -33737,7 +33737,7 @@ unsafe extern "C" fn spirv_parser_parse_operand(
             parser,
             buffer,
             b" \0".as_ptr() as *const ::core::ffi::c_char,
-            (*e).name,
+            (*crate::required(e)).name,
             b"\0".as_ptr() as *const ::core::ffi::c_char,
         );
         i = 0 as uint32_t;
@@ -38353,7 +38353,7 @@ unsafe extern "C" fn vkd3d_symbol_make_sampler(
         0 as ::core::ffi::c_int,
         ::core::mem::size_of::<C2Rust_Unnamed_6>(),
     );
-    (*symbol).key.sampler.id = (*reg).idx[0usize].offset;
+    (*symbol).key.sampler.id = (*crate::required(reg)).idx[0usize].offset;
 }
 unsafe extern "C" fn vkd3d_symbol_make_combined_sampler(
     mut symbol: *mut vkd3d_symbol,
@@ -38456,7 +38456,7 @@ unsafe extern "C" fn spirv_compiler_get_entry_point_name(
     };
 }
 unsafe extern "C" fn spirv_compiler_destroy(mut compiler: *mut spirv_compiler) {
-    vkd3d_free((*compiler).output_info as *mut ::core::ffi::c_void);
+    vkd3d_free((*crate::required(compiler)).output_info as *mut ::core::ffi::c_void);
     vkd3d_free((*compiler).push_constants as *mut ::core::ffi::c_void);
     vkd3d_free((*compiler).descriptor_offset_ids as *mut ::core::ffi::c_void);
     vkd3d_free((*compiler).spirv_parameter_info as *mut ::core::ffi::c_void);
@@ -38584,7 +38584,7 @@ unsafe extern "C" fn spirv_compiler_create(
         vkd3d_shader_structure_type::VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO,
     ) as *const vkd3d_shader_spirv_target_info;
     if !target_info.is_null() {
-        match (*target_info).environment {
+        match (*crate::required(target_info)).environment {
             vkd3d_shader_spirv_environment::VKD3D_SHADER_SPIRV_ENVIRONMENT_OPENGL_4_5
             | vkd3d_shader_spirv_environment::VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0
             | vkd3d_shader_spirv_environment::VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_1 => {}
@@ -38654,7 +38654,7 @@ unsafe extern "C" fn spirv_compiler_create(
             (*compile_info).next as *const vkd3d_struct,
             vkd3d_shader_structure_type::VKD3D_SHADER_STRUCTURE_TYPE_TRANSFORM_FEEDBACK_INFO,
         ) as *const vkd3d_shader_transform_feedback_info;
-        (*compiler).shader_interface = *shader_interface;
+        (*compiler).shader_interface = *crate::required(shader_interface);
         if (*shader_interface).push_constant_buffer_count != 0 {
             (*compiler).push_constants = vkd3d_calloc(
                 (*shader_interface).push_constant_buffer_count as size_t,
@@ -38677,7 +38677,7 @@ unsafe extern "C" fn spirv_compiler_create(
             vkd3d_shader_structure_type::VKD3D_SHADER_STRUCTURE_TYPE_DESCRIPTOR_OFFSET_INFO,
         ) as *const vkd3d_shader_descriptor_offset_info;
         if !offset_info.is_null() {
-            (*compiler).offset_info = *offset_info;
+            (*compiler).offset_info = *crate::required(offset_info);
             if (*compiler).offset_info.descriptor_table_count != 0
                 && {
                     (*compiler).descriptor_offset_ids = vkd3d_calloc(
@@ -39337,7 +39337,7 @@ unsafe extern "C" fn spirv_compiler_get_descriptor_binding(
                     range,
                 );
                 let mut range_str: *const ::core::ffi::c_char = if !buffer.is_null() {
-                    (*buffer).buffer
+                    (*crate::required(buffer)).buffer
                 } else {
                     b"\0".as_ptr() as *const ::core::ffi::c_char
                 };
@@ -39422,7 +39422,7 @@ unsafe extern "C" fn spirv_compiler_put_symbol(
     if rb_put(
         &raw mut (*compiler).symbol_table,
         s as *const ::core::ffi::c_void,
-        &raw mut (*s).entry,
+        &raw mut (*crate::required(s)).entry,
     ) == -1 as ::core::ffi::c_int
     {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
@@ -40176,7 +40176,7 @@ unsafe extern "C" fn spirv_compiler_emit_spec_constant(
     >();
     info = get_spec_constant_info(name);
     default_value = if !info.is_null() {
-        (*info).default_value.u
+        (*crate::required(info)).default_value.u
     } else {
         0 as uint32_t
     };
@@ -40214,7 +40214,7 @@ unsafe extern "C" fn spirv_compiler_emit_spec_constant(
             b"%s\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*info).debug_name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(info)).debug_name) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -40574,7 +40574,7 @@ unsafe extern "C" fn spirv_compiler_get_register_info(
                 .as_ptr(),
         );
     }
-    if (*reg).r#type.0 == vsir_register_type::VSIR_REGISTER_TEMP.0 {
+    if (*crate::required(reg)).r#type.0 == vsir_register_type::VSIR_REGISTER_TEMP.0 {
         if !((*reg).idx[0usize].offset < (*compiler).temp_count) {
             let vkd3d_dbg_class_0: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
             let mut vkd3d_dbg_channel_0: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -40772,10 +40772,10 @@ unsafe extern "C" fn spirv_compiler_get_descriptor_index(
     mut binding_base_idx: ::core::ffi::c_uint,
     mut resource_type: vkd3d_shader_resource_type,
 ) -> uint32_t {
-    let mut array_key: *const vkd3d_symbol_descriptor_array = &raw const (*array_symbol)
+    let mut array_key: *const vkd3d_symbol_descriptor_array = &raw const (*crate::required(array_symbol))
         .key
         .descriptor_array;
-    let mut index: vsir_register_index = (*reg).idx[1usize];
+    let mut index: vsir_register_index = (*crate::required(reg)).idx[1usize];
     let mut push_constant_index: ::core::ffi::c_uint = 0;
     let mut index_id: uint32_t = 0;
     push_constant_index = (*array_key).push_constant_index;
@@ -41746,7 +41746,7 @@ unsafe extern "C" fn spirv_compiler_emit_constant_array(
     length_id = spirv_compiler_get_constant_uint(compiler, element_count as uint32_t);
     type_id = vkd3d_spirv_get_op_type_array(builder, elem_type_id, length_id);
     if !type_id_out.is_null() {
-        *type_id_out = type_id;
+        *crate::required(type_id_out) = type_id;
     }
     if (*icb).is_null {
         return vkd3d_spirv_get_op_constant_null(builder, type_id);
@@ -42024,7 +42024,7 @@ unsafe extern "C" fn spirv_compiler_emit_load_src(
 ) -> uint32_t {
     return spirv_compiler_emit_load_reg(
         compiler,
-        &raw const (*src).reg,
+        &raw const (*crate::required(src)).reg,
         (*src).swizzle,
         write_mask,
     );
@@ -43372,7 +43372,7 @@ unsafe extern "C" fn get_spirv_builtin_for_register(
     {
         if vkd3d_register_builtins[i as usize].reg_type.0 == reg_type.0 {
             if !storage_class.is_null() {
-                *storage_class = vkd3d_register_builtins[i as usize].storage_class;
+                *crate::required(storage_class) = vkd3d_register_builtins[i as usize].storage_class;
             }
             return &raw const (*(&raw const vkd3d_register_builtins
                 as *const C2Rust_Unnamed_11)
@@ -43606,7 +43606,7 @@ unsafe extern "C" fn spirv_compiler_decorate_xfb_output(
     i = 0 as ::core::ffi::c_uint;
     while xfb_element != (*xfb_info).elements.offset(i as isize) {
         if (*(*xfb_info).elements.offset(i as isize)).output_slot as ::core::ffi::c_int
-            == (*xfb_element).output_slot as ::core::ffi::c_int
+            == (*crate::required(xfb_element)).output_slot as ::core::ffi::c_int
         {
             offset = offset
                 .wrapping_add(
@@ -43617,7 +43617,7 @@ unsafe extern "C" fn spirv_compiler_decorate_xfb_output(
         }
         i = i.wrapping_add(1);
     }
-    if (*xfb_element).component_index as ::core::ffi::c_int != 0
+    if (*crate::required(xfb_element)).component_index as ::core::ffi::c_int != 0
         || (*xfb_element).component_count as ::core::ffi::c_uint > component_count
     {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -43727,7 +43727,7 @@ unsafe extern "C" fn spirv_compiler_emit_builtin_variable_v(
             .wrapping_mul(::core::mem::size_of::<::core::ffi::c_uint>()),
     );
     array_sizes = &raw mut sizes as *mut ::core::ffi::c_uint;
-    sizes[0usize] = if sizes[0usize] >= (*builtin).spirv_array_size {
+    sizes[0usize] = if sizes[0usize] >= (*crate::required(builtin)).spirv_array_size {
         sizes[0usize]
     } else {
         (*builtin).spirv_array_size
@@ -43775,7 +43775,7 @@ unsafe extern "C" fn spirv_compiler_emit_builtin_variable(
 unsafe extern "C" fn needs_private_io_variable(
     mut builtin: *const vkd3d_spirv_builtin,
 ) -> bool {
-    return !builtin.is_null() && { (*builtin).fixup_pfn }.is_some();
+    return !builtin.is_null() && { (*crate::required(builtin)).fixup_pfn }.is_some();
 }
 unsafe extern "C" fn spirv_compiler_emit_io_register(
     mut compiler: *mut spirv_compiler,
@@ -43918,7 +43918,7 @@ unsafe extern "C" fn spirv_compiler_emit_io_register(
     );
     spirv_compiler_emit_register_execution_mode(compiler, (*reg).r#type);
     spirv_compiler_emit_register_debug_name(builder, id, reg);
-    write_mask = vkd3d_write_mask_from_component_count((*builtin).component_count)
+    write_mask = vkd3d_write_mask_from_component_count((*crate::required(builtin)).component_count)
         as uint32_t;
     vkd3d_symbol_set_register_info(
         &raw mut reg_symbol,
@@ -44038,7 +44038,7 @@ unsafe extern "C" fn spirv_compiler_emit_input(
         );
         symbol = spirv_compiler_emit_io_register(compiler, &raw mut dst);
         vkd3d_symbol_make_io(&raw mut reg_symbol, reg_type, element_idx);
-        reg_symbol.id = (*symbol).id;
+        reg_symbol.id = (*crate::required(symbol)).id;
         reg_symbol.info.reg = (*symbol).info.reg;
         spirv_compiler_put_symbol(compiler, &raw mut reg_symbol);
         return;
@@ -44059,7 +44059,7 @@ unsafe extern "C" fn spirv_compiler_emit_input(
     }
     write_mask = (*signature_element).mask as uint32_t;
     if !builtin.is_null() {
-        data_type = (*builtin).data_type;
+        data_type = (*crate::required(builtin)).data_type;
         input_component_count = (*builtin).component_count;
     } else {
         data_type = vsir_data_type_from_component_type(
@@ -44198,7 +44198,7 @@ unsafe extern "C" fn spirv_compiler_emit_input(
     );
     reg_symbol.info.reg.is_aggregate = array_sizes[0usize] != 0
         || array_sizes[1usize] != 0;
-    if !(builtin.is_null() || (*builtin).spirv_array_size == 0
+    if !(builtin.is_null() || (*crate::required(builtin)).spirv_array_size == 0
         || use_private_var as ::core::ffi::c_int != 0 || array_sizes[0usize] != 0
         || array_sizes[1usize] != 0)
     {
@@ -44269,7 +44269,7 @@ unsafe extern "C" fn spirv_compiler_emit_input(
             SpvMemoryAccessMask_::SpvMemoryAccessMaskNone.0 as ::core::ffi::c_int
                 as uint32_t,
         );
-        if !builtin.is_null() && { (*builtin).fixup_pfn }.is_some() {
+        if !builtin.is_null() && { (*crate::required(builtin)).fixup_pfn }.is_some() {
             val_id = (*builtin)
                 .fixup_pfn
                 .expect("non-null function pointer")(compiler, val_id);
@@ -44367,12 +44367,12 @@ unsafe extern "C" fn spirv_compiler_emit_shader_phase_builtin_variable(
     let mut variable_id: *mut uint32_t = ::core::ptr::null_mut::<uint32_t>();
     let mut id: uint32_t = 0;
     variable_id = ::core::ptr::null_mut::<uint32_t>();
-    if (*builtin).spirv_builtin.0 == SpvBuiltIn_::SpvBuiltInTessLevelOuter.0 {
+    if (*crate::required(builtin)).spirv_builtin.0 == SpvBuiltIn_::SpvBuiltInTessLevelOuter.0 {
         variable_id = &raw mut (*compiler).hs.tess_level_outer_id;
     } else if (*builtin).spirv_builtin.0 == SpvBuiltIn_::SpvBuiltInTessLevelInner.0 {
         variable_id = &raw mut (*compiler).hs.tess_level_inner_id;
     }
-    if !variable_id.is_null() && *variable_id != 0 {
+    if !variable_id.is_null() && *crate::required(variable_id) != 0 {
         return *variable_id;
     }
     id = spirv_compiler_emit_builtin_variable_v(
@@ -44392,7 +44392,7 @@ unsafe extern "C" fn spirv_compiler_emit_shader_phase_builtin_variable(
         );
     }
     if !variable_id.is_null() {
-        *variable_id = id;
+        *crate::required(variable_id) = id;
     }
     return id;
 }
@@ -44481,7 +44481,7 @@ unsafe extern "C" fn spirv_compiler_emit_output(
     component_idx = vsir_write_mask_get_component_idx(write_mask);
     output_component_count = vsir_write_mask_component_count(write_mask);
     if !builtin.is_null() {
-        data_type = (*builtin).data_type;
+        data_type = (*crate::required(builtin)).data_type;
         if (*builtin).spirv_array_size == 0 {
             output_component_count = (*builtin).component_count;
         }
@@ -44672,7 +44672,7 @@ unsafe extern "C" fn spirv_compiler_emit_output(
     );
     reg_symbol.info.reg.is_aggregate = array_sizes[0usize] != 0
         || array_sizes[1usize] != 0;
-    if !(builtin.is_null() || (*builtin).spirv_array_size == 0
+    if !(builtin.is_null() || (*crate::required(builtin)).spirv_array_size == 0
         || use_private_variable as ::core::ffi::c_int != 0 || array_sizes[0usize] != 0
         || array_sizes[1usize] != 0)
     {
@@ -45082,7 +45082,7 @@ unsafe extern "C" fn spirv_compiler_get_current_function_location(
     let mut phase: *const vkd3d_shader_phase = ::core::ptr::null::<vkd3d_shader_phase>();
     phase = spirv_compiler_get_current_shader_phase(compiler);
     if !phase.is_null() {
-        return (*phase).function_location;
+        return (*crate::required(phase)).function_location;
     }
     return (*builder).main_function_location;
 }
@@ -46098,7 +46098,7 @@ unsafe extern "C" fn spirv_compiler_emit_cbv_declaration(
         ) as ::core::ffi::c_uint;
     push_cb = spirv_compiler_find_push_constant_buffer(compiler, range);
     if !push_cb.is_null() {
-        if size_in_bytes > (*push_cb).pc.size {
+        if size_in_bytes > (*crate::required(push_cb)).pc.size {
             spirv_compiler_warning_(
                 compiler,
                 vkd3d_shader_error::VKD3D_SHADER_WARNING_SPV_INVALID_SIZE,
@@ -46313,7 +46313,7 @@ unsafe extern "C" fn spirv_compiler_enable_resource_type(
     if resource_type_info.is_null() {
         return ::core::ptr::null::<vkd3d_spirv_resource_type>();
     }
-    if (*resource_type_info).capability.0 != 0 {
+    if (*crate::required(resource_type_info)).capability.0 != 0 {
         vkd3d_spirv_enable_capability(builder, (*resource_type_info).capability);
     }
     if is_uav as ::core::ffi::c_int != 0 && (*resource_type_info).uav_capability.0 != 0 {
@@ -46376,7 +46376,7 @@ unsafe extern "C" fn spirv_compiler_get_image_type_id(
             vkd3d_shader_descriptor_type::VKD3D_SHADER_DESCRIPTOR_TYPE_UAV,
             range,
         );
-        uav_read = (*d).flags
+        uav_read = (*crate::required(d)).flags
             & vkd3d_shader_descriptor_info_flag::VKD3D_SHADER_DESCRIPTOR_INFO_FLAG_UAV_READ
                 .0 != 0;
         uav_atomics = (*d).flags
@@ -46399,7 +46399,7 @@ unsafe extern "C" fn spirv_compiler_get_image_type_id(
     return vkd3d_spirv_get_op_type_image(
         builder,
         sampled_type_id,
-        (*resource_type_info).dim,
+        (*crate::required(resource_type_info)).dim,
         2 as uint32_t,
         (*resource_type_info).arrayed,
         (*resource_type_info).ms,
@@ -50195,7 +50195,7 @@ unsafe extern "C" fn spirv_compiler_emit_deriv_instruction(
         );
         return;
     }
-    if (*info).needs_derivative_control {
+    if (*crate::required(info)).needs_derivative_control {
         vkd3d_spirv_enable_capability(
             builder,
             SpvCapability_::SpvCapabilityDerivativeControl,
@@ -50416,7 +50416,7 @@ unsafe extern "C" fn spirv_compiler_prepare_image(
     if symbol.is_null() {
         symbol = spirv_compiler_find_resource(compiler, resource_reg);
     }
-    if !(*symbol).descriptor_array.is_null() {
+    if !(*crate::required(symbol)).descriptor_array.is_null() {
         let mut array_data: *const vkd3d_symbol_descriptor_array_data = &raw const (*(*symbol)
             .descriptor_array)
             .info
@@ -50563,8 +50563,8 @@ unsafe extern "C" fn spirv_compiler_prepare_image(
         }
         sampler_var_id = register_info.id;
         if !register_info.descriptor_array.is_null() {
-            let mut array_data_0: *const vkd3d_symbol_descriptor_array_data = &raw const (*register_info
-                .descriptor_array)
+            let mut array_data_0: *const vkd3d_symbol_descriptor_array_data = &raw const (*crate::required(register_info
+                .descriptor_array))
                 .info
                 .descriptor_array;
             let mut ptr_type_id_0: uint32_t = vkd3d_spirv_get_op_type_pointer(
@@ -50594,7 +50594,7 @@ unsafe extern "C" fn spirv_compiler_prepare_image(
             SpvMemoryAccessMask_::SpvMemoryAccessMaskNone.0 as ::core::ffi::c_int
                 as uint32_t,
         );
-        if (*sampler_reg).non_uniform {
+        if (*crate::required(sampler_reg)).non_uniform {
             spirv_compiler_decorate_nonuniform(compiler, sampler_id);
         }
         sampled_image_type_id = vkd3d_spirv_get_op_type_sampled_image(
@@ -50619,7 +50619,7 @@ unsafe extern "C" fn spirv_compiler_emit_texel_offset(
     mut instruction: *const vkd3d_shader_instruction,
     mut resource_type_info: *const vkd3d_spirv_resource_type,
 ) -> uint32_t {
-    let mut component_count: ::core::ffi::c_uint = (*resource_type_info)
+    let mut component_count: ::core::ffi::c_uint = (*crate::required(resource_type_info))
         .coordinate_component_count
         .wrapping_sub((*resource_type_info).arrayed as ::core::ffi::c_uint);
     let mut offset: *const vkd3d_shader_texel_offset = &raw const (*instruction)
@@ -50696,14 +50696,14 @@ unsafe extern "C" fn spirv_compiler_emit_ld(
         VKD3D_VEC4_SIZE as ::core::ffi::c_uint,
     );
     coordinate_mask = ((1 as ::core::ffi::c_uint)
-        << (*image.resource_type_info).coordinate_component_count)
+        << (*crate::required(image.resource_type_info)).coordinate_component_count)
         .wrapping_sub(1 as ::core::ffi::c_uint) as uint32_t;
     coordinate_id = spirv_compiler_emit_load_src(
         compiler,
         src.offset(0isize),
         coordinate_mask,
     );
-    if (*image.resource_type_info).resource_type.0
+    if (*crate::required(image.resource_type_info)).resource_type.0
         != vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_BUFFER.0 && !multisample
     {
         operands_mask = SpvImageOperandsMask_(
@@ -50729,7 +50729,7 @@ unsafe extern "C" fn spirv_compiler_emit_ld(
             image.resource_type_info,
         );
     }
-    if multisample as ::core::ffi::c_int != 0 && (*image.resource_type_info).ms != 0 {
+    if multisample as ::core::ffi::c_int != 0 && (*crate::required(image.resource_type_info)).ms != 0 {
         operands_mask = SpvImageOperandsMask_(
             operands_mask.0 | SpvImageOperandsMask_::SpvImageOperandsSampleMask.0,
         );
@@ -50897,9 +50897,9 @@ unsafe extern "C" fn spirv_compiler_emit_sample(
             operands_mask = SpvImageOperandsMask_(
                 operands_mask.0 | SpvImageOperandsMask_::SpvImageOperandsGradMask.0,
             );
-            component_count = ((*image.resource_type_info).coordinate_component_count
+            component_count = ((*crate::required(image.resource_type_info)).coordinate_component_count
                 as uint32_t)
-                .wrapping_sub((*image.resource_type_info).arrayed)
+                .wrapping_sub((*crate::required(image.resource_type_info)).arrayed)
                 as ::core::ffi::c_uint;
             coordinate_mask = ((1 as ::core::ffi::c_uint) << component_count)
                 .wrapping_sub(1 as ::core::ffi::c_uint) as uint32_t;
@@ -51177,10 +51177,10 @@ unsafe extern "C" fn spirv_compiler_emit_gather4(
         image_flags,
     );
     if !offset.is_null() {
-        component_count = ((*image.resource_type_info).coordinate_component_count
+        component_count = ((*crate::required(image.resource_type_info)).coordinate_component_count
             as uint32_t)
-            .wrapping_sub((*image.resource_type_info).arrayed) as ::core::ffi::c_uint;
-        if !((*image.resource_type_info).dim.0 != SpvDim_::SpvDimCube.0) {
+            .wrapping_sub((*crate::required(image.resource_type_info)).arrayed) as ::core::ffi::c_uint;
+        if !((*crate::required(image.resource_type_info)).dim.0 != SpvDim_::SpvDimCube.0) {
             let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
             let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
             vkd3d_debug_channel_printf(
@@ -51231,7 +51231,7 @@ unsafe extern "C" fn spirv_compiler_emit_gather4(
         VKD3D_VEC4_SIZE as ::core::ffi::c_uint,
     );
     coordinate_mask = ((1 as ::core::ffi::c_uint)
-        << (*image.resource_type_info).coordinate_component_count)
+        << (*crate::required(image.resource_type_info)).coordinate_component_count)
         .wrapping_sub(1 as ::core::ffi::c_uint) as uint32_t;
     coordinate_id = spirv_compiler_emit_load_src(compiler, addr, coordinate_mask);
     if image_flags & VKD3D_IMAGE_FLAG_DEPTH as ::core::ffi::c_uint != 0 {
@@ -51369,7 +51369,7 @@ unsafe extern "C" fn spirv_compiler_emit_ld_raw_structured_srv_uav(
     if storage_buffer_uav {
         texel_type_id = spirv_get_type_id(
             compiler,
-            (*resource_symbol).info.resource.sampled_type,
+            (*crate::required(resource_symbol)).info.resource.sampled_type,
             1 as ::core::ffi::c_uint,
         );
         ptr_type_id = vkd3d_spirv_get_op_type_pointer(
@@ -52097,7 +52097,7 @@ unsafe extern "C" fn spirv_compiler_emit_ld_uav_typed(
             VKD3D_VEC4_SIZE as ::core::ffi::c_uint,
         );
         coordinate_mask = ((1 as ::core::ffi::c_uint)
-            << (*image.resource_type_info).coordinate_component_count)
+            << (*crate::required(image.resource_type_info)).coordinate_component_count)
             .wrapping_sub(1 as ::core::ffi::c_uint) as uint32_t;
         coordinate_id = spirv_compiler_emit_load_src(
             compiler,
@@ -52204,7 +52204,7 @@ unsafe extern "C" fn spirv_compiler_emit_store_uav_typed(
             VKD3D_IMAGE_FLAG_NONE as ::core::ffi::c_uint,
         );
         coordinate_mask = ((1 as ::core::ffi::c_uint)
-            << (*image.resource_type_info).coordinate_component_count)
+            << (*crate::required(image.resource_type_info)).coordinate_component_count)
             .wrapping_sub(1 as ::core::ffi::c_uint) as uint32_t;
         coordinate_id = spirv_compiler_emit_load_src(
             compiler,
@@ -52577,7 +52577,7 @@ unsafe extern "C" fn spirv_compiler_emit_atomic_instruction(
                 VKD3D_IMAGE_FLAG_NO_LOAD as ::core::ffi::c_uint,
             );
             coordinate_mask = ((1 as ::core::ffi::c_uint)
-                << (*image.resource_type_info).coordinate_component_count)
+                << (*crate::required(image.resource_type_info)).coordinate_component_count)
                 .wrapping_sub(1 as ::core::ffi::c_uint) as uint32_t;
             structure_stride = image.structure_stride;
             raw = image.raw;
@@ -52662,7 +52662,7 @@ unsafe extern "C" fn spirv_compiler_emit_atomic_instruction(
         );
     } else if spirv_compiler_use_storage_buffer(
         compiler,
-        &raw const (*resource_symbol).info.resource,
+        &raw const (*crate::required(resource_symbol)).info.resource,
     ) {
         data_type = (*resource_symbol).info.resource.sampled_type;
         type_id = spirv_get_type_id(compiler, data_type, 1 as ::core::ffi::c_uint);
@@ -52930,8 +52930,8 @@ unsafe extern "C" fn spirv_compiler_emit_resinfo(
         ::core::ptr::null::<vsir_operand>(),
         VKD3D_IMAGE_FLAG_NONE as ::core::ffi::c_uint,
     );
-    size_component_count = (*image.resource_type_info).coordinate_component_count;
-    if (*image.resource_type_info).dim.0 == SpvDim_::SpvDimCube.0 {
+    size_component_count = (*crate::required(image.resource_type_info)).coordinate_component_count;
+    if (*crate::required(image.resource_type_info)).dim.0 == SpvDim_::SpvDimCube.0 {
         size_component_count = size_component_count.wrapping_sub(1);
     }
     type_id = spirv_get_type_id(
@@ -52941,7 +52941,7 @@ unsafe extern "C" fn spirv_compiler_emit_resinfo(
     );
     supports_mipmaps = (*src.offset(1isize)).reg.r#type.0
         != vsir_register_type::VSIR_REGISTER_UAV.0
-        && (*image.resource_type_info).ms == 0;
+        && (*crate::required(image.resource_type_info)).ms == 0;
     if supports_mipmaps {
         lod_id = spirv_compiler_emit_load_src(
             compiler,
@@ -54144,7 +54144,7 @@ unsafe extern "C" fn spirv_compiler_handle_instruction(
     mut compiler: *mut spirv_compiler,
     mut instruction: *const vkd3d_shader_instruction,
 ) {
-    (*compiler).location = (*instruction).location;
+    (*compiler).location = (*crate::required(instruction)).location;
     if (*compiler).compile_info.strip_debug() == 0
         && (*compiler).spirv_builder.function_stream.word_count != 0
     {
@@ -54790,7 +54790,7 @@ unsafe extern "C" fn spirv_compiler_generate_spirv(
     mut compile_info: *const vkd3d_shader_compile_info,
     mut spirv: *mut vkd3d_shader_code,
 ) -> ::core::ffi::c_int {
-    let mut info: *const vkd3d_shader_spirv_target_info = (*compiler).spirv_target_info;
+    let mut info: *const vkd3d_shader_spirv_target_info = (*crate::required(compiler)).spirv_target_info;
     let mut ds_info: *const vkd3d_shader_spirv_domain_shader_target_info = ::core::ptr::null::<
         vkd3d_shader_spirv_domain_shader_target_info,
     >();
@@ -54976,7 +54976,7 @@ unsafe extern "C" fn spirv_compiler_generate_spirv(
         {
             spirv_compiler_emit_tessellator_output_primitive(
                 compiler,
-                (*ds_info).output_primitive,
+                (*crate::required(ds_info)).output_primitive,
             );
             spirv_compiler_emit_tessellator_partitioning(
                 compiler,

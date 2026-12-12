@@ -42,3 +42,49 @@ pub mod tpf;
 pub mod vkd3d_shader_main;
 } // mod vkd3d_shader
 } // mod src
+
+// FFI の生ポインターは参照を作らずに検査する。const と mut の区別を保ち、
+// 呼び出し側での別名参照やライフタイムに関する前提を変えない。
+trait RequiredPointer: Copy {
+    fn checked(self) -> Option<Self>;
+}
+
+impl<T> RequiredPointer for *mut T {
+    #[inline]
+    fn checked(self) -> Option<Self> {
+        core::ptr::NonNull::new(self).map(core::ptr::NonNull::as_ptr)
+    }
+}
+
+impl<T> RequiredPointer for *const T {
+    #[inline]
+    fn checked(self) -> Option<Self> {
+        core::ptr::NonNull::new(self.cast_mut()).map(|ptr| ptr.as_ptr().cast_const())
+    }
+}
+
+#[inline]
+fn required<P: RequiredPointer>(ptr: P) -> P {
+    ptr.checked().expect("vkd3d: required internal pointer was null")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_pointer_keeps_the_original_address() {
+        let mut value = 7;
+        let ptr = &raw mut value;
+        assert_eq!(required(ptr), ptr);
+        assert_eq!(required(ptr.cast_const()), ptr.cast_const());
+        assert_eq!(core::ptr::null::<u32>().checked(), None);
+        assert_eq!(core::ptr::null_mut::<u32>().checked(), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "required internal pointer was null")]
+    fn null_fails_before_access() {
+        required(core::ptr::null_mut::<i32>());
+    }
+}

@@ -3520,7 +3520,7 @@ unsafe extern "C" fn rb_postorder_head(mut iter: *mut rb_entry) -> *mut rb_entry
 }
 #[inline]
 unsafe extern "C" fn rb_postorder_next(mut iter: *mut rb_entry) -> *mut rb_entry {
-    if (*iter).parent.is_null() {
+    if (*crate::required(iter)).parent.is_null() {
         return ::core::ptr::null_mut::<rb_entry>();
     }
     if iter == (*(*iter).parent).right || (*(*iter).parent).right.is_null() {
@@ -4245,7 +4245,7 @@ pub unsafe extern "C" fn hlsl_validate_state_block_entry(
             );
             return r#false != 0;
         }
-        if (*entry).args_count < (*info).min_args
+        if (*entry).args_count < (*crate::required(info)).min_args
             || (*entry).args_count > (*info).max_args
         {
             if (*info).min_args == (*info).max_args {
@@ -4346,7 +4346,7 @@ unsafe extern "C" fn write_annotations(
     if scope.is_null() {
         return 0 as uint32_t;
     }
-    v = ((*scope).vars.next as *mut ::core::ffi::c_char)
+    v = ((*crate::required(scope)).vars.next as *mut ::core::ffi::c_char)
         .offset(-(112 as ::core::ffi::c_ulong as isize)) as *mut hlsl_ir_var;
     while &raw mut (*v).scope_entry != &raw mut (*scope).vars {
         if (*v).default_values.is_null() {
@@ -8020,7 +8020,7 @@ unsafe extern "C" fn write_group(
     let mut buffer: *mut vkd3d_bytecode_buffer = &raw mut (*fx).structured;
     let mut name_offset: uint32_t = write_string(
         if !var.is_null() {
-            (*var).name
+            (*crate::required(var)).name
         } else {
             ::core::ptr::null::<::core::ffi::c_char>()
         },
@@ -8032,7 +8032,7 @@ unsafe extern "C" fn write_group(
     count_offset = put_u32(buffer, 0 as uint32_t) as uint32_t;
     write_fx_4_annotations(
         if !var.is_null() {
-            (*var).annotations
+            (*crate::required(var)).annotations
         } else {
             ::core::ptr::null_mut::<hlsl_scope>()
         },
@@ -8040,7 +8040,7 @@ unsafe extern "C" fn write_group(
     );
     count = (*fx).technique_count;
     write_techniques(
-        if !var.is_null() { (*var).scope } else { (*(*fx).ctx).globals },
+        if !var.is_null() { (*crate::required(var)).scope } else { (*(*fx).ctx).globals },
         fx,
     );
     set_u32(buffer, count_offset as size_t, (*fx).technique_count.wrapping_sub(count));
@@ -8442,7 +8442,7 @@ unsafe extern "C" fn compile_shader(
     mut fx: *mut fx_write_context,
     mut code: *mut vkd3d_shader_code,
 ) -> bool {
-    let mut d3dbc: bool = (*(*compile).profile).major_version < 4 as ::core::ffi::c_uint;
+    let mut d3dbc: bool = (*(*crate::required(compile)).profile).major_version < 4 as ::core::ffi::c_uint;
     let mut reflection: vkd3d_shader_code = vkd3d_shader_code {
         code: ::core::ptr::null::<::core::ffi::c_void>(),
         size: 0,
@@ -9465,7 +9465,7 @@ unsafe extern "C" fn write_fx_4_shader(
         shader = fx_5_shader {
             offset: write_shader_blob(compile, fx),
             sodecl: [0; 4],
-            sodecl_count: (if (*compile).output.count > 1 as ::core::ffi::c_uint {
+            sodecl_count: (if (*crate::required(compile)).output.count > 1 as ::core::ffi::c_uint {
                 4 as ::core::ffi::c_int
             } else {
                 0 as ::core::ffi::c_int
@@ -11057,7 +11057,7 @@ unsafe extern "C" fn resolve_fx_2_state_block_values(
         );
         return;
     }
-    if (*state).class.0 == hlsl_type_class::HLSL_CLASS_SCALAR.0
+    if (*crate::required(state)).class.0 == hlsl_type_class::HLSL_CLASS_SCALAR.0
         && !((*entry).args_count == 1 as ::core::ffi::c_uint
             || (*entry).args_count == 4 as ::core::ffi::c_uint)
     {
@@ -11364,7 +11364,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
         return;
     }
     if (*entry).lhs_has_index as ::core::ffi::c_int != 0
-        && (*state).array_size == 1 as uint32_t
+        && (*crate::required(state)).array_size == 1 as uint32_t
     {
         hlsl_error_(
             ctx,
@@ -11382,7 +11382,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
         );
         return;
     }
-    if !(*entry).lhs_has_index && (*state).array_size > 1 as uint32_t {
+    if !(*entry).lhs_has_index && (*crate::required(state)).array_size > 1 as uint32_t {
         hlsl_error_(
             ctx,
             &raw mut (*var).loc,
@@ -11400,7 +11400,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
         return;
     }
     if (*entry).lhs_has_index as ::core::ffi::c_int != 0
-        && (*state).array_size <= (*entry).lhs_index as uint32_t
+        && (*crate::required(state)).array_size <= (*entry).lhs_index as uint32_t
     {
         hlsl_error_(
             ctx,
@@ -11424,7 +11424,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
         );
         return;
     }
-    (*entry).name_id = (*state).id as ::core::ffi::c_uint;
+    (*entry).name_id = (*crate::required(state)).id as ::core::ffi::c_uint;
     replace_context.values = (*state).values;
     replace_context.var = var;
     hlsl_transform_ir(
@@ -11665,7 +11665,7 @@ unsafe extern "C" fn decompose_fx_4_state_function_call(
     if info.is_null() {
         return 1 as ::core::ffi::c_uint;
     }
-    if (*info).min_profile > (*(*ctx).profile).major_version {
+    if (*crate::required(info)).min_profile > (*(*ctx).profile).major_version {
         hlsl_error_(
             ctx,
             &raw mut (*var).loc,
@@ -13247,7 +13247,7 @@ unsafe extern "C" fn fx_parse_fx_2_assignment(
             b"%s\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*state).name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(state)).name) as *const ::core::ffi::c_void,
                 },
             ]
                 .as_ptr(),
@@ -13281,7 +13281,7 @@ unsafe extern "C" fn fx_parse_fx_2_assignment(
         b" = \0".as_ptr() as *const ::core::ffi::c_char,
         ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
     );
-    if !state.is_null() && (*state).r#type.0 == state_property_component_type::FX_UINT.0
+    if !state.is_null() && (*crate::required(state)).r#type.0 == state_property_component_type::FX_UINT.0
         && !(*state).values.is_null()
     {
         let mut ptr: *const rhs_named_value = (*state).values;
@@ -13307,7 +13307,7 @@ unsafe extern "C" fn fx_parse_fx_2_assignment(
             b"%s /* %u */\0".as_ptr() as *const ::core::ffi::c_char,
             [
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*named_value).name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(named_value)).name) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
                     integer: ((*named_value).value) as u32 as u64,
@@ -13316,7 +13316,7 @@ unsafe extern "C" fn fx_parse_fx_2_assignment(
                 .as_ptr(),
         );
     } else if !state.is_null() {
-        if (*state).r#type.0 == state_property_component_type::FX_UINT.0
+        if (*crate::required(state)).r#type.0 == state_property_component_type::FX_UINT.0
             || (*state).r#type.0 == state_property_component_type::FX_FLOAT.0
             || (*state).r#type.0 == state_property_component_type::FX_BOOL.0
         {
@@ -13782,7 +13782,7 @@ unsafe extern "C" fn fx_2_parse_code_blob(
     if (size as usize) < ::core::mem::size_of::<uint32_t>() {
         return;
     }
-    tag = *blob;
+    tag = *crate::required(blob);
     if tag == TAG_FX20 as uint32_t {
         fx_2_parse_fxlvm_expression(parser, blob, size);
         return;
@@ -15067,7 +15067,7 @@ unsafe extern "C" fn fx_print_fxlc_argument(
     let mut pending_brace: bool = r#false != 0;
     let mut index_level: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
     let mut i: size_t = 0 as size_t;
-    while i <= (*arg).index_count as size_t {
+    while i <= (*crate::required(arg)).index_count as size_t {
         let mut reg: *const fxlc_register = (&raw const (*arg).registers
             as *const fxlc_register)
             .offset(((*arg).index_count as size_t).wrapping_sub(i) as isize);
@@ -15179,7 +15179,7 @@ unsafe extern "C" fn fx_print_fxlc_argument(
                         b"%s\0".as_ptr() as *const ::core::ffi::c_char,
                         [
                             crate::c2rust_stable_varargs::Slot {
-                                pointer: ((*code).ctab.offset((*entry).name as isize))
+                                pointer: ((*code).ctab.offset((*crate::required(entry)).name as isize))
                                     as *const ::core::ffi::c_void,
                             },
                         ]
@@ -15259,7 +15259,7 @@ unsafe extern "C" fn fx_print_fxlc_argument(
                             code,
                             ((*reg_0).address as ::core::ffi::c_uint)
                                 .wrapping_sub(
-                                    ((*entry_0).register_index as ::core::ffi::c_int
+                                    ((*crate::required(entry_0)).register_index as ::core::ffi::c_int
                                         * 4 as ::core::ffi::c_int) as ::core::ffi::c_uint,
                                 ),
                         );
@@ -15418,7 +15418,7 @@ unsafe extern "C" fn fx_2_parse_fxlvm_expression(
     if !data.is_null() {
         let c2rust_fresh4 = data;
         data = data.offset(1);
-        code.cli_count = *c2rust_fresh4;
+        code.cli_count = *crate::required(c2rust_fresh4);
         code.cli._8 = data as *const ::core::ffi::c_double;
     }
     code.code = find_d3dbc_section(blob, count, TAG_FXLC, &raw mut count);
@@ -15798,7 +15798,7 @@ unsafe extern "C" fn fx_4_parse_state_object_initializer(
                             b"%s /* %u */\0".as_ptr() as *const ::core::ffi::c_char,
                             [
                                 crate::c2rust_stable_varargs::Slot {
-                                    pointer: ((*named_value).name) as *const ::core::ffi::c_void,
+                                    pointer: ((*crate::required(named_value)).name) as *const ::core::ffi::c_void,
                                 },
                                 crate::c2rust_stable_varargs::Slot {
                                     integer: ((*named_value).value) as u32 as u64,
@@ -16621,9 +16621,13 @@ pub unsafe extern "C" fn fx_parse(
         failed: false,
     };
     let mut version: uint32_t = 0;
+    if compile_info.is_null() || (*compile_info).source.code.is_null()
+        || (*compile_info).source.size > isize::MAX as size_t
+    {
+        return vkd3d_result::VKD3D_ERROR_INVALID_SHADER.0;
+    }
     fx_parser_init(&raw mut parser, compile_info, message_context);
-    if (parser.end.offset_from(parser.start) as usize)
-        < ::core::mem::size_of::<uint32_t>()
+    if (*compile_info).source.size < ::core::mem::size_of::<uint32_t>() as size_t
     {
         fx_parser_error_(
             &raw mut parser,
@@ -16640,7 +16644,7 @@ pub unsafe extern "C" fn fx_parse(
         );
         return vkd3d_result::VKD3D_ERROR_INVALID_SHADER.0;
     }
-    version = *(parser.ptr as *mut uint32_t);
+    version = crate::required(parser.ptr).cast::<uint32_t>().read_unaligned();
     match version {
         0xfeff0901 => {
             parser.version.major = 3 as ::core::ffi::c_uint;
@@ -16719,9 +16723,13 @@ pub unsafe extern "C" fn tx_parse(
         failed: false,
     };
     let mut version: uint32_t = 0;
+    if compile_info.is_null() || (*compile_info).source.code.is_null()
+        || (*compile_info).source.size > isize::MAX as size_t
+    {
+        return vkd3d_result::VKD3D_ERROR_INVALID_SHADER.0;
+    }
     fx_parser_init(&raw mut parser, compile_info, message_context);
-    if (parser.end.offset_from(parser.start) as usize)
-        < ::core::mem::size_of::<uint32_t>()
+    if (*compile_info).source.size < ::core::mem::size_of::<uint32_t>() as size_t
     {
         fx_parser_error_(
             &raw mut parser,
@@ -16738,7 +16746,7 @@ pub unsafe extern "C" fn tx_parse(
         );
         return vkd3d_result::VKD3D_ERROR_INVALID_SHADER.0;
     }
-    version = *(parser.ptr as *mut uint32_t);
+    version = crate::required(parser.ptr).cast::<uint32_t>().read_unaligned();
     match version {
         0x54580100 => {
             fx_2_parse_fxlvm_expression(

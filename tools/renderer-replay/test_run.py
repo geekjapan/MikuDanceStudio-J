@@ -69,6 +69,20 @@ class Checks(unittest.TestCase):
         self.assertEqual(calls, ["CALL 0 A 0 0 0 0 0", "CALL 1 M 0 0 0 42 1", "CALL 2 M 1 0 0 42 1"])
         self.assertNotIn(b"CALL 0 A", common.inputs()["mutant.txt"])
 
+    def test_shadow_device_excludes_captured_floor(self):
+        calls = [line.split()[2:] for line in common.inputs()["shadow.txt"].decode("ascii")
+                 .split("\n\n")[0].splitlines() if line.startswith("CALL ")]
+        trace = (common.ORACLE / "shadow-device.txt").read_text(encoding="ascii").splitlines()
+        self.assertEqual(gpu.shadow_device_calls(calls, trace), calls[1:])
+        for changed in (trace[1:], trace + trace[-1:], [trace[0], "DrawIndexedPrimitive 4 0 0 4 0 2", *trace[2:]],
+                        [*trace[:-1], "DrawIndexedPrimitive 4 0 0 16 0 13"]):
+            with self.assertRaises(ValueError):
+                gpu.shadow_device_calls(calls, changed)
+
+    def test_shadow_gate_leaves_the_old_experiment_unchanged(self):
+        self.assertEqual(common.sample.FAILURES, {"selfshadow_30", "skin_0", "skin_30"})
+        self.assertEqual(gpu.FAILURES, {"skin_0", "skin_30"})
+
     def test_legacy_geometry_controls(self):
         old = common.sample.load_json((common.ORACLE / "geometry.json").read_bytes())
         base = old["canonical"]
@@ -162,6 +176,17 @@ class Captured(unittest.TestCase):
                                                    encoding="utf-8")
             with self.assertRaises(ValueError):
                 native.verify(self.out, True)
+
+    def test_gpu_shadow_boundaries(self):
+        result = common.sample.load_json((EVIDENCE / "result.json").read_bytes())
+        rows = {row["test"]: row for row in result["images"]}
+        for name in ("selfshadow_0", "selfshadow_30", "selfshadow4096_0", "selfshadow4096_30"):
+            with self.subTest(name=name):
+                self.assertTrue(rows[name]["metrics"]["passes"])
+        maxima = rows["selfshadow_30"]["maxima"]
+        self.assertEqual(maxima["documented_error"], 56)
+        self.assertEqual(len(maxima["actual_point_errors"]), 3)
+        self.assertLessEqual(max(maxima["actual_point_errors"]), 4)
 
     def test_gpu_rejects_draw_changes(self):
         log = (EVIDENCE / "observed/golden2.stderr").read_text(encoding="utf-8")

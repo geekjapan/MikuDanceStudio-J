@@ -25,7 +25,7 @@ fn toggle_play(ctx: &mut Ctx) -> Result<(), String> {
 
 pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let playing = ctx.editor.playing();
-    let play = super::button(ui, ctx, "ctl:408", if playing { "stop" } else { "play" });
+    let play = super::action_button(ui, ctx, "ctl:408", if playing { "stop" } else { "play" });
     let o = &mut ctx.editor.options;
     ui.add_enabled_ui(!playing, |ui| {
         ui.label("play");

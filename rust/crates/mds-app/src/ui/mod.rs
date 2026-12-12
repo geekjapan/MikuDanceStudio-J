@@ -84,7 +84,11 @@ impl Ctx<'_> {
 }
 
 /// A button (or menu item) for action `id`, greyed out when the action cannot run.
-pub fn button(ui: &mut egui::Ui, ctx: &mut Ctx, id: &str, label: &str) -> Id {
+pub fn button(ui: &mut egui::Ui, ctx: &mut Ctx, id: &str, label: &str) {
+    action_button(ui, ctx, id, label);
+}
+
+fn action_button(ui: &mut egui::Ui, ctx: &mut Ctx, id: &str, label: &str) -> Id {
     let r = ui.add_enabled(ctx.enabled(id), egui::Button::new(label));
     if r.clicked() {
         ctx.run(id);
@@ -230,12 +234,20 @@ fn shortcut(key: Key, m: egui::Modifiers, playing: bool) -> Option<(u8, &'static
 
 // ConsumeKeyboardInput はフォーカスとビューポートのどちらかが有効なら、
 // 最小化の有無にかかわらず届いたキーを扱う。
-fn keyboard_active(egui: &egui::Context) -> bool {
+fn app_focused(egui: &egui::Context) -> bool {
     egui.input(|i| i.focused || i.viewport().focused == Some(true))
 }
 
+fn shortcuts_available(egui: &egui::Context) -> bool {
+    !dialog::modal(egui) && !edit::blocks_shortcuts(egui)
+}
+
+fn keyboard_active(egui: &egui::Context) -> bool {
+    app_focused(egui) && shortcuts_available(egui)
+}
+
 fn viewport_active(egui: &egui::Context) -> bool {
-    egui.input(|i| i.viewport().focused.unwrap_or(i.focused))
+    egui.input(|i| i.viewport().focused.unwrap_or(i.focused)) && shortcuts_available(egui)
 }
 
 // PumpPanelFocusChain の循環順は描画順と異なる。次のパスのキー処理は
@@ -319,6 +331,9 @@ pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
     for (_, chord) in presses {
         // PumpViewAndPlaybackShortcuts は入力欄の編集中でも保存だけは許可する。
         if editing && chord != "Ctrl+S" {
+            continue;
+        }
+        if matches!(chord, "Tab" | "Shift+Tab") && !model_panel::can_cycle(ui.ctx(), ctx) {
             continue;
         }
         // PumpDeleteRebuild と PumpFrameLineShortcuts はメインのみ、

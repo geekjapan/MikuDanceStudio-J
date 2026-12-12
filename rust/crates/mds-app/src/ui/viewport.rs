@@ -1408,6 +1408,7 @@ fn picture(ui: &mut egui::Ui, ctx: &mut Ctx) {
             transparent: options.transparent_models,
             hidden: options.hide_models,
             disable_mipmaps: !options.mipmap,
+            wireframe: options.wireframe,
         };
         match viewport.show_with_models(ctx.editor, size, options.antialias, models) {
             Ok(texture) => {

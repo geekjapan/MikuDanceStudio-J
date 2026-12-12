@@ -92,3 +92,4 @@ fc /b "%OLD%\old.crt" "%OLD%\new.crt"
 
 旧 RM-3 の L2 トレースと GUI 操作を含む全 10 レーンの手順は
 `git show 8103cfbdc0e8dff051ab98c3f05604d2be07ab03:tools/oracle/math_vectors.cpp` の冒頭にある。
+レーン 9 の Rust 版の手順は `tools/oracle/fx/README.md` にある。

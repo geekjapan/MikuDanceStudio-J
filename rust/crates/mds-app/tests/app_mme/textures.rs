@@ -45,6 +45,22 @@ fn jpeg_and_hdr_effect_textures_reach_the_frame_dump() {
         &raw,
         [[38, 16, 42], [58, 22, 59], [40, 28, 73]],
     );
+
+    // 赤・緑・青の 3 行を 16×3 に拡大。最初のミップは上の 2 行だけを平均する。
+    let fx = include_str!("file-textures.fx")
+        .replace("int Width = 16;", "int Width = 16; int Height = 3;");
+    fs::write(effects.join("post.fx"), fx).unwrap();
+    let mut odd = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 3 +X 8\n".to_vec();
+    for [r, g, b] in [[200, 0, 0], [0, 200, 0], [0, 0, 200]] {
+        odd.extend([2, 2, 0, 8, 136, r, 136, g, 136, b, 136, 130]);
+    }
+    check_texture(
+        &dir,
+        &gpu,
+        &lib,
+        &odd,
+        [[25, 150, 25], [25, 150, 25], [88, 88, 25]],
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 

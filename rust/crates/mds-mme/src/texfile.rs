@@ -180,6 +180,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jpeg_allows_marker_padding_but_needs_an_end_marker() {
+        let mut jpeg =
+            include_bytes!("../../mds-media/tests/fixtures/bgmovie/picture.jpg").to_vec();
+        jpeg.splice(2..2, [0xff, 0xff]);
+        let h = header(&jpeg).unwrap();
+        assert_eq!((h.width, h.height, h.format), (32, 24, fmt::X8R8G8B8));
+        assert!(header(&jpeg[..jpeg.len() - 2]).is_none());
+    }
+
+    #[test]
+    fn radiance_requires_a_format_record_before_the_blank_line() {
+        for attr in ["", "# FORMAT=32-bit_rle_rgbe\n", "format=32-bit_rle_rgbe\n"] {
+            let hdr = format!("#?RADIANCE\n{attr}\n-Y 1 +X 8\n");
+            assert!(header(hdr.as_bytes()).is_none(), "{attr:?}");
+        }
+        let comment = "a".repeat(5000);
+        let hdr = format!("#?RADIANCE\n#{comment}\nFORMAT=32-bit_rle_rgbe\n\n+Y 2 -X 8\n");
+        let h = header(hdr.as_bytes()).unwrap();
+        assert_eq!((h.width, h.height, h.format), (8, 2, fmt::A32B32G32R32F));
+    }
+
+    #[test]
     fn a_jpeg_supplies_an_image_plane_but_no_cube_faces() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../mds-media/tests/fixtures/bgmovie/picture.jpg");

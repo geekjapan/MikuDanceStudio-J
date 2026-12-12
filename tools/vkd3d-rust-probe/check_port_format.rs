@@ -173,6 +173,9 @@ struct Audit {
     direct: BTreeMap<String, usize>,
     widened: usize,
     block_names: usize,
+    label_writes: Vec<String>,
+    label_format: usize,
+    guarded_label: bool,
 }
 impl Audit {
     fn formats(&self, e: &Expr) -> Vec<Vec<u8>> {
@@ -266,7 +269,20 @@ impl Audit {
             (self.formats, self.widened, self.block_names),
             (4159, 1, 10)
         );
-        println!("icb%zu は u32 を u64 にゼロ拡張。動的な block_names の内容は未証明。");
+        assert_eq!(self.label_format, 1);
+        assert_eq!(
+            self.label_writes,
+            [
+                "ir/cf_flattener_create_block_name:(*flattener).block_name_count=block_name_count",
+                "ir/cf_flattener_create_block_name:*(*flattener).block_names.offset(block_idasisize)=buffer.buffer",
+                "ir/vsir_program_flatten_control_flow_constructs:(*program).block_names=flattener.block_names",
+                "ir/vsir_program_flatten_control_flow_constructs:(*program).block_name_count=flattener.block_name_count",
+                "spirv/spirv_compiler_generate_spirv:(*compiler).block_names=(*program).block_names",
+                "spirv/spirv_compiler_generate_spirv:(*compiler).block_name_count=(*program).block_name_count",
+            ],
+            "ブロック名または件数の代入経路が異なる"
+        );
+        println!("icb%zu は u32 を u64 にゼロ拡張。動的な block_names は直接代入経路のみ確認。");
         assert_eq!(
             (self.calls.len(), self.dynamic, self.fields),
             (4151, 1, 4231)
@@ -330,6 +346,35 @@ impl<'a> Visit<'a> for Audit {
             visit::visit_expr_match(self, m);
         }
     }
+    fn visit_expr_assign(&mut self, assignment: &'a syn::ExprAssign) {
+        let target = text(&assignment.left);
+        if target.contains(".block_names") || target.contains(".block_name_count") {
+            self.label_writes.push(format!(
+                "{}/{}:{}={}",
+                self.unit,
+                self.owner,
+                target,
+                text(&assignment.right)
+            ));
+        }
+        visit::visit_expr_assign(self, assignment);
+    }
+    fn visit_expr_if(&mut self, branch: &'a syn::ExprIf) {
+        if self.owner == "spirv_compiler_emit_label" {
+            let guard: Expr = syn::parse_quote! {
+                (block_id as size_t) < (*compiler).block_name_count
+                    && !(*(*compiler).block_names.offset(block_id as isize)).is_null()
+            };
+            if text(&branch.cond) == text(&guard) {
+                assert!(branch.else_branch.is_none());
+                self.guarded_label = true;
+                self.visit_block(&branch.then_branch);
+                self.guarded_label = false;
+                return;
+            }
+        }
+        visit::visit_expr_if(self, branch);
+    }
     fn visit_expr_struct(&mut self, s: &'a syn::ExprStruct) {
         if text(&s.path) == SLOT {
             self.fields += 1;
@@ -337,6 +382,12 @@ impl<'a> Visit<'a> for Audit {
         visit::visit_expr_struct(self, s)
     }
     fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+        if self.owner == "cf_flattener_create_block_name"
+            && text(&c.func) == "vkd3d_string_buffer_vprintf"
+        {
+            assert_eq!(text(&c.args), "&rawmutbuffer,fmt,args");
+            self.label_format += 1;
+        }
         if let Expr::Path(p) = &*c.func {
             if let Some(id) = p.path.get_ident() {
                 *self.direct.entry(id.to_string()).or_default() += 1;
@@ -362,6 +413,10 @@ impl<'a> Visit<'a> for Audit {
                 && name == "vkd3d_spirv_build_op_name"
                 && text(fmt) == "*(*compiler).block_names.offset(block_idasisize)"
             {
+                assert!(
+                    self.guarded_label,
+                    "ラベルの範囲検査または null 検査がありません"
+                );
                 assert!(types.is_empty());
                 self.dynamic += 1;
             } else {
@@ -372,6 +427,8 @@ impl<'a> Visit<'a> for Audit {
                     });
                     if name == "cf_flattener_create_block_name" {
                         // SPIR-V ラベルとして再利用される文字列に % が残らないことを生成側で確認する。
+                        assert_eq!(self.unit, "ir");
+                        assert_eq!(self.owner, "cf_flattener_iterate_instruction_array");
                         let fmt = std::str::from_utf8(&bytes).unwrap().replace("%u", "");
                         assert!(
                             fmt.bytes()
@@ -596,9 +653,26 @@ mod tests {
         }
     }
     #[test]
+    #[should_panic(expected = "ラベルの範囲検査")]
+    fn unguarded_label() {
+        let mut audit = Audit {
+            unit: "spirv".into(),
+            owner: "spirv_compiler_emit_label".into(),
+            ..Audit::default()
+        };
+        let call: syn::ExprCall = syn::parse_quote! {
+            vkd3d_spirv_build_op_name(builder, label_id,
+                *(*compiler).block_names.offset(block_id as isize),
+                ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>())
+        };
+        audit.visit_expr_call(&call);
+    }
+    #[test]
     fn block_label() {
         let name = unsafe { render(c"switch%u_case%u", &[i(7), i(12)]) };
         assert_eq!(name, "switch7_case12");
         assert_eq!(parse(name.as_bytes()).unwrap(), "");
+        let fmt = std::ffi::CString::new(name.as_str()).unwrap();
+        assert_eq!(unsafe { render(&fmt, &[]) }, name);
     }
 }

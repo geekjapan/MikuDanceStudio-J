@@ -346,8 +346,7 @@ impl Effect {
         Ok((fx, sas))
     }
 
-    /// 描画しないトレースでも、PMM の復元中にエフェクトが拒否されると記録を開始しない。
-    /// 読み込み検査では GPU やウィンドウを作成しない。
+    /// エフェクトの単体検査。実行時に表示する警告はコンパイルの成否に含めない。
     pub fn validate_file(
         path: &std::path::Path,
         backbuffer: (u32, u32),
@@ -362,12 +361,30 @@ impl Effect {
         backbuffer: (u32, u32),
         vk: &mds_shader::vkd3d::Vkd3d,
     ) -> Result<Sas, LoadError> {
+        Self::inspect(path, backbuffer, vk, false)
+    }
+
+    /// 旧形式の非対話出力では、PMM 復元中にダイアログが出たときも中止する。
+    pub fn inspect_for_output(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+    ) -> Result<Sas, LoadError> {
+        Self::inspect(path, backbuffer, vk, true)
+    }
+
+    fn inspect(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+        stop_on_dialog: bool,
+    ) -> Result<Sas, LoadError> {
         let root = path.ancestors().last().unwrap_or(std::path::Path::new("/"));
         let mut dialog = None;
         let parsed = Self::source(path, root, backbuffer, &mut |line| {
             dialog.get_or_insert(line);
         });
-        if let Some(line) = dialog {
+        if let Some(line) = dialog.filter(|_| stop_on_dialog) {
             return Err(LoadError::Dialog(format!("{}\n\n{line}", path.display())));
         }
         let (fx, sas) = parsed?;

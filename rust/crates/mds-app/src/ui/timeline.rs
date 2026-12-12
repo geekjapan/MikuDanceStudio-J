@@ -1236,7 +1236,10 @@ fn run_event(ctx: &mut Ctx, e: Event) -> Result<(), String> {
         Event::Curve(end, point) => drag_curve_point(ctx, end, point),
         Event::Cell(t, f, shift) => click_cell(ctx, t, f, shift),
         Event::Name(row, shift) => click_name(ctx, &row, shift),
-        Event::Fold(g) => Ok(click_fold(ctx, g)),
+        Event::Fold(g) => {
+            click_fold(ctx, g);
+            Ok(())
+        }
         Event::Plus(row) => click_plus(ctx, &row),
         Event::Box(tracks, from, to, shift, false) => box_select(ctx, &tracks, from, to, shift),
         Event::Box(tracks, from, to, shift, true) => {
@@ -1357,13 +1360,9 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
             Vec2::new(CELL, view.height()),
         );
         painter.rect_filled(now, 0.0, Colors::NOW);
-        match pointer {
-            Some(Hit::Cell { row, frame }) => {
-                let r =
-                    Rect::from_min_size(Pos2::new(x_of(frame), y_of(row)), Vec2::new(CELL, ROW));
-                painter.rect_filled(r, 0.0, Colors::HOVER);
-            }
-            _ => {}
+        if let Some(Hit::Cell { row, frame }) = pointer {
+            let r = Rect::from_min_size(Pos2::new(x_of(frame), y_of(row)), Vec2::new(CELL, ROW));
+            painter.rect_filled(r, 0.0, Colors::HOVER);
         }
         if let Some([a, b]) = p.drag {
             let (r, c) = ((a.0.min(b.0), a.0.max(b.0)), (a.1.min(b.1), a.1.max(b.1)));

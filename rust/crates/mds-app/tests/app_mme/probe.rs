@@ -210,3 +210,41 @@ fn post_processing_uses_the_material_of_its_owner() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn hidden_effects_follow_their_controls_without_binding_a_draw_matrix() {
+    if mds_render::Gpu::new().expect("device").is_none()
+        || mds_shader::vkd3d::Vkd3d::open(&vkd3d_lib()).is_err()
+    {
+        eprintln!("SKIP: no wgpu adapter or vkd3d-shader");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mds-post-hidden-{}", std::process::id()));
+    stage("control", &dir, Path::new(""));
+    let emm = dir.join("control.emm");
+    let map = fs::read_to_string(&emm).unwrap();
+    fs::write(emm, format!("{map}Pmd0.show = false\r\n")).unwrap();
+    let result = run(&dir.join("control.pmm"), &dir, &["0", "15"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for frame in [0, 15] {
+        let name = format!("control-{frame}.mme.txt");
+        let probe = fs::read_to_string(dir.join(&name)).unwrap();
+        let original = fs::read_to_string(fixtures().join("mmegold").join(name)).unwrap();
+        let params = |text: &str| {
+            text.lines()
+                .filter(|l| l.contains(" CONTROLOBJECT "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let expected = params(&original);
+        assert!(expected.contains("BodyPos CONTROLOBJECT"));
+        check_probe(&params(&probe), &expected);
+        assert!(probe.contains("class 0 render 0 shown 0\n"));
+        assert!(probe.contains("WORLDVIEWPROJECTION 2 3 4x4x0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

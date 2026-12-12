@@ -46,7 +46,8 @@ pub(super) fn read_project(pmm: &Path) -> Result<mds_doc::Document, String> {
 }
 
 pub(super) fn check_effects(doc: &mds_doc::Document, pmm: &Path) -> Result<(), String> {
-    let (mme, dialog) = crate::mme::Mme::autoload_report(doc, Some(pmm));
+    let (mme, dialog) =
+        crate::mme::Mme::autoload_report(doc, Some(pmm), Some(super::MME_BACKBUFFER));
     if let Some(message) = dialog {
         return Err(message);
     }

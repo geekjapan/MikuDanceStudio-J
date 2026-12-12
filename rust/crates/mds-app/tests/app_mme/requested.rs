@@ -202,3 +202,27 @@ fn failed_effect_load_keeps_every_requested_output() {
     assert_eq!(fs::read(dir.join("anime-0.png")).unwrap(), b"keep");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_broken_neighbor_is_reported_before_the_emm_override() {
+    let Some(dir) = effect_scene("auto-override") else {
+        return;
+    };
+    fs::write(dir.join("chain8.fx"), b"float nope(;").unwrap();
+    let files = ["anime-0.png", "anime-0.mme.txt", "previous.trace"];
+    for name in files {
+        fs::write(dir.join(name), b"keep").unwrap();
+    }
+    for flag in DIAGNOSTICS {
+        let output = render(&dir, flag, "anime", &["0"]);
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{flag}: {log}");
+        assert!(log.contains("chain8.fx"), "{log}");
+    }
+    let output = trace(&dir, &dir.join("previous.trace"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    for name in files {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"keep");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

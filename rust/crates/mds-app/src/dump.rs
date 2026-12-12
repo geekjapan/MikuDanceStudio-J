@@ -163,7 +163,8 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
         Mode::Requested(_) | Mode::Mme => open_for_playback(&request.pmm)?,
         Mode::Continuous => file::read(&request.pmm)?,
     };
-    let (mut mme, dialog) = Mme::autoload_report(&doc, Some(&request.pmm));
+    let (mut mme, dialog) =
+        Mme::autoload_report(&doc, Some(&request.pmm), native.then_some(MME_BACKBUFFER));
     if let (true, Some(message)) = (native, dialog) {
         return Err(message);
     }
@@ -233,7 +234,7 @@ fn render_dump(
                 mme.write_probe(out, frame, seconds)
                     .map_err(|e| e.to_string())
             })?;
-            if mme.loaded() == 0 {
+            if !mme.has_probe_effects() {
                 return Err(format!("mds-mme-dump: frame {frame}: no MME effect loaded"));
             }
         }

@@ -21,6 +21,10 @@ fn relative(path: &str, directory: &str) -> String {
 }
 
 impl Mme {
+    pub(crate) fn has_probe_effects(&self) -> bool {
+        !self.initial_effects.is_empty() || self.loaded() != 0
+    }
+
     pub(crate) fn write_probe(
         &self,
         out: &mut impl Write,
@@ -33,12 +37,12 @@ impl Mme {
             fmt_g(f64::from(seconds), 9)
         )?;
         let rt = self.runtime.borrow();
-        let mut effects: Vec<_> = rt.iter().flat_map(|r| r.host.effects()).collect();
+        let active: Vec<_> = rt.iter().flat_map(|r| r.host.effects()).collect();
         let directory = self.dir.to_string_lossy().replace('\\', "/");
         let directory = directory.trim_end_matches('/');
         for ((_, _, object), assignment) in self.objects.iter().zip(&self.assignments) {
             let file = effect_file(&self.dir, &assignment.effect);
-            let sas = effects
+            let sas = active
                 .iter()
                 .find(|e| e.file == file)
                 .map(|e| &e.effect.sas);
@@ -58,19 +62,27 @@ impl Mme {
                 u8::from(assignment.shown)
             )?;
         }
-        effects.sort_by_cached_key(|e| e.file.to_string_lossy().to_ascii_lowercase());
-        for entry in effects {
-            let effect = &entry.effect;
-            let sas = &effect.sas;
+        let mut effects: Vec<_> = self
+            .initial_effects
+            .iter()
+            .map(|(file, sas)| (file, sas, None))
+            .chain(
+                active
+                    .into_iter()
+                    .map(|e| (&e.file, &e.effect.sas, Some(&e.effect.values))),
+            )
+            .collect();
+        effects.sort_by_cached_key(|(file, _, _)| file.to_string_lossy().to_ascii_lowercase());
+        for (file, sas, current) in effects {
             writeln!(
                 out,
                 "effect {} class {} order {} errors {}",
-                relative(&entry.file.to_string_lossy(), directory),
+                relative(&file.to_string_lossy(), directory),
                 sas.script_class,
                 sas.script_order,
                 u8::from(sas.has_errors || sas.run_failed)
             )?;
-            for (param, values) in sas.fx.params.iter().zip(&effect.values) {
+            for (index, param) in sas.fx.params.iter().enumerate() {
                 let d = param.desc;
                 if !d.is_numeric() {
                     continue;
@@ -85,6 +97,13 @@ impl Mme {
                     "param {} {semantic} {} {} {}x{}x{}",
                     param.name, d.class, d.ty, d.rows, d.columns, d.elements
                 )?;
+                let initial;
+                let values = if let Some(values) = current {
+                    &values[index]
+                } else {
+                    initial = mds_mmert::bind::initial(param);
+                    &initial
+                };
                 for (i, &v) in values.iter().enumerate() {
                     match d.ty {
                         TYPE_FLOAT => write!(out, " {}", fmt_g(f64::from(v), 9))?,

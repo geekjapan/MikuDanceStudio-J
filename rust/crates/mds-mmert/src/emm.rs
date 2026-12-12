@@ -803,6 +803,8 @@ fn path_matches(record: &str, object: &str, emm_dir: &str, cwd: &str) -> bool {
 /// What [`apply_emm`] and [`apply_emd`] report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApplyReport {
+    /// EMM がモデルの自動割り当てを明示的に置き換えたスロット。同じファイルの再指定も含む。
+    pub replaced: Vec<usize>,
     /// The file names of the live objects no `[Object]` row matched.
     pub unmatched: Vec<String>,
     /// The assigned effect files that do not exist, sorted and without duplicates.
@@ -873,6 +875,9 @@ pub fn apply_emm(
             };
             let a = &mut assignments[i];
             if !e.effect.is_empty() {
+                if !a.effect.is_empty() {
+                    report.replaced.push(i);
+                }
                 a.effect = if e.effect == NONE {
                     String::new()
                 } else {

@@ -3,6 +3,7 @@
 //! operation, and expected values read off the C++ handlers where none does.
 
 mod drag;
+mod navigation;
 mod rig;
 mod scale;
 
@@ -48,6 +49,13 @@ fn every_row_has_an_action() {
 fn key_presses_map_to_the_registered_chords() {
     let ctrl = Modifiers::COMMAND;
     for (key, mods, id) in [
+        (Key::V, ctrl | Modifiers::SHIFT, "key:Ctrl+V"),
+        (Key::G, ctrl | Modifiers::SHIFT, "key:Shift+G"),
+        (Key::X, Modifiers::SHIFT, "key:X"),
+        (Key::C, ctrl | Modifiers::SHIFT, "key:Ctrl+C"),
+        (Key::Enter, ctrl | Modifiers::ALT, "key:Alt+Enter"),
+        (Key::Tab, ctrl | Modifiers::SHIFT, "key:Shift+Tab"),
+        (Key::E, ctrl | Modifiers::SHIFT, "key:Ctrl+Shift+E"),
         (Key::C, ctrl, "key:Ctrl+C"),
         (Key::V, ctrl, "key:Ctrl+V"),
         (Key::G, Modifiers::NONE, "key:G"),
@@ -868,4 +876,30 @@ fn a_ctx_without_egui_reads_the_defaults() {
     assert_eq!(timeline::panel(&ctx), timeline::Panel::default());
     actions::run(&mut ctx, "ctl:553").unwrap();
     assert_eq!(ctx.editor.current_frame(), 0);
+}
+
+/// tests/ui_protocol_test.cpp の半開区間 [2,5) × [3,6) を両端含みの API に移す。
+#[test]
+fn a_rectangle_resets_its_column_at_each_row_and_empty_ranges_select_nothing() {
+    use mds_doc::Command;
+    let mut rig = Rig::replay("bones", 3);
+    for frame in 2..=6 {
+        rig.goto(frame);
+        rig.editor
+            .apply(Command::SelectBones((1..=5).collect()))
+            .unwrap();
+        rig.editor.apply(Command::RegisterBoneKeys).unwrap();
+    }
+    let rows = [Track::Bone(2), Track::Bone(3), Track::Bone(4)];
+    timeline::box_select(&mut rig.ctx(), &rows, 3, 5, false).unwrap();
+    let expected: Vec<_> = rows
+        .iter()
+        .flat_map(|&r| (3..=5).map(move |f| (r, f)))
+        .collect();
+    assert_eq!(rig.marks(), expected);
+    timeline::box_select(&mut rig.ctx(), &[], 0, 4, true).unwrap();
+    timeline::box_select(&mut rig.ctx(), &rows, 4, 3, true).unwrap();
+    assert_eq!(rig.marks(), expected);
+    timeline::box_select(&mut rig.ctx(), &rows, 4, 3, false).unwrap();
+    assert!(rig.marks().is_empty());
 }

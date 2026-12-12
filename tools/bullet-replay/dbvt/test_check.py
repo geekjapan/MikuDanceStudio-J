@@ -226,9 +226,9 @@ class HelperTests(unittest.TestCase):
                 check.parse_snapshot('0,0,0,0|_||' + event, op)
 
     def test_test_summary_rejects_filtered_ignored_empty_and_duplicate(self):
-        valid = b'test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n'
+        valid = b'test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n'
         check.validate_test_result(valid)
-        for invalid in (b'', valid + valid, valid.replace(b'18 passed', b'17 passed'),
+        for invalid in (b'', valid + valid, valid.replace(b'19 passed', b'18 passed'),
                         valid.replace(b'0 ignored', b'1 ignored'),
                         valid.replace(b'0 filtered', b'1 filtered'),
                         valid.replace(b'ok.', b'FAILED.')):
@@ -247,7 +247,7 @@ class HelperTests(unittest.TestCase):
                 check.validate_select(rows, 'generic')
 
     def test_corpus_preserves_prefix_and_requires_extension(self):
-        generated = check.subprocess.check_output([sys.executable, check.DBVT / 'cases.py'])
+        generated = check.subprocess.check_output([sys.executable, check.HERE / 'cases.py'])
         lf = generated.replace(b'\r\n', b'\n')
         for generator_output in (lf, lf.replace(b'\n', b'\r\n')):
             with self.subTest(generator_crlf=b'\r\n' in generator_output):

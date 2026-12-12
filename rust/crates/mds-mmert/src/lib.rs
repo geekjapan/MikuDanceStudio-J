@@ -41,7 +41,7 @@
 //! - The walk at `ScriptExternal` suspends and resumes with only [`Effect::frame_with_scene`]'s
 //!   callback in between ([`host`] draws the scene there). The post-effect turn snapshot
 //!   (`pass_planner.cpp:MmeSnapshotMainTargets`) is not ported.
-//! - Texture shaders (`Function`/`Target`; `mds-mme` does not model them), the effect cache and
+//! - The effect cache and
 //!   context (`effect_engine.cpp`, `mme_context.cpp`), multisampled targets (`AntiAlias`),
 //!   automatic mip generation of `Miplevels=0` targets.
 //! - `Draw=Geometry` の画素中心は未補正。`Draw=Buffer` は D3D9 の整数座標に合わせる。
@@ -58,6 +58,7 @@ pub mod resource;
 pub mod scene;
 pub mod shader;
 mod state;
+mod texture_shader;
 
 pub use bind::Scene;
 pub use exec::{Device, DrawInput, Effect, LoadError, Program, Run, RunState, Target};

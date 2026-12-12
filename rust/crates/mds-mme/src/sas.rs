@@ -245,6 +245,7 @@ pub struct Resource {
     pub mip_levels: i32,
     pub tex_width: i32,
     pub tex_height: i32,
+    tex_depth: i32,
     pub tex_mips: i32,
     pub default_pool: bool,
     pub format: u32,
@@ -273,6 +274,20 @@ pub struct Resource {
 }
 
 impl Resource {
+    pub fn uses_texture_shader(&self) -> bool {
+        self.semantic == SEM_TEXTURE
+            && self.resource_file.is_none()
+            && !self.function_name.is_empty()
+    }
+
+    pub fn volume_depth(&self) -> u32 {
+        if self.uses_texture_shader() {
+            u32::try_from(self.tex_depth).unwrap_or(64).max(1)
+        } else {
+            u32::try_from(self.req_depth).unwrap_or(1).max(1)
+        }
+    }
+
     fn new(param: usize, name: &str, semantic: i32, texture_type: i32) -> Resource {
         Resource {
             param,
@@ -285,6 +300,7 @@ impl Resource {
             mip_levels: 1,
             tex_width: -1,
             tex_height: -1,
+            tex_depth: -1,
             tex_mips: -1,
             default_pool: false,
             format: fmt::UNKNOWN,
@@ -970,9 +986,11 @@ impl Sas {
         if has_dims {
             res.tex_width = dims[0];
             res.tex_height = dims[1];
+            res.tex_depth = dims[2];
         } else if has_whd {
             res.tex_width = sizes[0];
             res.tex_height = sizes[1];
+            res.tex_depth = sizes[2];
         } else if has_ratio {
             res.tex_width = if ratio[0] < 0.0 {
                 -1
@@ -1165,9 +1183,52 @@ impl Sas {
             }
             return;
         }
-        if res.semantic == SEM_TEXTURE && !res.function_name.is_empty() {
-            // ponytail: texture shaders (`Function`) are not compiled here; no corpus effect
-            // uses them. The plan then lacks the created line.
+        if res.uses_texture_shader() {
+            let error = if !res.function_target.eq_ignore_ascii_case("tx_1_0") {
+                Some(format!(
+                    "error X3506: unrecognized compiler target '{}'",
+                    res.function_target
+                ))
+            } else if !self
+                .fx
+                .functions
+                .iter()
+                .any(|(name, _)| *name == res.function_name)
+            {
+                Some(format!(
+                    "error X3501: '{}': entrypoint not found",
+                    res.function_name
+                ))
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                self.fail(format!(
+                    "Error: failed to fill texture (parameter: '{}'): {error}\n",
+                    res.name
+                ));
+                return;
+            }
+            // D3DX は画面サイズで補正する前の値を使い、未指定の各辺を 64 にする。
+            let width = u32::try_from(res.tex_width).unwrap_or(64).max(1);
+            let height = u32::try_from(res.tex_height).unwrap_or(64).max(1);
+            let (kind, height, depth) = match res.texture_type as u8 {
+                TYPE_TEXTURE3D => (TexKind::Volume, height, res.volume_depth()),
+                TYPE_TEXTURECUBE => (TexKind::Cube, width, 1),
+                _ => (TexKind::Plain, height, 1),
+            };
+            let r = &mut self.resources[i];
+            r.texture = Some(Texture {
+                kind,
+                width,
+                height,
+                levels: levels(r.tex_mips as u32, width.max(depth), height),
+                format: r.format,
+                pool: 1,
+                usage: 0,
+            });
+            r.default_pool = false;
+            self.bound[r.param] = Some(i);
             return;
         }
         let w = if res.req_width <= 0 {

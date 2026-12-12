@@ -50,13 +50,49 @@ pub fn meshes(doc: &Document, dir: &Path) -> Result<Vec<Mesh>, String> {
         .collect()
 }
 
+/// LoadPMX は書式ライブラリが扱える形式のうち UTF-16 の 2.0 だけを開く。
+pub(crate) enum PmxIssue {
+    Version,
+    Encoding,
+}
+
+impl PmxIssue {
+    pub(crate) fn check(version: f32, encoding: u8) -> Option<Self> {
+        if version != 2.0 {
+            Some(Self::Version)
+        } else if encoding != 0 {
+            Some(Self::Encoding)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn message(&self, english: bool) -> &'static str {
+        match (self, english) {
+            (Self::Version, false) => "PMXファイルのバージョンは2.0しか読み込めません",
+            (Self::Version, true) => "PMX files version is different from 2.0.",
+            (Self::Encoding, false) => {
+                "MMDではエンコード方式がUTF16のPMXファイルしか読み込めません"
+            }
+            (Self::Encoding, true) => {
+                "MMD can't read UTF8 encorded PMX.\nPlease exchange it to UTF16."
+            }
+        }
+    }
+}
+
 pub(crate) fn model_mesh(
     file: &ModelFile,
     model: &mds_formats::pmm::Model,
     dir: &Path,
 ) -> Result<Mesh, String> {
     let mut mesh = match file {
-        ModelFile::Pmx(pmx) => Mesh::from_pmx(pmx),
+        ModelFile::Pmx(pmx) => {
+            if let Some(issue) = PmxIssue::check(pmx.version, pmx.globals[0]) {
+                return Err(issue.message(false).into());
+            }
+            Mesh::from_pmx(pmx)
+        }
         ModelFile::Pmd(pmd) => Mesh::from_pmd(pmd),
         ModelFile::Missing => Err(format!("{}: model file not found", model.path.text)),
     }?;

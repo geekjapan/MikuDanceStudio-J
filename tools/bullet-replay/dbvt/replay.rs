@@ -35,6 +35,8 @@ mod windows;
 fn generic_intersection_differs_only_for_the_recorded_windows_cases() {
     let inputs = include_str!("../../../rust/crates/mds-bullet/tests/dbvt_data/inputs.tsv");
     let expected = include_str!("../../../rust/crates/mds-bullet/tests/dbvt_data/inline-aabb.tsv");
+    let consumer: Vec<_> = include_str!("data/consumer-aabb.tsv").lines().collect();
+    assert_eq!(consumer.len(), 51);
     let mut different = Vec::new();
     for (id, (row, result)) in inputs.lines().zip(expected.lines()).enumerate() {
         let mut values = row
@@ -44,7 +46,26 @@ fn generic_intersection_differs_only_for_the_recorded_windows_cases() {
             min: math::Vec3(std::array::from_fn(|_| values.next().unwrap())),
             max: math::Vec3(std::array::from_fn(|_| values.next().unwrap())),
         };
-        let intersects = dbvt::DbvtPolicy::GenericReference.intersects(bounds(), bounds());
+        let (a, b) = (bounds(), bounds());
+        let intersects = dbvt::DbvtPolicy::GenericReference.intersects(a, b);
+        let mut words = vec![u32::from(intersects)];
+        for merged in [a.merge(b), b.merge(a)] {
+            words.extend(
+                merged
+                    .min
+                    .0
+                    .into_iter()
+                    .chain(merged.max.0)
+                    .map(f32::to_bits),
+            );
+        }
+        let encoded = words
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let input = row.split_whitespace().collect::<Vec<_>>().join(",");
+        assert_eq!(consumer[id], format!("{id}|{input}|{encoded}"));
         let actual = result.split(',').nth(1).unwrap().parse::<u32>().unwrap();
         if u32::from(intersects) != actual {
             different.push(id);

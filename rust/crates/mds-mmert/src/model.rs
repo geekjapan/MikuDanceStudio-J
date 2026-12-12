@@ -538,7 +538,8 @@ pub fn quad(w: u32, h: u32) -> Vec<u8> {
         [1.0, y_top, 1.0, v_top],
     ];
     let mut out = Vec::new();
-    for i in [0, 1, 2, 0, 2, 3] {
+    // TRIANGLEFAN の各辺の後に共通の頂点を置く。巡回順で補間の丸めが変わる。
+    for i in [1, 2, 0, 2, 3, 0] {
         let [x, y, u, v] = fan[i];
         let mut vtx = [0.0f32; VERTEX_FLOATS];
         vtx[0] = x;

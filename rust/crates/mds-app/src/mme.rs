@@ -62,6 +62,12 @@ pub struct View<'a> {
     pub size: [u32; 2],
 }
 
+pub(crate) struct WindowTarget<'a> {
+    pub texture: &'a wgpu::Texture,
+    pub resolution: [u32; 2],
+    pub samples: Option<u32>,
+}
+
 /// The effects of a document and their assignment.
 pub struct Mme {
     pub switches: Switches,
@@ -549,48 +555,46 @@ impl Mme {
         texture: &wgpu::Texture,
     ) -> Result<(), String> {
         self.render_into_with_stage(
-            (device, queue),
+            &Gpu::from_device(device, queue, "window"),
             doc,
             physics,
             view,
-            texture,
+            WindowTarget {
+                texture,
+                resolution: view.size,
+                samples: None,
+            },
             stage_at(&doc.pmm, view.frame),
         )
     }
 
     pub(crate) fn render_into_with_stage(
         &self,
-        device: (&wgpu::Device, &wgpu::Queue),
+        device: &Gpu,
         doc: &Document,
         physics: &PhysicsScene,
         view: &View,
-        texture: &wgpu::Texture,
+        target: WindowTarget<'_>,
         stage: Stage<'_>,
     ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view.size, Some(device))?;
-        self.frame(rt, doc, physics, view, stage, None);
+        rt.host.window_samples = target.samples;
+        let viewport = Viewport {
+            resolution: target.resolution.into(),
+            size: view.size.into(),
+        };
+        self.frame(rt, doc, physics, view, stage, Some(viewport));
         let Runtime { gpu, host, .. } = rt;
-        host.output_into(gpu, texture)
+        host.output_into(gpu, target.texture)
     }
 
     /// 初期化が失敗したフレーム以降も、旧版と同じく成功するまで試す。
     /// 成功してもエフェクトは再読み込みまで無効のままにする。
-    pub(crate) fn retry_failed_device(
-        &self,
-        doc: &Document,
-        size: [u32; 2],
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) {
+    pub(crate) fn retry_failed_device(&self, doc: &Document, size: [u32; 2], device: &Gpu) {
         if self.failed.get() {
             // エラーは runtime_on が記録する。画面は通常描画を続ける。
-            let _ = self.runtime_on(
-                &mut self.runtime.borrow_mut(),
-                doc,
-                size,
-                Some((device, queue)),
-            );
+            let _ = self.runtime_on(&mut self.runtime.borrow_mut(), doc, size, Some(device));
         }
     }
 
@@ -600,12 +604,12 @@ impl Mme {
         slot: &'a mut Option<Runtime>,
         doc: &Document,
         size: [u32; 2],
-        device: Option<(&wgpu::Device, &wgpu::Queue)>,
+        device: Option<&Gpu>,
     ) -> Result<&'a mut Runtime, String> {
         // Devices of two wgpu instances can compare equal, so the runtime also starts again
         // when it moves between its own device and a caller's.
         if slot.as_ref().is_some_and(|rt| {
-            rt.shared != device.is_some() || device.is_some_and(|(d, _)| rt.gpu.device != *d)
+            rt.shared != device.is_some() || device.is_some_and(|gpu| rt.gpu.device != gpu.device)
         }) {
             *slot = None;
         }
@@ -669,10 +673,10 @@ impl Mme {
         &self,
         doc: &Document,
         size: [u32; 2],
-        device: Option<(&wgpu::Device, &wgpu::Queue)>,
+        device: Option<&Gpu>,
     ) -> Result<Runtime, String> {
         let gpu = match device {
-            Some((d, q)) => Gpu::from_device(d, q, "window"),
+            Some(gpu) => gpu.clone(),
             None => Gpu::new()?.ok_or("MME: no wgpu adapter")?,
         };
         let vk = self.compiler()?;

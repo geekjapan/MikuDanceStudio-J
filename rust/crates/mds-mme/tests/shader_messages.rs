@@ -55,3 +55,17 @@ fn the_dialog_precedes_a_fatal_script_error() {
         assert!(!log.is_empty() && !log.contains("vs_3_0"), "{log}");
     }
 }
+
+#[test]
+fn the_last_assignment_can_clear_or_restore_a_shader() {
+    let mut events = Vec::new();
+    let sas = scan(
+        "technique Fixed {pass P {VertexShader=compile vs_3_0 VS(); vertexshader=NULL;}}
+         technique Restored {pass P {PixelShader=NULL; pixelshader=compile ps_3_0 PS();}}",
+        &mut events,
+    )
+    .unwrap();
+    assert_eq!(events, [error("Restored")]);
+    assert!(!sas.techniques[0].passes[0].custom_shaders);
+    assert!(sas.techniques[1].passes[0].custom_shaders);
+}

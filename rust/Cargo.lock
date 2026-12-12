@@ -1385,6 +1385,13 @@ name = "mds-crtmath"
 version = "0.1.0"
 
 [[package]]
+name = "mds-d3d9"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "mds-doc"
 version = "0.1.0"
 dependencies = [

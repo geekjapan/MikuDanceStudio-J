@@ -14,7 +14,7 @@ use mds_physics::PhysicsScene;
 use mds_render::picture::PictureQuad;
 use mds_render::{
     render_frame_with, scene, AccessoryDraw, AccessoryMesh, Frame, Gpu, Image, Mesh, Picture, Pose,
-    Stage, PIXEL_OFFSET_D3D9, SAMPLES_8X,
+    ShadowMapSize, Stage, PIXEL_OFFSET_D3D9, SAMPLES_8X,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -86,7 +86,25 @@ fn mesh_of(path: &str) -> Mesh {
 }
 
 /// `render_at` of `mds-render/tests/golden2.rs`.
-fn direct(gpu: &Gpu, pmm: &Pmm, frame: u32) -> Vec<u8> {
+fn direct(gpu: &Gpu, pmm: &Pmm, frame: u32, shadow_map: ShadowMapSize) -> Vec<u8> {
+    direct_with_view(
+        gpu,
+        pmm,
+        frame,
+        shadow_map,
+        scene::camera_at(pmm, frame).unwrap().view(W, H),
+        scene::light_at(pmm, frame).unwrap(),
+    )
+}
+
+fn direct_with_view(
+    gpu: &Gpu,
+    pmm: &Pmm,
+    frame: u32,
+    shadow_map: ShadowMapSize,
+    view: mds_render::View,
+    light: mds_render::Light,
+) -> Vec<u8> {
     let meshes: Vec<Mesh> = pmm
         .models
         .iter()
@@ -151,6 +169,7 @@ fn direct(gpu: &Gpu, pmm: &Pmm, frame: u32) -> Vec<u8> {
     let stage = Stage {
         accessories: &draws,
         picture,
+        shadow_map,
         ..scene::stage_at(pmm, frame)
     };
     let models: Vec<_> = meshes
@@ -163,9 +182,9 @@ fn direct(gpu: &Gpu, pmm: &Pmm, frame: u32) -> Vec<u8> {
         &Frame {
             width: W,
             height: H,
-            view: scene::camera_at(pmm, frame).unwrap().view(W, H),
-            light: scene::light_at(pmm, frame).unwrap(),
-            background: [255; 4],
+            view,
+            light,
+            background: scene::clear_color(pmm),
             toon: true,
             models: &models,
             samples: &SAMPLES_8X,
@@ -206,7 +225,7 @@ fn the_dump_of_every_golden2_scene_is_the_direct_render() {
             Pmm::read(&std::fs::read(golden2().join(format!("{name}.pmm"))).unwrap()).unwrap();
         for &frame in frames {
             let dumped = read_png(&out.join(format!("{name}-{frame}.png")));
-            let want = direct(&gpu, &pmm, frame);
+            let want = direct(&gpu, &pmm, frame, ShadowMapSize::default());
             let differ = dumped
                 .chunks(4)
                 .zip(want.chunks(4))
@@ -219,4 +238,144 @@ fn the_dump_of_every_golden2_scene_is_the_direct_render() {
     }
     assert_eq!(compared, 11);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cpp_frame_dump_commands_select_the_shadow_map() {
+    let Some(gpu) = Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    };
+    let dir = scratch("cpp-frame-dump");
+    stage_golden2(&dir);
+    let scene = dir.join("selfshadow.pmm");
+    let pmm = Pmm::read(&std::fs::read(&scene).unwrap()).unwrap();
+    let out = dir.join("out");
+    let invoke = |flag| {
+        Command::new(env!("CARGO_BIN_EXE_mds-app"))
+            .arg(flag)
+            .arg(&scene)
+            .arg(&out)
+            .args(["0", "30"])
+            .status()
+            .unwrap()
+    };
+    assert!(!invoke("--mds-frame-dump").success());
+    assert!(!out.exists());
+    std::fs::create_dir(&out).unwrap();
+    for (flag, size) in [
+        ("--mds-frame-dump", ShadowMapSize::Texels2048),
+        ("--mds-frame-dump-4096", ShadowMapSize::Texels4096),
+    ] {
+        assert!(invoke(flag).success(), "{flag}");
+        for frame in [0, 30] {
+            let path = out.join(format!("selfshadow-{frame}.png"));
+            assert!(
+                read_png(&path) == direct(&gpu, &pmm, frame, size),
+                "{flag} frame {frame}"
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// C++ の PMM 読み込み、ArmFrameStep、PlaybackPoseAdvance が描画に使うカメラと照明。
+#[test]
+fn cpp_frame_dump_starts_at_the_loaded_view_and_obeys_the_follow_camera_switch() {
+    let Some(gpu) = Gpu::new().expect("device") else {
+        return;
+    };
+    let dir = scratch("frame-dump-view");
+    stage_golden2(&dir);
+    let path = dir.join("groundshadow.pmm");
+    let mut pmm = Pmm::read(&std::fs::read(&path).unwrap()).unwrap();
+    pmm.timeline.current_frame = 30;
+    pmm.timeline.camera_reference_mode = 0;
+    pmm.camera_state[1] = 4.5;
+    pmm.camera_state[5] = -20.0;
+    pmm.light_state = [0.8, 0.4, 0.3, -0.5, -1.0, 0.5];
+    let stored_light = mds_render::Light {
+        color: [0.8, 0.4, 0.3],
+        direction: [-0.5, -1.0, 0.5],
+    };
+    let keyed_light = scene::light_at(&pmm, 30).unwrap();
+    let keyed = scene::camera_at(&pmm, 30).unwrap();
+    let authored = mds_render::Camera {
+        target: [0.0, 4.5, 0.0],
+        distance: -20.0,
+        ..keyed
+    };
+    let model = mds_render::Camera {
+        target: [0.0; 3],
+        ..authored
+    };
+    let out = dir.join("view");
+    std::fs::create_dir(&out).unwrap();
+
+    for (camera_mode, follow, frame, camera, light) in [
+        (true, false, 0, authored, keyed_light),
+        (false, false, 30, model, stored_light),
+        (false, true, 30, keyed, keyed_light),
+    ] {
+        pmm.settings.options[0] = u8::from(camera_mode);
+        pmm.appearance.follow_camera = u8::from(follow);
+        std::fs::write(&path, pmm.write().unwrap()).unwrap();
+        let run = Command::new(env!("CARGO_BIN_EXE_mds-app"))
+            .arg("--mds-frame-dump")
+            .arg(&path)
+            .arg(&out)
+            .arg(frame.to_string())
+            .status()
+            .unwrap();
+        assert!(run.success());
+        let saved = out.join(format!("groundshadow-{frame}.png"));
+        let want = direct_with_view(
+            &gpu,
+            &pmm,
+            frame,
+            ShadowMapSize::default(),
+            camera.view(W, H),
+            light,
+        );
+        assert!(
+            read_png(&saved) == want,
+            "frame {frame}, camera {camera_mode}, follow {follow}"
+        );
+        std::fs::remove_file(saved).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cpp_dump_saves_the_first_frame_before_reporting_a_missing_shadow_map() {
+    let Some(_gpu) = Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    };
+    let dir = scratch("frame-dump-no-shadow");
+    stage_golden2(&dir);
+    let path = dir.join("groundshadow.pmm");
+    let mut pmm = Pmm::read(&std::fs::read(&path).unwrap()).unwrap();
+    pmm.appearance.black_background = 1;
+    pmm.self_shadow_mode = 0;
+    pmm.view.ground_grid = 0;
+    std::fs::write(&path, pmm.write().unwrap()).unwrap();
+    let out = dir.join("frames");
+    std::fs::create_dir(&out).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_mds-app"))
+        .arg("--mds-frame-dump-4096")
+        .arg(path)
+        .arg(&out)
+        .args(["0", "30"])
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("4096"));
+    let pixels = read_png(&out.join("groundshadow-0.png"));
+    assert_eq!(&pixels[..4], &[0, 0, 0, 255]);
+    assert!(pixels.chunks_exact(4).any(|p| p[0..3] != [0; 3]));
+    assert!(!out.join("groundshadow-30.png").exists());
+    assert_eq!(std::fs::read_dir(out).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
 }

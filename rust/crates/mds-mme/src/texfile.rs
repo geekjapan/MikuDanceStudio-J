@@ -1,5 +1,5 @@
 //! What `D3DXCreate{,Cube,Volume}TextureFromFileExA` creates for a texture file, from the
-//! file header alone: size, mip count, and format (Format and Pool are D3DFMT_UNKNOWN and
+//! file metadata: size, mip count, and format (Format and Pool are D3DFMT_UNKNOWN and
 //! MANAGED in the runtime's call, so they come from the file).
 //!
 //! Readers: PNG, JPEG, BMP, TGA, DDS, and Radiance HDR. The format rules are those D3DX9
@@ -28,7 +28,15 @@ pub fn load(
     mips: i32,
 ) -> Result<Texture, String> {
     let bytes = std::fs::read(path).map_err(|_| D3DXERR_INVALIDDATA.to_string())?;
-    let h = header(&bytes).ok_or_else(|| D3DXERR_INVALIDDATA.to_string())?;
+    let jpeg_or_hdr = bytes.starts_with(b"\xff\xd8") || bytes.starts_with(b"#?");
+    let h = header(&bytes).ok_or(if jpeg_or_hdr {
+        "n/a [88760B59]"
+    } else {
+        D3DXERR_INVALIDDATA
+    })?;
+    if texture_type == 9 && jpeg_or_hdr {
+        return Err("An undetermined error occurred [80004005]".into());
+    }
     // 0 and D3DX_DEFAULT take the file size rounded up to a power of two.
     let size = |req: i32, file: u32| {
         if req > 0 {
@@ -73,6 +81,81 @@ fn u32be(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
 }
 
+/// D3DX9 が使用する Radiance ヘッダーと直後の走査線。計画とデコードで共有する。
+pub struct Radiance<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    pub exposure: f32,
+    pub scanlines: &'a [u8],
+}
+
+impl<'a> Radiance<'a> {
+    pub fn parse(mut bytes: &'a [u8]) -> Option<Self> {
+        let mut line = || {
+            let end = bytes.iter().position(|&b| b == b'\n')?;
+            let text = &bytes[..end];
+            bytes = &bytes[end + 1..];
+            Some(text)
+        };
+        if !line()?.starts_with(b"#?RADIANCE") {
+            return None;
+        }
+        let mut format = false;
+        let mut exposure = 1.0;
+        loop {
+            let attr = line()?;
+            if attr.is_empty() {
+                break;
+            }
+            if let Some(value) = attr.strip_prefix(b"FORMAT=") {
+                // D3DX9 は XYZE も RGBE と同じ 3 成分として読む。
+                if !matches!(
+                    value.trim_ascii_start(),
+                    b"32-bit_rle_rgbe" | b"32-bit_rle_xyze"
+                ) {
+                    return None;
+                }
+                format = true;
+            } else if let Some(value) = attr.strip_prefix(b"EXPOSURE=") {
+                let value = std::str::from_utf8(value)
+                    .ok()?
+                    .trim_ascii()
+                    .parse::<f32>()
+                    .ok()?;
+                if !value.is_finite() {
+                    return None;
+                }
+                exposure *= value;
+            }
+        }
+        if !format {
+            return None;
+        }
+        let dimensions = std::str::from_utf8(line()?).ok()?;
+        let (y, rest) = dimensions.split_at_checked(2)?;
+        let (height, rest) = rest.split_at(rest.find(['+', '-'])?);
+        let (x, width) = rest.split_at_checked(2)?;
+        if !matches!(y, "-Y" | "+Y") || !matches!(x, "+X" | "-X") {
+            return None;
+        }
+        let width = width.split_ascii_whitespace().next()?.parse::<u32>().ok()?;
+        let height = height.trim_ascii().parse::<u32>().ok()?;
+        if width == 0 || height == 0 || width.max(height).checked_next_power_of_two().is_none() {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            flip_x: x == "-X",
+            flip_y: y == "+Y",
+            exposure,
+            scanlines: bytes,
+        })
+    }
+}
+
 // ponytail: the formats below are the ones the corpus files use (checked against the
 // oracle) plus their obvious neighbours; anything else is `Invalid data`, which shows up as a
 // plan mismatch rather than a silent guess.
@@ -99,19 +182,30 @@ fn header(b: &[u8]) -> Option<Header> {
     }
     if b.starts_with(b"\xff\xd8") {
         let mut i = 2;
+        let mut frame = None;
         while i + 9 < b.len() {
-            if b[i] != 0xff {
+            if b[i] != 0xff || b[i + 1] == 0xff {
                 i += 1;
                 continue;
             }
             let marker = b[i + 1];
+            let end = i + 2 + usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
+            if marker == 0xda {
+                // image は終端が欠けても復号する。SOS 以降に EOI がある場合だけ受理する。
+                let scan = b.get(end..)?;
+                return scan
+                    .windows(2)
+                    .rev()
+                    .any(|m| m == b"\xff\xd9")
+                    .then_some(frame?);
+            }
             if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
                 let ht = u32::from(u16::from_be_bytes([b[i + 5], b[i + 6]]));
                 let w = u32::from(u16::from_be_bytes([b[i + 7], b[i + 8]]));
                 let gray = b[i + 9] == 1;
-                return h(w, ht, if gray { fmt::L8 } else { fmt::X8R8G8B8 });
+                frame = h(w, ht, if gray { fmt::L8 } else { fmt::X8R8G8B8 });
             }
-            i += 2 + usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]]));
+            i = end;
         }
         return None;
     }
@@ -140,12 +234,8 @@ fn header(b: &[u8]) -> Option<Header> {
         return h(w, ht, format);
     }
     if b.starts_with(b"#?") {
-        // Radiance HDR: a header, a blank line, then `-Y <height> +X <width>`.
-        let text = String::from_utf8_lossy(&b[..b.len().min(4096)]);
-        let line = text.lines().find(|l| l.starts_with("-Y"))?;
-        let mut it = line.split_whitespace().skip(1).step_by(2);
-        let (ht, w) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
-        return h(w, ht, fmt::A32B32G32R32F);
+        let hdr = Radiance::parse(b)?;
+        return h(hdr.width, hdr.height, fmt::A32B32G32R32F);
     }
     // TGA has no signature: the image type and the pixel depth.
     let (w, ht) = (u16le(b, 12)?, u16le(b, 14)?);
@@ -170,4 +260,53 @@ fn png_has_chunk(b: &[u8], name: &[u8; 4]) -> bool {
         i += 12 + len as usize;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jpeg_allows_marker_padding_but_needs_an_end_marker() {
+        let mut jpeg =
+            include_bytes!("../../mds-media/tests/fixtures/bgmovie/picture.jpg").to_vec();
+        jpeg.splice(2..2, [0xff, 0xff]);
+        let h = header(&jpeg).unwrap();
+        assert_eq!((h.width, h.height, h.format), (32, 24, fmt::X8R8G8B8));
+        jpeg.truncate(jpeg.len() - 2);
+        assert!(header(&jpeg).is_none());
+        // SOS より前のコメント内の FF D9 は画像の終端ではない。
+        let sos = jpeg.windows(2).position(|m| m == b"\xff\xda").unwrap();
+        jpeg.splice(sos..sos, [0xff, 0xfe, 0, 4, 0xff, 0xd9]);
+        assert!(header(&jpeg).is_none());
+    }
+
+    #[test]
+    fn radiance_requires_a_format_record_before_the_blank_line() {
+        for attr in ["", "# FORMAT=32-bit_rle_rgbe\n", "format=32-bit_rle_rgbe\n"] {
+            let hdr = format!("#?RADIANCE\n{attr}\n-Y 1 +X 8\n");
+            assert!(header(hdr.as_bytes()).is_none(), "{attr:?}");
+        }
+        let comment = "a".repeat(5000);
+        let hdr = format!("#?RADIANCE\n#{comment}\nFORMAT=32-bit_rle_rgbe\n\n+Y 2 -X 8\n");
+        let h = header(hdr.as_bytes()).unwrap();
+        assert_eq!((h.width, h.height, h.format), (8, 2, fmt::A32B32G32R32F));
+    }
+
+    #[test]
+    fn a_jpeg_supplies_an_image_plane_but_no_cube_faces() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mds-media/tests/fixtures/bgmovie/picture.jpg");
+        for (texture_type, kind) in [(7, TexKind::Plain), (8, TexKind::Volume)] {
+            let texture = load(&path, texture_type, 32, 24, 1).unwrap();
+            assert_eq!(
+                (texture.kind, texture.width, texture.height, texture.format),
+                (kind, 32, 24, fmt::X8R8G8B8)
+            );
+        }
+        assert_eq!(
+            load(&path, 9, -1, -1, -1).unwrap_err(),
+            "An undetermined error occurred [80004005]"
+        );
+    }
 }

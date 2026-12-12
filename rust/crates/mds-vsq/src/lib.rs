@@ -14,7 +14,7 @@
 //! a section out of order is not found, and a missing line ends in a loop
 //! that never returns or a null write. [`Stop`] reports those outcomes.
 //! `tests/dumps.rs` compares every fixture of `tests/fixtures/rust/vsq` with
-//! the dump of `tools/vsq_check`, which links the real C++.
+//! the dump captured with the original C++ `tools/vsq_check`.
 //!
 //! Left to the caller, which has the document: opening and naming the files
 //! ([`txt_path`]), the message boxes ([`Reject::message`]), clearing the
@@ -172,6 +172,23 @@ pub struct Run {
 pub fn txt_path(vsq_path: &str) -> Option<String> {
     let at = vsq_path.find(".vsq")?;
     Some(format!("{}.txt{}", &vsq_path[..at], &vsq_path[at + 4..]))
+}
+
+/// ファイルシステム上の名前を保ったまま、先頭の `.vsq` を `.txt` に変える。
+pub fn txt_file(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if let Some(name) = path.to_str() {
+        return txt_path(name).map(Into::into);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let mut name = path.as_os_str().as_bytes().to_vec();
+        let at = name.windows(4).position(|s| s == b".vsq")?;
+        name[at..at + 4].copy_from_slice(b".txt");
+        Some(std::ffi::OsString::from_vec(name).into())
+    }
+    #[cfg(not(unix))]
+    None
 }
 
 /// `%d` in one of the constants above.

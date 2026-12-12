@@ -268,6 +268,20 @@ class HelperTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(len(check.read_data(key, info)), info['bytes'])
 
+    def test_consumer_archives_and_numeric_data(self):
+        data = check.check_consumers(None, {})
+        self.assertEqual({k for k, v in data['captures'].items() if v['compatibility'] == 'FAIL'},
+                         {'x86_64-pc-windows-msvc'})
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            entry = next(iter(data['captures'].values()))
+            (folder / f"{entry['artifact']}.zip").write_bytes(b'broken')
+            with self.assertRaisesRegex(ValueError, 'ZIP'):
+                check.check_consumers(folder, {})
+        data['aabb_sha256'] = '0' * 64
+        with patch.object(json, 'loads', return_value=data), self.assertRaisesRegex(ValueError, '数値記録'):
+            check.check_consumers(None, {})
+
     def test_windows_numeric_source(self):
         self.assertEqual(check.check_numeric(None), 12716603181)
         data = json.loads((check.NUMERIC / 'provenance.json').read_bytes())

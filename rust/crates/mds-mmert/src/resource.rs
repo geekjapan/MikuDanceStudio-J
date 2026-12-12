@@ -5,7 +5,7 @@
 //! Formats map to the nearest wgpu format ([`wgpu_format`]); the D3D format is kept beside the
 //! texture. PNG, JPEG, BMP (24 and 32 bit), uncompressed TGA and Radiance HDR files fill each
 //! requested mip level. DDS files supply level 0 (uncompressed, float, or DXT1 to DXT5 on BC
-//! adapters). Decoded luminance images replicate luminance across RGB. A8 surfaces sample as red.
+//! adapters). Decoded luminance images replicate luminance across RGB. A8 files sample as red.
 //! HDR files use RGBA16Float on devices that cannot filter RGBA32Float.
 
 use image::EncodableLayout;
@@ -15,6 +15,8 @@ use mds_mme::sas::{
 };
 
 use crate::gpu::Gpu;
+use crate::target::SamplePasses;
+use crate::Target;
 
 const fn fourcc(s: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*s)
@@ -40,8 +42,10 @@ pub fn wgpu_format(d3d: u32, features: wgpu::Features) -> Option<wgpu::TextureFo
         114 => T::R32Float,
         115 => T::Rg32Float,
         fmt::A32B32G32R32F => T::Rgba32Float,
-        60 => T::Rg8Snorm,   // V8U8
-        63 => T::Rgba8Snorm, // Q8W8V8U8
+        60 => T::Rg8Snorm,               // V8U8
+        63 => T::Rgba8Snorm,             // Q8W8V8U8
+        64 if norm16 => T::Rg16Snorm,    // V16U16
+        110 if norm16 => T::Rgba16Snorm, // Q16W16V16U16
         70 | 80 => T::Depth16Unorm,
         fmt::D24S8 | 79 => T::Depth24PlusStencil8,
         77 => T::Depth24Plus,
@@ -53,13 +57,7 @@ pub fn wgpu_format(d3d: u32, features: wgpu::Features) -> Option<wgpu::TextureFo
     })
 }
 
-/// The D3D format name of the `Format` annotation table.
-pub fn format_name(d3d: u32) -> String {
-    mds_mme::sas::FORMATS
-        .iter()
-        .find(|(_, v)| *v == d3d)
-        .map_or_else(|| d3d.to_string(), |(n, _)| n.to_string())
-}
+pub use mds_mme::sas::texture_format_name as format_name;
 
 /// What the runtime created for one resource.
 pub struct Created {
@@ -70,9 +68,66 @@ pub struct Created {
     /// The depth surface of a depth target, or of an offscreen target.
     pub depth: Option<wgpu::Texture>,
     pub depth_format: u32,
+    samples: Option<SamplePasses>,
+    multisampled: Option<Target>,
+    pending: std::cell::Cell<Pending>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pending {
+    Clean,
+    Written,
+    Multisampled,
 }
 
 impl Created {
+    pub(crate) fn mark_written(&self) {
+        self.pending.set(Pending::Written);
+    }
+
+    pub(crate) fn begin_turn(&self) -> Option<Target> {
+        if let Some(target) = &self.multisampled {
+            self.pending.set(Pending::Multisampled);
+            Some(target.clone())
+        } else {
+            self.mark_written();
+            Some(Target {
+                color: self.texture.clone()?,
+                depth: self.depth.clone()?,
+            })
+        }
+    }
+
+    pub(crate) fn resolve_turn(&self, gpu: &Gpu) {
+        if self.pending.get() == Pending::Multisampled {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.resolve(&mut encoder);
+            gpu.queue.submit([encoder.finish()]);
+        }
+    }
+
+    fn resolve(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let (Pending::Multisampled, Some(target), Some(texture)) =
+            (self.pending.get(), &self.multisampled, &self.texture)
+        {
+            resolve(encoder, &target.color, texture);
+            self.mark_written();
+        }
+    }
+
+    pub(crate) fn sampled(&self, encoder: &mut wgpu::CommandEncoder) -> Option<&wgpu::Texture> {
+        self.resolve(encoder);
+        if let Some(samples) = &self.samples {
+            if self.pending.replace(Pending::Clean) == Pending::Written {
+                samples.generate(encoder);
+            }
+            if let Some(texture) = &samples.converted {
+                return Some(texture);
+            }
+        }
+        self.texture.as_ref()
+    }
+
     /// The `created`/`offscreendepth` lines of the plan, from the wgpu objects.
     pub fn plan_lines(&self, r: &Resource) -> Vec<String> {
         let mut out = Vec::new();
@@ -86,7 +141,11 @@ impl Created {
                 "created {kind} {}x{} levels={} format={}",
                 t.width(),
                 t.height(),
-                t.mip_level_count(),
+                if r.texture.as_ref().is_some_and(Texture::auto_mips) {
+                    1
+                } else {
+                    t.mip_level_count()
+                },
                 format_name(self.format)
             ));
         }
@@ -144,7 +203,7 @@ fn texture(
 }
 
 /// Creates the objects of `r` as `mds-mme` modelled them. `Ok(None)` for a resource that
-/// creates no texture (animated, value, and shader textures).
+/// creates no texture (animated and value textures).
 pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
     let Some(t) = r.texture else {
         return Ok(None);
@@ -154,7 +213,7 @@ pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
             .ok_or_else(|| format!("{}: format {} has no wgpu format", r.name, format_name(d3d)))
     };
     let render = matches!(r.semantic, SEM_RENDER_COLOR | SEM_OFFSCREEN);
-    let usage = if render {
+    let usage = if render || r.uses_texture_shader() {
         COLOR_USAGE
     } else {
         wgpu::TextureUsages::TEXTURE_BINDING
@@ -176,20 +235,72 @@ pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
         Some(Texels::Hdr(_)) if !gpu.features.contains(wgpu::Features::FLOAT32_FILTERABLE) => {
             wgpu::TextureFormat::Rgba16Float
         }
+        _ if render => {
+            use wgpu::TextureFormat as T;
+            let filter32 = gpu.features.contains(wgpu::Features::FLOAT32_FILTERABLE);
+            match t.format {
+                23 | 24 | 28 => T::Rgba8Unorm,
+                f @ (34 | 36 | 60 | 63 | 64 | 110) => wgpu_format(f, gpu.features)
+                    .filter(|&fmt| gpu.format_features(fmt).allowed_usages.contains(usage))
+                    .unwrap_or(match (matches!(f, 34 | 60 | 64), filter32) {
+                        (true, true) => T::Rg32Float,
+                        (true, false) => T::Rg16Float,
+                        (false, true) => T::Rgba32Float,
+                        (false, false) => T::Rgba16Float,
+                    }),
+                114 if !filter32 => T::R16Float,
+                115 if !filter32 => T::Rg16Float,
+                116 if !filter32 => T::Rgba16Float,
+                f => fmt_of(f)?,
+            }
+        }
         _ => fmt_of(t.format)?,
     };
-    if render && format.is_compressed() {
-        return Err(format!("{}: a compressed render target", r.name));
+    if usage.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        && (format.is_depth_stencil_format()
+            || !gpu.format_features(format).allowed_usages.contains(usage))
+    {
+        return Err(format!(
+            "{}: invalid color target {}",
+            r.name,
+            format_name(t.format)
+        ));
     }
     let (size, dim) = match t.kind {
         TexKind::Plain => ((t.width, t.height, 1), wgpu::TextureDimension::D2),
         TexKind::Cube => ((t.width, t.width, 6), wgpu::TextureDimension::D2),
-        TexKind::Volume => {
-            let d = u32::try_from(r.req_depth).unwrap_or(1).max(1);
-            ((t.width, t.height, d), wgpu::TextureDimension::D3)
-        }
+        TexKind::Volume => (
+            (t.width, t.height, r.volume_depth()),
+            wgpu::TextureDimension::D3,
+        ),
     };
-    let tex = texture(gpu, &r.name, size, t.levels, dim, format, usage);
+    if r.uses_texture_shader() {
+        let limits = gpu.device.limits();
+        let max = if dim == wgpu::TextureDimension::D3 {
+            limits.max_texture_dimension_3d
+        } else {
+            limits.max_texture_dimension_2d
+        };
+        if size.0.max(size.1).max(size.2) > max || format.is_depth_stencil_format() {
+            return Err(format!(
+                "Error: failed to create texture (parameter: '{}'): Invalid call [8876086C]",
+                r.name
+            ));
+        }
+    }
+    // GetLevelCount は AUTOGENMIPMAP の下位段を含めない。
+    let auto = t.auto_mips();
+    let levels = if auto {
+        mds_mme::sas::levels(0, t.width, t.height)
+    } else {
+        t.levels
+    };
+    let tex = texture(gpu, &r.name, size, levels, dim, format, usage);
+    let samples = if render && t.kind == TexKind::Plain {
+        SamplePasses::new(gpu, &tex, t.format, auto)
+    } else {
+        None
+    };
     if let Some(pixels) = pixels {
         upload_file(gpu, &tex, pixels);
     }
@@ -210,12 +321,35 @@ pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
         None => None,
     };
     Ok(Some(Created {
+        samples,
+        multisampled: if r.semantic == SEM_OFFSCREEN && r.anti_alias {
+            Target::multisampled(gpu, &tex)
+        } else {
+            None
+        },
+        pending: std::cell::Cell::new(Pending::Written),
         kind: t.kind,
         texture: Some(tex),
         format: t.format,
         depth_format: depth.as_ref().map_or(0, |d| d.1),
         depth: depth.map(|d| d.0),
     }))
+}
+
+fn resolve(encoder: &mut wgpu::CommandEncoder, src: &wgpu::Texture, dst: &wgpu::Texture) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("MME resolve"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &crate::exec::single_view(src, 0),
+            depth_slice: None,
+            resolve_target: Some(&crate::exec::single_view(dst, 0)),
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
 }
 
 /// レベル 0 の先頭から count 画素分を読み取り、行末のパディングを除く。
@@ -250,6 +384,22 @@ pub(crate) fn read_pixels(
         mapped_at_creation: false,
     });
     let mut enc = gpu.device.create_command_encoder(&Default::default());
+    let resolved;
+    let texture = if texture.sample_count() > 1 {
+        resolved = self::texture(
+            gpu,
+            "resolved",
+            (texture.width(), texture.height(), 1),
+            1,
+            wgpu::TextureDimension::D2,
+            fmt,
+            COLOR_USAGE,
+        );
+        resolve(&mut enc, texture, &resolved);
+        &resolved
+    } else {
+        texture
+    };
     enc.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -294,6 +444,7 @@ pub(crate) fn texture_values(gpu: &Gpu, texture: &wgpu::Texture, d3d: u32, value
         | (32, wgpu::TextureFormat::Rgba8Unorm)
         | (31 | 35, wgpu::TextureFormat::Rgb10a2Unorm) => 4,
         (28, wgpu::TextureFormat::R8Unorm) => 1,
+        (28, wgpu::TextureFormat::Rgba8Unorm) => 4,
         (113 | 116, wgpu::TextureFormat::Rgba16Float) => 8,
         (116, wgpu::TextureFormat::Rgba32Float) => 16,
         _ => return,
@@ -304,6 +455,7 @@ pub(crate) fn texture_values(gpu: &Gpu, texture: &wgpu::Texture, d3d: u32, value
     for (src, dst) in data.chunks_exact(size).zip(values.chunks_exact_mut(4)) {
         let pixel = match size {
             1 => [0.0, 0.0, 0.0, f32::from(src[0]) / 255.0],
+            4 if d3d == 28 => [0.0, 0.0, 0.0, f32::from(src[3]) / 255.0],
             4 if matches!(d3d, 31 | 35) => rgb10a2(u32::from_le_bytes(src.try_into().unwrap())),
             4 => {
                 let mut rgba: [u8; 4] = src.try_into().unwrap();

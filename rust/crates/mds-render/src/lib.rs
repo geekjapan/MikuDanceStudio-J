@@ -175,6 +175,8 @@ pub struct Stage<'a> {
     pub disable_mipmaps: bool,
     /// モデル本体を三角形の辺だけで描き、輪郭を省く。
     pub wireframe: bool,
+    /// screen.bmp の更新方法。0 は停止、1 は全画面、2 は中央 4:3、3 は背景 AVI。
+    pub capture_mode: i32,
     /// The projected ground shadow (the PMM view flag `ground_shadow`), or `None`.
     pub ground_shadow: Option<GroundShadow>,
     /// 非再生でビューポートの操作対象がボーンのとき、輪郭の描画を省く。
@@ -241,6 +243,7 @@ impl Stage<'_> {
             hide_models: false,
             disable_mipmaps: false,
             wireframe: false,
+            capture_mode: 0,
             self_shadow: frame.toon.then_some(SelfShadow {
                 mode: 2,
                 distance: 0.0,

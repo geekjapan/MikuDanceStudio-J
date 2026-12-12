@@ -1676,7 +1676,9 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     install_japanese_font(ui.ctx());
     let id = Id::unique("timeline-arrows");
     let mut s: Arrows = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    let free = !ui.ctx().egui_wants_keyboard_input() && !ctx.editor.playing();
+    let free = super::keyboard_active(ui.ctx())
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !ctx.editor.playing();
     let (dt, ctrl, keys) = ui.input(|i| {
         let ctrl = i.modifiers.command || i.modifiers.ctrl;
         let keys = [

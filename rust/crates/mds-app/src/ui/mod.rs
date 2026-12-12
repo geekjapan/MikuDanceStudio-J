@@ -229,11 +229,22 @@ fn shortcut(key: Key, m: egui::Modifiers, playing: bool) -> Option<(u8, &'static
     })
 }
 
+// ConsumeKeyboardInput はフォーカスとビューポートのどちらかが有効なら、
+// 最小化の有無にかかわらず届いたキーを扱う。
+fn keyboard_active(egui: &egui::Context) -> bool {
+    egui.input(|i| i.focused || i.viewport().focused == Some(true))
+}
+
+fn viewport_active(egui: &egui::Context) -> bool {
+    egui.input(|i| i.viewport().focused.unwrap_or(i.focused))
+}
+
 /// Runs the action of every key press of this pass (see the module doc).
 pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
-    if ui.ctx().egui_wants_keyboard_input() {
+    if !keyboard_active(ui.ctx()) {
         return;
     }
+    let editing = ui.ctx().egui_wants_keyboard_input();
     let mut presses: Vec<_> = ui.input(|i| {
         i.events
             .iter()
@@ -252,8 +263,20 @@ pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
     presses.sort_by_key(|&(order, _)| order);
     presses.dedup_by_key(|(order, _)| *order);
     for (_, chord) in presses {
-        // フレーム送りで録画している間は再生切り替えと別フレームへの貼り付けを送らない。
-        if ctx.editor.recording.is_some() && matches!(chord, "P" | "F") {
+        // PumpViewAndPlaybackShortcuts は入力欄の編集中でも保存だけは許可する。
+        if editing && chord != "Ctrl+S" {
+            continue;
+        }
+        // PumpDeleteRebuild と PumpFrameLineShortcuts はメインのみ、
+        // PumpFullscreenKeys はビューポートのみで受け取る。
+        if matches!(chord, "Delete" | "H" | "I" | "K" | "U" | "J") && !ui.input(|i| i.focused) {
+            continue;
+        }
+        if chord == "Alt+Enter" && !viewport_active(ui.ctx()) {
+            continue;
+        }
+        // フレーム送りで録画している間は再生、別フレームへの貼り付け、全画面切替を送らない。
+        if ctx.editor.recording.is_some() && matches!(chord, "P" | "F" | "Alt+Enter") {
             continue;
         }
         let mode = match ctx.editor.doc.pmm.settings.options[0] {

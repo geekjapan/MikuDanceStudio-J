@@ -140,6 +140,7 @@ objc2-quartz-core	0.3.2	Zlib OR Apache-2.0 OR MIT	https://github.com/madsmtm/obj
 once_cell	1.21.4	MIT OR Apache-2.0	https://github.com/matklad/once_cell	package	LICENSE-APACHE LICENSE-MIT
 ordered-float	5.5.0	MIT	https://github.com/reem/rust-ordered-float	package	LICENSE-MIT
 os_pipe	1.2.3	MIT	https://github.com/oconnor663/os_pipe.rs	package	LICENSE
+oxideav-hdr	0.0.7	MIT	https://github.com/OxideAV/oxideav-hdr	package	LICENSE
 parking_lot	0.12.5	MIT OR Apache-2.0	https://github.com/Amanieu/parking_lot	package	LICENSE-APACHE LICENSE-MIT
 parking_lot_core	0.9.12	MIT OR Apache-2.0	https://github.com/Amanieu/parking_lot	package	LICENSE-APACHE LICENSE-MIT
 peniko	0.6.1	Apache-2.0 OR MIT	https://github.com/linebender/peniko	package	LICENSE-APACHE LICENSE-MIT

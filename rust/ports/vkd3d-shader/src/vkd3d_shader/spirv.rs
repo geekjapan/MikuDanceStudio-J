@@ -38247,20 +38247,20 @@ unsafe extern "C" fn vkd3d_symbol_make_register(
         0 as ::core::ffi::c_int,
         ::core::mem::size_of::<C2Rust_Unnamed_6>(),
     );
-    (*symbol).key.reg.r#type = (*operand).r#type;
-    match (*operand).r#type {
+    (*symbol).key.reg.r#type = (*crate::required(operand)).r#type;
+    match (*crate::required(operand)).r#type {
         vsir_register_type::VSIR_REGISTER_INPUT
         | vsir_register_type::VSIR_REGISTER_OUTPUT
         | vsir_register_type::VSIR_REGISTER_PATCHCONST => {
-            (*symbol).key.reg.idx = if (*operand).idx_count != 0 {
-                (*operand)
-                    .idx[(*operand).idx_count.wrapping_sub(1 as ::core::ffi::c_uint)
+            (*symbol).key.reg.idx = if (*crate::required(operand)).idx_count != 0 {
+                (*crate::required(operand))
+                    .idx[(*crate::required(operand)).idx_count.wrapping_sub(1 as ::core::ffi::c_uint)
                         as usize]
                     .offset
             } else {
                 !(0 as ::core::ffi::c_uint)
             };
-            if !((*operand).idx_count == 0
+            if !((*crate::required(operand)).idx_count == 0
                 || (*symbol).key.reg.idx != !(0 as ::core::ffi::c_uint))
             {
                 let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
@@ -38284,15 +38284,15 @@ unsafe extern "C" fn vkd3d_symbol_make_register(
             }
         }
         vsir_register_type::VSIR_REGISTER_IMMCONSTBUFFER => {
-            (*symbol).key.reg.idx = if (*operand).idx_count > 1 as ::core::ffi::c_uint {
-                (*operand).idx[0usize].offset
+            (*symbol).key.reg.idx = if (*crate::required(operand)).idx_count > 1 as ::core::ffi::c_uint {
+                (*crate::required(operand)).idx[0usize].offset
             } else {
                 0 as ::core::ffi::c_uint
             };
         }
         _ => {
-            (*symbol).key.reg.idx = if (*operand).idx_count != 0 {
-                (*operand).idx[0usize].offset
+            (*symbol).key.reg.idx = if (*crate::required(operand)).idx_count != 0 {
+                (*crate::required(operand)).idx[0usize].offset
             } else {
                 !(0 as ::core::ffi::c_uint)
             };
@@ -54952,8 +54952,8 @@ unsafe extern "C" fn spirv_compiler_generate_spirv(
     }
     it = vsir_program_iterator(&raw mut (*program).instructions);
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
-        spirv_compiler_handle_instruction(compiler, ins);
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        spirv_compiler_handle_instruction(compiler, current_instruction);
         ins = vsir_program_iterator_next(&raw mut it);
     }
     if !is_in_default_phase(compiler) {
@@ -55213,7 +55213,7 @@ pub unsafe extern "C" fn spirv_compile(
         message_context,
         config_flags,
     );
-    if spirv_compiler.is_null() {
+    let Some(spirv_compiler) = crate::RequiredPointer::checked(spirv_compiler) else {
         let vkd3d_dbg_class_3: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_3: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -55226,7 +55226,7 @@ pub unsafe extern "C" fn spirv_compile(
             ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
         );
         return vkd3d_result::VKD3D_ERROR.0;
-    }
+    };
     ret = spirv_compiler_generate_spirv(spirv_compiler, compile_info, out);
     spirv_compiler_destroy(spirv_compiler);
     return ret;

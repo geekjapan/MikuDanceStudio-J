@@ -8709,8 +8709,8 @@ unsafe extern "C" fn vkd3d_glsl_generator_generate(
     shader_glsl_shader_prologue(r#gen);
     it = vsir_program_iterator(&raw mut (*(*r#gen).program).instructions);
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
-        vkd3d_glsl_handle_instruction(r#gen, ins);
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        vkd3d_glsl_handle_instruction(r#gen, current_instruction);
         ins = vsir_program_iterator_next(&raw mut it);
     }
     vkd3d_string_buffer_printf(

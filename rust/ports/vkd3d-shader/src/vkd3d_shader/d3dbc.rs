@@ -5608,14 +5608,14 @@ unsafe extern "C" fn shader_sm1_skip_opcode(
         *ptr = (*ptr).offset(length as isize);
         return;
     }
-    if (*opcode_info).vkd3d_opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL.0 {
+    if (*crate::required(opcode_info)).vkd3d_opcode.0 == vkd3d_shader_opcode::VSIR_OP_DCL.0 {
         *ptr = (*ptr).offset(1 as ::core::ffi::c_int as isize);
-    } else if (*opcode_info).vkd3d_opcode.0 == vkd3d_shader_opcode::VSIR_OP_DEF.0 {
+    } else if (*crate::required(opcode_info)).vkd3d_opcode.0 == vkd3d_shader_opcode::VSIR_OP_DEF.0 {
         *ptr = (*ptr).offset(4 as ::core::ffi::c_int as isize);
     }
     *ptr = (*ptr)
         .offset(
-            (*opcode_info).dst_count.wrapping_add((*opcode_info).src_count) as isize,
+            (*crate::required(opcode_info)).dst_count.wrapping_add((*crate::required(opcode_info)).src_count) as isize,
         );
 }
 unsafe extern "C" fn d3dbc_read_src_operand(
@@ -8440,8 +8440,8 @@ unsafe extern "C" fn d3dbc_write_program_instructions(
         vkd3d_shader_instruction,
     >();
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
-        d3dbc_write_vsir_instruction(compiler, ins);
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        d3dbc_write_vsir_instruction(compiler, current_instruction);
         ins = vsir_program_iterator_next(&raw mut it);
     }
 }

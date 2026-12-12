@@ -7753,8 +7753,8 @@ unsafe extern "C" fn msl_generator_generate(
     }
     it = vsir_program_iterator(&raw mut (*(*r#gen).program).instructions);
     ins = vsir_program_iterator_head(&raw mut it);
-    while !ins.is_null() {
-        msl_handle_instruction(r#gen, ins);
+    while let Some(current_instruction) = crate::RequiredPointer::checked(ins) {
+        msl_handle_instruction(r#gen, current_instruction);
         ins = vsir_program_iterator_next(&raw mut it);
     }
     (*r#gen).indent = (*r#gen).indent.wrapping_sub(1);

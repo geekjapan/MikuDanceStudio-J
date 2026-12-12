@@ -4153,7 +4153,7 @@ unsafe extern "C" fn get_state_block_function_components(
     mut comp_count: ::core::ffi::c_uint,
 ) {
     let mut i: ::core::ffi::c_uint = 0;
-    if !(comp_count <= (*info).max_args) {
+    if !(comp_count <= (*crate::required(info)).max_args) {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -4172,8 +4172,8 @@ unsafe extern "C" fn get_state_block_function_components(
                 .as_ptr(),
         );
     }
-    if (*info).min_args == (*info).max_args {
-        let mut c: *const function_component = &raw const (*info).components
+    if (*crate::required(info)).min_args == (*crate::required(info)).max_args {
+        let mut c: *const function_component = &raw const (*crate::required(info)).components
             as *const function_component;
         i = 0 as ::core::ffi::c_uint;
         while i < comp_count {
@@ -4189,7 +4189,7 @@ unsafe extern "C" fn get_state_block_function_components(
         return;
     }
     if strcmp(
-        (*info).name,
+        (*crate::required(info)).name,
         b"OMSetRenderTargets\0".as_ptr() as *const ::core::ffi::c_char,
     ) == 0
     {

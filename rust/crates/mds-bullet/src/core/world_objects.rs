@@ -21,7 +21,14 @@ static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyHandle {
     world: u64,
+    slot: usize,
+    generation: u64,
+}
+
+// Handles stay stable while Bullet swaps the last body into each vacated position.
+struct BodySlot {
     index: usize,
+    generation: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +98,7 @@ pub struct BodyData {
     pub filter: [i16; 2],
     pub disabled_collision_refs: Vec<IslandConstraint>,
     pub processing_threshold: f32,
+    slot: usize,
     public_kinematic: bool,
     hashed: bool,
 }
@@ -120,6 +128,8 @@ pub struct JointData {
 pub struct WorldObjects {
     identity: u64,
     gravity: Vec3,
+    slots: Vec<BodySlot>,
+    free_slots: Vec<usize>,
     bodies: Vec<RigidBody>,
     objects: Vec<IslandObject>,
     data: Vec<BodyData>,
@@ -138,6 +148,8 @@ impl WorldObjects {
         Self {
             identity: NEXT_WORLD.fetch_add(1, Ordering::Relaxed),
             gravity,
+            slots: Vec::new(),
+            free_slots: Vec::new(),
             bodies: Vec::new(),
             objects: Vec::new(),
             data: Vec::new(),
@@ -210,10 +222,11 @@ impl WorldObjects {
     }
 
     pub fn index(&self, body: BodyHandle) -> Result<usize, InvalidArgument> {
-        if body.world != self.identity || body.index >= self.bodies.len() {
+        let slot = self.slots.get(body.slot).ok_or(InvalidArgument)?;
+        if body.world != self.identity || slot.generation != body.generation {
             Err(InvalidArgument)
         } else {
-            Ok(body.index)
+            Ok(slot.index)
         }
     }
 
@@ -483,7 +496,18 @@ impl WorldObjects {
             companion_id: -1,
             hit_fraction: 1.0,
         });
+        let slot = if let Some(slot) = self.free_slots.pop() {
+            self.slots[slot].index = index;
+            slot
+        } else {
+            self.slots.push(BodySlot {
+                index,
+                generation: 0,
+            });
+            self.slots.len() - 1
+        };
         self.data.push(BodyData {
+            slot,
             shape,
             motion,
             collision_flags: flags,
@@ -499,7 +523,8 @@ impl WorldObjects {
         });
         BodyHandle {
             world: self.identity,
-            index,
+            slot,
+            generation: self.slots[slot].generation,
         }
     }
 
@@ -578,6 +603,35 @@ impl WorldObjects {
         self.bodies[i].set_linear_velocity(Vec3::ZERO);
         self.bodies[i].set_angular_velocity(Vec3::ZERO);
         Ok(())
+    }
+
+    pub(crate) fn remove_mmd_body(&mut self, body: BodyHandle) -> Result<usize, InvalidArgument> {
+        let index = self.index(body)?;
+        if !self.mmd || index == 0 || self.joints.iter().any(|j| j.bodies.contains(&index)) {
+            return Err(InvalidArgument);
+        }
+        if let Some(pos) = self.non_static.iter().position(|&i| i == index) {
+            self.non_static.swap_remove(pos);
+        }
+        self.bodies.swap_remove(index);
+        self.objects.swap_remove(index);
+        self.data.swap_remove(index);
+        self.slots[body.slot].generation += 1;
+        self.free_slots.push(body.slot);
+        if let Some(moved) = self.data.get(index) {
+            self.slots[moved.slot].index = index;
+            let last = self.bodies.len();
+            for i in self
+                .non_static
+                .iter_mut()
+                .chain(self.joints.iter_mut().flat_map(|j| &mut j.bodies))
+            {
+                if *i == last {
+                    *i = index;
+                }
+            }
+        }
+        Ok(index)
     }
 
     pub(crate) fn remove_mmd_joint(&mut self, uid: i32) -> bool {

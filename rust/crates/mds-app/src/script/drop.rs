@@ -8,7 +8,65 @@ use std::path::Path;
 
 type Notice = (&'static str, &'static str);
 
+/// ドロップと直接読み込みで同じダイアログを使う。通知に応答できるかは
+/// RunScriptMode の answerInfo に従い、応答不可なら後続の保存を実行しない。
+pub(super) enum InputIssue {
+    Model,
+    Project,
+    AccessoryPath,
+    Accessory,
+    Wave,
+}
+
+impl InputIssue {
+    pub(super) fn from_command(command: &Command) -> Option<Self> {
+        use mds_media::wav::{Reject, Wave};
+        match command {
+            Command::LoadModel { data, .. }
+                if !data.starts_with(b"Pmd") && !data.starts_with(b"PMX ") =>
+            {
+                Some(Self::Model)
+            }
+            // LoadAccessoryObject は最後のバックスラッシュからファイル名を得る。
+            Command::LoadAccessory { path, .. } if !path.contains('\\') => {
+                Some(Self::AccessoryPath)
+            }
+            Command::LoadAccessory { data, .. } | Command::LoadVac { mesh: data, .. }
+                if !data.starts_with(b"xof ") =>
+            {
+                Some(Self::Accessory)
+            }
+            Command::LoadWave { data, .. }
+                if matches!(Wave::validate(data), Err(Reject::NotPcm)) =>
+            {
+                Some(Self::Wave)
+            }
+            _ => None,
+        }
+    }
+
+    fn notice(self, english: bool) -> Notice {
+        match (self, english) {
+            (Self::Model, false) => ("ファイル読込", "このファイルはPloygon Movie Maker用モデルファイルではありません"),
+            (Self::Model, true) => ("open file", "This file is not for Ploygon Movie Maker !!"),
+            (Self::Project, false) => ("ファイル読込", "このファイルはPolygon Movie Maker用ファイルではありません"),
+            (Self::Project, true) => ("open file", "This isn't the data for Polygon Movie Maker!"),
+            (Self::AccessoryPath, false) => ("アクセサリ読込", "xファイルが見つかりません"),
+            (Self::AccessoryPath, true) => ("load accessory", "Cannot find xfile!!\n\nIf Japanese font is included in the filename,please rewrite it in English font."),
+            (Self::Accessory, false) => ("アクセサリ読込", "正しいｘファイルではありません"),
+            (Self::Accessory, true) => ("load accessory", "This is not x_file.\n\nIf Japanese font is included in the filename,please rewrite it in English font."),
+            (Self::Wave, false) => ("WAVE", "WAVE(PCM)ファイルではありません"),
+            (Self::Wave, true) => ("WAVE", "This is not WAVE(PCM) file"),
+        }
+    }
+}
+
 impl Session {
+    pub(super) fn input_issue(&mut self, issue: InputIssue) -> Result<(), String> {
+        let (title, text) = issue.notice(self.english);
+        self.dialog_message(title, text)
+    }
+
     fn notice(&mut self, ja: Notice, en: Notice) {
         let (title, text) = if self.english { en } else { ja };
         self.messages
@@ -22,7 +80,7 @@ impl Session {
     ) -> Result<(), String> {
         let path = resolve(&self.root, &self.out, name);
         if !path.is_file() {
-            return Err(format!("input file not found: {}", path.display()));
+            return Err(super::missing_input(&self.root, &self.out, name));
         }
         let ext = path
             .extension()
@@ -38,17 +96,7 @@ impl Session {
                 {
                     return Err(format!("message box: {title}: {text}"));
                 }
-                let data = bytes()?;
-                if data.starts_with(b"Polygon Movie maker 000") {
-                    return self.load(name, &data, read);
-                }
-                self.notice(
-                    (
-                        "ファイル読込",
-                        "このファイルはPolygon Movie Maker用ファイルではありません",
-                    ),
-                    ("open file", "This isn't the data for Polygon Movie Maker!"),
-                );
+                return self.load(name, &bytes()?, read);
             }
             "pmx" | "pmd" => return self.drop_model(&path, &bytes()?),
             "vmd" => return self.load_motion(bytes()?, true),
@@ -89,14 +137,7 @@ impl Session {
             }
             return self.editor.load_model(path);
         }
-        self.notice(
-            (
-                "ファイル読込",
-                "このファイルはPloygon Movie Maker用モデルファイルではありません",
-            ),
-            ("open file", "This file is not for Ploygon Movie Maker !!"),
-        );
-        Ok(())
+        self.input_issue(InputIssue::Model)
     }
 
     pub(super) fn load_motion(&mut self, data: Vec<u8>, dropped: bool) -> Result<(), String> {
@@ -177,14 +218,8 @@ impl Session {
         };
         if let Err(error) = result {
             match ext {
-                "x" => self.notice(
-                    ("アクセサリ読込", "正しいｘファイルではありません"),
-                    ("load accessory", "This is not x_file.\n\nIf Japanese font is included in the filename,please rewrite it in English font."),
-                ),
-                "wav" => self.notice(
-                    ("WAVE", "WAVE(PCM)ファイルではありません"),
-                    ("WAVE", "This is not WAVE(PCM) file"),
-                ),
+                "x" => self.input_issue(InputIssue::Accessory)?,
+                "wav" => self.input_issue(InputIssue::Wave)?,
                 "bmp" | "jpg" => self.notice(
                     ("BMPファイル読込", "BMPファイルを読み込めませんでした"),
                     ("open BMP file", "Cannot open BMP file"),

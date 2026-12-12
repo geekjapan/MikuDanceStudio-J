@@ -34,3 +34,9 @@ cargo +1.95.0 test --locked --release -p mds-bullet-core --test mmd_step_clock
 衝突を無効にした半径 0.5 の球を高さ 10 に重ねる。運動学的な球 1 個と質量 1 の動的な各球を全軸固定の 6DoF で結ぶ。生成時の UID は順に 7、11、7、19、-1、23、0、11。各行の UID を末尾から探し、最初に一致した制約を外す。重力の Y 成分は -98。各操作後に初回は 0 秒、以降は 1/60 秒を渡し、上限 10、固定刻み 1/60 秒で進める。
 
 `rust/` で `cargo +1.95.0 test --locked -p mds-bullet-core --test mmd_remove_joint` を実行すると、C++ を使わずに比較できる。
+
+## 剛体解除
+
+`mmd-remove-body.tsv` は `b447fc6063c5f52ab89f4c5bc5691721abfa30a4` の `ReleasePhysConstraint` と `ReleasePhysRigid` を同梱の Bullet 2.75 で実行した記録。Linux x86_64 で計測した。列は削除する球の生成番号、追加する球の生成番号、床を除いた残存剛体数、制約数、サブステップ数、残存する球の Y 座標を生成順に並べた float32 の 16 進ビット列。追加しない行では生成番号を -1 とした。
+
+初期状態は床と球 0 から 14。球 0 は運動学的な剛体で、球 13、14 とそれぞれ全軸固定の 6DoF で結ぶ。球 13、14 は削除直前に対応する制約を外す。球同士の衝突は無効にし、床との接触は有効にした。初回は 0 秒を渡し、以後は各行の操作後に 1/60 秒ずつ進めた。 `rust/` で `cargo +1.95.0 test --locked -p mds-bullet-core --test mmd_remove_body` を実行して比較する。

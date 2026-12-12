@@ -32,6 +32,17 @@ impl MmdWorld {
         self.collision.create_body(desc, mode)
     }
 
+    /// Removes a model body after its joints have been removed. Foreign, stale
+    /// or still constrained handles return an error without changing the world.
+    pub fn remove_body(&mut self, body: BodyHandle) -> Result<(), InvalidArgument> {
+        self.collision.remove_body(body)
+    }
+
+    /// Number of live model bodies, excluding the ground plane.
+    pub fn body_count(&self) -> usize {
+        self.collision.objects().bodies().len() - 1
+    }
+
     /// Returns the current solver slot. Removing a joint can change this index.
     pub fn create_joint(&mut self, desc: JointDesc, uid: i32) -> Result<usize, InvalidArgument> {
         self.collision.create_joint(desc, uid)

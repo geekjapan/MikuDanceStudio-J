@@ -891,8 +891,8 @@ fn avi_init(ctx: &Ctx) -> Form {
     let o = &ctx.editor.options;
     Form {
         t: vec![
-            o.start_frame.to_string(),
-            o.stop_frame.to_string(),
+            window_text(&o.start_frame.to_string(), 8).to_owned(),
+            window_text(&o.stop_frame.to_string(), 8).to_owned(),
             "30".into(),
         ],
         c: vec![ctx.editor.doc.pmm.wave.enabled != 0],
@@ -944,7 +944,7 @@ fn ok_avi(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
         )
         .into());
     }
-    if fps <= 0.0 || fps.is_nan() {
+    if fps <= 0.0 || !fps.is_finite() {
         return Err(tr(
             en,
             "フレームレートは0より大きくしてください",

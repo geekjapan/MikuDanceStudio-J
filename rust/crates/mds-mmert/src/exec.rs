@@ -224,6 +224,8 @@ pub enum LoadError {
     Parse(String),
     /// The SAS parse rejected it (the plan's `load rejected`).
     Rejected(String),
+    /// 非対話の読み込み検査で、描画可能でもダイアログが発生した。
+    Dialog(String),
     /// A resource has no wgpu equivalent.
     Resource(String),
 }
@@ -233,6 +235,7 @@ impl std::fmt::Display for LoadError {
         match self {
             LoadError::Parse(e) => write!(f, "parse: {e}"),
             LoadError::Rejected(e) => write!(f, "rejected: {}", e.lines().next().unwrap_or("")),
+            LoadError::Dialog(e) => f.write_str(e),
             LoadError::Resource(e) => write!(f, "resource: {e}"),
         }
     }
@@ -330,6 +333,7 @@ impl Effect {
         path: &std::path::Path,
         root: &std::path::Path,
         backbuffer: (u32, u32),
+        notify: &mut dyn FnMut(String),
     ) -> Result<(mds_fx::Effect, Sas), LoadError> {
         let rel = path
             .strip_prefix(root)
@@ -343,8 +347,13 @@ impl Effect {
             dir,
             backbuffer: (backbuffer.0 as i32, backbuffer.1 as i32),
         };
-        let sas = parse(mds_mme::fx::Fx::new(&fx), &format!("<root>/{rel}"), &loc)
-            .map_err(LoadError::Rejected)?;
+        let sas = parse_reporting(
+            mds_mme::fx::Fx::new(&fx),
+            &format!("<root>/{rel}"),
+            &loc,
+            notify,
+        )
+        .map_err(LoadError::Rejected)?;
         Ok((fx, sas))
     }
 
@@ -365,7 +374,14 @@ impl Effect {
         vk: &mds_shader::vkd3d::Vkd3d,
     ) -> Result<Sas, LoadError> {
         let root = path.ancestors().last().unwrap_or(std::path::Path::new("/"));
-        let (fx, sas) = Self::source(path, root, backbuffer)?;
+        let mut dialog = None;
+        let parsed = Self::source(path, root, backbuffer, &mut |line| {
+            dialog.get_or_insert(line);
+        });
+        if let Some(line) = dialog {
+            return Err(LoadError::Dialog(format!("{}\n\n{line}", path.display())));
+        }
+        let (fx, sas) = parsed?;
         if sas.has_errors {
             return Err(LoadError::Rejected(sas.log));
         }
@@ -400,7 +416,18 @@ impl Effect {
         root: &std::path::Path,
         backbuffer: (u32, u32),
     ) -> Result<Effect, LoadError> {
-        let (fx, sas) = Self::source(path, root, backbuffer)?;
+        Self::load_reporting(gpu, vk, path, root, backbuffer, &mut |_| {})
+    }
+
+    pub(crate) fn load_reporting(
+        gpu: &Gpu,
+        vk: &mds_shader::vkd3d::Vkd3d,
+        path: &std::path::Path,
+        root: &std::path::Path,
+        backbuffer: (u32, u32),
+        notify: &mut dyn FnMut(String),
+    ) -> Result<Effect, LoadError> {
+        let (fx, sas) = Self::source(path, root, backbuffer, notify)?;
         let created = sas
             .resources
             .iter()

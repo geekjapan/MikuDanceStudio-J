@@ -104,6 +104,7 @@ fn the_window_texture_gets_the_frame_without_a_read_back() {
         ))
         .unwrap();
     editor.doc.pmm.appearance.follow_camera = 0;
+    editor.doc.pmm.self_shadow_mode = 1;
     editor.doc.pmm.self_shadow.heads_mut()[0].mode = 2;
     editor.doc.pmm.self_shadow.heads_mut()[0].distance = 0.01;
     for assignment in &mut editor.mme.assignments {

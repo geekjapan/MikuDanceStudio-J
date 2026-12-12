@@ -6,13 +6,13 @@
 //! `ID3DXEffect::Begin(.., 0)` restores the device state after every pass. Read: `ZEnable`,
 //! `ZWriteEnable`, `ZFunc`, `CullMode`, `AlphaBlendEnable`, `SrcBlend`, `DestBlend`,
 //! `BlendOp`, `SeparateAlphaBlendEnable`, `SrcBlendAlpha`, `DestBlendAlpha`, `BlendOpAlpha`,
-//! `ColorWriteEnable`. Not modelled: alpha test, stencil, fill mode, depth bias, point sprites,
-//! and the fixed-function states.
+//! `ColorWriteEnable`. Not modelled: stencil, fill mode, depth bias,
+//! and point sprites. Fixed-function stages are handled in `exec::fixed`.
 
 use mds_fx::ast::{StateAssignment, StateValue, Value};
 
 /// A state value as a D3D enum number or a boolean.
-fn number(v: &StateValue) -> Option<u32> {
+pub(crate) fn number(v: &StateValue) -> Option<u32> {
     let StateValue::Value(v) = v else {
         return None;
     };
@@ -104,7 +104,7 @@ fn blend_op(v: &StateValue) -> Option<wgpu::BlendOperation> {
     })
 }
 
-fn compare(v: &StateValue) -> Option<wgpu::CompareFunction> {
+pub(crate) fn compare(v: &StateValue) -> Option<wgpu::CompareFunction> {
     use wgpu::CompareFunction as C;
     let n = match ident(v).as_deref() {
         Some("NEVER") => 1,
@@ -130,6 +130,13 @@ fn compare(v: &StateValue) -> Option<wgpu::CompareFunction> {
     })
 }
 
+/// 固定機能を含むパスでは、PS の出力をブレンドする前にアルファを検査する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AlphaTest {
+    pub func: wgpu::CompareFunction,
+    pub reference: u8,
+}
+
 /// The render states of one pass that the pipeline carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PassStates {
@@ -141,27 +148,55 @@ pub struct PassStates {
     /// in the edge pass.
     pub cull: Option<u32>,
     pub blend: Option<wgpu::BlendState>,
+    blend_explicit: bool,
+    dest_explicit: bool,
+    separate_alpha: bool,
     pub write_mask: [wgpu::ColorWrites; 4],
 }
 
 impl PassStates {
-    pub fn read(states: &[StateAssignment]) -> PassStates {
+    pub(crate) fn blend_for(&self, enabled: bool, additive: bool) -> Option<wgpu::BlendState> {
+        if !enabled && !self.blend_explicit {
+            return None;
+        }
+        let mut blend = self.blend?;
+        if additive && !self.dest_explicit {
+            blend.color.dst_factor = wgpu::BlendFactor::One;
+            if !self.separate_alpha {
+                blend.alpha = blend.color;
+            }
+        }
+        Some(blend)
+    }
+
+    pub fn read(states: &[StateAssignment], fixed: bool) -> PassStates {
         let mut s = PassStates {
             z_enable: true,
             z_write: true,
             z_func: None,
             cull: None,
             blend: None,
+            blend_explicit: false,
+            dest_explicit: false,
+            separate_alpha: fixed,
             write_mask: [wgpu::ColorWrites::ALL; 4],
         };
         let mut blend_on = true;
-        let mut separate = false;
         let mut color = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::SrcAlpha,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
-        let mut alpha = color;
+        // 旧ホストの初期状態では A は背景と描画色の最大値を残す。
+        let mut alpha = if fixed {
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Max,
+            }
+        } else {
+            color
+        };
         for st in states {
             let v = &st.value;
             match st.name.to_ascii_lowercase().as_str() {
@@ -176,13 +211,23 @@ impl PassStates {
                         _ => number(v).unwrap_or(3),
                     })
                 }
-                "alphablendenable" => blend_on = number(v).is_none_or(|n| n != 0),
-                "separatealphablendenable" => separate = number(v).is_some_and(|n| n != 0),
+                "alphablendenable" => {
+                    s.blend_explicit = true;
+                    blend_on = number(v).is_none_or(|n| n != 0);
+                }
+                "separatealphablendenable" => s.separate_alpha = number(v).is_some_and(|n| n != 0),
                 "srcblend" => color.src_factor = blend_factor(v).unwrap_or(color.src_factor),
-                "destblend" => color.dst_factor = blend_factor(v).unwrap_or(color.dst_factor),
+                "destblend" => {
+                    if let Some(factor) = blend_factor(v) {
+                        s.dest_explicit = true;
+                        color.dst_factor = factor;
+                    }
+                }
                 "blendop" => color.operation = blend_op(v).unwrap_or(color.operation),
                 "srcblendalpha" => alpha.src_factor = blend_factor(v).unwrap_or(alpha.src_factor),
                 "destblendalpha" => alpha.dst_factor = blend_factor(v).unwrap_or(alpha.dst_factor),
+                // 純正 D3DX9_43 では BlendOpAlpha と BlendOp が RGB の演算を後勝ちで上書きする。
+                "blendopalpha" if fixed => color.operation = blend_op(v).unwrap_or(color.operation),
                 "blendopalpha" => alpha.operation = blend_op(v).unwrap_or(alpha.operation),
                 name if name.starts_with("colorwriteenable") => {
                     let slot = name["colorwriteenable".len()..]
@@ -196,9 +241,19 @@ impl PassStates {
             }
         }
         if blend_on {
+            // MIN/MAX は係数を参照せず、wgpu が受け付ける係数は ONE のみ。
+            for c in [&mut color, &mut alpha] {
+                if matches!(
+                    c.operation,
+                    wgpu::BlendOperation::Min | wgpu::BlendOperation::Max
+                ) {
+                    c.src_factor = wgpu::BlendFactor::One;
+                    c.dst_factor = wgpu::BlendFactor::One;
+                }
+            }
             s.blend = Some(wgpu::BlendState {
                 color,
-                alpha: if separate { alpha } else { color },
+                alpha: if s.separate_alpha { alpha } else { color },
             });
         }
         s

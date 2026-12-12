@@ -38,13 +38,11 @@
 //!
 //! # Not ported
 //!
-//! - The walk at `ScriptExternal` suspends and resumes with only [`Effect::frame_with_scene`]'s
-//!   callback in between ([`host`] draws the scene there). The post-effect turn snapshot
-//!   (`pass_planner.cpp:MmeSnapshotMainTargets`) is not ported.
-//! - Texture shaders (`Function`/`Target`; `mds-mme` does not model them), the effect cache and
-//!   context (`effect_engine.cpp`, `mme_context.cpp`), multisampled targets (`AntiAlias`),
-//!   automatic mip generation of `Miplevels=0` targets.
-//! - Pixel-center alignment: wgpu samples at pixel centers where D3D9 is half a pixel off.
+//! - エフェクトのキャッシュとコンテキスト。
+//! - テクスチャー生成関数の外部バインドと tx_1_0 固有の命令制限。
+//! - メイン画面の通常の `Draw=Geometry` は画素中心を補正しない。
+//! - 自動 mip は 2D 描画先に対応する。オフスクリーンの `AntiAlias` は 4 倍 MSAA を
+//!   解決できる描画形式で有効になる。
 
 pub mod anime;
 pub mod bind;
@@ -58,9 +56,11 @@ pub mod resource;
 pub mod scene;
 pub mod shader;
 mod state;
+mod target;
+mod texture_shader;
 
 pub use bind::Scene;
-pub use exec::{Device, DrawInput, Effect, LoadError, Program, Run, RunState, Target};
+pub use exec::{Device, DrawInput, Effect, LoadError, Program, Run, RunState, Target, MAIN_COLOR};
 pub use gpu::Gpu;
 pub use model::Model;
 
@@ -85,11 +85,11 @@ impl Effect {
     /// Runs every non-empty technique in scan order on one device, with `SasCreateRunState`,
     /// the step walk to `ScriptExternal`, and the resumed walk, then submits the frame.
     pub fn frame(&mut self, gpu: &Gpu, target: &Target, input: &DrawInput) -> FrameReport {
-        self.run_frame(gpu, target, input, true, None, None)
+        self.run_frame(gpu, target.into(), input, true, None, None)
     }
 
-    /// [`Effect::frame`] that calls `scene` where a technique suspends at `ScriptExternal`, with
-    /// the targets the script bound there, so the host draws the scene into them.
+    /// [`Effect::frame`] を `ScriptExternal` で中断し、`scene` を描く。
+    /// 描画先を切り替えた場合は作業面を渡し、再開前に色を元の描画先へ戻す。
     pub fn frame_with_scene(
         &mut self,
         gpu: &Gpu,
@@ -97,13 +97,13 @@ impl Effect {
         input: &DrawInput,
         scene: &mut SceneDraw,
     ) -> FrameReport {
-        self.run_frame(gpu, target, input, true, Some(scene), None)
+        self.run_frame(gpu, target.into(), input, true, Some(scene), None)
     }
 
     /// [`Effect::frame`] without the host's clear: the draw of one object into a target other
     /// effects share, such as an offscreen turn's.
     pub fn draw(&mut self, gpu: &Gpu, target: &Target, input: &DrawInput) -> FrameReport {
-        self.run_frame(gpu, target, input, false, None, None)
+        self.run_frame(gpu, target.into(), input, false, None, None)
     }
 
     /// [`Effect::draw`] of technique `tech` alone: the host's draw of one material subset with
@@ -112,6 +112,16 @@ impl Effect {
         &mut self,
         gpu: &Gpu,
         target: &Target,
+        input: &DrawInput,
+        tech: usize,
+    ) -> FrameReport {
+        self.draw_bound_technique(gpu, target.into(), input, tech)
+    }
+
+    fn draw_bound_technique(
+        &mut self,
+        gpu: &Gpu,
+        target: exec::SceneTarget<'_>,
         input: &DrawInput,
         tech: usize,
     ) -> FrameReport {
@@ -139,10 +149,7 @@ impl Effect {
             return None;
         }
         let c = self.created[r].as_ref()?;
-        let target = Target {
-            color: c.texture.clone()?,
-            depth: c.depth.clone()?,
-        };
+        let target = c.begin_turn()?;
         // Without a ClearDepth the Z clear reads 0, the original's uninitialised field.
         target.clear_turn(
             gpu,
@@ -156,7 +163,7 @@ impl Effect {
     fn run_frame(
         &mut self,
         gpu: &Gpu,
-        target: &Target,
+        target: exec::SceneTarget<'_>,
         input: &DrawInput,
         clear: bool,
         mut scene: Option<&mut SceneDraw>,
@@ -171,7 +178,16 @@ impl Effect {
                 input.offscreen_owner,
             );
         }
-        let mut dev = Device::new(gpu, self, target);
+        // 実際のモデル・シーンでは、失敗後も標準パラメーターは更新する。
+        // 単体のプラン照合は旧オラクルと同じく各技法を独立に走らせる。
+        let assigned = only.is_some() || scene.is_some();
+        if assigned {
+            self.bind(input);
+        }
+        let mut dev = Device::new(gpu, self, target.base);
+        if let Some(parent) = target.external {
+            dev.inherit(parent);
+        }
         if clear {
             // The host's BeginScene clear of the back buffer and its depth stencil.
             dev.clear_main(input.scene.background);
@@ -186,6 +202,9 @@ impl Effect {
             if self.sas.techniques[tech].empty || only.is_some_and(|t| t != tech) {
                 continue;
             }
+            if assigned && self.sas.run_failed {
+                break;
+            }
             self.sas.run_failed = false;
             let name = mds_mme::plan::q(&self.sas.techniques[tech].name);
             report.runs.push_str(&format!("  run {name}\n"));
@@ -193,25 +212,23 @@ impl Effect {
             report
                 .runs
                 .push_str(&format!("    start {}\n", dev.bindings()));
-            let mut run = Run {
-                gpu,
-                effect: self,
-                dev: &mut dev,
-                input,
-                tech,
-                draws: 0,
-                drawn: 0,
-                out: String::new(),
-                skipped: Vec::new(),
-            };
+            let mut run = Run::new(gpu, self, &mut dev, input, tech);
             let (_, suspended) = run.walk(&mut st, true);
             if suspended {
                 let b = run.dev.bindings();
                 run.out.push_str(&format!("    suspend {b}\n"));
                 if let Some(scene) = scene.as_mut() {
-                    match run.dev.external_target(gpu) {
-                        Ok(t) => scene(gpu, &t),
-                        Err(e) => run.skipped.push(e),
+                    let sas = &run.effect.sas;
+                    let special = sas.script_class == 1 || !sas.draws_geometry;
+                    if let Err(e) = run.dev.draw_scene(
+                        gpu,
+                        &mut run.effect.snapshots,
+                        st.mask,
+                        special,
+                        input.scene.background,
+                        |t| scene(gpu, t.base),
+                    ) {
+                        run.skipped.push(e);
                     }
                 }
             }
@@ -235,6 +252,7 @@ impl Effect {
             report.drawn += drawn;
         }
         gpu.queue.submit([dev.encoder.finish()]);
+        self.snapshots.end_frame(true);
         report
     }
 }

@@ -1,0 +1,246 @@
+{
+  "weighted-union": [
+    [
+      "src/core/islands.rs",
+      "        let i = self.find(p);\n        let j = self.find(q);\n",
+      "        let mut i = self.find(p);\n        let mut j = self.find(q);\n        if self.elements[i].size_or_body_index >= self.elements[j].size_or_body_index { std::mem::swap(&mut i, &mut j); }\n"
+    ]
+  ],
+  "reverse-union": [
+    [
+      "src/core/islands.rs",
+      "            self.elements[i].id = j;\n            self.elements[j].size_or_body_index += self.elements[i].size_or_body_index;\n",
+      "            self.elements[j].id = i;\n            self.elements[i].size_or_body_index += self.elements[j].size_or_body_index;\n"
+    ]
+  ],
+  "no-path-halving": [
+    [
+      "src/core/islands.rs",
+      "            self.elements[x].id = self.elements[self.elements[x].id].id;\n",
+      "            \n"
+    ]
+  ],
+  "merge-guard-a": [
+    [
+      "src/core/islands.rs",
+      "            if objects[a].merges_simulation_islands() && objects[b].merges_simulation_islands() {\n",
+      "            if objects[b].merges_simulation_islands() {\n"
+    ]
+  ],
+  "merge-guard-b": [
+    [
+      "src/core/islands.rs",
+      "            if objects[a].merges_simulation_islands() && objects[b].merges_simulation_islands() {\n",
+      "            if objects[a].merges_simulation_islands() {\n"
+    ]
+  ],
+  "constraint-classification-a": [
+    [
+      "src/core/islands.rs",
+      "            if objects[a].classification == CollisionClassification::Dynamic\n                && objects[b].classification == CollisionClassification::Dynamic\n",
+      "            if objects[b].classification == CollisionClassification::Dynamic\n"
+    ]
+  ],
+  "constraint-classification-b": [
+    [
+      "src/core/islands.rs",
+      "                && objects[b].classification == CollisionClassification::Dynamic\n",
+      ""
+    ]
+  ],
+  "active-or-to-and": [
+    [
+      "src/core/islands.rs",
+      "                && (objects[a].activation.is_active() || objects[b].activation.is_active())\n",
+      "                && (objects[a].activation.is_active() && objects[b].activation.is_active())\n"
+    ]
+  ],
+  "omit-initial-tag": [
+    [
+      "src/core/islands.rs",
+      "            object.island_tag = index as i32;\n",
+      "            let _ = index;\n"
+    ]
+  ],
+  "omit-initial-companion": [
+    [
+      "src/core/islands.rs",
+      "            object.island_tag = index as i32;\n            object.companion_id = -1;\n",
+      "            object.island_tag = index as i32;\n            \n"
+    ]
+  ],
+  "omit-hit-fraction": [
+    [
+      "src/core/islands.rs",
+      "            object.hit_fraction = 1.0;\n",
+      "            \n"
+    ]
+  ],
+  "omit-stored-companion": [
+    [
+      "src/core/islands.rs",
+      "                object.companion_id = -2;\n",
+      "                \n"
+    ]
+  ],
+  "omit-stored-tag": [
+    [
+      "src/core/islands.rs",
+      "                object.island_tag = self.union_find.find(i) as i32;\n",
+      "                let _ = i;\n"
+    ]
+  ],
+  "stable-sort": [
+    [
+      "src/core/islands.rs",
+      "        quick_sort(&mut self.elements, |a, b| a.id < b.id);\n",
+      "        self.elements.sort_by_key(|e| e.id);\n"
+    ]
+  ],
+  "rust-unstable-sort": [
+    [
+      "src/core/islands.rs",
+      "        quick_sort(&mut self.elements, |a, b| a.id < b.id);\n",
+      "        self.elements.sort_unstable_by_key(|e| e.id);\n"
+    ]
+  ],
+  "tie-break": [
+    [
+      "src/core/islands.rs",
+      "        quick_sort(&mut self.elements, |a, b| a.id < b.id);\n",
+      "        quick_sort(&mut self.elements, |a, b| (a.id,a.size_or_body_index) < (b.id,b.size_or_body_index));\n"
+    ]
+  ],
+  "awake-active-only": [
+    [
+      "src/core/islands.rs",
+      "                        ActivationState::Active | ActivationState::DisableDeactivation\n                    )\n",
+      "                        ActivationState::Active)\n"
+    ]
+  ],
+  "wants-is-awake": [
+    [
+      "src/core/islands.rs",
+      "                        ActivationState::Active | ActivationState::DisableDeactivation\n                    )\n",
+      "                        ActivationState::Active | ActivationState::DisableDeactivation | ActivationState::WantsDeactivation)\n"
+    ]
+  ],
+  "force-protected-sleep": [
+    [
+      "src/core/islands.rs",
+      "                        o.activation\n                            .set_activation_state(ActivationState::IslandSleeping);\n",
+      "                        o.activation.force_activation_state(ActivationState::IslandSleeping);\n"
+    ]
+  ],
+  "wake-after-response": [
+    [
+      "src/core/islands.rs",
+      "                if objects[a].is_kinematic()\n",
+      "                if objects[a].contact_response && objects[b].contact_response && objects[a].is_kinematic()\n"
+    ]
+  ],
+  "is-active-outer": [
+    [
+      "src/core/islands.rs",
+      "            if objects[a].activation.state != ActivationState::IslandSleeping\n                || objects[b].activation.state != ActivationState::IslandSleeping\n",
+      "            if objects[a].activation.is_active() || objects[b].activation.is_active()\n"
+    ]
+  ],
+  "all-inactive-skip": [
+    [
+      "src/core/islands.rs",
+      "            let mut sleeping = false;\n",
+      "            let mut sleeping = true;\n"
+    ],
+    [
+      "src/core/islands.rs",
+      "                if !objects[body].activation.is_active() {\n                    sleeping = true;\n                }\n",
+      "                sleeping &= !objects[body].activation.is_active();\n"
+    ]
+  ],
+  "cursor-stale": [
+    [
+      "src/core/islands.rs",
+      "            cursor = next;\n",
+      "            \n"
+    ]
+  ],
+  "minmax-island-key": [
+    [
+      "src/core/islands.rs",
+      "    if objects[a].island_tag >= 0 {\n        objects[a].island_tag\n    } else {\n        objects[b].island_tag\n    }\n",
+      "    objects[a].island_tag.min(objects[b].island_tag)\n"
+    ]
+  ],
+  "unsorted-manifolds": [
+    [
+      "src/core/islands.rs",
+      "        quick_sort(&mut self.ordered_manifolds, |a, b| {\n            island_key(objects, manifolds[a].bodies) < island_key(objects, manifolds[b].bodies)\n        });\n",
+      "        \n"
+    ]
+  ],
+  "unsorted-constraints": [
+    [
+      "src/core/islands.rs",
+      "        quick_sort(&mut sorted, |a, b| {\n            island_key(objects, constraints[a].bodies) < island_key(objects, constraints[b].bodies)\n        });\n",
+      "        \n"
+    ]
+  ],
+  "prepare-after-all-solved": [
+    [
+      "src/core/islands.rs",
+      "        callback(\n            objects,\n            SolverEvent::Prepare {\n                num_bodies: objects.len(),\n                num_manifolds: manifolds.len(),\n            },\n        );\n",
+      "        \n"
+    ],
+    [
+      "src/core/islands.rs",
+      "        callback(objects, SolverEvent::AllSolved);\n",
+      "        callback(objects, SolverEvent::AllSolved);\n        callback(objects, SolverEvent::Prepare { num_bodies: objects.len(), num_manifolds: manifolds.len() });\n"
+    ]
+  ],
+  "all-solved-before-build": [
+    [
+      "src/core/islands.rs",
+      "            },\n        );\n",
+      "            },\n        );\n        callback(objects, SolverEvent::AllSolved);\n"
+    ]
+  ],
+  "manifold-only-union": [
+    [
+      "tests/pure_bullet/islands.rs",
+      "            let mut s = SimulationIslands::default();\n",
+      "            let pairs: Vec<_> = manifolds.iter().map(|m|m.bodies).collect(); let mut s=SimulationIslands::default();\n"
+    ]
+  ],
+  "drop-empty": [
+    [
+      "tests/pure_bullet/islands.rs",
+      "                    let _points = input.n();\n                    let _distance = input.f();\n                    IslandManifold { bodies }\n                })\n                .collect();\n",
+      "                    let p=input.n(); let d=input.f(); (IslandManifold{bodies},p,d)}).filter(|&(_,p,d)| { let _ = (p,d); p != 0 }).map(|(m,_,_)|m).collect();\n"
+    ]
+  ],
+  "far-threshold": [
+    [
+      "tests/pure_bullet/islands.rs",
+      "                    let _points = input.n();\n                    let _distance = input.f();\n                    IslandManifold { bodies }\n                })\n                .collect();\n",
+      "                    let p=input.n(); let d=input.f(); (IslandManifold{bodies},p,d)}).filter(|&(_,p,d)| { let _ = (p,d); d <= 0.02 }).map(|(m,_,_)|m).collect();\n"
+    ]
+  ],
+  "batch-128": [
+    [
+      "src/core/islands.rs",
+      "            },\n        );\n",
+      "            },\n        );\n                let mut bb=Vec::new(); let mut mm=Vec::new(); let mut cc=Vec::new();\n"
+    ],
+    [
+      "src/core/islands.rs",
+      "                callback(\n                    objects,\n                    SolverEvent::SolveGroup {\n                        island,\n                        constraints: &sorted[start..start + count],\n                    },\n                );\n",
+      "                bb.extend_from_slice(island.bodies); mm.extend_from_slice(island.manifolds); cc.extend_from_slice(&sorted[start..start+count]);\n                if mm.len()+cc.len() >= 128 { callback(objects, SolverEvent::SolveGroup { island: IslandCallback { island_id: -1, bodies: &bb, manifolds: &mm }, constraints: &cc }); bb.clear(); mm.clear(); cc.clear(); }\n"
+    ],
+    [
+      "src/core/islands.rs",
+      "            }\n        });\n",
+      "            }\n        });\n        if !mm.is_empty() || !cc.is_empty() { callback(objects, SolverEvent::SolveGroup { island: IslandCallback { island_id: -1, bodies: &bb, manifolds: &mm }, constraints: &cc }); }\n"
+    ]
+  ]
+}

@@ -147,6 +147,14 @@ macos() {
     [ -n "$b" ] && command -v "$b" >/dev/null && "$b" --version | head -1 | grep -qE ' [3-9]\.' && { bison="$(command -v "$b")"; break; }
   done
   [ -n "$bison" ] || { echo "build.sh: bison >= 3 is required (brew install bison)" >&2; exit 1; }
+  # make_spirv の decode_json 用。システムの Perl にモジュールをインストールしない。
+  if ! perl -MJSON -e 1 2>/dev/null; then
+    fetch https://cpan.metacpan.org/authors/id/I/IS/ISHIGAKI/JSON-4.10.tar.gz \
+      df8b5143d9a7de99c47b55f1a170bd1f69f711935c186a6dc0ab56dd05758e35 JSON-4.10.tar.gz
+    tar -xzf "$dl/JSON-4.10.tar.gz" -C "$root" JSON-4.10/lib
+    export PERL5LIB="$root/JSON-4.10/lib${PERL5LIB:+:$PERL5LIB}"
+    perl -MJSON -e 1
+  fi
   build_in "$root/work-macos" "$root/macos" BISON="$bison"
 }
 

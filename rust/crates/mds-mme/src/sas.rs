@@ -87,6 +87,13 @@ pub const FORMATS: [(&str, u32); 60] = [
     ("CxV8U8", 117),
 ];
 
+pub fn texture_format_name(format: u32) -> String {
+    FORMATS
+        .iter()
+        .find(|(_, id)| *id == format)
+        .map_or_else(|| format.to_string(), |(name, _)| name.to_string())
+}
+
 struct Entry {
     id: i32,
     name: &'static str,
@@ -227,6 +234,10 @@ pub struct Texture {
 }
 
 impl Texture {
+    pub fn auto_mips(&self) -> bool {
+        self.usage & 0x400 != 0
+    }
+
     pub fn is_render_target(&self) -> bool {
         self.usage & 1 != 0
     }
@@ -245,6 +256,7 @@ pub struct Resource {
     pub mip_levels: i32,
     pub tex_width: i32,
     pub tex_height: i32,
+    tex_depth: i32,
     pub tex_mips: i32,
     pub default_pool: bool,
     pub format: u32,
@@ -273,6 +285,20 @@ pub struct Resource {
 }
 
 impl Resource {
+    pub fn uses_texture_shader(&self) -> bool {
+        self.semantic == SEM_TEXTURE
+            && self.resource_file.is_none()
+            && !self.function_name.is_empty()
+    }
+
+    pub fn volume_depth(&self) -> u32 {
+        if self.uses_texture_shader() {
+            u32::try_from(self.tex_depth).unwrap_or(64).max(1)
+        } else {
+            u32::try_from(self.req_depth).unwrap_or(1).max(1)
+        }
+    }
+
     fn new(param: usize, name: &str, semantic: i32, texture_type: i32) -> Resource {
         Resource {
             param,
@@ -285,6 +311,7 @@ impl Resource {
             mip_levels: 1,
             tex_width: -1,
             tex_height: -1,
+            tex_depth: -1,
             tex_mips: -1,
             default_pool: false,
             format: fmt::UNKNOWN,
@@ -445,6 +472,17 @@ pub const BACKBUFFER: (i32, i32) = (1000, 600);
 
 /// The result of `MmeEngineLoadEffectFile`: the parsed model, or the error text.
 pub fn parse(fx: Fx, path: &str, loc: &Location) -> Result<Sas, String> {
+    parse_reporting(fx, path, loc, &mut |_| {})
+}
+
+/// SasScanTechnique のシェーダー診断は致命的なエラーと別に、その場で通知する。
+/// 同じパスでこの後に Script の不備が見つかっても、この通知は先に届く。
+pub fn parse_reporting(
+    fx: Fx,
+    path: &str,
+    loc: &Location,
+    notify: &mut dyn FnMut(String),
+) -> Result<Sas, String> {
     let mut sas = Sas {
         bound: vec![None; fx.params.len()],
         technique_order: (0..fx.techniques.len()).collect(),
@@ -474,7 +512,7 @@ pub fn parse(fx: Fx, path: &str, loc: &Location) -> Result<Sas, String> {
         }
     }
     for t in seen {
-        if sas.scan_technique(t) {
+        if sas.scan_technique(t, notify) {
             return Err(sas.log);
         }
     }
@@ -959,9 +997,11 @@ impl Sas {
         if has_dims {
             res.tex_width = dims[0];
             res.tex_height = dims[1];
+            res.tex_depth = dims[2];
         } else if has_whd {
             res.tex_width = sizes[0];
             res.tex_height = sizes[1];
+            res.tex_depth = sizes[2];
         } else if has_ratio {
             res.tex_width = if ratio[0] < 0.0 {
                 -1
@@ -993,26 +1033,22 @@ impl Sas {
         res.mip_levels = if mip_raw >= 0 { mip_raw } else { 1 };
 
         if let Some(f) = self.ann_string(&p, "Format", 0) {
-            let lower = f.to_ascii_lowercase();
-            let stripped = lower
-                .strip_prefix("fmt_")
-                .or_else(|| lower.strip_prefix("d3dfmt_"))
-                .unwrap_or(&lower);
+            let stripped = ["FMT_", "D3DFMT_"]
+                .into_iter()
+                .find_map(|prefix| {
+                    f.get(..prefix.len())
+                        .filter(|text| text.eq_ignore_ascii_case(prefix))
+                        .map(|_| &f[prefix.len()..])
+                })
+                .unwrap_or(&f);
             match FORMATS
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(stripped))
             {
                 Some((_, v)) => res.format = *v,
                 None => {
-                    let raw = if f.len() >= 4 && f[..4].eq_ignore_ascii_case("FMT_") {
-                        &f[4..]
-                    } else if f.len() >= 7 && f[..7].eq_ignore_ascii_case("D3DFMT_") {
-                        &f[7..]
-                    } else {
-                        &f
-                    };
                     return self.fail(format!(
-                        "Error: unknown texture format: {raw}  (parameter: '{name}')\n"
+                        "Error: unknown texture format: {stripped}  (parameter: '{name}')\n"
                     ));
                 }
             }
@@ -1154,9 +1190,52 @@ impl Sas {
             }
             return;
         }
-        if res.semantic == SEM_TEXTURE && !res.function_name.is_empty() {
-            // ponytail: texture shaders (`Function`) are not compiled here; no corpus effect
-            // uses them. The plan then lacks the created line.
+        if res.uses_texture_shader() {
+            let error = if !res.function_target.eq_ignore_ascii_case("tx_1_0") {
+                Some(format!(
+                    "error X3506: unrecognized compiler target '{}'",
+                    res.function_target
+                ))
+            } else if !self
+                .fx
+                .functions
+                .iter()
+                .any(|(name, _)| *name == res.function_name)
+            {
+                Some(format!(
+                    "error X3501: '{}': entrypoint not found",
+                    res.function_name
+                ))
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                self.fail(format!(
+                    "Error: failed to fill texture (parameter: '{}'): {error}\n",
+                    res.name
+                ));
+                return;
+            }
+            // D3DX は画面サイズで補正する前の値を使い、未指定の各辺を 64 にする。
+            let width = u32::try_from(res.tex_width).unwrap_or(64).max(1);
+            let height = u32::try_from(res.tex_height).unwrap_or(64).max(1);
+            let (kind, height, depth) = match res.texture_type as u8 {
+                TYPE_TEXTURE3D => (TexKind::Volume, height, res.volume_depth()),
+                TYPE_TEXTURECUBE => (TexKind::Cube, width, 1),
+                _ => (TexKind::Plain, height, 1),
+            };
+            let r = &mut self.resources[i];
+            r.texture = Some(Texture {
+                kind,
+                width,
+                height,
+                levels: levels(r.tex_mips as u32, width.max(depth), height),
+                format: r.format,
+                pool: 1,
+                usage: 0,
+            });
+            r.default_pool = false;
+            self.bound[r.param] = Some(i);
             return;
         }
         let w = if res.req_width <= 0 {
@@ -1170,6 +1249,26 @@ impl Sas {
             res.req_height
         } as u32;
         let mip = res.tex_mips as u32;
+        let mut format = res.format;
+        if matches!(res.semantic, SEM_RENDER_COLOR | SEM_OFFSCREEN) && res.texture_type != 9 {
+            format = match render_format(res) {
+                Ok(f) => f,
+                Err(error) => {
+                    self.fail(format!(
+                        "Error: failed to create texture (parameter: '{}'): {error}\n",
+                        res.name
+                    ));
+                    return;
+                }
+            };
+            if format != res.format {
+                let old = texture_format_name(res.format);
+                let new = texture_format_name(format);
+                self.logf(format!(
+                    "Warning: texture format of '{}' was automatically adjusted: {w}x{h}({old}) -> {w}x{h}({new})\n", res.name
+                ));
+            }
+        }
         let r = &mut self.resources[i];
         if r.semantic == SEM_RENDER_DEPTH {
             r.surface = Some((w, h, r.format));
@@ -1192,7 +1291,7 @@ impl Sas {
                     width: w,
                     height: w,
                     levels: levels(mip, w, w),
-                    format: r.format,
+                    format,
                     pool,
                     usage,
                 }
@@ -1203,7 +1302,7 @@ impl Sas {
                     width: w,
                     height: h,
                     levels: 1,
-                    format: r.format,
+                    format,
                     pool: 0,
                     usage: 0x401,
                 }
@@ -1213,7 +1312,7 @@ impl Sas {
                     width: w,
                     height: h,
                     levels: levels(mip, w, h),
-                    format: r.format,
+                    format,
                     pool,
                     usage,
                 }
@@ -1229,7 +1328,7 @@ impl Sas {
     }
 
     /// FUN_1800169d0: true when the technique scan failed (the load is rejected).
-    fn scan_technique(&mut self, t: usize) -> bool {
+    fn scan_technique(&mut self, t: usize, notify: &mut dyn FnMut(String)) -> bool {
         let ft = self.fx.techniques[t].clone();
         let mut rec = TechRec {
             fx: t,
@@ -1334,7 +1433,10 @@ impl Sas {
             let mix_ok = !((vs >= 0x300 || ps >= 0x300) && vs != ps);
             if !mix_ok {
                 rec.shader_mix_ok = false;
-                // ponytail: the original also shows a message box here; no plan has one.
+                notify(format!(
+                    "Error: vs_3_0 or ps_3_0 may not be used with any other shader versions. (pass: {}, technique: {tname})\n",
+                    fp.name
+                ));
             }
             let psize15 = fp.vs.as_ref().is_some_and(|(_, f)| {
                 self.fx.functions.iter().any(|(name, params)| {
@@ -1648,6 +1750,37 @@ fn version(profile: &str) -> u32 {
         })
     };
     (digit(3) << 8) | digit(5)
+}
+
+// D3DXCreateTexture の代替形式。自動 mip は CreateTexture を直接呼ぶ。
+fn render_format(r: &Resource) -> Result<u32, &'static str> {
+    let requested = r.format;
+    let adjusted = match requested {
+        70 | 71 | 73 | 75 | 77 | 79 | 80 | 82 | 83 => {
+            return Err(if r.tex_mips <= 0 {
+                "Invalid call [8876086C]"
+            } else {
+                "unsupported parameter"
+            });
+        }
+        20 | 33 => fmt::X8R8G8B8,
+        27 | 30 => 24,
+        0 | 25 | 26 | 29 | 40 | 41 | 51 | 52 | 100..=102 => fmt::A8R8G8B8,
+        61 | 62 | 117 => 60,
+        67 => 110,
+        81 => 36,
+        f => match &f.to_le_bytes() {
+            b"MET1" | b"DXT1" | b"DXT2" | b"DXT3" | b"DXT4" | b"DXT5" => fmt::A8R8G8B8,
+            b"UYVY" | b"YUY2" | b"RGBG" | b"GRGB" => fmt::X8R8G8B8,
+            _ => f,
+        },
+    };
+    if (r.semantic == SEM_RENDER_COLOR && r.tex_mips < 0)
+        || (r.tex_mips <= 0 && adjusted != requested)
+    {
+        return Err("Invalid call [8876086C]");
+    }
+    Ok(adjusted)
 }
 
 /// The mip count D3DX creates: 0 or `D3DX_DEFAULT` give the full chain.

@@ -9,7 +9,8 @@
 //!
 //! The world is built (`PhysicsScene::open`, the PMM load) whenever the set
 //! of model slots changes; the C++ adds the bodies of an added model to the
-//! world it has. A pump with no model does nothing. Gate A of
+//! world it has. Before physics the renderer commits the camera view offsets and
+//! distance for an attached camera through `SetupFrameWorldTransform`. Gate A of
 //! `PhysicsFrame` is taken as open: the idle-physics suppress toggle (menu
 //! 299) is off at start-up, so every pump runs physics.
 
@@ -41,6 +42,8 @@ impl FrameLoop {
             }
             self.slots = slots;
         }
+        let posed = self.scene.as_ref().map_or(&[][..], |ps| &ps.scene.models);
+        doc.prepare_camera_frame(crate::camera_anchors(doc, posed), false);
         let Some(ps) = self.scene.as_mut() else {
             doc.edit.physics_reset_pending = false;
             return Ok(());

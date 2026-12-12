@@ -353,6 +353,7 @@ impl Editor {
                 | SelectAccessory(_)
                 | ToggleDisplayGroup(_)
                 | SetEditMode(_)
+                | SetViewOption { .. }
                 | SelectAllBones
                 | SelectUnregisteredBones
                 | CopyBonePose

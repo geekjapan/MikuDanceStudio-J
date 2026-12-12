@@ -525,3 +525,47 @@ fn disabled_effects_retry_pending_initialization_until_the_device_is_ready() {
     assert!(viewport.draw(&editor, size, 1).is_err());
     assert_eq!(failures(&editor), 4);
 }
+
+/// tests/mme_host_object_cache_test.cpp の削除、再登録、残った個体の順番。
+#[test]
+fn reused_slot_does_not_inherit_the_removed_models_effect_or_turn_overrides() {
+    let (mut editor, dir) = control("object-cache");
+    let deleted = editor.doc.pmm.models[0].slot;
+    let retained = editor.doc.pmm.models[1].slot;
+    let target = (dir.join("turn.fx"), "MaterialMap".to_string());
+    assert!(!editor.mme.assignments[0].effect.is_empty());
+    editor.mme.assignments[1].effect = "retained.fx".into();
+    let rows = editor.mme.offscreen.entry(target.clone()).or_default();
+    for (object, effect) in ["deleted.fx", "live.fx"].into_iter().enumerate() {
+        rows.entry(object)
+            .or_default()
+            .effects
+            .insert(-1, effect.into());
+    }
+    editor
+        .apply(mds_doc::Command::DeleteModel(deleted))
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(editor.doc.pmm.models[0].slot, retained);
+        assert_eq!(editor.mme.assignments.len(), 1);
+        assert_eq!(editor.mme.assignments[0].effect, "retained.fx");
+        let kept = &editor.mme.offscreen[&target];
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[&0].effects[&-1], "live.fx");
+        editor.mme.objects_changed(&editor.doc);
+    }
+    editor.load_model(Path::new("chain8.pmx")).unwrap();
+    assert_eq!(editor.doc.pmm.models[0].slot, deleted);
+    assert_eq!(editor.doc.pmm.models[1].slot, retained);
+    assert_eq!(editor.mme.assignments.len(), 2);
+    assert!(editor.mme.assignments[0].effect.is_empty());
+    assert_eq!(editor.mme.assignments[1].effect, "retained.fx");
+    assert!(!editor.mme.offscreen[&target].contains_key(&0));
+    assert_eq!(editor.mme.offscreen[&target][&1].effects[&-1], "live.fx");
+    for index in [retained, deleted] {
+        editor.apply(mds_doc::Command::DeleteModel(index)).unwrap();
+    }
+    assert!(editor.mme.assignments.is_empty());
+    assert!(editor.mme.offscreen[&target].is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}

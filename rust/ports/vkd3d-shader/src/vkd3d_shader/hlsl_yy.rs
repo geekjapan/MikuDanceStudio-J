@@ -12088,7 +12088,7 @@ pub unsafe extern "C" fn hlsl_yy_delete_buffer(
             yy_buffer_state,
         >();
     }
-    if (*b).yy_is_our_buffer != 0 {
+    if (*crate::required(b)).yy_is_our_buffer != 0 {
         hlsl_yyfree((*b).yy_ch_buf as *mut ::core::ffi::c_void, yyscanner);
     }
     hlsl_yyfree(b as *mut ::core::ffi::c_void, yyscanner);
@@ -12101,7 +12101,7 @@ unsafe extern "C" fn hlsl_yy_init_buffer(
     let mut oerrno: ::core::ffi::c_int = *__errno_location();
     let mut yyg: *mut yyguts_t = yyscanner as *mut yyguts_t;
     hlsl_yy_flush_buffer(b, yyscanner);
-    (*b).yy_input_file = file;
+    (*crate::required(b)).yy_input_file = file;
     (*b).yy_fill_buffer = 1 as ::core::ffi::c_int;
     if b
         != if !(*yyg).yy_buffer_stack.is_null() {
@@ -12125,7 +12125,7 @@ pub unsafe extern "C" fn hlsl_yy_flush_buffer(
     if b.is_null() {
         return;
     }
-    (*b).yy_n_chars = 0 as ::core::ffi::c_int;
+    (*crate::required(b)).yy_n_chars = 0 as ::core::ffi::c_int;
     *(*b).yy_ch_buf.offset(0isize) = YY_END_OF_BUFFER_CHAR as ::core::ffi::c_char;
     *(*b).yy_ch_buf.offset(1isize) = YY_END_OF_BUFFER_CHAR as ::core::ffi::c_char;
     (*b).yy_buf_pos = (*b).yy_ch_buf.offset(0isize);
@@ -12345,7 +12345,7 @@ pub unsafe extern "C" fn hlsl_yy_scan_bytes(
             yyscanner,
         );
     }
-    (*b).yy_is_our_buffer = 1 as ::core::ffi::c_int;
+    (*crate::required(b)).yy_is_our_buffer = 1 as ::core::ffi::c_int;
     return b;
 }
 pub const YY_EXIT_FAILURE: ::core::ffi::c_int = 2 as ::core::ffi::c_int;

@@ -219,8 +219,18 @@ fn render_dump(
     let first = request.frames.first().copied().ok_or("no frames")?;
     let check_map = matches!(mode, Mode::Requested(ShadowMapSize::Texels4096));
     let draws_shadow = requested_shadow(doc, first).is_some();
+    // 旧診断で一時ファイルを開けないディレクトリ衝突は同じ順序で返す。
+    // 同名の通常ファイルは上書きせず、実際の保存には専用の一時ファイルを使う。
+    let check_path = |path: &Path| {
+        let temp = path.with_added_extension("tmp");
+        if !matches!(mode, Mode::Continuous) && temp.is_dir() {
+            return Err(format!("{}: is a directory", temp.display()));
+        }
+        Ok(())
+    };
     let write = |frame: u32, seconds: f32, px: &[u8]| {
         let path = Path::new(&request.out).join(format!("{stem}-{frame}.png"));
+        check_path(&path)?;
         file::write_atomic(&path, |out| {
             out.write_all(&encode_png(WIDTH, HEIGHT, px))
                 .map_err(|e| e.to_string())
@@ -230,6 +240,7 @@ fn render_dump(
         }
         if matches!(mode, Mode::Mme) {
             let probe = request.out.join(format!("{stem}-{frame}.mme.txt"));
+            check_path(&probe)?;
             file::write_atomic(&probe, |out| {
                 mme.write_probe(out, frame, seconds)
                     .map_err(|e| e.to_string())

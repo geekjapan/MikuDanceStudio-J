@@ -81,7 +81,9 @@ pub struct Mme {
     /// The device, the compiler and the loaded effects, built at the first MME frame.
     runtime: RefCell<Option<Runtime>>,
     /// 診断時にモデルと一緒に読み込み、EMM によって描画対象から外れた効果。
-    initial_effects: Vec<(PathBuf, mds_mme::sas::Sas)>,
+    initial_effects: Vec<(String, mds_mme::sas::Sas)>,
+    /// 旧診断コマンドが PMM の読込後に戻るフォルダー。
+    diagnostic_dir: Option<PathBuf>,
     /// The runtime could not start (no adapter or no vkd3d-shader): the scene draws without
     /// effects until [`Mme::unload`], as the C++ draws when MMEffect does not initialize.
     failed: Cell<bool>,
@@ -155,6 +157,7 @@ impl Mme {
             log: RefCell::new(Vec::new()),
             runtime: RefCell::new(None),
             initial_effects: Vec::new(),
+            diagnostic_dir: None,
             failed: Cell::new(false),
             backbuffer: None,
             vkd3d: None,
@@ -174,6 +177,11 @@ impl Mme {
     ) -> (Mme, Option<String>) {
         let dir = pmm.and_then(Path::parent).unwrap_or(Path::new("."));
         let mut mme = Mme::none(dir);
+        if diagnostic.is_some() {
+            mme.diagnostic_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_owned));
+        }
         mme.assign_beside(doc);
         if let Some(path) = pmm.map(emm_path).and_then(|p| {
             if p.is_file() {
@@ -197,6 +205,18 @@ impl Mme {
     }
 
     /// The effect file beside each object file, where the object has none.
+    // MmeEngineLoadEffectFile は FX の親フォルダーへ移動した後、
+    // D3DXCreateEffectFromFileW に元のパスをそのまま渡す。
+    fn assigned_file(&self, stored: &str) -> PathBuf {
+        if let Some(dir) = &self.diagnostic_dir {
+            let native = stored.replace('\\', std::path::MAIN_SEPARATOR_STR);
+            if let Some(parent) = Path::new(&native).parent() {
+                return effect_file(&dir.join(parent), stored);
+            }
+        }
+        effect_file(&self.dir, stored)
+    }
+
     fn assign_beside(&mut self, doc: &Document) {
         let live = live(doc);
         self.assignments
@@ -223,19 +243,6 @@ impl Mme {
         path: &Path,
         diagnostic: Option<(u32, u32)>,
     ) -> Result<Option<String>, String> {
-        let mut automatic = Vec::new();
-        if let Some(size) = diagnostic.filter(|_| self.active()) {
-            let vk = self.compiler()?;
-            for (i, assignment) in self.assignments.iter().enumerate() {
-                if assignment.effect.is_empty() {
-                    continue;
-                }
-                let file = effect_file(&self.dir, &assignment.effect);
-                let sas = mds_mmert::Effect::inspect_file(&file, size, &vk)
-                    .map_err(|e| format!("Failed to load effect file: {}: {e}", file.display()))?;
-                automatic.push((i, file, sas));
-            }
-        }
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.to_string_lossy();
         let (parsed, log) = emm::parse_emm(&bytes, &name);
@@ -249,15 +256,28 @@ impl Mme {
             .resize_with(live.len(), Assignment::default);
         let dir = self.dir.clone();
         let cwd = dir.to_string_lossy().into_owned();
-        let exists = |p: &str| effect_file(&dir, p).is_file();
+        let base = self.diagnostic_dir.as_deref().unwrap_or(&dir);
+        let exists = |p: &str| effect_file(base, p).is_file();
         let (default, report) =
             emm::apply_emm(&parsed, &name, &live, &mut self.assignments, &cwd, &exists);
         self.default = default;
-        self.initial_effects = automatic
-            .into_iter()
-            .filter(|(i, _, _)| report.replaced.contains(i))
-            .map(|(_, file, sas)| (file, sas))
-            .collect();
+        self.initial_effects.clear();
+        if let Some(size) = diagnostic.filter(|_| !report.replaced.is_empty()) {
+            let vk = self.compiler()?;
+            for previous in report.replaced {
+                let file = self.assigned_file(&previous.file);
+                match mds_mmert::Effect::inspect_file(&file, size, &vk) {
+                    Ok(sas) => self.initial_effects.push((previous.file, sas)),
+                    Err(_) if previous.subset => (),
+                    Err(e) => {
+                        return Err(format!(
+                            "Failed to load effect file: {}: {e}",
+                            file.display()
+                        ))
+                    }
+                }
+            }
+        }
         let dialog = dialog.or_else(|| {
             report
                 .log
@@ -336,15 +356,15 @@ impl Mme {
         }
         let vk = self.compiler()?;
         let mut visited = std::collections::HashSet::new();
+        // サブセットのコンパイル失敗はダイアログにならない。欠損は EMM 読込時に検査済み。
         for assignment in &self.assignments {
-            let files = std::iter::once(&assignment.effect).chain(assignment.subsets.values());
-            for stored in files.filter(|p| !p.is_empty()) {
-                let file = effect_file(&self.dir, stored);
-                if visited.insert(file.clone()) {
-                    mds_mmert::Effect::validate_file(&file, backbuffer, &vk).map_err(|e| {
-                        format!("Failed to load effect file: {}: {e}", file.display())
-                    })?;
-                }
+            if assignment.effect.is_empty() {
+                continue;
+            }
+            let file = self.assigned_file(&assignment.effect);
+            if visited.insert(file.clone()) {
+                mds_mmert::Effect::validate_file(&file, backbuffer, &vk)
+                    .map_err(|e| format!("Failed to load effect file: {}: {e}", file.display()))?;
             }
         }
         Ok(())
@@ -478,8 +498,7 @@ impl Mme {
         view: &View,
         stage: Stage<'_>,
     ) -> Option<String> {
-        let dir = &self.dir;
-        let resolve = |p: &str| effect_file(dir, p);
+        let resolve = |p: &str| self.assigned_file(p);
         let f = Frame {
             pmm: &doc.pmm,
             poses: &physics.scene.models,

@@ -1,6 +1,6 @@
 //! The post-draw parameter snapshot of `src/tools/mme_probe.cpp`.
 
-use super::{effect_file, Mme};
+use super::Mme;
 use mds_mme::fx::{Data, TYPE_BOOL, TYPE_FLOAT};
 use mds_mme::plan::fmt_g;
 use std::io::{self, Write};
@@ -41,7 +41,7 @@ impl Mme {
         let directory = self.dir.to_string_lossy().replace('\\', "/");
         let directory = directory.trim_end_matches('/');
         for ((_, _, object), assignment) in self.objects.iter().zip(&self.assignments) {
-            let file = effect_file(&self.dir, &assignment.effect);
+            let file = self.assigned_file(&assignment.effect);
             let sas = active
                 .iter()
                 .find(|e| e.file == file)
@@ -53,7 +53,7 @@ impl Mme {
             let path = if assignment.effect.is_empty() {
                 "-".to_owned()
             } else {
-                relative(&file.to_string_lossy(), directory)
+                relative(&assignment.effect, directory)
             };
             writeln!(
                 out,
@@ -65,19 +65,24 @@ impl Mme {
         let mut effects: Vec<_> = self
             .initial_effects
             .iter()
-            .map(|(file, sas)| (file, sas, None))
-            .chain(
-                active
-                    .into_iter()
-                    .map(|e| (&e.file, &e.effect.sas, Some(&e.effect.values))),
-            )
+            .map(|(file, sas)| (std::borrow::Cow::Borrowed(file.as_str()), sas, None))
+            .chain(active.into_iter().map(|e| {
+                let name = e
+                    .assignment_path(&self.assignments)
+                    .map(std::borrow::Cow::Borrowed)
+                    .unwrap_or_else(|| e.file.to_string_lossy());
+                (name, &e.effect.sas, Some(&e.effect.values))
+            }))
             .collect();
-        effects.sort_by_cached_key(|(file, _, _)| file.to_string_lossy().to_ascii_lowercase());
+        effects.sort_by_cached_key(|(file, _, _)| {
+            let path = file.replace('/', "\\");
+            encoding_rs::SHIFT_JIS.encode(&path).0.to_ascii_lowercase()
+        });
         for (file, sas, current) in effects {
             writeln!(
                 out,
                 "effect {} class {} order {} errors {}",
-                relative(&file.to_string_lossy(), directory),
+                relative(&file, directory),
                 sas.script_class,
                 sas.script_order,
                 u8::from(sas.has_errors || sas.run_failed)

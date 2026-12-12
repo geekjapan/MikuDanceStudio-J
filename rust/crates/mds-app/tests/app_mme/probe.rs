@@ -248,3 +248,187 @@ fn hidden_effects_follow_their_controls_without_binding_a_draw_matrix() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+fn control_scene(tag: &str) -> Option<std::path::PathBuf> {
+    if mds_render::Gpu::new().expect("device").is_none()
+        || mds_shader::vkd3d::Vkd3d::open(&vkd3d_lib()).is_err()
+    {
+        eprintln!("SKIP: no wgpu adapter or vkd3d-shader");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("mds-mme-{tag}-{}", std::process::id()));
+    stage("control", &dir, Path::new(""));
+    Some(dir)
+}
+
+#[test]
+fn bad_subset_keeps_the_whole_effect_but_a_missing_file_is_fatal() {
+    let Some(dir) = control_scene("subset") else {
+        return;
+    };
+    let emm = dir.join("control.emm");
+    let pmm = dir.join("control.pmm");
+    let map = fs::read_to_string(&emm).unwrap();
+    let bad = dir.join("bad.fx");
+    fs::write(&bad, "float4 missing( : COLOR0 ;").unwrap();
+    fs::write(&emm, format!("{map}Pmd0[0] = {}\r\n", bad.display())).unwrap();
+    let report = dir.join("control-0.mme.txt");
+    let result = run(&pmm, &dir, &["0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let probe = fs::read_to_string(&report).unwrap();
+    let native = fs::read_to_string(fixtures().join("mmegold/control-0.mme.txt")).unwrap();
+    check_probe(&probe, &native);
+    let trace = dir.join("trace.bin");
+    let result = Command::new(env!("CARGO_BIN_EXE_mds-app"))
+        .env("MDS_VKD3D_LIB", vkd3d_lib())
+        .arg("--mds-trace")
+        .arg(&pmm)
+        .arg(&trace)
+        .arg("1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(trace.metadata().unwrap().len() > 0);
+    fs::remove_file(bad).unwrap();
+    fs::write(&report, "old").unwrap();
+    assert!(!run(&pmm, &dir, &["0"]).status.success());
+    assert_eq!(fs::read_to_string(report).unwrap(), "old");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn clearing_a_subset_keeps_the_previous_instance_in_the_snapshot() {
+    let Some(dir) = control_scene("rebind") else {
+        return;
+    };
+    let emm = dir.join("control.emm");
+    let map = fs::read_to_string(&emm).unwrap();
+    for (row, expected) in [
+        ("Pmd0[0] = none".to_string(), ["0 0 0", "4 1 0"]),
+        (
+            format!("Pmd0[2] = {}", dir.join("mmegold/control.fx").display()),
+            ["4 1 0", "0 0 0"],
+        ),
+    ] {
+        fs::write(&emm, format!("{map}{row}\r\n")).unwrap();
+        let result = run(&dir.join("control.pmm"), &dir, &["0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let probe = fs::read_to_string(dir.join("control-0.mme.txt")).unwrap();
+        let body: Vec<_> = probe
+            .lines()
+            .filter_map(|l| l.strip_prefix("param BodyPos CONTROLOBJECT 1 3 1x3x0 "))
+            .collect();
+        assert_eq!(body, expected, "{row}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn relative_effects_open_from_the_executable_and_keep_the_stored_spelling() {
+    let Some(dir) = control_scene("path") else {
+        return;
+    };
+    let app = dir.join("app");
+    let pwd = dir.join("pwd");
+    let folder = app.join("fx");
+    let nested = folder.join("fx");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(&pwd).unwrap();
+    let exe = app.join("mds-app.exe");
+    fs::copy(env!("CARGO_BIN_EXE_mds-app"), &exe).unwrap();
+    let run = || {
+        Command::new(&exe)
+            .current_dir(&pwd)
+            .env("MDS_VKD3D_LIB", vkd3d_lib())
+            .arg("--mds-mme-dump")
+            .arg(dir.join("control.pmm"))
+            .arg(&dir)
+            .arg("0")
+            .output()
+            .unwrap()
+    };
+    let emm = dir.join("control.emm");
+    let map = fs::read_to_string(&emm).unwrap();
+    let initial = map.rsplit("Pmd0 = ").next().unwrap().trim();
+    let text = fs::read(dir.join("mmegold/control.fx")).unwrap();
+    fs::write(&emm, map.replace(initial, "fx\\ConTROL.FX")).unwrap();
+    fs::write(
+        folder.join("control.fx"),
+        [b"float WhichPath=11;\n".as_slice(), &text].concat(),
+    )
+    .unwrap();
+    assert!(!run().status.success());
+    fs::write(
+        nested.join("control.fx"),
+        [b"float WhichPath=12;\n".as_slice(), &text].concat(),
+    )
+    .unwrap();
+    let result = run();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let probe = fs::read_to_string(dir.join("control-0.mme.txt")).unwrap();
+    assert!(probe.contains("object chain8.pmx effect fx/ConTROL.FX class"));
+    assert!(probe.contains("\neffect fx/ConTROL.FX class"));
+    assert!(probe.contains("param WhichPath - 0 3 1x1x0 12\n"));
+    fs::remove_file(folder.join("control.fx")).unwrap();
+    assert!(!run().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn prior_instances_and_occupied_temporary_paths_obey_probe_write_order() {
+    let Some(dir) = control_scene("replaced") else {
+        return;
+    };
+    fs::copy(dir.join("mmegold/control.fx"), dir.join("chain8.fx")).unwrap();
+    let pmm = dir.join("control.pmm");
+    let text = dir.join("control-0.mme.txt");
+    let png = dir.join("control-0.png");
+    let first = png.with_added_extension("tmp");
+    let second = text.with_added_extension("tmp");
+    fs::write(&text, "old").unwrap();
+    fs::create_dir(&first).unwrap();
+    assert!(!run(&pmm, &dir, &["0"]).status.success());
+    assert!(!png.exists());
+    assert_eq!(fs::read_to_string(&text).unwrap(), "old");
+    fs::remove_dir(first).unwrap();
+    fs::create_dir(&second).unwrap();
+    assert!(!run(&pmm, &dir, &["0"]).status.success());
+    assert!(png.is_file());
+    assert_eq!(fs::read_to_string(&text).unwrap(), "old");
+    fs::remove_dir(&second).unwrap();
+    fs::write(&second, "keep").unwrap();
+    let result = run(&pmm, &dir, &["0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(second).unwrap(), "keep");
+    let probe = fs::read_to_string(&text).unwrap();
+    let snapshots: Vec<_> = probe.split("\neffect ").skip(1).collect();
+    assert_eq!(snapshots.len(), 2);
+    for (entry, name, body) in [
+        (snapshots[0], "chain8.fx", "0 0 0"),
+        (snapshots[1], "mmegold/control.fx", "4 1 0"),
+    ] {
+        assert!(entry.starts_with(name), "{entry}");
+        assert!(entry.contains(&format!("param BodyPos CONTROLOBJECT 1 3 1x3x0 {body}\n")));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

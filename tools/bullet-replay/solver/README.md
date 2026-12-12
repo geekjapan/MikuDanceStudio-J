@@ -43,8 +43,8 @@ rustup run 1.95.0 python3 -I -O tools/bullet-replay/solver/test_check.py -v
 永続ソルバー、ディスパッチャー、登録、運動、接触、DBVT のテストを一緒に走らせる。
 採取時の内訳は順に 10、7、9、8、7、8 件。再生はこのディレクトリと
 `rust/crates/mds-bullet/src/core`、`rust/crates/mds-bullet/tests`、`rust/crates/mds-crtmath/src` を使う。
-コアの `#[cfg(test)]` が読む `tools/bullet-rust-dbvt-check/fixtures.rs` と
-`native-topdown-nontermination.tsv` も必要。対象 5 系統の旧ディレクトリ、C++ ソース、Cargo のビルド生成物は不要。
+DBVT の補助試験と停止性の検査データは `rust/crates/mds-bullet/tests/dbvt` に含まれる。
+アドレス順位の検査を 1 件加え、現在は 50 件を実行する。対象 5 系統の旧ディレクトリ、C++ ソース、Cargo のビルド生成物は不要。
 
 - 混合ソルバーではセットアップ、拘束、法線、摩擦、コールバック、書き戻し前後のプール、行、物体、
   接触点を調べる。ケース 96～99 はモード 260 と 4 で、除外される点と質量ゼロの物体の登録時点を区別する。

@@ -227,3 +227,47 @@ fn positive_mass_kinematic_body_resumes_and_floor_can_switch_off() {
     }
     assert!(w.rust.body_transform(rust).unwrap().origin.0[1] < -10.0);
 }
+
+#[test]
+fn body_pose_matches_native_for_every_basis_diagonal() {
+    let mut worlds = Worlds::new();
+    worlds.add_body(1, [0.0; 3], 1);
+    let (rust, native) = worlds.bodies[0];
+    for [x, y, z] in [
+        [1.0, 1.0, 1.0],
+        [1.0, -1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+        [-1.0, -1.0, 1.0],
+    ] {
+        let matrix = [
+            x, 0.125, 0.25, 0.0, -0.25, y, 0.375, 0.0, 0.5, -0.625, z, 0.0, -0.0, 4.0, -5.0, 1.0,
+        ];
+        let transform = Transform {
+            basis: mds_bullet_core::math::Basis([
+                [x, -0.25, 0.5],
+                [0.125, y, -0.625],
+                [0.25, 0.375, z],
+            ]),
+            origin: Vec3([-0.0, 4.0, -5.0]),
+        };
+        worlds.rust.reseat(rust, transform).unwrap();
+        let (mut origin, mut rotation) = ([0.0; 3], [0.0; 4]);
+        // SAFETY: the scene owns the body and the matrix and pose buffers span the calls.
+        unsafe {
+            assert_eq!(
+                sys::mds_mmd_body_reseat(native, matrix.as_ptr()),
+                sys::MDS_BT_OK
+            );
+            assert_eq!(
+                sys::mds_mmd_body_pose(native, origin.as_mut_ptr(), rotation.as_mut_ptr()),
+                sys::MDS_BT_OK
+            );
+        }
+        let read = worlds.rust.body_transform(rust).unwrap();
+        assert_eq!(read.origin.0.map(f32::to_bits), origin.map(f32::to_bits));
+        assert_eq!(
+            read.basis.rotation().0.map(f32::to_bits),
+            rotation.map(f32::to_bits)
+        );
+    }
+}

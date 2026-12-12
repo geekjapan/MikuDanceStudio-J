@@ -84,7 +84,7 @@ cargo test --locked -p mds-mmert --test host
 
 今回の Linux 検証では上の14クレートで953件成功、失敗0件。既定で除外される `full_sweep` と `a_file_over_one_gibibyte_reads_back` の2件はこの集計に含めない。続けて物理キー選択と反転貼り付けに各1件を加え、該当する2本のテストバイナリの50件全てが成功した。`mds-mmert` の `host` は別に5件成功。再実行分を重複計上しない合計は960件となる。変更した8クレートの Clippy とワークスペースの整形検査も通過した。
 
-同時押しの追加比較では、旧版で Ctrl+Shift+Z と Enter が復元後の 47 フレームに登録され、Ctrl+Shift+V と F が 8 本の貼り付け後に次のダイアログを開くことを確認した。クリップボードが空の Ctrl+V と Ctrl+C は、先に V を処理するため登録は 0 本。キーの到着順を両方試した。修正前に失敗した 4 件を含め、修正後の `cargo test --locked -p mds-app --test ui_model --test ui_timeline` は 91 件成功。アクセサリの角度は通常値と丸めの境界を合わせた 129 件で、旧版の UCRT と同じ設定で生成した文字列と一致した。
+同時押しの追加比較では、旧版で Ctrl+Shift+Z と Enter が復元後の 47 フレームに登録されることを確認した。Ctrl+Shift+V と F については、旧版が貼り付けと別フレームへの貼り付けをこの順に指示した（`WM_COMMAND` の 421、250）。Rust では 8 本を貼り付けた後に次のダイアログが開いた。クリップボードが空の Ctrl+V と Ctrl+C は、旧版の V、C の順で処理すると Rust の登録は 0 本になった。Rust ではキーの到着順を両方試した。修正前に失敗した 4 件を含め、修正後の `cargo test --locked -p mds-app --test ui_model --test ui_timeline` は 91 件成功。アクセサリの角度は通常値と丸めの境界を合わせた 129 件で、旧版の UCRT と同じ設定で生成した文字列と一致した。
 
 ## 旧版の独立した再計測
 

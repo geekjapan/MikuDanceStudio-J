@@ -90,3 +90,63 @@ fn invalid_physics_selection_does_not_collect_edits_or_close_the_window() {
     assert!(r.doc.edit.physics_scratch.is_none());
     assert!(!r.model_dialog_open());
 }
+
+fn pmx(r: &Runner) -> &mds_formats::pmx::Pmx {
+    match &r.doc.models[0] {
+        mds_doc::ModelFile::Pmx(p) => p,
+        _ => panic!("PMX を読み込めません"),
+    }
+}
+
+#[test]
+fn pmx_name_edits_reach_the_project_and_the_encoded_model() {
+    for close in ["dialog ok", "dialog cancel"] {
+        let mut r = Runner::new();
+        commands(
+            &mut r,
+            &[
+                "load model chain8.pmx",
+                "english open",
+                "dialog edit 667 Name",
+                "dialog click 667",
+                "dialog text 668 Comment",
+                "dialog text 672 First",
+                "dialog select 669 1",
+                "dialog text 672 Second",
+                close,
+                "save pmm result.pmm",
+            ],
+        );
+        let saved = mds_formats::pmm::Pmm::read(&r.out["result.pmm"]).unwrap();
+        assert_eq!(saved.models[0].name_en.text, "Name");
+        assert_eq!(saved.models[0].selection.selected_bone, 1);
+        let model = mds_formats::pmx::Pmx::read(&pmx(&r).write().unwrap()).unwrap();
+        assert_eq!(model.name_en.text, "Name");
+        assert_eq!(model.comment_en.text, "Comment");
+        assert_eq!(model.bones[0].name_en.text, "First");
+        assert_eq!(model.bones[1].name_en.text, "Second");
+        assert!(step(&mut r, "save pmd wrong.pmd").is_err());
+    }
+}
+
+#[test]
+fn pmx_morph_and_group_lists_skip_fixed_entries() {
+    let mut r = Runner::new();
+    commands(&mut r, &["load model morph4.pmx"]);
+    let before = pmx(&r).clone();
+    commands(
+        &mut r,
+        &[
+            "english open",
+            "dialog edit 676 Expression",
+            "dialog text 680 Group",
+            "dialog ok",
+        ],
+    );
+    let model = mds_formats::pmx::Pmx::read(&pmx(&r).write().unwrap()).unwrap();
+    assert_eq!(model.morphs[0].name_en, before.morphs[0].name_en);
+    assert_eq!(model.morphs[1].name_en.text, "Expression");
+    assert_eq!(model.frames[0].name_en, before.frames[0].name_en);
+    assert_eq!(model.frames[1].name_en, before.frames[1].name_en);
+    assert_eq!(model.frames[2].name_en.text, "Group");
+}

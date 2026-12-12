@@ -7,6 +7,7 @@
 //! -45, no rotation), on an 800 x 600 viewport: bone `k` sits at x 400, y about 548 - 24.6 k.
 
 mod drag_precision;
+mod geometry;
 mod math;
 mod mouse;
 mod replay;

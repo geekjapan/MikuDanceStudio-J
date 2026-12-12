@@ -424,6 +424,8 @@ fn thirty_fps_timing_flag_is_a_33_ms_frame() {
         (30, 1, true),
         (30000, 1001, true),
         (25, 1, false),
+        (301, 10, true),
+        (3031, 100, false),
         (60, 1, false),
         (24, 1, false),
     ] {
@@ -473,6 +475,25 @@ fn stopped_movie_picks_the_sample_from_the_scene_frame() {
         ..state()
     }; // 500 ms
     assert_eq!(slow.info().select_sample(&mut st), 12);
+}
+
+#[test]
+fn avi_clock_truncates_at_the_two_integer_conversions() {
+    let m = timed(15, 1, 0, 100);
+    assert_eq!(m.info().sample_to_time(1), 66);
+    assert_eq!(m.info().time_to_sample(66), 0);
+    assert_eq!(m.info().time_to_sample(67), 1);
+    for (frame, sample) in [(1, 0), (2, 0), (3, 1), (4, 1), (5, 2), (6, 3)] {
+        let mut st = PlaybackState {
+            current_frame: frame,
+            ..state()
+        };
+        assert_eq!(m.info().select_sample(&mut st), sample, "frame {frame}");
+    }
+    let m = timed(60, 1, 0, 100);
+    assert_eq!(m.info().sample_to_time(1), 16);
+    assert_eq!(m.info().time_to_sample(33), 1);
+    assert_eq!(m.info().time_to_sample(100), 6);
 }
 
 #[test]

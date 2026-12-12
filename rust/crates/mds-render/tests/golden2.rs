@@ -488,7 +488,6 @@ fn selfshadow_30() {
 }
 
 #[test]
-#[ignore = "within 4 is 0.99984 (33 px over, 20 allowed): the cube's top edge and texel edges"]
 fn accessory_0() {
     gate("accessory", 0);
 }

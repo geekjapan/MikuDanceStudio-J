@@ -6,13 +6,13 @@
 
 ## 対応表
 
-40本の内訳は照合19本、一部13本、固有6本、別作業2本。
+40本の内訳は照合20本、一部12本、固有6本、別作業2本。
 
 | 比較元 | 範囲 | Rust の検証箇所 | 検証できる挙動と残る差 |
 | --- | --- | --- | --- |
 | `tests/accessory_drag_test.cpp` | 照合 | `app/ui_viewport/drag_precision.rs` | 位置と回転の全軸、他の軸・カメラを変更しないこと、アクセサリ未選択。 |
 | `tests/accessory_selection_test.cpp` | 一部 | `app/ui_timeline/navigation.rs` | スロット0と254、他行の解除、影フラグの保持と前後移動。旧画面の再描画回数は観測しない。 |
-| `tests/axis_mesh_test.cpp` | 一部 | `mds-accessory/tests/x_files.rs` | `axis.x` の6材質を D3DX 出力順に各17語で照合。旧リソース115の埋め込みと初期化経路は対象外。 |
+| `tests/axis_mesh_test.cpp` | 照合 | `mds-accessory/tests/x_files.rs`、`app/ui_viewport/geometry.rs` | `axis.x` を製品に埋め込み、6材質を D3DX 出力順に各17語で照合。画面では軸の向きと位置、ボーン・ジョイントごとの表示条件も確認する。 |
 | `tests/background_hotkeys_test.cpp` | 一部 | `app/ui_model/window.rs`、`app/ui_model/bone.rs` | A・S・D のモードと入力欄の抑止。背面・最小化状態への配信を含む Win32 の48通りは未再現。 |
 | `tests/bone_binding_test.cpp` | 一部 | `doc/slot_boundaries.rs`、`app/ui_dialog/model_dialogs.rs` | 外部親の解除、対象外のモデル・地面 `-2`・適用区間の保持、ダイアログの確定と取消。全ての空モデルの並びは未照合。 |
 | `tests/bone_mirror_paste_test.cpp` | 照合 | `doc/panel.rs` | 左右名の一致と不一致、対になるボーンの選択、反転後の姿勢、履歴の折り返し、空のコピー、存在しない名前の履歴枠。 |
@@ -159,6 +159,16 @@ ctest --test-dir out/ci/build -C Release --output-on-failure
    - 浮動小数点は `f32` のビット列、整数は符号なし32ビットへの変換で、全てリトルエンディアンの4バイトとする。構成ごとにハッシュを初期化し、5モード×11フレームを連結する。構成0〜14では各60語、構成15では各58語、合計52,690語。採取時は全語を直接比較して一致を確認し、回帰試験では16個のハッシュで検出する。元試験のハッシュと直接比較できない。
 3. **軸メッシュ**では旧 `tests/axis_mesh_test.cpp` の `D3DXLoadMeshFromXInMemory` が返す `expected[i].MatD3D` を `memcmp` の直前で採取する。Diffuse、Ambient、Specular、Emissive の各 RGBA と Power の順で、材質ごとに17個の `f32` ビットを比較する。構造体の末尾にあるファイル名ポインタは含めない。
 4. **ドラッグとスキニング**では `tests/drag_precision_test.cpp` の x64 SSE の表と `tests/pmd_skinning_test.cpp` の入力・期待式を使う。ドラッグの上下差 `16777217` は egui が始点と終点を `f32` で扱うため、始点を奇数にして終点が正確に表現できるようにした。旧スキニングの試験は OpenMP のスレッド数1と4で実行した。
+
+### 操作軸と物理編集の追試
+
+`rust/` で `cargo test --locked -p mds-accessory --test x_files`、次に `cargo test --locked -p mds-app --test ui_viewport --test ui_physics --test ui_dialog` を実行する。
+
+1. `chain8.pmd` のボーンを選び、右下の回転と移動の各3ボタンに順にポインターを重ねる。操作軸は選択中のボーンの位置に現れ、押したままボタンから離れても表示が続く。ボタン外で離すと消える。
+2. ボーンを回転し、L キーで座標系を切り替える。ローカルではボーンと一緒に軸が回り、グローバルでは位置だけがボーンに従う。固定軸のボーンではどちらの座標系でも表示しない。
+3. 「物理演算編集」を開き、タイトルをドラッグして表示領域を空ける。剛体の位置を変えると赤い線が移動する。「ジョイント」で選んだ接続の両端は淡い赤、ほかの剛体は黄緑で表示される。キャンセルして、編集内容とプレビューが残らないことを確かめる。
+
+表示用の三角形は中心の深度が遠い順に描く。旧 D3D9 の画素単位の深度判定とは重なり方に差が出る。軸は編集画面のみに描き、フレーム出力には含めない。
 
 ## 別の変更に依存する項目
 

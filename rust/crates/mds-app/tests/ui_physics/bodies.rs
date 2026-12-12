@@ -1,7 +1,7 @@
 use crate::rig::Rig;
 use egui::{Color32, Shape};
 use mds_app::ui::physics::{self, body_matrix, segments, world_poses};
-use mds_app::ui::Ctx;
+use mds_app::ui::{viewport, Ctx};
 
 /// The bone-derived `BuildFollowMatrix` (`mds-physics`) is the pose Bullet has for a body the
 /// bone drives or follows; a body of mode 2 keeps only the bone's rotation (the readback drops its
@@ -84,16 +84,24 @@ fn a_body_is_drawn_where_the_camera_sees_it() {
 }
 
 #[test]
-fn pass_paints_the_bodies_over_the_picture_the_viewport_area_allocated() {
+fn the_bodies_follow_the_current_viewport_when_resized_or_hidden() {
     let mut r = Rig::open("swing600.pmm");
-    r.run("menu:264").unwrap();
-    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-    let (red, green) = (Color32::from_rgb(255, 0, 0), Color32::from_rgb(155, 255, 0));
-    let mut painted = Vec::new();
-    for _ in 0..3 {
-        let mut picture = egui::Rect::NOTHING;
+    let red = Color32::from_rgb(255, 0, 0);
+    let green = Color32::from_rgb(155, 255, 0);
+    for (w, h, enabled) in [
+        (800., 600., false),
+        (800., 600., true),
+        (1140., 720., true),
+        (700., 480., false),
+    ] {
+        if physics::bodies_shown(&r.egui, &r.editor) != enabled {
+            r.run("menu:264").unwrap();
+        }
         let input = egui::RawInput {
-            screen_rect: Some(screen),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w, h),
+            )),
             ..Default::default()
         };
         let mut out = r.egui.clone().run_ui(input, |ui| {
@@ -105,67 +113,42 @@ fn pass_paints_the_bodies_over_the_picture_the_viewport_area_allocated() {
                 status: &mut r.status,
             };
             physics::pass(ui, &mut ctx);
-            // The timeline's strip: larger than the picture, and it runs off the window.
             egui::Panel::bottom("strip").show(ui, |ui| {
                 ui.allocate_exact_size(egui::vec2(9000.0, 150.0), egui::Sense::click_and_drag());
             });
-            egui::CentralPanel::default().show(ui, |ui| {
-                picture = ui
-                    .allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag())
-                    .0;
-            });
+            egui::CentralPanel::default().show(ui, |ui| viewport::show(ui, &mut ctx));
         });
         out.textures_delta.clear();
-        painted = out
+        let painted: Vec<_> = out
             .shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                Shape::LineSegment { points, stroke } if [red, green].contains(&stroke.color) => {
-                    Some((points[0], stroke.color))
+                Shape::LineSegment { points, stroke }
+                    if stroke.width == 1. && [red, green].contains(&stroke.color) =>
+                {
+                    Some((s.clip_rect, *points, stroke.color))
                 }
                 _ => None,
             })
             .collect();
-        let size = [picture.width() as i32, picture.height() as i32];
-        let expected = segments(&r.editor, size);
-        if painted.len() == expected.len() {
-            let first = expected[0];
-            let at = picture.min + egui::vec2(first.from[0] as f32, first.from[1] as f32);
-            assert!(painted.iter().any(|&(p, _)| p == at));
-            assert!(painted.iter().any(|p| p.1 == red) && painted.iter().any(|p| p.1 == green));
-            return;
+        if !enabled {
+            assert!(painted.is_empty());
+            continue;
         }
-    }
-    panic!("{} lines painted, never the wire frames", painted.len());
-}
-
-#[test]
-fn nothing_is_painted_while_the_bodies_are_off() {
-    let mut r = Rig::open("swing600.pmm");
-    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-    for _ in 0..3 {
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        let mut out = r.egui.clone().run_ui(input, |ui| {
-            let mut ctx = Ctx {
-                editor: &mut r.editor,
-                now_ms: 0,
-                egui: Some(ui.ctx().clone()),
-                viewport: None,
-                status: &mut r.status,
-            };
-            physics::pass(ui, &mut ctx);
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-            });
-        });
-        out.textures_delta.clear();
-        assert!(!out
-            .shapes
-            .iter()
-            .any(|s| matches!(s.shape, Shape::LineSegment { .. })));
+        let picture = painted[0].0;
+        assert!(picture.width() > w - 30. && picture.width() <= w);
+        assert!(picture.height() < h - 150.);
+        let expected = segments(&r.editor, [picture.width() as i32, picture.height() as i32]);
+        assert_eq!(painted.len(), expected.len());
+        assert!(painted.iter().any(|s| s.2 == red) && painted.iter().any(|s| s.2 == green));
+        for ((rect, points, color), s) in painted.into_iter().zip(expected) {
+            assert_eq!(rect, picture);
+            assert_eq!(
+                points,
+                [s.from, s.to].map(|[x, y]| picture.min + egui::vec2(x as f32, y as f32))
+            );
+            assert_eq!(color, if s.dynamic { red } else { green });
+        }
     }
 }
 

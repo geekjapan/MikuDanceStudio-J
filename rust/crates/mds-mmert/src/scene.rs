@@ -211,25 +211,34 @@ pub fn row_text<'a>(rows: &'a [(String, String)], obj: &'a TurnObject, subset: i
 /// the whole object). The gate of `callbacks.cpp:174` and `:223`, then
 /// `MmeResolveTurnEffectBinding`, whose null binding is the host's draw.
 pub fn turn_draw(resource: &Resource, obj: &TurnObject, subset: Option<i32>) -> TurnDraw {
+    turn_binding(resource, obj, subset).0
+}
+
+/// The chosen binding's own subset; -1 means this draw reuses the whole-object assignment.
+pub(crate) fn turn_binding(
+    resource: &Resource,
+    obj: &TurnObject,
+    subset: Option<i32>,
+) -> (TurnDraw, i32) {
     let s = subset.unwrap_or(-1);
     let rows = &resource.default_effect;
     if obj.render_class != 0 || !shown(rows, obj, s) || value(rows, obj, s).is_none() {
-        return TurnDraw::Hide;
+        return (TurnDraw::Hide, s);
     }
     resolve(resource, obj, s)
 }
 
-fn resolve(resource: &Resource, obj: &TurnObject, subset: i32) -> TurnDraw {
+fn resolve(resource: &Resource, obj: &TurnObject, subset: i32) -> (TurnDraw, i32) {
     let rows = &resource.default_effect;
     if !shown(rows, obj, subset) {
-        return TurnDraw::Host;
+        return (TurnDraw::Host, subset);
     }
     let Some(v) = value(rows, obj, subset) else {
-        return TurnDraw::Host;
+        return (TurnDraw::Host, subset);
     };
     let text = v.text(rows);
     if text == "none" || text == "hide" {
-        return TurnDraw::Host;
+        return (TurnDraw::Host, subset);
     }
     // A row assigns the whole object; a subset takes it unless it has its own override.
     let explicit = obj.overrides.effects.contains_key(&subset);
@@ -245,17 +254,17 @@ fn resolve(resource: &Resource, obj: &TurnObject, subset: i32) -> TurnDraw {
                 _ => &main.effect,
             };
             if path.is_empty() {
-                return TurnDraw::Host;
+                return (TurnDraw::Host, subset);
             }
             (obj.resolve)(path)
         }
         (_, Value::Override(p)) => (obj.resolve)(p),
         (_, Value::Row(i)) => match &resource.default_effect_files[*i] {
             Some(f) => f.clone(),
-            None => return TurnDraw::Host,
+            None => return (TurnDraw::Host, subset),
         },
     };
-    TurnDraw::Effect(path)
+    (TurnDraw::Effect(path), subset)
 }
 
 #[cfg(test)]

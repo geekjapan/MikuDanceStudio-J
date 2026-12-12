@@ -1,5 +1,7 @@
 //! `--frame-dump` creates the output directory and draws all MME frames.
-//! `--mds-frame-dump` and `--mds-frame-dump-4096` draw the requested frames in an existing directory
+//! `--mds-mme-dump` draws every frame and writes its PNG and post-draw MME probe for each
+//! requested frame in an existing directory.
+//! `--mds-frame-dump` and `--mds-frame-dump-4096` draw only the requested frames
 //! (`src/tools/trace_mode.cpp`, `RunFrameDump`; arguments as `ParseTraceArgs` in
 //! `src/tools/trace_args.hpp`). Loads the PMM as a document, moves the physics the way the C++
 //! `RunFrameDump` moves it (the PMM load, then one frame-step pass, `PlaybackCatchup` +
@@ -13,11 +15,10 @@
 //! host's window. With no window, the dump places it in the output; `MDS_FRAME_DUMP_PICTURE_VIEWPORT
 //! =<left>,<top>,<right>,<bottom>` names the viewport instead ([`Request::picture_viewport`]).
 //!
-//! A PMM whose objects have effects ([`Mme::autoload`]: the `.emm` beside it, or an effect file
-//! beside an object) dumps through MME instead, as the C++ `--mds-mme-dump` does (README of
-//! `tests/fixtures/rust/mmegold`): every frame from 0 is drawn, frame 0 once more before them
-//! (the draw while the application loads, which makes `ELAPSEDTIME` 0 at frame 0 and 1/30 after
-//! it), with the camera and light tracks in playback mode and `TIME` the frame's time.
+//! The MME dump renders the scene once before frame zero to seed render targets and playback
+//! time. Following draws derive `ELAPSEDTIME` from consecutive timeline positions. Each probe
+//! reflects the live bindings of that frame. With no loaded effect, the command writes the
+//! image and the object-only probe, reports the MME log, and exits with failure.
 
 mod trace;
 pub use trace::run_trace;
@@ -70,7 +71,7 @@ fn decimal(text: &str) -> Option<u32> {
 
 /// The arguments after `--frame-dump`.
 pub fn parse(args: &[String]) -> Result<Request, String> {
-    let usage = "usage: mds-app --frame-dump <pmm> <out-dir> <frame>...";
+    let usage = "usage: mds-app {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096|--mds-mme-dump} <pmm> <out-dir> <frame>...";
     let [pmm, out, frames @ ..] = args else {
         return Err(usage.into());
     };
@@ -99,6 +100,8 @@ pub enum Mode {
     Continuous,
     /// The C++ frame dumps render only requested frames and require an existing directory.
     Requested(ShadowMapSize),
+    /// The C++ MME dump renders every frame and writes the post-draw effect parameters.
+    Mme,
 }
 
 pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
@@ -106,22 +109,56 @@ pub fn run(gpu: &Gpu, request: &Request) -> Result<(), String> {
 }
 
 pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> {
-    let shadow_map = match mode {
-        Mode::Continuous => ShadowMapSize::default(),
-        Mode::Requested(size) => {
-            if !request.out.is_dir() {
-                return Err(format!(
-                    "{}: expected an existing output directory",
-                    request.out.display()
-                ));
-            }
-            size
-        }
-    };
+    let native = !matches!(mode, Mode::Continuous);
+    if native && !request.out.is_dir() {
+        return Err(format!(
+            "{}: expected an existing output directory",
+            request.out.display()
+        ));
+    }
     let mut doc = file::read(&request.pmm)?;
-    if matches!(mode, Mode::Requested(_)) && doc.pmm.models.is_empty() {
+    if native && doc.pmm.models.is_empty() {
         return Err("the PMM loaded no model".into());
     }
+    let pmm = if matches!(mode, Mode::Mme) {
+        std::path::absolute(&request.pmm).map_err(|e| e.to_string())?
+    } else {
+        request.pmm.clone()
+    };
+    let (mut mme, dialog) = Mme::autoload_with_dialog(&doc, Some(&pmm));
+    if matches!(mode, Mode::Mme) {
+        if let Some(message) = dialog {
+            return Err(format!("mds-trace: dialog: MikuMikuEffect: {message}"));
+        }
+    }
+    mme.backbuffer = Some(MME_BACKBUFFER);
+    let result = render_dump(gpu, request, mode, &mut doc, &mme);
+    if matches!(mode, Mode::Mme) {
+        if let Err(error) = &result {
+            eprintln!("{error}");
+        }
+        eprint!("MikuMikuEffect  ver.0.37\r\n\r\nDevice: {}\r\nShaderVersion: vs_3_0, ps_3_0\r\n\r\n\r\n", gpu.adapter);
+        for entry in mme.log.borrow().iter() {
+            for line in entry.lines() {
+                eprint!("{line}\r\n");
+            }
+        }
+        return result.map_err(|_| "mds-frame-dump: render or save failed".into());
+    }
+    result
+}
+
+fn render_dump(
+    gpu: &Gpu,
+    request: &Request,
+    mode: Mode,
+    doc: &mut mds_doc::Document,
+    mme: &Mme,
+) -> Result<(), String> {
+    let shadow_map = match mode {
+        Mode::Requested(size) => size,
+        Mode::Continuous | Mode::Mme => ShadowMapSize::default(),
+    };
     let [l, t, r, b] = request
         .picture_viewport
         .unwrap_or([0.0, 0.0, WIDTH as f32, HEIGHT as f32]);
@@ -129,7 +166,7 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
         [l, t, r, b].map(|v| v as i32),
     ));
     let dir = request.pmm.parent().unwrap_or(Path::new("."));
-    let assets = Assets::load(&doc, dir)?;
+    let assets = Assets::load(doc, dir)?;
     let mut physics = PhysicsScene::new(&doc.pmm, |p| scene::read_model(dir, p))?;
     let stem = request
         .pmm
@@ -141,8 +178,8 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
     // frame must recreate it. Subsequent frames may turn shadows off and retain it.
     let first = request.frames.first().copied().ok_or("no frames")?;
     let check_map = matches!(mode, Mode::Requested(ShadowMapSize::Texels4096));
-    let draws_shadow = requested_shadow(&doc, first).is_some();
-    let write = |frame: u32, px: &[u8]| {
+    let draws_shadow = requested_shadow(doc, first).is_some();
+    let write = |frame: u32, seconds: f32, px: &[u8]| {
         let path = Path::new(&request.out).join(format!("{stem}-{frame}.png"));
         file::write_atomic(&path, |out| {
             out.write_all(&encode_png(WIDTH, HEIGHT, px))
@@ -151,12 +188,24 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
         if check_map && frame == first && !draws_shadow {
             return Err("the self-shadow map was not created at 4096 texels square".into());
         }
+        if matches!(mode, Mode::Mme) {
+            let probe = request.out.join(format!("{stem}-{frame}.mme.txt"));
+            file::write_atomic(&probe, |out| {
+                mme.write_probe(out, frame, seconds)
+                    .map_err(|e| e.to_string())
+            })?;
+            if mme.loaded() == 0 {
+                return Err(format!("mds-mme-dump: frame {frame}: no MME effect loaded"));
+            }
+        }
         Ok(())
     };
-    let mut mme = Mme::autoload(&doc, Some(&request.pmm));
     if mme.active() {
-        mme.backbuffer = Some(MME_BACKBUFFER);
-        return run_mme(&mut doc, &mme, &mut physics, &request.frames, mode, write);
+        let rendered = run_mme(doc, mme, &mut physics, &request.frames, mode, write);
+        if rendered.is_ok() || !matches!(mode, Mode::Mme) || mme.active() {
+            return rendered;
+        }
+        // Runtime startup failed on the warm-up draw. The native app still saves its base scene.
     }
     let mut at = 0;
     for &frame in &request.frames {
@@ -167,7 +216,7 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
             at += 1;
         }
         let (prepared, [r, g, b, x, y, z]) =
-            dump_view(&mut doc, &physics, frame, mode, CameraMode::Seek)?;
+            dump_view(doc, &physics, frame, mode, CameraMode::Seek)?;
         let camera = scene::camera_frame(prepared);
         let light = Light {
             color: [r, g, b],
@@ -182,10 +231,10 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
             samples: &SAMPLES_8X,
             picture_viewport: request.picture_viewport,
         };
-        let px = scene::with_stage_lit(&doc, &assets, &shot, light, |f, s| {
+        let px = scene::with_stage_lit(doc, &assets, &shot, light, |f, s| {
             let self_shadow = match mode {
                 Mode::Continuous => s.self_shadow,
-                Mode::Requested(_) => requested_shadow(&doc, frame),
+                Mode::Requested(_) | Mode::Mme => requested_shadow(doc, frame),
             };
             mds_render::render_frame_with(
                 gpu,
@@ -197,7 +246,7 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
                 },
             )
         })??;
-        write(frame, &px)?;
+        write(frame, physics.scene.cursor, &px)?;
     }
     Ok(())
 }
@@ -225,7 +274,7 @@ fn run_mme(
     physics: &mut PhysicsScene,
     frames: &[u32],
     mode: Mode,
-    write: impl Fn(u32, &[u8]) -> Result<(), String>,
+    write: impl Fn(u32, f32, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let last = *frames.last().ok_or("no frames")?;
     let mut draw = |physics: &PhysicsScene, frame: u32, elapsed: f32| {
@@ -235,7 +284,7 @@ fn run_mme(
             camera: &camera,
             view_offset: prepared.offset,
             shadow_map: match mode {
-                Mode::Continuous => ShadowMapSize::default(),
+                Mode::Continuous | Mode::Mme => ShadowMapSize::default(),
                 Mode::Requested(size) => size,
             },
             shadow_map_display: false,
@@ -246,7 +295,7 @@ fn run_mme(
         };
         mme.render(doc, physics, &view)
     };
-    if matches!(mode, Mode::Continuous) {
+    if matches!(mode, Mode::Continuous | Mode::Mme) {
         draw(physics, 0, 0.0)?;
     }
     // MmeUpdateFrameTime takes the first playback draw's elapsed time from
@@ -268,17 +317,23 @@ fn run_mme(
                     |old| seconds - old,
                 )
             }
+            Mode::Mme => {
+                let seconds = physics.scene.cursor;
+                seconds - previous.replace(seconds).unwrap_or(seconds)
+            }
             Mode::Continuous if frame == 0 => 0.0,
             Mode::Continuous => 1.0 / 30.0,
         };
         let px = draw(physics, frame, elapsed)?;
         if save {
             requested.next();
-            write(frame, &px)?;
+            write(frame, physics.scene.cursor, &px)?;
         }
     }
-    for line in mme.log.borrow().iter() {
-        eprintln!("mme: {line}");
+    if !matches!(mode, Mode::Mme) {
+        for line in mme.log.borrow().iter() {
+            eprintln!("mme: {line}");
+        }
     }
     Ok(())
 }
@@ -295,7 +350,7 @@ fn dump_view(
     let camera_mode = doc.pmm.settings.options[0] != 0;
     let track_active = camera_mode || doc.pmm.appearance.follow_camera != 0;
     let sample = match mode {
-        Mode::Requested(_) if frame == 0 => {
+        Mode::Requested(_) | Mode::Mme if frame == 0 => {
             // InitGlobalTracks positions the cursors but keeps the camera and light.
             if track_active {
                 doc.pmm.camera_state[3..5].fill(0.0);
@@ -309,7 +364,7 @@ fn dump_view(
             }
             None
         }
-        Mode::Requested(_) if track_active => {
+        Mode::Requested(_) | Mode::Mme if track_active => {
             // PlaybackPoseAdvance multiplies in f32 before its milliframe adjustment.
             let mut at = f64::from(physics.scene.cursor * 30.0);
             let scaled = at * 1000.0;
@@ -318,7 +373,7 @@ fn dump_view(
             }
             Some((at, CameraMode::Playback, LightMode::Playback))
         }
-        Mode::Requested(_) => None,
+        Mode::Requested(_) | Mode::Mme => None,
         Mode::Continuous => {
             doc.pmm.settings.options[0] = 1;
             let light = match legacy_camera {

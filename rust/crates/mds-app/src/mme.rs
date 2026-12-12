@@ -11,6 +11,8 @@
 //!   PMD, posed) and accessories. [`Mme::render`] draws on a device of its own and reads the
 //!   picture back; [`Mme::render_into`] draws on the caller's device into the caller's texture.
 
+mod probe;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
@@ -159,6 +161,14 @@ impl Mme {
     /// The assignment of `doc` when it was loaded from `pmm` (see the module doc); `None` is a
     /// scene not saved yet.
     pub fn autoload(doc: &Document, pmm: Option<&Path>) -> Mme {
+        Self::autoload_with_dialog(doc, pmm).0
+    }
+
+    pub(crate) fn autoload_with_dialog(
+        doc: &Document,
+        pmm: Option<&Path>,
+    ) -> (Mme, Option<String>) {
+        let mut dialog = None;
         let dir = pmm.and_then(Path::parent).unwrap_or(Path::new("."));
         let mut mme = Mme::none(dir);
         mme.assign_beside(doc);
@@ -169,11 +179,15 @@ impl Mme {
                 mds_formats::path::resolve_path_ci(&p)
             }
         }) {
-            if let Err(e) = mme.load_emm(doc, &path) {
-                mme.log.borrow_mut().push(e);
+            mme.log
+                .borrow_mut()
+                .push(format!("AutoLoading: {}\n\n", path.display()));
+            match mme.apply_emm(doc, &path) {
+                Ok(message) => dialog = message,
+                Err(e) => mme.log.borrow_mut().push(e),
             }
         }
-        mme
+        (mme, dialog)
     }
 
     /// The effect file beside each object file, where the object has none.
@@ -194,9 +208,14 @@ impl Mme {
 
     /// `MmeEmmLoad`: the rows of the EMM at `path` over the assignment.
     pub fn load_emm(&mut self, doc: &Document, path: &Path) -> Result<(), String> {
+        self.apply_emm(doc, path).map(|_| ())
+    }
+
+    fn apply_emm(&mut self, doc: &Document, path: &Path) -> Result<Option<String>, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.to_string_lossy();
         let (parsed, log) = emm::parse_emm(&bytes, &name);
+        let dialog = log.iter().find(|l| l.message_box).map(|l| l.text.clone());
         self.log
             .borrow_mut()
             .extend(log.into_iter().map(|l| l.text));
@@ -210,11 +229,18 @@ impl Mme {
         let (default, report) =
             emm::apply_emm(&parsed, &name, &live, &mut self.assignments, &cwd, &exists);
         self.default = default;
+        let dialog = dialog.or_else(|| {
+            report
+                .log
+                .iter()
+                .find(|l| l.message_box)
+                .map(|l| l.text.clone())
+        });
         self.log
             .borrow_mut()
             .extend(report.log.into_iter().map(|l| l.text));
         self.unload();
-        Ok(())
+        Ok(dialog)
     }
 
     /// `MmeEmmSave`: the EMM bytes of the assignment.
@@ -255,12 +281,16 @@ impl Mme {
             .map_or_else(Vec::new, |r| r.host.offscreen_targets())
     }
 
-    /// How many effects are loaded (assigned ones and those of the offscreen turns).
+    /// How many different effect files are loaded, including those of the offscreen turns.
     pub fn loaded(&self) -> usize {
-        self.runtime
-            .borrow()
-            .as_ref()
-            .map_or(0, |r| r.host.effects().len())
+        self.runtime.borrow().as_ref().map_or(0, |r| {
+            r.host
+                .effects()
+                .iter()
+                .map(|e| &e.file)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        })
     }
 
     /// Whether a frame draws through MME: effects on and an object with an effect.

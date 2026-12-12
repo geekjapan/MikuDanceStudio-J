@@ -40,6 +40,22 @@ class MmdDynamicsAdmissionTests(unittest.TestCase):
                     measured_profiles.apply_mmd_dynamics_admission({**previous, path: pair[key][1]}, host)
 
 
+class RustAbiAdmissionTests(unittest.TestCase):
+    def test_three_replacements_and_one_new_benchmark_have_exact_identities(self):
+        for host in measured_profiles.HOSTS:
+            key = 'crlf' if host == 'windows-x64' else 'lf'
+            entries = measured_profiles.BULLET_ABI['entries']
+            old = {path: hashes[key][0] for path, hashes in entries.items() if hashes[key][0]}
+            self.assertEqual(len(old), 3)
+            self.assertEqual(set(entries) - set(old), {'rust/crates/mds-bullet/src/bin/chain8_bench.rs'})
+            current = measured_profiles.apply_bullet_abi_admission(old, host)
+            for path, digest in current.items():
+                lf = (check.ROOT / path).read_bytes().replace(b'\r\n', b'\n')
+                self.assertEqual(digest, measured_profiles.sha(lf.replace(b'\n', b'\r\n') if key == 'crlf' else lf))
+                with self.assertRaisesRegex(ValueError, 'Bullet ABI old identity'):
+                    measured_profiles.apply_bullet_abi_admission({**old, path: digest}, host)
+
+
 class MmdCollisionAdmissionTests(unittest.TestCase):
     def test_verification_git_layer_requires_exact_paths_modes_and_scope(self):
         blobs = measured_profiles.VERIFICATION_BASE_BLOBS
@@ -174,7 +190,7 @@ class DynamicsFormatAdmissionTests(unittest.TestCase):
         self.assertEqual(measured_profiles.source_map_digest(layer), measured_profiles.DYNAMICS_WORLD_FORMAT_SHA256)
         for host, profile in self.manifest['profiles'].items():
             source = measured_profiles.approved_source_map(self.manifest, host)
-            self.assertEqual(len(source), 482)
+            self.assertEqual(len(source), 483)
             for path, identity in layer['hosts'][host]['replacements'].items():
                 self.assertEqual(identity['old_sha256'], self.manifest['dynamics_world_source_admission']['hosts'][host]['additions'][path])
                 raw = (check.ROOT / path).read_bytes().replace(b'\r\n', b'\n')
@@ -295,7 +311,7 @@ class DynamicsC23RepairAdmissionTests(unittest.TestCase):
         self.assertEqual(layer['execution'], 'UNRUN')
         for host in measured_profiles.HOSTS:
             source = measured_profiles.approved_source_map(self.manifest, host)
-            self.assertEqual(len(source), 482)
+            self.assertEqual(len(source), 483)
             replacements = layer['hosts'][host]['replacements']
             self.assertEqual(set(replacements), measured_profiles.DYNAMICS_WORLD_C23_REPAIR_REPLACEMENTS)
             for path, identity in replacements.items():
@@ -389,7 +405,7 @@ class DynamicsC23TestFormatAdmissionTests(unittest.TestCase):
         self.assertEqual(layer['execution'], 'UNRUN')
         for host in measured_profiles.HOSTS:
             source = measured_profiles.approved_source_map(self.manifest, host)
-            self.assertEqual(len(source), 482)
+            self.assertEqual(len(source), 483)
             replacements = layer['hosts'][host]['replacements']
             self.assertEqual(set(replacements), measured_profiles.DYNAMICS_WORLD_C23_TEST_FORMAT_REPLACEMENTS)
             for path, identity in replacements.items():
@@ -859,6 +875,7 @@ class FiniteMeasurementTests(unittest.TestCase):
                              | measured_profiles.ADDITIONS | measured_profiles.BROADPHASE_ADDITIONS
                              | measured_profiles.DISCRETE_WORLD_ADDITIONS | measured_profiles.DYNAMICS_WORLD_ADDITIONS
                              | measured_profiles.MMD_COLLISION_WORLD_ADDITIONS
+                             | {'rust/crates/mds-bullet/src/bin/chain8_bench.rs'}
                              | set(self.manifest['verification_sha256'][host]))
 
     def test_discrete_world_current_only_admission_refuses_identity_and_scope_drift(self):
@@ -1008,6 +1025,8 @@ class FiniteMeasurementTests(unittest.TestCase):
             expected=replacements & historical
             self.assertEqual(expected,measured_profiles.REPLACEMENTS | {
                 'rust/crates/mds-bullet/src/core/world_objects.rs'})
+            expected.update('rust/crates/mds-bullet/' + name
+                            for name in ('Cargo.toml', 'src/lib.rs', 'examples/chain8.rs'))
             self.assertEqual({path for path in old if old[path] != current[path]},expected)
         captured = {**measured_profiles.bridge_protected_source_map(self.manifest, 'linux-arm64'),
                     **measurement['captured_verification_sha256']}

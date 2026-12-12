@@ -24,14 +24,16 @@ use crate::actions::Action;
 use mds_doc::{Command, GlobalTrack};
 use mds_math::{Mat4, Quat};
 
+pub(super) const PANEL: super::Panel = super::Panel::new(1, "ctl:453", "ctl:454");
+
 const ACTIONS: &[Action] = &[
     Action::run("ctl:446", toggle_perspective, true),
     Action::inline("ctl:447"),
     Action::inline("ctl:448"),
     Action::run("ctl:451", reset, true),
     Action::run("ctl:452", register, true),
-    Action::inline("ctl:453"),
-    Action::inline("ctl:454"),
+    Action::run(PANEL.collapse, |c| PANEL.set(c, false), false),
+    Action::run(PANEL.expand, |c| PANEL.set(c, true), false),
     Action::run("ctl:537", reset_x, true),
     Action::run("ctl:538", reset_y, true),
     Action::run("ctl:539", reset_z, true),

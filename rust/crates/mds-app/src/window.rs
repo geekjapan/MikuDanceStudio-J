@@ -243,9 +243,7 @@ impl eframe::App for App {
             egui::Panel::right("side").show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for area in side {
-                        egui::CollapsingHeader::new(area.name)
-                            .default_open(true)
-                            .show(ui, |ui| (area.show)(ui, &mut ctx));
+                        area.show_side(ui, &mut ctx);
                     }
                 });
             });

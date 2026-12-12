@@ -37,8 +37,8 @@ HOOKS = {
          '\n            crate::observer::unregister(self.broadphase.owner(key));', 'after'),
     ),
     'mmd_collision_world.rs': (
-        ('        if let Some(key) = self.proxy_by_body.pop() {',
-         '\n            crate::observer::unregister(self.sweep.handle(key).unwrap().owner);', 'after'),
+        ('        let key = self.proxy_by_body.swap_remove(index);',
+         '\n        crate::observer::unregister(self.sweep.handle(key).unwrap().owner);', 'after'),
         ('    fn update_aabb_at(&mut self, objects: &mut WorldObjects, i: usize) {',
          '\n        crate::observer::update(i, true);', 'after'),
         ('\n    }\n\n    fn detect(&mut self, objects: &WorldObjects) {',

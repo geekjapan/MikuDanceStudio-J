@@ -3,6 +3,11 @@
 set -eu
 here=$(CDPATH= cd "$(dirname "$0")" && pwd)
 out=${1:-"$PWD"}
+# 相対名は呼び出し元から解決する。CDPATH で別の試験結果を上書きしない。
+case "$out" in
+    /*) ;;
+    *) out="$PWD/$out" ;;
+esac
 arch=$(uname -m)
 for mode in plain det; do
     dest="$out/run-$arch-$mode"

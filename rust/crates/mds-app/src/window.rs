@@ -8,7 +8,7 @@ use mds_app::editor::Editor;
 use mds_app::ui::{self, Ctx, Place, AREAS};
 use mds_app::viewport::WindowViewport;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
     let editor = match &pmm {
@@ -186,6 +186,12 @@ impl Screenshot {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let wait = self
+            .editor
+            .display_wait_ms(self.clock.elapsed().as_millis() as u64);
+        if wait > 0 {
+            std::thread::sleep(Duration::from_millis(wait));
+        }
         ui::split_tab_input(ctx, raw);
     }
 

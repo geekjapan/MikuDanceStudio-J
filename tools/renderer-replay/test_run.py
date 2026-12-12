@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""実機を使わない検査と、取得済みの証跡を一部変更する否定試験。"""
+
+import argparse
+import copy
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import census
+import common
+import gpu
+import measure
+import native
+import run
+
+EVIDENCE = None
+
+
+class Checks(unittest.TestCase):
+    def test_input_matrix_and_transform_order(self):
+        inputs = common.inputs()
+        source = inputs["floor-top.x"]
+        for i, name in enumerate(("floor-identity.x", "floor-affine.x")):
+            wrapped = inputs[name]
+            self.assertTrue(wrapped.endswith(source[16:] + b"\n}\n"))
+            self.assertEqual(wrapped[:16], source[:16])
+            self.assertIn(",".join(map(str, common.MATRICES[i])).encode() + b";;", wrapped)
+        records = inputs["transforms.bin"]
+        self.assertEqual(len(records), 15 * 76)
+        self.assertEqual(inputs["operations.bin"], records[4 * 76:5 * 76] + records[14 * 76:])
+        pairs = measure.direct_reference()
+        self.assertEqual([pairs[i][0][0] for i in (4, 14)], [0x3f800000, 0x3eaaaaab])
+
+    def test_precision(self):
+        self.assertEqual([measure.refine(w, seed) for w, seed in measure.SEEDS.items()],
+                         [0x3f7fffff, 0x3eaaaaaa])
+        measure.check_mxcsr([0x1f80, 0x1fbf])
+        for pair in ([0x1f80, 0x3f80], [0x1f80], [0x1f80, 0x11f80]):
+            with self.assertRaises(ValueError):
+                measure.check_mxcsr(pair)
+
+    def test_legacy_shadow_comparison(self):
+        records = common.inputs()["shadow.txt"].decode("ascii").strip().split("\n\n")
+        self.assertEqual(len(records), 18)
+        self.assertEqual(len({r.splitlines()[0] for r in records}), 18)
+        calls = [r for r in records[0].splitlines() if r.startswith("CALL ")]
+        self.assertEqual(calls, ["CALL 0 A 0 0 0 0 0", "CALL 1 M 0 0 0 42 1", "CALL 2 M 1 0 0 42 1"])
+        self.assertNotIn(b"CALL 0 A", common.inputs()["mutant.txt"])
+
+    def test_legacy_geometry_controls(self):
+        old = common.sample.load_json((common.ORACLE / "geometry.json").read_bytes())
+        base = old["canonical"]
+        self.assertEqual(base["indices"], old["scale"]["indices"])
+        self.assertNotEqual(base["world"], old["scale"]["world"])
+        self.assertNotEqual(base["upload"], old["scale"]["upload"])
+        self.assertEqual(base["indices"][:2][::-1] + base["indices"][2:], old["winding"]["indices"])
+        for key in ("world", "upload"):
+            self.assertEqual(base[key], old["winding"][key])
+
+    def test_cargo_rejects_duplicate_terminal_and_unknown_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            file = root / "build.stdout"
+            row = {"reason": "compiler-artifact", "target": {"name": "test"}, "profile": {"test": True},
+                   "executable": "test.exe", "filenames": ["test.exe"]}
+            end = {"reason": "build-finished", "success": True}
+            for rows in [[row, end, row], [row, end, end], [row, row, end], [end],
+                         [row, {**end, "success": False}], [row, {**end, "success": 1}]]:
+                file.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    common.cargo_artifact(root, "build", "test", True)
+
+    def test_no_capture_on_invalid_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            common.write_json(root / "sha256.json", {"files": {}, "sources": common.sources(), "mode": "new"})
+            with patch("subprocess.run", side_effect=AssertionError("実行は禁止")), self.assertRaises(ValueError):
+                run.verify(root)
+
+    def test_edited_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt = root / "log"
+            receipt.write_bytes(b"original")
+            common.write_json(root / "sha256.json", {"files": common.records(root)})
+            for change in (lambda: receipt.write_bytes(b"edited"), receipt.unlink,
+                           lambda: (root / "new").write_bytes(b"new")):
+                change()
+                with self.assertRaisesRegex(ValueError, "改変"):
+                    run.verify(root)
+                receipt.write_bytes(b"original")
+
+    def test_rejects_invalid_pe(self):
+        with self.assertRaises(ValueError):
+            census.Image(bytes(640))
+
+    def test_duplicate_json_and_nonfinite_input(self):
+        for text in ('{"a":1,"a":2}', '{"a":1e999}', '{"a":NaN}'):
+            with self.assertRaises(ValueError):
+                common.sample.load_json(text)
+
+
+class Captured(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.out = Path(scratch.name)
+        self.profile = EVIDENCE / "opt2" if self.mode == "windows" else EVIDENCE
+
+    def test_profile_rejects_broken_chain(self):
+        log = (self.profile / "observed/profile.stdout").read_text(encoding="utf-8")
+        original = [line for line in log.splitlines() if line.startswith("FP ")]
+        changes = [
+            ("witness", lambda row: row["received"].__setitem__(2, row["received"][0])),
+            ("witness", lambda row: row["bytes"].pop()),
+            ("operation", lambda row: row["values"].__setitem__(1, 0)),
+            ("operation", lambda row: row["samples"].__setitem__(1, row["samples"][0] ^ 0x4000)),
+            ("merge-lineage", lambda row: row["rows"][2].__setitem__(0, 0)),
+            ("final-adjusted", lambda row: row["indices"].reverse()),
+            ("direct", lambda row: row.update({"point": 99})),
+        ]
+        for stage, mutate in changes:
+            with self.subTest(stage=stage):
+                old = next(line for line in original if common.sample.load_json(line[3:])["stage"] == stage)
+                row = common.sample.load_json(old[3:])
+                mutate(row)
+                (self.out / "profile.stdout").write_text(log.replace(old, "FP " + json.dumps(row), 1), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    measure.trace(self.out, True)
+
+    def test_native_rejects_changed_dll_or_mesh(self):
+        original = self.profile / "observed"
+        shutil.copyfile(original / "dll.json", self.out / "dll.json")
+        rows = native.rows(original)
+        for stage, key in [("dll", "rvas"), ("record", "table"), ("raw", "indices"),
+                           ("direct", "coord"), ("operation", "vector")]:
+            changed = copy.deepcopy(rows)
+            next(r for r in changed if r["stage"] == stage)[key][0] = 7
+            (self.out / "native.stdout").write_text("".join("DX " + json.dumps(r) + "\n" for r in changed),
+                                                   encoding="utf-8")
+            with self.assertRaises(ValueError):
+                native.verify(self.out, True)
+
+    def test_gpu_rejects_draw_changes(self):
+        log = (EVIDENCE / "observed/golden2.stderr").read_text(encoding="utf-8")
+        gpu.draw_report(log)
+        for tag in ("step", "state", "upload", "model", "draw", "indices", "encode"):
+            damaged = log.replace(f"RR {tag} ", "RR missing ", 1)
+            with self.assertRaises(ValueError):
+                gpu.draw_report(damaged)
+        for variant in ("scale", "winding"):
+            with self.assertRaises(ValueError):
+                gpu.draw_report(log, variant)
+
+
+def load_tests(loader, tests, pattern):
+    suite = loader.loadTestsFromTestCase(Checks)
+    if EVIDENCE:
+        Captured.mode = common.sample.load_json((EVIDENCE / "sha256.json").read_bytes())["mode"]
+        for name in loader.getTestCaseNames(Captured):
+            if ((Captured.mode in ("windows", "cpu") and name.startswith("test_profile_")) or
+                    (Captured.mode == "windows" and name.startswith("test_native_")) or
+                    (Captured.mode == "gpu" and name.startswith("test_gpu_"))):
+                suite.addTest(Captured(name))
+    return suite
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence", type=Path)
+    EVIDENCE = parser.parse_args().evidence
+    unittest.main(argv=[sys.argv[0]])

@@ -4737,7 +4737,7 @@ unsafe extern "C" fn shader_print_src_operand(
 ) {
     let mut src_modifier: vkd3d_shader_src_modifier = (*crate::required(src)).modifiers;
     let mut buffer: *mut vkd3d_string_buffer = &raw mut (*compiler).buffer;
-    let mut swizzle: uint32_t = (*src).swizzle;
+    let mut swizzle: uint32_t = (*crate::required(src)).swizzle;
     let mut modifier: *const ::core::ffi::c_char = b"\0".as_ptr()
         as *const ::core::ffi::c_char;
     let mut is_abs: bool = r#false != 0;
@@ -4778,7 +4778,7 @@ unsafe extern "C" fn shader_print_src_operand(
         } else {
             b"\0".as_ptr() as *const ::core::ffi::c_char
         },
-        &raw const (*src).reg,
+        &raw const (*crate::required(src)).reg,
         r#false != 0,
         b"\0".as_ptr() as *const ::core::ffi::c_char,
     );
@@ -4849,9 +4849,9 @@ unsafe extern "C" fn shader_print_src_operand(
             );
         }
     }
-    if (*src).reg.r#type.0 != vsir_register_type::VSIR_REGISTER_IMMCONST.0
-        && (*src).reg.r#type.0 != vsir_register_type::VSIR_REGISTER_IMMCONST64.0
-        && (*src).reg.dimension.0 == vsir_dimension::VSIR_DIMENSION_VEC4.0
+    if (*crate::required(src)).reg.r#type.0 != vsir_register_type::VSIR_REGISTER_IMMCONST.0
+        && (*crate::required(src)).reg.r#type.0 != vsir_register_type::VSIR_REGISTER_IMMCONST64.0
+        && (*crate::required(src)).reg.dimension.0 == vsir_dimension::VSIR_DIMENSION_VEC4.0
     {
         static mut swizzle_chars: [::core::ffi::c_char; 5] = unsafe {
             ::core::mem::transmute::<[u8; 5], [::core::ffi::c_char; 5]>(*b"xyzw\0")
@@ -4860,7 +4860,7 @@ unsafe extern "C" fn shader_print_src_operand(
         let mut swizzle_y: ::core::ffi::c_uint = 0;
         let mut swizzle_z: ::core::ffi::c_uint = 0;
         let mut swizzle_w: ::core::ffi::c_uint = 0;
-        if data_type_is_64_bit((*src).reg.data_type) {
+        if data_type_is_64_bit((*crate::required(src)).reg.data_type) {
             swizzle = vsir_swizzle_32_from_64(swizzle);
         }
         swizzle_x = vsir_swizzle_get_component(swizzle, 0 as ::core::ffi::c_uint);
@@ -4928,12 +4928,12 @@ unsafe extern "C" fn shader_print_src_operand(
             ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
         );
     }
-    shader_print_precision(compiler, &raw const (*src).reg);
-    shader_print_non_uniform(compiler, &raw const (*src).reg);
+    shader_print_precision(compiler, &raw const (*crate::required(src)).reg);
+    shader_print_non_uniform(compiler, &raw const (*crate::required(src)).reg);
     shader_print_reg_type(
         compiler,
         b"\0".as_ptr() as *const ::core::ffi::c_char,
-        &raw const (*src).reg,
+        &raw const (*crate::required(src)).reg,
         suffix,
     );
 }
@@ -5674,23 +5674,23 @@ unsafe extern "C" fn shader_dump_instruction(
     let mut buffer: *mut vkd3d_string_buffer = &raw mut (*compiler).buffer;
     let mut i: ::core::ffi::c_uint = 0;
     (*compiler).current = ins;
-    if !(*ins).predicate.is_null() {
+    if !(*crate::required(ins)).predicate.is_null() {
         shader_print_src_operand(
             compiler,
             b"(\0".as_ptr() as *const ::core::ffi::c_char,
-            (*ins).predicate,
+            (*crate::required(ins)).predicate,
             b") \0".as_ptr() as *const ::core::ffi::c_char,
         );
     }
-    if (*ins).coissue {
+    if (*crate::required(ins)).coissue {
         vkd3d_string_buffer_printf(
             buffer,
             b"+\0".as_ptr() as *const ::core::ffi::c_char,
             ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
         );
     }
-    shader_print_opcode(compiler, (*ins).opcode);
-    match (*ins).opcode {
+    shader_print_opcode(compiler, (*crate::required(ins)).opcode);
+    match (*crate::required(ins)).opcode {
         vkd3d_shader_opcode::VSIR_OP_DCL
         | vkd3d_shader_opcode::VSIR_OP_DCL_UAV_TYPED => {
             vkd3d_string_buffer_printf(
@@ -5707,13 +5707,13 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_dcl_usage(
                 compiler,
                 b"_\0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.semantic,
-                (*ins).flags,
+                &raw const (*crate::required(ins)).declaration.semantic,
+                (*crate::required(ins)).flags,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_dump_ins_modifiers(
                 compiler,
-                &raw const (*ins).declaration.semantic.resource.reg,
+                &raw const (*crate::required(ins)).declaration.semantic.resource.reg,
             );
             vkd3d_string_buffer_printf(
                 buffer,
@@ -5729,20 +5729,20 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.semantic.resource.reg.reg,
+                &raw const (*crate::required(ins)).declaration.semantic.resource.reg.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_dump_register_space(
                 compiler,
-                (*ins).declaration.semantic.resource.range.space,
+                (*crate::required(ins)).declaration.semantic.resource.range.space,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_CONSTANT_BUFFER => {
             shader_print_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.cb.src.reg,
+                &raw const (*crate::required(ins)).declaration.cb.src.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
@@ -5753,7 +5753,7 @@ unsafe extern "C" fn shader_dump_instruction(
             ) {
                 shader_print_subscript(
                     compiler,
-                    (*ins).declaration.cb.size,
+                    (*crate::required(ins)).declaration.cb.size,
                     ::core::ptr::null::<vsir_src_operand>(),
                 );
             } else if vkd3d_shader_ver_ge(
@@ -5763,7 +5763,7 @@ unsafe extern "C" fn shader_dump_instruction(
             ) {
                 shader_print_subscript(
                     compiler,
-                    ((*ins)
+                    ((*crate::required(ins))
                         .declaration
                         .cb
                         .size
@@ -5778,7 +5778,7 @@ unsafe extern "C" fn shader_dump_instruction(
                 b", %s\0".as_ptr() as *const ::core::ffi::c_char,
                 [
                     crate::c2rust_stable_varargs::Slot {
-                        pointer: (if (*ins).flags & VKD3DSI_INDEXED_DYNAMIC as uint32_t
+                        pointer: (if (*crate::required(ins)).flags & VKD3DSI_INDEXED_DYNAMIC as uint32_t
                             != 0
                         {
                             b"dynamicIndexed\0".as_ptr() as *const ::core::ffi::c_char
@@ -5789,7 +5789,7 @@ unsafe extern "C" fn shader_dump_instruction(
                 ]
                     .as_ptr(),
             );
-            shader_dump_register_space(compiler, (*ins).declaration.cb.range.space);
+            shader_dump_register_space(compiler, (*crate::required(ins)).declaration.cb.range.space);
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_FUNCTION_BODY => {
             vkd3d_string_buffer_printf(
@@ -5797,7 +5797,7 @@ unsafe extern "C" fn shader_dump_instruction(
                 b" fb%u\0".as_ptr() as *const ::core::ffi::c_char,
                 [
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*ins).declaration.index) as u32 as u64,
+                        integer: ((*crate::required(ins)).declaration.index) as u32 as u64,
                     },
                 ]
                     .as_ptr(),
@@ -5809,7 +5809,7 @@ unsafe extern "C" fn shader_dump_instruction(
                 b" ft%u = {...}\0".as_ptr() as *const ::core::ffi::c_char,
                 [
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*ins).declaration.index) as u32 as u64,
+                        integer: ((*crate::required(ins)).declaration.index) as u32 as u64,
                     },
                 ]
                     .as_ptr(),
@@ -5821,31 +5821,31 @@ unsafe extern "C" fn shader_dump_instruction(
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
                 ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
             );
-            shader_dump_global_flags(compiler, (*ins).declaration.global_flags);
+            shader_dump_global_flags(compiler, (*crate::required(ins)).declaration.global_flags);
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_HS_MAX_TESSFACTOR => {
             shader_print_float_literal(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.max_tessellation_factor,
+                (*crate::required(ins)).declaration.max_tessellation_factor,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_IMMEDIATE_CONSTANT_BUFFER => {
-            shader_dump_icb(compiler, (*ins).declaration.icb);
+            shader_dump_icb(compiler, (*crate::required(ins)).declaration.icb);
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_INDEX_RANGE => {
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.index_range.dst,
+                &raw const (*crate::required(ins)).declaration.index_range.dst,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_uint_literal(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.index_range.register_count,
+                (*crate::required(ins)).declaration.index_range.register_count,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -5858,7 +5858,7 @@ unsafe extern "C" fn shader_dump_instruction(
                         pointer: ((*compiler).colours.reg) as *const ::core::ffi::c_void,
                     },
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*ins).declaration.indexable_temp.register_idx) as u32
+                        integer: ((*crate::required(ins)).declaration.indexable_temp.register_idx) as u32
                             as u64,
                     },
                     crate::c2rust_stable_varargs::Slot {
@@ -5870,42 +5870,42 @@ unsafe extern "C" fn shader_dump_instruction(
             );
             shader_print_subscript(
                 compiler,
-                (*ins).declaration.indexable_temp.register_size,
+                (*crate::required(ins)).declaration.indexable_temp.register_size,
                 ::core::ptr::null::<vsir_src_operand>(),
             );
             shader_print_indexable_temp_data_type(
                 compiler,
-                &raw const (*ins).declaration.indexable_temp,
+                &raw const (*crate::required(ins)).declaration.indexable_temp,
             );
             shader_print_uint_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.indexable_temp.component_count,
+                (*crate::required(ins)).declaration.indexable_temp.component_count,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
-            if (*ins).declaration.indexable_temp.alignment != 0 {
+            if (*crate::required(ins)).declaration.indexable_temp.alignment != 0 {
                 shader_print_uint_literal(
                     compiler,
                     b", align \0".as_ptr() as *const ::core::ffi::c_char,
-                    (*ins).declaration.indexable_temp.alignment,
+                    (*crate::required(ins)).declaration.indexable_temp.alignment,
                     b"\0".as_ptr() as *const ::core::ffi::c_char,
                 );
             }
-            if !(*ins).declaration.indexable_temp.initialiser.is_null() {
-                shader_dump_icb(compiler, (*ins).declaration.indexable_temp.initialiser);
+            if !(*crate::required(ins)).declaration.indexable_temp.initialiser.is_null() {
+                shader_dump_icb(compiler, (*crate::required(ins)).declaration.indexable_temp.initialiser);
             }
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_INPUT_PS => {
             shader_print_interpolation_mode(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                vkd3d_shader_interpolation_mode((*ins).flags as ::core::ffi::c_uint),
+                vkd3d_shader_interpolation_mode((*crate::required(ins)).flags as ::core::ffi::c_uint),
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.dst,
+                &raw const (*crate::required(ins)).declaration.dst,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
@@ -5918,14 +5918,14 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.register_semantic.reg,
+                &raw const (*crate::required(ins)).declaration.register_semantic.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_input_sysval_semantic(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.register_semantic.sysval_semantic,
+                (*crate::required(ins)).declaration.register_semantic.sysval_semantic,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -5933,20 +5933,20 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_interpolation_mode(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                vkd3d_shader_interpolation_mode((*ins).flags as ::core::ffi::c_uint),
+                vkd3d_shader_interpolation_mode((*crate::required(ins)).flags as ::core::ffi::c_uint),
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.register_semantic.reg,
+                &raw const (*crate::required(ins)).declaration.register_semantic.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_input_sysval_semantic(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.register_semantic.sysval_semantic,
+                (*crate::required(ins)).declaration.register_semantic.sysval_semantic,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -5955,7 +5955,7 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.dst,
+                &raw const (*crate::required(ins)).declaration.dst,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
@@ -5965,7 +5965,7 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_primitive_type(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.primitive_type,
+                &raw const (*crate::required(ins)).declaration.primitive_type,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -5975,19 +5975,19 @@ unsafe extern "C" fn shader_dump_instruction(
                 b" fp%u\0".as_ptr() as *const ::core::ffi::c_char,
                 [
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*ins).declaration.fp.index) as u32 as u64,
+                        integer: ((*crate::required(ins)).declaration.fp.index) as u32 as u64,
                     },
                 ]
                     .as_ptr(),
             );
             shader_print_subscript(
                 compiler,
-                (*ins).declaration.fp.array_size,
+                (*crate::required(ins)).declaration.fp.array_size,
                 ::core::ptr::null::<vsir_src_operand>(),
             );
             shader_print_subscript(
                 compiler,
-                (*ins).declaration.fp.body_count,
+                (*crate::required(ins)).declaration.fp.body_count,
                 ::core::ptr::null::<vsir_src_operand>(),
             );
             vkd3d_string_buffer_printf(
@@ -6000,47 +6000,47 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.raw_resource.resource.reg,
+                &raw const (*crate::required(ins)).declaration.raw_resource.resource.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_dump_register_space(
                 compiler,
-                (*ins).declaration.raw_resource.resource.range.space,
+                (*crate::required(ins)).declaration.raw_resource.resource.range.space,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_RESOURCE_STRUCTURED => {
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.structured_resource.resource.reg,
+                &raw const (*crate::required(ins)).declaration.structured_resource.resource.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_uint_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.structured_resource.byte_stride,
+                (*crate::required(ins)).declaration.structured_resource.byte_stride,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_dump_register_space(
                 compiler,
-                (*ins).declaration.structured_resource.resource.range.space,
+                (*crate::required(ins)).declaration.structured_resource.resource.range.space,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_SAMPLER => {
             shader_print_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.sampler.src.reg,
+                &raw const (*crate::required(ins)).declaration.sampler.src.reg,
                 r#true != 0,
-                if (*ins).flags == VKD3DSI_SAMPLER_COMPARISON_MODE as uint32_t {
+                if (*crate::required(ins)).flags == VKD3DSI_SAMPLER_COMPARISON_MODE as uint32_t {
                     b", comparisonMode\0".as_ptr() as *const ::core::ffi::c_char
                 } else {
                     b"\0".as_ptr() as *const ::core::ffi::c_char
                 },
             );
-            shader_dump_register_space(compiler, (*ins).declaration.sampler.range.space);
+            shader_dump_register_space(compiler, (*crate::required(ins)).declaration.sampler.range.space);
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_TEMPS
         | vkd3d_shader_opcode::VSIR_OP_DCL_GS_INSTANCES
@@ -6052,7 +6052,7 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_uint_literal(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.count,
+                (*crate::required(ins)).declaration.count,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -6060,7 +6060,7 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_tessellator_domain(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.tessellator_domain,
+                (*crate::required(ins)).declaration.tessellator_domain,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -6068,7 +6068,7 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_tessellator_output_primitive(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.tessellator_output_primitive,
+                (*crate::required(ins)).declaration.tessellator_output_primitive,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -6076,7 +6076,7 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_tessellator_partitioning(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.tessellator_partitioning,
+                (*crate::required(ins)).declaration.tessellator_partitioning,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -6084,14 +6084,14 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.tgsm_raw.reg,
+                &raw const (*crate::required(ins)).declaration.tgsm_raw.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_uint_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.tgsm_raw.byte_count,
+                (*crate::required(ins)).declaration.tgsm_raw.byte_count,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -6099,20 +6099,20 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.tgsm_structured.reg,
+                &raw const (*crate::required(ins)).declaration.tgsm_structured.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_uint_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.tgsm_structured.byte_stride,
+                (*crate::required(ins)).declaration.tgsm_structured.byte_stride,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_uint_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.tgsm_structured.structure_count,
+                (*crate::required(ins)).declaration.tgsm_structured.structure_count,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -6120,54 +6120,54 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_uint_literal(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.thread_group_size.x,
+                (*crate::required(ins)).declaration.thread_group_size.x,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_uint_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.thread_group_size.y,
+                (*crate::required(ins)).declaration.thread_group_size.y,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_uint_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.thread_group_size.z,
+                (*crate::required(ins)).declaration.thread_group_size.z,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_UAV_RAW => {
-            shader_dump_uav_flags(compiler, (*ins).flags);
+            shader_dump_uav_flags(compiler, (*crate::required(ins)).flags);
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.raw_resource.resource.reg,
+                &raw const (*crate::required(ins)).declaration.raw_resource.resource.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_dump_register_space(
                 compiler,
-                (*ins).declaration.raw_resource.resource.range.space,
+                (*crate::required(ins)).declaration.raw_resource.resource.range.space,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DCL_UAV_STRUCTURED => {
-            shader_dump_uav_flags(compiler, (*ins).flags);
+            shader_dump_uav_flags(compiler, (*crate::required(ins)).flags);
             shader_print_dst_operand(
                 compiler,
                 b" \0".as_ptr() as *const ::core::ffi::c_char,
-                &raw const (*ins).declaration.structured_resource.resource.reg,
+                &raw const (*crate::required(ins)).declaration.structured_resource.resource.reg,
                 r#true != 0,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_uint_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*ins).declaration.structured_resource.byte_stride,
+                (*crate::required(ins)).declaration.structured_resource.byte_stride,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_dump_register_space(
                 compiler,
-                (*ins).declaration.structured_resource.resource.range.space,
+                (*crate::required(ins)).declaration.structured_resource.resource.range.space,
             );
         }
         vkd3d_shader_opcode::VSIR_OP_DEF => {
@@ -6179,7 +6179,7 @@ unsafe extern "C" fn shader_dump_instruction(
                         pointer: ((*compiler).colours.reg) as *const ::core::ffi::c_void,
                     },
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*(*ins).dst.offset(0isize)).reg.idx[0usize].offset)
+                        integer: ((*(*crate::required(ins)).dst.offset(0isize)).reg.idx[0usize].offset)
                             as u32 as u64,
                     },
                     crate::c2rust_stable_varargs::Slot {
@@ -6192,25 +6192,25 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_float_literal(
                 compiler,
                 b" = \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_f32[0usize],
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_f32[0usize],
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_float_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_f32[1usize],
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_f32[1usize],
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_float_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_f32[2usize],
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_f32[2usize],
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_float_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_f32[3usize],
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_f32[3usize],
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
@@ -6223,7 +6223,7 @@ unsafe extern "C" fn shader_dump_instruction(
                         pointer: ((*compiler).colours.reg) as *const ::core::ffi::c_void,
                     },
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*(*ins).dst.offset(0isize)).reg.idx[0usize].offset)
+                        integer: ((*(*crate::required(ins)).dst.offset(0isize)).reg.idx[0usize].offset)
                             as u32 as u64,
                     },
                     crate::c2rust_stable_varargs::Slot {
@@ -6236,28 +6236,28 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_int_literal(
                 compiler,
                 b" = \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_u32[0usize]
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_u32[0usize]
                     as ::core::ffi::c_int,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_int_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_u32[1usize]
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_u32[1usize]
                     as ::core::ffi::c_int,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_int_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_u32[2usize]
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_u32[2usize]
                     as ::core::ffi::c_int,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
             shader_print_int_literal(
                 compiler,
                 b", \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_u32[3usize]
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_u32[3usize]
                     as ::core::ffi::c_int,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
@@ -6271,7 +6271,7 @@ unsafe extern "C" fn shader_dump_instruction(
                         pointer: ((*compiler).colours.reg) as *const ::core::ffi::c_void,
                     },
                     crate::c2rust_stable_varargs::Slot {
-                        integer: ((*(*ins).dst.offset(0isize)).reg.idx[0usize].offset)
+                        integer: ((*(*crate::required(ins)).dst.offset(0isize)).reg.idx[0usize].offset)
                             as u32 as u64,
                     },
                     crate::c2rust_stable_varargs::Slot {
@@ -6284,14 +6284,14 @@ unsafe extern "C" fn shader_dump_instruction(
             shader_print_bool_literal(
                 compiler,
                 b" = \0".as_ptr() as *const ::core::ffi::c_char,
-                (*(*ins).src.offset(0isize)).reg.u.immconst_u32[0usize]
+                (*(*crate::required(ins)).src.offset(0isize)).reg.u.immconst_u32[0usize]
                     as ::core::ffi::c_uint,
                 b"\0".as_ptr() as *const ::core::ffi::c_char,
             );
         }
         _ => {
             shader_dump_instruction_flags(compiler, ins);
-            if (*ins).resource_type.0
+            if (*crate::required(ins)).resource_type.0
                 != vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_NONE.0
             {
                 vkd3d_string_buffer_printf(
@@ -6300,8 +6300,8 @@ unsafe extern "C" fn shader_dump_instruction(
                     ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
                 );
             }
-            shader_dump_precise_flags(compiler, (*ins).flags);
-            if (*ins).resource_type.0
+            shader_dump_precise_flags(compiler, (*crate::required(ins)).flags);
+            if (*crate::required(ins)).resource_type.0
                 != vkd3d_shader_resource_type::VKD3D_SHADER_RESOURCE_NONE.0
             {
                 vkd3d_string_buffer_printf(
@@ -6309,26 +6309,26 @@ unsafe extern "C" fn shader_dump_instruction(
                     b"(\0".as_ptr() as *const ::core::ffi::c_char,
                     ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
                 );
-                if (*ins).raw {
+                if (*crate::required(ins)).raw {
                     vkd3d_string_buffer_printf(
                         buffer,
                         b"raw_\0".as_ptr() as *const ::core::ffi::c_char,
                         ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
                     );
                 }
-                if (*ins).structured {
+                if (*crate::required(ins)).structured {
                     vkd3d_string_buffer_printf(
                         buffer,
                         b"structured_\0".as_ptr() as *const ::core::ffi::c_char,
                         ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
                     );
                 }
-                shader_print_resource_type(compiler, (*ins).resource_type);
-                if (*ins).resource_stride != 0 {
+                shader_print_resource_type(compiler, (*crate::required(ins)).resource_type);
+                if (*crate::required(ins)).resource_stride != 0 {
                     shader_print_uint_literal(
                         compiler,
                         b", stride=\0".as_ptr() as *const ::core::ffi::c_char,
-                        (*ins).resource_stride,
+                        (*crate::required(ins)).resource_stride,
                         b"\0".as_ptr() as *const ::core::ffi::c_char,
                     );
                 }
@@ -6342,35 +6342,35 @@ unsafe extern "C" fn shader_dump_instruction(
                 shader_print_int_literal(
                     compiler,
                     b"(\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*ins).texel_offset.u as ::core::ffi::c_int,
+                    (*crate::required(ins)).texel_offset.u as ::core::ffi::c_int,
                     b"\0".as_ptr() as *const ::core::ffi::c_char,
                 );
                 shader_print_int_literal(
                     compiler,
                     b",\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*ins).texel_offset.v as ::core::ffi::c_int,
+                    (*crate::required(ins)).texel_offset.v as ::core::ffi::c_int,
                     b"\0".as_ptr() as *const ::core::ffi::c_char,
                 );
                 shader_print_int_literal(
                     compiler,
                     b",\0".as_ptr() as *const ::core::ffi::c_char,
-                    (*ins).texel_offset.w as ::core::ffi::c_int,
+                    (*crate::required(ins)).texel_offset.w as ::core::ffi::c_int,
                     b")\0".as_ptr() as *const ::core::ffi::c_char,
                 );
             }
-            if (*ins).resource_data_type[0usize].0 != vsir_data_type::VSIR_DATA_F32.0
-                || (*ins).resource_data_type[1usize].0 != vsir_data_type::VSIR_DATA_F32.0
-                || (*ins).resource_data_type[2usize].0 != vsir_data_type::VSIR_DATA_F32.0
-                || (*ins).resource_data_type[3usize].0 != vsir_data_type::VSIR_DATA_F32.0
+            if (*crate::required(ins)).resource_data_type[0usize].0 != vsir_data_type::VSIR_DATA_F32.0
+                || (*crate::required(ins)).resource_data_type[1usize].0 != vsir_data_type::VSIR_DATA_F32.0
+                || (*crate::required(ins)).resource_data_type[2usize].0 != vsir_data_type::VSIR_DATA_F32.0
+                || (*crate::required(ins)).resource_data_type[3usize].0 != vsir_data_type::VSIR_DATA_F32.0
             {
                 shader_dump_resource_data_type(
                     compiler,
-                    &raw const (*ins).resource_data_type as *const vsir_data_type,
+                    &raw const (*crate::required(ins)).resource_data_type as *const vsir_data_type,
                 );
             }
             i = 0 as ::core::ffi::c_uint;
-            while (i as size_t) < (*ins).dst_count {
-                shader_dump_ins_modifiers(compiler, (*ins).dst.offset(i as isize));
+            while (i as size_t) < (*crate::required(ins)).dst_count {
+                shader_dump_ins_modifiers(compiler, (*crate::required(ins)).dst.offset(i as isize));
                 shader_print_dst_operand(
                     compiler,
                     if i == 0 {
@@ -6378,14 +6378,14 @@ unsafe extern "C" fn shader_dump_instruction(
                     } else {
                         b", \0".as_ptr() as *const ::core::ffi::c_char
                     },
-                    (*ins).dst.offset(i as isize),
+                    (*crate::required(ins)).dst.offset(i as isize),
                     r#false != 0,
                     b"\0".as_ptr() as *const ::core::ffi::c_char,
                 );
                 i = i.wrapping_add(1);
             }
-            i = (*ins).dst_count as ::core::ffi::c_uint;
-            while (i as size_t) < (*ins).dst_count.wrapping_add((*ins).src_count) {
+            i = (*crate::required(ins)).dst_count as ::core::ffi::c_uint;
+            while (i as size_t) < (*crate::required(ins)).dst_count.wrapping_add((*crate::required(ins)).src_count) {
                 shader_print_src_operand(
                     compiler,
                     if i == 0 {
@@ -6393,9 +6393,9 @@ unsafe extern "C" fn shader_dump_instruction(
                     } else {
                         b", \0".as_ptr() as *const ::core::ffi::c_char
                     },
-                    (*ins)
+                    (*crate::required(ins))
                         .src
-                        .offset((i as size_t).wrapping_sub((*ins).dst_count) as isize),
+                        .offset((i as size_t).wrapping_sub((*crate::required(ins)).dst_count) as isize),
                     b"\0".as_ptr() as *const ::core::ffi::c_char,
                 );
                 i = i.wrapping_add(1);
@@ -7322,7 +7322,7 @@ pub unsafe extern "C" fn d3d_asm_compile(
             i = i.wrapping_add(1);
         }
         shader_dump_instruction(&raw mut compiler, ins);
-        match (*ins).opcode {
+        match (*crate::required(ins)).opcode {
             vkd3d_shader_opcode::VSIR_OP_ELSE
             | vkd3d_shader_opcode::VSIR_OP_IF
             | vkd3d_shader_opcode::VSIR_OP_IFC

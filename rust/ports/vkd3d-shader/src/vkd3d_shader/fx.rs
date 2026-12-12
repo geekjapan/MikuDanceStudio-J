@@ -3523,10 +3523,10 @@ unsafe extern "C" fn rb_postorder_next(mut iter: *mut rb_entry) -> *mut rb_entry
     if (*crate::required(iter)).parent.is_null() {
         return ::core::ptr::null_mut::<rb_entry>();
     }
-    if iter == (*(*iter).parent).right || (*(*iter).parent).right.is_null() {
-        return (*iter).parent;
+    if iter == (*(*crate::required(iter)).parent).right || (*(*crate::required(iter)).parent).right.is_null() {
+        return (*crate::required(iter)).parent;
     }
-    return rb_postorder_head((*(*iter).parent).right);
+    return rb_postorder_head((*(*crate::required(iter)).parent).right);
 }
 #[inline]
 unsafe extern "C" fn rb_postorder(
@@ -4246,9 +4246,9 @@ pub unsafe extern "C" fn hlsl_validate_state_block_entry(
             return r#false != 0;
         }
         if (*entry).args_count < (*crate::required(info)).min_args
-            || (*entry).args_count > (*info).max_args
+            || (*entry).args_count > (*crate::required(info)).max_args
         {
-            if (*info).min_args == (*info).max_args {
+            if (*crate::required(info)).min_args == (*crate::required(info)).max_args {
                 hlsl_error_(
                     ctx,
                     loc,
@@ -4262,7 +4262,7 @@ pub unsafe extern "C" fn hlsl_validate_state_block_entry(
                             pointer: ((*entry).name) as *const ::core::ffi::c_void,
                         },
                         crate::c2rust_stable_varargs::Slot {
-                            integer: ((*info).min_args) as u32 as u64,
+                            integer: ((*crate::required(info)).min_args) as u32 as u64,
                         },
                     ]
                         .as_ptr(),
@@ -4281,10 +4281,10 @@ pub unsafe extern "C" fn hlsl_validate_state_block_entry(
                             pointer: ((*entry).name) as *const ::core::ffi::c_void,
                         },
                         crate::c2rust_stable_varargs::Slot {
-                            integer: ((*info).min_args) as u32 as u64,
+                            integer: ((*crate::required(info)).min_args) as u32 as u64,
                         },
                         crate::c2rust_stable_varargs::Slot {
-                            integer: ((*info).max_args) as u32 as u64,
+                            integer: ((*crate::required(info)).max_args) as u32 as u64,
                         },
                     ]
                         .as_ptr(),
@@ -4348,7 +4348,7 @@ unsafe extern "C" fn write_annotations(
     }
     v = ((*crate::required(scope)).vars.next as *mut ::core::ffi::c_char)
         .offset(-(112 as ::core::ffi::c_ulong as isize)) as *mut hlsl_ir_var;
-    while &raw mut (*v).scope_entry != &raw mut (*scope).vars {
+    while &raw mut (*v).scope_entry != &raw mut (*crate::required(scope)).vars {
         if (*v).default_values.is_null() {
             hlsl_error_(
                 ctx,
@@ -8565,9 +8565,9 @@ unsafe extern "C" fn compile_shader(
         source_name: ::core::ptr::null::<::core::ffi::c_char>(),
     };
     let mut version: vkd3d_shader_version = vkd3d_shader_version {
-        r#type: (*(*compile).profile).r#type,
-        major: (*(*compile).profile).major_version as uint8_t,
-        minor: (*(*compile).profile).minor_version as uint8_t,
+        r#type: (*(*crate::required(compile)).profile).r#type,
+        major: (*(*crate::required(compile)).profile).major_version as uint8_t,
+        minor: (*(*crate::required(compile)).profile).minor_version as uint8_t,
     };
     compile_info.target_type = vkd3d_shader_target_type(
         (if d3dbc as ::core::ffi::c_int != 0 {
@@ -8595,12 +8595,12 @@ unsafe extern "C" fn compile_shader(
         return r#false != 0;
     }
     profile = (*ctx).profile;
-    (*ctx).profile = (*compile).profile as *const hlsl_profile_info;
+    (*ctx).profile = (*crate::required(compile)).profile as *const hlsl_profile_info;
     ret = hlsl_emit_vsir(
         ctx,
         &raw mut compile_info,
-        (*compile).decl,
-        &raw const (*compile).initializers,
+        (*crate::required(compile)).decl,
+        &raw const (*crate::required(compile)).initializers,
         &raw mut program,
         &raw mut reflection,
     );
@@ -9470,13 +9470,13 @@ unsafe extern "C" fn write_fx_4_shader(
             } else {
                 0 as ::core::ffi::c_int
             }) as uint32_t,
-            rast_stream: (*compile).output.stream,
+            rast_stream: (*crate::required(compile)).output.stream,
             iface_bindings_count: 0,
             iface_bindings: 0,
         };
         let mut i: size_t = 0 as size_t;
-        while i < (*compile).output.count as size_t {
-            shader.sodecl[i] = write_string((*compile).output.decls[i], fx);
+        while i < (*crate::required(compile)).output.count as size_t {
+            shader.sodecl[i] = write_string((*crate::required(compile)).output.decls[i], fx);
             i = i.wrapping_add(1);
         }
     }
@@ -11078,7 +11078,7 @@ unsafe extern "C" fn resolve_fx_2_state_block_values(
         return;
     }
     if (*entry).lhs_has_index as ::core::ffi::c_int != 0
-        && (*state).array_size == 1 as uint32_t
+        && (*crate::required(state)).array_size == 1 as uint32_t
     {
         hlsl_error_(
             ctx,
@@ -11096,7 +11096,7 @@ unsafe extern "C" fn resolve_fx_2_state_block_values(
         );
         return;
     }
-    if !(*entry).lhs_has_index && (*state).array_size > 1 as uint32_t {
+    if !(*entry).lhs_has_index && (*crate::required(state)).array_size > 1 as uint32_t {
         hlsl_error_(
             ctx,
             &raw mut (*var).loc,
@@ -11114,7 +11114,7 @@ unsafe extern "C" fn resolve_fx_2_state_block_values(
         return;
     }
     if (*entry).lhs_has_index as ::core::ffi::c_int != 0
-        && (*state).array_size <= (*entry).lhs_index as uint32_t
+        && (*crate::required(state)).array_size <= (*entry).lhs_index as uint32_t
     {
         hlsl_error_(
             ctx,
@@ -11128,18 +11128,18 @@ unsafe extern "C" fn resolve_fx_2_state_block_values(
                     integer: ((*entry).lhs_index) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*state).name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(state)).name) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*state).array_size) as u32 as u64,
+                    integer: ((*crate::required(state)).array_size) as u32 as u64,
                 },
             ]
                 .as_ptr(),
         );
         return;
     }
-    (*entry).name_id = (*state).id as ::core::ffi::c_uint;
-    replace_context.values = (*state).values;
+    (*entry).name_id = (*crate::required(state)).id as ::core::ffi::c_uint;
+    replace_context.values = (*crate::required(state)).values;
     replace_context.var = var;
     hlsl_transform_ir(
         ctx,
@@ -11168,7 +11168,7 @@ unsafe extern "C" fn resolve_fx_2_state_block_values(
         &raw mut replace_context as *mut ::core::ffi::c_void,
     );
     hlsl_run_const_passes(ctx, (*entry).instrs);
-    if is_object_fx_type((*state).r#type) {
+    if is_object_fx_type((*crate::required(state)).r#type) {
         node = (*(*entry).args).node;
         match (*node).r#type {
             hlsl_ir_node_type::HLSL_IR_LOAD => {
@@ -11185,7 +11185,7 @@ unsafe extern "C" fn resolve_fx_2_state_block_values(
                     );
                 }
                 if (*(*(*load).src.var).data_type).class.0
-                    != hlsl_type_class_from_fx_type((*state).r#type).0
+                    != hlsl_type_class_from_fx_type((*crate::required(state)).r#type).0
                 {
                     hlsl_error_(
                         ctx,
@@ -11253,10 +11253,10 @@ unsafe extern "C" fn resolve_fx_2_state_block_values(
         }
         return;
     }
-    base_type = hlsl_type_from_fx_type((*state).r#type);
-    match (*state).class {
+    base_type = hlsl_type_from_fx_type((*crate::required(state)).r#type);
+    match (*crate::required(state)).class {
         hlsl_type_class::HLSL_CLASS_VECTOR => {
-            state_type = hlsl_get_vector_type(ctx, base_type, (*state).dimx);
+            state_type = hlsl_get_vector_type(ctx, base_type, (*crate::required(state)).dimx);
         }
         hlsl_type_class::HLSL_CLASS_SCALAR => {
             state_type = hlsl_get_scalar_type(ctx, base_type);
@@ -11414,10 +11414,10 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
                     integer: ((*entry).lhs_index) as u32 as u64,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    pointer: ((*state).name) as *const ::core::ffi::c_void,
+                    pointer: ((*crate::required(state)).name) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*state).array_size) as u32 as u64,
+                    integer: ((*crate::required(state)).array_size) as u32 as u64,
                 },
             ]
                 .as_ptr(),
@@ -11425,7 +11425,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
         return;
     }
     (*entry).name_id = (*crate::required(state)).id as ::core::ffi::c_uint;
-    replace_context.values = (*state).values;
+    replace_context.values = (*crate::required(state)).values;
     replace_context.var = var;
     hlsl_transform_ir(
         ctx,
@@ -11454,7 +11454,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
         &raw mut replace_context as *mut ::core::ffi::c_void,
     );
     hlsl_run_const_passes(ctx, (*entry).instrs);
-    if is_object_fx_type((*state).r#type) {
+    if is_object_fx_type((*crate::required(state)).r#type) {
         node = (*(*entry).args).node;
         match (*node).r#type {
             hlsl_ir_node_type::HLSL_IR_LOAD => {
@@ -11471,7 +11471,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
                     );
                 }
                 if (*(*(*load).src.var).data_type).class.0
-                    != hlsl_type_class_from_fx_type((*state).r#type).0
+                    != hlsl_type_class_from_fx_type((*crate::required(state)).r#type).0
                 {
                     hlsl_error_(
                         ctx,
@@ -11539,10 +11539,10 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
         }
         return;
     }
-    base_type = hlsl_type_from_fx_type((*state).r#type);
-    match (*state).class {
+    base_type = hlsl_type_from_fx_type((*crate::required(state)).r#type);
+    match (*crate::required(state)).class {
         hlsl_type_class::HLSL_CLASS_VECTOR => {
-            state_type = hlsl_get_vector_type(ctx, base_type, (*state).dimx);
+            state_type = hlsl_get_vector_type(ctx, base_type, (*crate::required(state)).dimx);
         }
         hlsl_type_class::HLSL_CLASS_SCALAR => {
             state_type = hlsl_get_scalar_type(ctx, base_type);
@@ -11562,7 +11562,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
     }
     if !state_type.is_null() {
         node = (*(*entry).args).node;
-        if (*state).r#type.0 == state_property_component_type::FX_UINT8.0
+        if (*crate::required(state)).r#type.0 == state_property_component_type::FX_UINT8.0
             || !hlsl_type_state_compatible((*node).data_type, base_type)
         {
             let mut cast: *mut hlsl_ir_node = ::core::ptr::null_mut::<hlsl_ir_node>();
@@ -11573,7 +11573,7 @@ unsafe extern "C" fn resolve_fx_4_state_block_values(
             list_add_after(&raw mut (*node).entry, &raw mut (*cast).entry);
             node = cast;
         }
-        if (*state).r#type.0 == state_property_component_type::FX_UINT8.0 {
+        if (*crate::required(state)).r#type.0 == state_property_component_type::FX_UINT8.0 {
             let mut mask: *mut hlsl_ir_node = ::core::ptr::null_mut::<hlsl_ir_node>();
             mask = hlsl_new_uint_constant(
                 ctx,
@@ -11683,11 +11683,11 @@ unsafe extern "C" fn decompose_fx_4_state_function_call(
         );
         return 1 as ::core::ffi::c_uint;
     }
-    if (*info).min_args == (*info).max_args
-        && (*info).min_args == 1 as ::core::ffi::c_uint
+    if (*crate::required(info)).min_args == (*crate::required(info)).max_args
+        && (*crate::required(info)).min_args == 1 as ::core::ffi::c_uint
     {
         vkd3d_free((*entry).name as *mut ::core::ffi::c_void);
-        (*entry).name = hlsl_strdup(ctx, (*info).components[0usize].name);
+        (*entry).name = hlsl_strdup(ctx, (*crate::required(info)).components[0usize].name);
         return 1 as ::core::ffi::c_uint;
     }
     if !decompose_fx_4_state_add_entries(
@@ -13252,7 +13252,7 @@ unsafe extern "C" fn fx_parse_fx_2_assignment(
             ]
                 .as_ptr(),
         );
-        if (*state).array_size > 1 as uint32_t {
+        if (*crate::required(state)).array_size > 1 as uint32_t {
             vkd3d_string_buffer_printf(
                 &raw mut (*parser).buffer,
                 b"[%u]\0".as_ptr() as *const ::core::ffi::c_char,
@@ -13282,9 +13282,9 @@ unsafe extern "C" fn fx_parse_fx_2_assignment(
         ::core::ptr::null::<crate::c2rust_stable_varargs::Slot>(),
     );
     if !state.is_null() && (*crate::required(state)).r#type.0 == state_property_component_type::FX_UINT.0
-        && !(*state).values.is_null()
+        && !(*crate::required(state)).values.is_null()
     {
-        let mut ptr: *const rhs_named_value = (*state).values;
+        let mut ptr: *const rhs_named_value = (*crate::required(state)).values;
         let mut value: uint32_t = 0;
         fx_parser_read_unstructured(
             parser,
@@ -13310,15 +13310,15 @@ unsafe extern "C" fn fx_parse_fx_2_assignment(
                     pointer: ((*crate::required(named_value)).name) as *const ::core::ffi::c_void,
                 },
                 crate::c2rust_stable_varargs::Slot {
-                    integer: ((*named_value).value) as u32 as u64,
+                    integer: ((*crate::required(named_value)).value) as u32 as u64,
                 },
             ]
                 .as_ptr(),
         );
     } else if !state.is_null() {
         if (*crate::required(state)).r#type.0 == state_property_component_type::FX_UINT.0
-            || (*state).r#type.0 == state_property_component_type::FX_FLOAT.0
-            || (*state).r#type.0 == state_property_component_type::FX_BOOL.0
+            || (*crate::required(state)).r#type.0 == state_property_component_type::FX_FLOAT.0
+            || (*crate::required(state)).r#type.0 == state_property_component_type::FX_BOOL.0
         {
             let mut offset: uint32_t = (*entry).r#type;
             let mut base_type: uint32_t = 0;
@@ -13331,8 +13331,8 @@ unsafe extern "C" fn fx_parse_fx_2_assignment(
                 ::core::mem::size_of::<uint32_t>(),
             );
             parse_fx_2_numeric_value(parser, (*entry).value, size, base_type);
-        } else if (*state).r#type.0 == state_property_component_type::FX_VERTEXSHADER.0
-            || (*state).r#type.0 == state_property_component_type::FX_PIXELSHADER.0
+        } else if (*crate::required(state)).r#type.0 == state_property_component_type::FX_VERTEXSHADER.0
+            || (*crate::required(state)).r#type.0 == state_property_component_type::FX_PIXELSHADER.0
         {
             let mut id: uint32_t = 0;
             fx_parser_read_unstructured(
@@ -13810,7 +13810,7 @@ unsafe extern "C" fn fx_2_parse_code_blob(
             as *const ::core::ffi::c_char,
         [
             crate::c2rust_stable_varargs::Slot {
-                integer: (*blob) as u32 as u64,
+                integer: (*crate::required(blob)) as u32 as u64,
             },
         ]
             .as_ptr(),
@@ -15068,9 +15068,9 @@ unsafe extern "C" fn fx_print_fxlc_argument(
     let mut index_level: ::core::ffi::c_uint = 0 as ::core::ffi::c_uint;
     let mut i: size_t = 0 as size_t;
     while i <= (*crate::required(arg)).index_count as size_t {
-        let mut reg: *const fxlc_register = (&raw const (*arg).registers
+        let mut reg: *const fxlc_register = (&raw const (*crate::required(arg)).registers
             as *const fxlc_register)
-            .offset(((*arg).index_count as size_t).wrapping_sub(i) as isize);
+            .offset(((*crate::required(arg)).index_count as size_t).wrapping_sub(i) as isize);
         if (*reg).r#type
             > fxlvm_constants::FX_FXLC_REG_MAX.0 as ::core::ffi::c_int as uint32_t
         {
@@ -15186,7 +15186,7 @@ unsafe extern "C" fn fx_print_fxlc_argument(
                             .as_ptr(),
                     );
                     register_index = register_index
-                        .wrapping_sub((*entry).register_index as uint32_t);
+                        .wrapping_sub((*crate::required(entry)).register_index as uint32_t);
                     if register_index != 0 {
                         vkd3d_string_buffer_printf(
                             &raw mut (*parser).buffer,
@@ -15228,8 +15228,8 @@ unsafe extern "C" fn fx_print_fxlc_argument(
         i = i.wrapping_add(1);
     }
     let mut i_0: size_t = 0 as size_t;
-    while i_0 <= (*arg).index_count as size_t {
-        let mut reg_0: *const fxlc_register = (&raw const (*arg).registers
+    while i_0 <= (*crate::required(arg)).index_count as size_t {
+        let mut reg_0: *const fxlc_register = (&raw const (*crate::required(arg)).registers
             as *const fxlc_register)
             .offset(i_0 as isize);
         if pending_brace {
@@ -15801,7 +15801,7 @@ unsafe extern "C" fn fx_4_parse_state_object_initializer(
                                     pointer: ((*crate::required(named_value)).name) as *const ::core::ffi::c_void,
                                 },
                                 crate::c2rust_stable_varargs::Slot {
-                                    integer: ((*named_value).value) as u32 as u64,
+                                    integer: ((*crate::required(named_value)).value) as u32 as u64,
                                 },
                             ]
                                 .as_ptr(),

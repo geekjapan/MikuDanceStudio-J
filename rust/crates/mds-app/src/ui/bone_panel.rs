@@ -9,9 +9,8 @@
 //! could now store it in `options[4]`).
 //!
 //! The camera parent combos 449 and 450 (`command_dispatch.cpp:203` to `:293`) are filed under
-//! this area by their id; they exist in camera mode only, so `show` draws them there. The bone
-//! combo lists every bone of the parent: the C++ lists the fixed-axis bones and those of type 0
-//! to 6 (`RepopulateBoneCombo`), a type the PMM does not carry.
+//! this area by their id; they exist in camera mode only, so `show` draws them there.
+//! 親ボーンの種別は読み込み済みモデル、英語名は編集中の PMD/PMX を参照する。
 //!
 //! The keys do nothing in camera mode, as the C++ gates them on `modelMode()`.
 //!
@@ -19,10 +18,12 @@
 //! `SceneModified`), and the editor leaves [`Editor::modified`] as it was.
 
 use super::camera_panel::camera_mode_only;
-use super::model_panel::{combo_len, combo_text, selected_index};
-use super::{button, Ctx};
+use super::model_panel::{combo_len, selected_index};
+use super::{button, help, timeline, Ctx};
 use crate::actions::Action;
-use mds_doc::Command;
+use crate::editor::Editor;
+use mds_doc::{Command, Document, GlobalTrack, ModelFile};
+use mds_pose::model::kind;
 
 /// `ViewportEditMode` (`include/mikudancestudio/mmd_app.hpp:67`).
 const BONE: i32 = 0;
@@ -162,7 +163,57 @@ pub fn set_camera_parent_model(ctx: &mut Ctx, entry: u8) -> Result<(), String> {
                 .slot,
         ),
     };
-    ctx.editor.apply(Command::SetCameraParentModel(slot))
+    ctx.editor.apply(Command::SetCameraParentModel(slot))?;
+    select_camera_track(ctx);
+    Ok(())
+}
+
+// ui_refresh.cpp:43。カメラ行が選択済みなら複数行の選択を維持する。
+fn select_camera_track(ctx: &Ctx) {
+    timeline::update(ctx, |p| {
+        if !p.global_rows[0] {
+            p.select_only(GlobalTrack::Camera);
+        }
+    });
+}
+
+// PMD に英語拡張がなければ pmd_load.cpp:541 と同じく日本語名を使用する。
+pub(super) fn bone_name(doc: &Document, model: usize, bone: usize, en: bool) -> &str {
+    if en {
+        let name = match doc.models.get(model) {
+            Some(ModelFile::Pmd(p)) => p
+                .extension
+                .as_ref()
+                .and_then(|ext| ext.english.as_ref())
+                .and_then(|e| e.bone_names.get(bone))
+                .map(|n| n.text.as_str()),
+            Some(ModelFile::Pmx(p)) => p.bones.get(bone).map(|b| b.name_en.text.as_str()),
+            _ => None,
+        };
+        if let Some(name) = name {
+            return name;
+        }
+    }
+    doc.pmm.models[model]
+        .bone_names
+        .get(bone)
+        .map_or("", |n| &n.text)
+}
+
+// RepopulateBoneCombo と RebuildTargetBoneList は同じ条件で、元の番号順に並べる。
+pub(super) fn parent_bones(editor: &Editor, slot: u8, en: bool) -> Vec<(u32, &str)> {
+    let Some(model) = editor.doc.pmm.models.iter().position(|m| m.slot == slot) else {
+        return Vec::new();
+    };
+    let Some(pose) = editor.physics.scene.models.iter().find(|m| m.slot == slot) else {
+        return Vec::new();
+    };
+    pose.bones
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.kind < kind::INERT_TIP || b.kind == kind::FIXED_AXIS)
+        .map(|(i, _)| (i as u32, bone_name(&editor.doc, model, i, en)))
+        .collect()
 }
 
 /// The combo 450: bone `bone` of the parent model. Without a parent the C++ finds no bone to
@@ -170,24 +221,56 @@ pub fn set_camera_parent_model(ctx: &mut Ctx, entry: u8) -> Result<(), String> {
 pub fn set_camera_parent_bone(ctx: &mut Ctx, bone: u32) -> Result<(), String> {
     camera_mode_only(ctx)?;
     stopped(ctx)?;
-    ctx.editor.apply(Command::SetCameraParentBone(bone))
+    let doc = &ctx.editor.doc;
+    let parent = doc.pmm.appearance.camera_parent_model;
+    if parent < 0 {
+        return Ok(());
+    }
+    let model = doc
+        .pmm
+        .models
+        .iter()
+        .position(|m| i32::from(m.slot) == parent)
+        .ok_or("no parent model")?;
+    let en = ctx.egui.as_ref().is_some_and(help::english);
+    let (_, text) = parent_bones(ctx.editor, doc.pmm.models[model].slot, en)
+        .into_iter()
+        .find(|&(index, _)| index == bone)
+        .ok_or("no such selectable bone")?;
+    // FindBoneByName は候補から除いたボーンも含め、日英どちらかが最初に一致した番号を返す。
+    let index = (0..doc.pmm.models[model].bone_names.len())
+        .find(|&i| {
+            bone_name(doc, model, i, false) == text || bone_name(doc, model, i, true) == text
+        })
+        .ok_or("no such bone")?;
+    ctx.editor
+        .apply(Command::SetCameraParentBone(index as u32))?;
+    select_camera_track(ctx);
+    Ok(())
 }
 
 fn camera_parent_row(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let (entry, len) = (camera_parent_entry(ctx), combo_len(&ctx.editor.doc));
-    let bones: Vec<String> = {
-        let pmm = &ctx.editor.doc.pmm;
-        let parent = pmm.appearance.camera_parent_model;
-        pmm.models
-            .iter()
-            .find(|m| i32::from(m.slot) == parent)
-            .map(|m| m.bone_names.iter().map(|n| n.text.clone()).collect())
-            .unwrap_or_default()
-    };
-    let bone = ctx.editor.doc.pmm.appearance.camera_parent_bone.max(0) as usize;
+    let en = help::english(ui.ctx());
+    let pmm = &ctx.editor.doc.pmm;
+    let bones = u8::try_from(pmm.appearance.camera_parent_model)
+        .map(|slot| parent_bones(ctx.editor, slot, en))
+        .unwrap_or_default();
+    let bone = pmm.appearance.camera_parent_bone;
+    let none = help::pick(ui.ctx(), "なし", "non");
     let text = |entry| match entry {
-        0 => "non".to_owned(),
-        n => combo_text(&ctx.editor.doc, n),
+        0 => none,
+        n => pmm
+            .models
+            .iter()
+            .find(|m| m.selection.combo_index == n)
+            .map_or("", |m| {
+                if en {
+                    m.name_en.text.as_str()
+                } else {
+                    m.name.text.as_str()
+                }
+            }),
     };
     let mut model = None;
     let mut parent_bone = None;
@@ -203,11 +286,16 @@ fn camera_parent_row(ui: &mut egui::Ui, ctx: &mut Ctx) {
                     }
                 });
             let bone_row = egui::ComboBox::from_id_salt("camera-parent-bone")
-                .selected_text(bones.get(bone).map_or("", String::as_str))
+                .selected_text(
+                    bones
+                        .iter()
+                        .find(|(i, _)| *i as i32 == bone)
+                        .map_or("", |(_, n)| *n),
+                )
                 .show_ui(ui, |ui| {
-                    for (i, name) in bones.iter().enumerate() {
-                        if ui.selectable_label(i == bone, name).clicked() {
-                            parent_bone = Some(i as u32);
+                    for &(i, name) in &bones {
+                        if ui.selectable_label(i as i32 == bone, name).clicked() {
+                            parent_bone = Some(i);
                         }
                     }
                 });

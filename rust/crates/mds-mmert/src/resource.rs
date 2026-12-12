@@ -246,19 +246,16 @@ fn read_texels(file: &std::path::Path, texture: Texture) -> Result<Option<Texels
     Ok(Some(Texels::Rgba8(size.0, size.1, pixels)))
 }
 
-fn decode_hdr(mut bytes: &[u8]) -> Result<image::Rgba32FImage, String> {
-    let meta = image::codecs::hdr::HdrDecoder::new(&mut bytes)
-        .map_err(|e| e.to_string())?
-        .metadata();
-    if meta.width == 0 || meta.height == 0 {
-        return Err("empty texture".into());
-    }
+fn decode_hdr(bytes: &[u8]) -> Result<image::Rgba32FImage, String> {
+    let meta = mds_mme::Radiance::parse(bytes).ok_or("invalid Radiance header")?;
+    let bytes = meta.scanlines;
     image::Limits::default()
         .reserve_buffer(meta.width, meta.height, image::ColorType::Rgba32F)
         .map_err(|e| e.to_string())?;
     let mut image = image::Rgba32FImage::new(meta.width, meta.height);
     // D3DX9 reconstructs the middle of each mantissa bin, including when E=0.
-    let scales: [f64; 256] = std::array::from_fn(|e| 2.0_f64.powi(e as i32 - 136));
+    let inv_exposure = f64::from(meta.exposure.recip());
+    let scales: [f64; 256] = std::array::from_fn(|e| 2.0_f64.powi(e as i32 - 136) * inv_exposure);
     let mut pos = 0;
     let mut previous = None;
     let width = meta.width as usize;
@@ -278,10 +275,14 @@ fn decode_hdr(mut bytes: &[u8]) -> Result<image::Rgba32FImage, String> {
         }
         let [r, g, b, e] = channels;
         for (x, pixel) in row.enumerate() {
+            let x = if meta.flip_x { width - 1 - x } else { x };
             let scale = scales[usize::from(e[x])];
             let [r, g, b] = [r[x], g[x], b[x]].map(|v| ((f64::from(v) + 0.5) * scale) as f32);
             *pixel = image::Rgba([r, g, b, 1.0]);
         }
+    }
+    if meta.flip_y {
+        image::imageops::flip_vertical_in_place(&mut image);
     }
     Ok(image)
 }
@@ -524,9 +525,11 @@ fn upload_file(gpu: &Gpu, tex: &wgpu::Texture, pixels: Texels) {
                 if mip + 1 < tex.mip_level_count() {
                     let (nw, nh) = ((mw / 2).max(1), (mh / 2).max(1));
                     level = image::Rgba32FImage::from_fn(nw, nh, |x, y| {
-                        let u = (x as f32 + 0.5) / nw as f32;
-                        let v = (y as f32 + 0.5) / nh as f32;
-                        image::imageops::sample_bilinear(&level, u, v).expect("valid texel center")
+                        // D3DX9 は左上から 2×2 ごとに平均し、奇数サイズの端を切り捨てる。
+                        let center =
+                            |i: u32, size: u32| ((2 * i) as f32 + 0.5).min((size - 1) as f32);
+                        image::imageops::interpolate_bilinear(&level, center(x, mw), center(y, mh))
+                            .expect("valid texel center")
                     });
                 }
             }
@@ -661,6 +664,9 @@ mod tests {
             exposed[(0, 0)].0,
             [0.079427086, 0.17057292, 0.23046875, 1.0]
         );
+        let dim =
+            decode("#?RADIANCE\nEXPOSURE=1.5E+1\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 8\n").unwrap();
+        assert_eq!(dim[(0, 0)][0], 0.031770837);
         let xyze = decode("#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 2 +X 8\n").unwrap();
         assert_eq!(xyze[(0, 0)].0, [0.4765625, 1.0234375, 1.3828125, 1.0]);
     }

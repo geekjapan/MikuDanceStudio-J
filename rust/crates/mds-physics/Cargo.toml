@@ -14,5 +14,4 @@ mds-math = { path = "../mds-math" }
 mds-pose = { path = "../mds-pose" }
 
 [dev-dependencies]
-mds-bullet-sys = { path = "../mds-bullet-sys" }
 mds-trace = { path = "../mds-trace" }

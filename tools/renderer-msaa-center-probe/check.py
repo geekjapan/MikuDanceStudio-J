@@ -5,15 +5,12 @@ import argparse
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import sys
 import tarfile
-import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -192,20 +189,6 @@ def calibration(raw, candidate):
         if r['case'] == 'valid_extrapolation':
             require(r['separation'] > 100 * r['tolerance'], 'calibration discriminator')
     return rows
-
-
-def command(out, label, argv, cwd, env):
-    start = time.time_ns()
-    result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True)
-    end = time.time_ns()
-    stdout, stderr = out / (label + '.stdout'), out / (label + '.stderr')
-    stdout.write_bytes(result.stdout)
-    stderr.write_bytes(result.stderr)
-    record = {'argv': list(map(str, argv)), 'cwd': str(cwd), 'env': env,
-              'start_ns': start, 'end_ns': end, 'status': result.returncode,
-              'stdout': file_id(stdout), 'stderr': file_id(stderr)}
-    (out / (label + '.json')).write_text(json.dumps(record, indent=2) + '\n')
-    return record
 
 
 def output(record):
@@ -415,129 +398,17 @@ def verify(manifest):
             'interpretation': 'Gate failures remain separate from experiment validity. No improvement threshold or adoption decision is applied.'}
 
 
-def run(out, build_root):
-    require(sys.platform == 'linux', 'GPU experiment runs only on CI Linux')
-    require(not out.exists() and not build_root.exists(), 'experiment requires fresh output and build directories')
-    out.mkdir(parents=True)
-    build_root.mkdir(parents=True)
-    env = {k: os.environ[k] for k in ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'LD_LIBRARY_PATH') if k in os.environ}
-    icds = list(Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json'))
-    require(len(icds) == 1, 'one llvmpipe ICD required')
-    runtime = out / '.xdg-runtime'
-    runtime.mkdir(mode=0o700)
-    env.update({'WGPU_BACKEND': 'vulkan', 'VK_ICD_FILENAMES': str(icds[0]), 'XDG_RUNTIME_DIR': str(runtime),
-                'CARGO_TERM_COLOR': 'never', 'CARGO_INCREMENTAL': '0', 'CXX': 'clang++'})
-    host_commands = [command(out, label, argv, ROOT/'rust', env) for label, argv in (
-        ('rust-version', ['rustc', '+1.95.0', '-vV']), ('vulkan-summary', ['vulkaninfo', '--summary']),
-        ('mesa-packages', ['dpkg-query', '-W', 'mesa-vulkan-drivers', 'libvulkan1']),
-        ('loader-libraries', ['ldconfig', '-p']))]
-    require(all(c['status'] == 0 for c in host_commands), 'host identity command failed')
-    icd_data = load_json(icds[0].read_text())
-    icd_library = Path(icd_data['ICD']['library_path'])
-    if not icd_library.is_absolute():
-        matches = list(Path('/usr/lib/x86_64-linux-gnu').glob(icd_library.name))
-        require(len(matches) == 1, 'ICD library resolution')
-        icd_library = matches[0]
-    libraries = sorted({icd_library} | {Path(p) for p in re.findall(r'=> (/\S+)', output(host_commands[-1])) if 'libvulkan' in p})
-    require(any('lvp' in str(p) for p in libraries), 'llvmpipe shared library missing')
-    for index, library in enumerate(libraries.copy()):
-        deps = command(out, 'library-deps-' + str(index), ['ldd', str(library)], ROOT/'rust', env)
-        host_commands.append(deps)
-        libraries.extend(Path(p) for p in re.findall(r'=> (/\S+)', output(deps)))
-    libraries = sorted(set(libraries))
-    host_files = out/'host-files'
-    host_files.mkdir()
-    retained_libraries = []
-    for i, library in enumerate(libraries):
-        retained = host_files/(str(i)+'-'+library.name)
-        shutil.copy2(library, retained)
-        retained_libraries.append(file_id(retained) | {'original_path': str(library)})
-    retained_icd = host_files/icds[0].name
-    shutil.copy2(icds[0], retained_icd)
-    revision = CANDIDATE
-    git_delta = command(out, 'git-delta', ['git', 'diff', '--name-only', BASE, revision], ROOT, env)
-    require(git_delta['status'] == 0, 'git delta command failed')
-    changed = Path(git_delta['stdout']['path']).read_text().splitlines()
-    require(set(changed) <= ALLOWLIST and SHADER in changed, 'candidate source changes outside experiment')
-    clean = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT)
-    require(not clean, 'CI checkout must be clean')
-    archive = out / 'candidate-source.tar'
-    with archive.open('wb') as stream:
-        subprocess.run(['git', 'archive', revision], cwd=ROOT, stdout=stream, check=True)
-    sources = out / 'sources'
-    sources.mkdir()
-    candidate = sources / 'B'
-    candidate.mkdir()
-    with tarfile.open(archive) as tar:
-        tar.extractall(candidate, filter='data')
-    control = sources / 'A'
-    shutil.copytree(candidate, control)
-    base_shader = subprocess.check_output(['git', 'show', BASE + ':' + SHADER], cwd=ROOT)
-    require(digest(base_shader) == BASE_SHADER_SHA256, 'fixed base shader mismatch')
-    (control / SHADER).write_bytes(base_shader)
-    (out/'base-shader.wgsl').write_bytes(base_shader)
-    manifest = {'schema': 1, 'base': BASE, 'candidate_commit': revision, 'candidate_archive': file_id(archive), 'git_delta': git_delta,
-                'candidate_shader_sha256': digest((candidate/SHADER).read_bytes()),
-                'baseline_description': 'candidate sources with exact fixed BASE shader',
-                'artifact_root': str(out),
-                'host': {'commands': host_commands, 'icd': file_id(retained_icd), 'icd_original_path': str(icds[0]), 'libraries': retained_libraries},
-                'variants': []}
-    for variant, source in [('A', control), ('B', candidate)]:
-        directory = out / variant
-        directory.mkdir()
-        source_map = snapshot(source)
-        source_archive = directory/'source.tar'
-        with tarfile.open(source_archive, 'w') as tar:
-            for p in source_map:
-                tar.add(source/p, arcname=p, recursive=False)
-        images = directory/'images'
-        images.mkdir()
-        variant_env = env | {'CARGO_TARGET_DIR': str(build_root/variant)}
-        build = command(directory, 'build', ['cargo', '+1.95.0', 'test', '-p', 'mds-render', '--test', 'golden2',
-                        '--test', 'center_reconstruction', '--no-run', '--locked', '--message-format=json', '-vv'], source/'rust', variant_env)
-        v = {'variant': variant, 'source_root': str(source), 'sources': source_map, 'source_archive': file_id(source_archive),
-             'inputs': {p: h for p, h in source_map.items() if p.startswith('tests/fixtures/')},
-             'build_target': str(build_root/variant), 'build': build, 'executables': {}, 'image_dir': str(images)}
-        manifest['variants'].append(v)
-        if build['status'] != 0:
-            continue
-        cargo = cargo_executables(build, source)
-        for target, key in [('golden2', 'golden2'), ('center_reconstruction', 'calibration')]:
-            binary = directory/target
-            shutil.copy2(cargo[target], binary)
-            v['executables'][key] = {'cargo_path': cargo[target], 'retained': file_id(binary)}
-            test_env = variant_env | ({'MDS_RENDER_PNG_DIR': str(images)} if key == 'golden2' else {})
-            v[key] = command(directory, key, [str(binary), '--include-ignored', '--nocapture', '--test-threads=1'], source/'rust', test_env)
-        raw = output(v['golden2'])
-        found = re.findall(r'^CENTER_ADAPTER (.+)$', raw, re.M)
-        v['adapter'] = found[0] if found else None
-        v['images'] = snapshot(images)
-        require(snapshot(source) == source_map, 'source/input changed during build or run')
-    path = out/'experiment.json'
-    with path.open('x') as stream:
-        json.dump(manifest, stream, indent=2)
-        stream.write('\n')
-    (out/'experiment.sha256').write_text(digest(path.read_bytes()) + '\n')
-    return manifest
-
-
 def main():
     global RELOCATION
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--run', action='store_true')
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--build-root', type=Path)
     args = parser.parse_args()
     out = args.out.resolve()
     try:
-        if args.run:
-            require(args.build_root is not None, '--build-root required')
-            manifest = run(out, args.build_root.resolve())
-        else:
-            path = out/'experiment.json'
-            require((out/'experiment.sha256').read_text().strip() == digest(path.read_bytes()), 'manifest seal mismatch')
-            manifest = load_json(path.read_text())
-            RELOCATION = (Path(manifest['artifact_root']), out)
+        path = out/'experiment.json'
+        require((out/'experiment.sha256').read_text().strip() == digest(path.read_bytes()), 'manifest seal mismatch')
+        manifest = load_json(path.read_text())
+        RELOCATION = (Path(manifest['artifact_root']), out)
         result = verify(manifest)
         (out/'analysis.json').write_text(json.dumps(result, indent=2) + '\n')
         print('VALID_EXPERIMENT. Actual golden2 gates are recorded separately in analysis.json.')

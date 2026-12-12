@@ -677,8 +677,7 @@ fn render_picture(ctx: &mut Ctx) -> Result<(), String> {
 /// `render_height`) with the frame dump's 8x pattern, as a PNG. The C++ opens a recording window
 /// at that size and writes the back buffer through D3DX.
 pub fn render_picture_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let s = &ctx.editor.doc.pmm.settings;
-    let size = [s.render_width, s.render_height].map(|n| n.max(1) as u32);
+    let size = ctx.editor.output_size();
     let gpu = mds_render::Gpu::new()?.ok_or("no wgpu adapter")?;
     let px = ctx
         .editor

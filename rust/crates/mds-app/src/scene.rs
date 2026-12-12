@@ -46,17 +46,23 @@ pub fn meshes(doc: &Document, dir: &Path) -> Result<Vec<Mesh>, String> {
     doc.models
         .iter()
         .zip(&doc.pmm.models)
-        .map(|(file, m)| {
-            let mut mesh = match file {
-                ModelFile::Pmx(pmx) => Mesh::from_pmx(pmx),
-                ModelFile::Pmd(pmd) => Mesh::from_pmd(pmd),
-                ModelFile::Missing => Err(format!("{}: model file not found", m.path.text)),
-            }?;
-            mesh.load_textures(beside(&resolve(dir, &m.path.text)));
-            mesh.set_edge_scale(m.edge_scale);
-            Ok(mesh)
-        })
+        .map(|(file, m)| model_mesh(file, m, dir))
         .collect()
+}
+
+pub(crate) fn model_mesh(
+    file: &ModelFile,
+    model: &mds_formats::pmm::Model,
+    dir: &Path,
+) -> Result<Mesh, String> {
+    let mut mesh = match file {
+        ModelFile::Pmx(pmx) => Mesh::from_pmx(pmx),
+        ModelFile::Pmd(pmd) => Mesh::from_pmd(pmd),
+        ModelFile::Missing => Err(format!("{}: model file not found", model.path.text)),
+    }?;
+    mesh.load_textures(beside(&resolve(dir, &model.path.text)));
+    mesh.set_edge_scale(model.edge_scale);
+    Ok(mesh)
 }
 
 /// What a document draws that its files hold: the model meshes, the accessory meshes and the

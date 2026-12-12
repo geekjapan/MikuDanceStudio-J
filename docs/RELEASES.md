@@ -1,78 +1,29 @@
-# Versions and releases / 版本与发布
+# 版番号とリリース
 
-> MikuDanceStudio-J: this fork does not push release tags or publish releases.
-> `VERSION` follows the upstream version this fork has merged. See [FORK.md](FORK.md).
+このフォークでは上流の版番号を引き継ぎます。[FORK.md](FORK.md) に記したとおり、リリース用タグの作成・送信や GitHub Release の公開は行いません。PR で配布物を検証するにはタグも書き込み権限も不要です。
 
-The root `VERSION` file is the single editable product version, starting at
-`10.00`. CMake generates the C++ version header and Windows EXE version resource;
-the About dialog, Conan metadata and ZIP filenames read the same value.
-MMD 9.32 remains the behavioral reference, not this project's release number.
+## 版番号の確認
 
-版本只修改根目录 `VERSION`，格式为 `主版本.两位次版本`，例如 `10.00`、
-`10.01`、`10.08`、`11.00`。不要在源码里单独修改版本，不使用浮点数表示版本。
-Windows 数值版本的 `10.00` 为 `10.0.0.0`，显示文本仍为 `10.00`。
+製品の版番号はルートの `VERSION` だけで管理します。書式は `10.06` のように、先頭ゼロのない正の整数と 2 桁の小数部です。メジャー番号の上限は Windows のバージョンリソースに合わせて 65535 です。Rust アプリのバージョン表示、配布物名、同梱する `VERSION` がこの値を使います。動作比較の対象は引き続き MikuMikuDance 9.32 です。
 
-## Publish / 发布
-
-Commit the version and changes first, then push the matching tag:
+リポジトリのルートで以下を実行すると、ローカルの版番号とタグ文字列の一致を確認できます。`--verify-ref` は対象のタグがローカルに存在し、現在の `HEAD` と同じコミットを指す場合だけ成功します。タグの作成や変更は行いません。
 
 ```sh
-git tag -a v10.00 -m "MikuDanceStudio 10.00"
-git push origin v10.00
+python3 -I scripts/release.py
+python3 -I scripts/release.py --tag v10.06
+python3 -I scripts/release.py --tag v10.06 --verify-ref
 ```
 
-`.github/workflows/release.yml` checks that the tag exactly matches `VERSION`,
-builds and runs CTest for x86 and x64 on Windows, and publishes a GitHub Release only
-after both architectures pass. It uploads two ZIPs and their SHA-256 files. A failed
-build can be rerun for the same tag; publishing replaces its matching assets.
-Normal branch pushes do not publish releases. The built-in `GITHUB_TOKEN` is used;
-If a tag push does not start a run, use Actions → Windows release → Run workflow
-on `main` and enter the existing tag. This checks out that tag without moving it.
-no personal access token is needed. Repository/organization policy must permit
-the publish job's `contents: write` permission.
+## GitHub Actions の検証範囲
 
-推送标签后自动构建并发布两个架构；标签与 `VERSION` 不一致时立即失败。
-以后发布新版本：修改 `VERSION`、提交，再推送同名 `vxx.xx` 标签即可。
+[配布用ワークフロー](../.github/workflows/rust-package.yml) は PR のコミットで Windows x64、Linux x64、macOS arm64 の Rust 版をビルドします。各アーカイブを新しいディレクトリに展開し、その中の `mds-app` から物理トレース、メッシュ情報、MME の読み込み、スクリプトの編集・保存を確認します。Linux では描画診断と GUI からの保存・再読込も検証します。描画の判定とローカルでの再現手順は [PACKAGING.md](PACKAGING.md) にあります。検証を通過したアーカイブと SHA-256 は Actions の成果物になります。
 
-## Package and runtime / 压缩包与运行环境
+[Windows release](../.github/workflows/release.yml) は従来どおり `v*` のタグイベントまたは既存タグを指定した手動実行を受け付けます。対象は Windows x64 だけです。
 
-Each ZIP contains `MikuDanceStudio.exe`, `Data/MMDxShow.dll`, version/readme and
-license files. MME and the default toon textures are embedded in the executable.
-External models, motions and effects are not included. Extract the entire folder
-and keep the `Data` subdirectory next to the EXE.
+1. `refs/tags/` 以下のタグを明示して取得し、`VERSION` と `v<版番号>` の完全一致を確認します。軽量タグと注釈付きタグはどちらもコミットまで解決します。
+2. 検証したコミットを固定して Rust 版を梱包し、実際に展開して起動します。C++ の CMake ビルドとテストは別の CI で管理します。
+3. 公開ジョブだけが `contents: write` を持ちます。タグを再取得してコミットが変わっていないことと、ZIP の SHA-256 が一致することを確認します。扱うファイルは `MikuDanceStudio-v<版番号>-windows-x64.zip` と同名の `.zip.sha256` だけです。既存リリースの再実行では対応する 2 ファイルを置き換えます。
 
-Install the Microsoft Visual C++ 2015–2022 Redistributable for the chosen
-architecture, the legacy Visual C++ 2008 runtime required by the retained
-manifest, and the DirectX End-User Runtimes (June 2010). x64 imports `d3dx9_43.dll`;
-x86 imports `d3dx9_32.dll`. These Microsoft runtime installers are not bundled.
-The release workflow installs the checksum-pinned Microsoft runtime on its runner
-before CTest and saves JUnit results plus CTest logs, including on failure. GPU
-tests may explicitly skip with code 77 when the required device is unavailable;
-a skip is not a GPU parity result. Optional local `ray.fx` tests are enabled only
-when `MIKUDANCESTUDIO_RAY_TEST_EFFECT` is configured; CI does not supply that asset.
+## Windows 版を開く
 
-压缩包需完整解压，运行库未打包。CI 构建不依赖本机安装的 MMD 或任何模型。
-
-## Reproduce the release build
-
-The modified Bullet 2.75 source is versioned under `recipes/bullet275/bullet-src`.
-Do not replace it with an upstream ZIP: it contains the project's physics parity
-fixes. CI creates that local recipe before installing application dependencies.
-`--lockfile=""` deliberately bypasses the historical workstation lock, whose
-Bullet recipe revision predates these versioned sources.
-
-```powershell
-python -m pip install conan==2.27.1
-conan profile detect --force
-conan create recipes/bullet275 --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile=""
-conan install . --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile="" --output-folder=out/ci
-cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake" -DBUILD_TESTING=ON -DMIKUDANCESTUDIO_DIAG=OFF
-cmake --build out/ci/build --config Release --parallel 4
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-ctest --test-dir out/ci/build -C Release --output-on-failure --timeout 90 --no-tests=error
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-python scripts/release.py --tag v10.00 --build-dir out/ci/build --arch x64
-```
-
-For x86 use `profiles/x86`, `-A Win32`, `--arch x86` and a separate output folder.
-The GitHub release publishing commands follow the [GitHub CLI release API](https://cli.github.com/manual/gh_release_create).
+ZIP をフォルダーごと展開し、`mds-app.exe` を起動します。MME は同じフォルダーの `libvkd3d-shader-1.dll` と MinGW ランタイムを使います。旧版の `Data/MMDxShow.dll`、DirectX 9 用の D3DX DLL、外部モデル・モーション・エフェクトは同梱しません。Kinect 用の `Data/DxOpenNI.dll` はオプションです。依存ライセンスや保留部分は同梱の `licenses/` を参照してください。

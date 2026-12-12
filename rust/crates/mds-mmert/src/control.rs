@@ -276,4 +276,31 @@ mod tests {
         assert_eq!(type_code(CLASS_VECTOR, 3, 3), 3);
         assert_eq!(type_code(0, TYPE_BOOL, 1), 0);
     }
+
+    /// tests/mme_regression.cpp の同名モデル、同順衝突、符号境界とフレーム変更。
+    #[test]
+    fn same_order_uses_first_registration_and_extreme_orders_wrap() {
+        let mut controls = Controls {
+            objects: vec![
+                Object::model("same.pmx", 30),
+                Object::model("same.pmx", 10),
+                Object::model("same.pmx", 10),
+                Object::model("different.pmx", 15),
+            ],
+        };
+        for (owner, selected) in [(20, 1), (10, 1), (9, 0), (40, 0)] {
+            assert_eq!(controls.find("same.pmx", owner), Some(selected));
+        }
+        assert_eq!(controls.find("Same.pmx", 40), None);
+        assert_eq!(controls.find("missing.pmx", 40), None);
+        controls.objects = vec![Object::model("same.pmx", 5), Object::model("same.pmx", 25)];
+        assert_eq!(controls.find("same.pmx", 20), Some(0));
+        assert_eq!(controls.find("different.pmx", 20), None);
+        controls.objects.push(Object::model("same.pmx", i32::MIN));
+        for owner in [40, 0] {
+            assert_eq!(controls.find("same.pmx", owner), Some(2));
+        }
+        assert_eq!(controls.objects[2].world, IDENTITY);
+        assert_eq!(controls.objects[2].world[15], 1.);
+    }
 }

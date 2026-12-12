@@ -289,3 +289,49 @@ fn render(c: Camera) -> mds_render::CameraFrame {
     }
     .into()
 }
+
+/// tests/bone_pick_test.cpp の各物理モード、固定軸の半径、重複マーカーの循環。
+#[test]
+fn fixed_axis_and_overlapping_bone_markers_follow_the_native_pick_order() {
+    use mds_pose::model::kind;
+    let bones = [kind::MOVE, kind::IK, 0].map(|kind| BoneState {
+        kind,
+        ..bone(b"joint", [0.0; 3], -1)
+    });
+    let mut rig = rig(bones.into(), -1, false);
+    let mut screen = [100, 130, 160].map(|x| Some(([x, 100], 1.0)));
+    for mode in 0..=3 {
+        rig.physics_mode = mode;
+        for i in 0..3 {
+            let mut only = vec![false; 3];
+            only[i] = true;
+            assert_eq!(
+                pick(&rig, &screen, 100 + i as i32 * 30, 100, false),
+                Some((only, i as i32))
+            );
+        }
+    }
+    rig.physics_mode = 0;
+    rig.bones[0].kind = kind::CO_ROTATE;
+    assert_eq!(pick(&rig, &screen, 100, 100, false), None);
+    rig.bones[0].kind = kind::FIXED_AXIS;
+    assert_eq!(pick(&rig, &screen, 107, 100, false).unwrap().1, 0);
+    assert_eq!(pick(&rig, &screen, 108, 100, false), None);
+    screen[1] = screen[0];
+    for index in [0, 1, 0] {
+        let (_, selected) = pick(&rig, &screen, 100, 100, false).unwrap();
+        assert_eq!(selected, index);
+        rig.selected_bone = selected;
+    }
+    for on in [true, false] {
+        let (marks, selected) = pick(&rig, &screen, 100, 100, true).unwrap();
+        assert_eq!(marks, [on, on, false]);
+        if !on {
+            assert_eq!(selected, -1);
+        }
+        rig.selected_bone = selected;
+        for (bone, mark) in rig.bones.iter_mut().zip(marks) {
+            bone.selected = mark;
+        }
+    }
+}

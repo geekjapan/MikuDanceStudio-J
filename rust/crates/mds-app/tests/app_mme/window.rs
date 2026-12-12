@@ -213,3 +213,46 @@ fn the_window_texture_gets_the_frame_without_a_read_back() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// tests/mme_snapshot_cache_test.cpp の A→B→A。B を描画しても外部が保持する
+/// A の色は変わらず、元の寸法を再利用しても B の残像がない。
+#[test]
+fn resizing_the_viewport_preserves_old_images_and_restores_the_same_frame() {
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    };
+    let lib = vkd3d_lib();
+    if let Err(e) = mds_shader::vkd3d::Vkd3d::open(&lib) {
+        eprintln!("SKIP: vkd3d-shader not loaded: {e} (not a pass)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mds-app-mme-resize-{}", std::process::id()));
+    stage("control", &dir, std::path::Path::new(""));
+    let mut editor = Editor::open(&dir.join("control.pmm")).unwrap();
+    editor.mme.vkd3d = Some(lib);
+    let (device, queue) = (gpu.device(), gpu.queue());
+    let mut viewport = mds_app::viewport::Viewport::new(device, queue).unwrap();
+    let (a, _, changed) = viewport.draw(&editor, SIZE, 1).unwrap();
+    assert!(changed);
+    let a = a.clone();
+    let pixels = read(device, queue, &a);
+    assert!(pixels.chunks_exact(4).any(|p| p != &pixels[..4]));
+    let (same, _, changed) = viewport.draw(&editor, SIZE, 1).unwrap();
+    assert!(!changed);
+    assert_eq!(&a, same);
+    let (b, _, changed) = viewport.draw(&editor, [128, 128], 1).unwrap();
+    assert!(changed);
+    assert_ne!(&a, b);
+    assert_eq!(read(device, queue, b).len(), 128 * 128 * 4);
+    assert!(read(device, queue, &a) == pixels);
+    let (restored, _, changed) = viewport.draw(&editor, SIZE, 1).unwrap();
+    assert!(changed);
+    assert!(read(device, queue, restored) == pixels);
+    editor.mme.unload();
+    assert_eq!(editor.mme.loaded(), 0);
+    let (reset, _, _) = viewport.draw(&editor, SIZE, 1).unwrap();
+    assert_eq!(editor.mme.loaded(), 1);
+    assert!(read(device, queue, reset) == pixels);
+    std::fs::remove_dir_all(dir).unwrap();
+}

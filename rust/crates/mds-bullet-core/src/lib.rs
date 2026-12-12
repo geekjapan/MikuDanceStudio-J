@@ -17,3 +17,5 @@ impl Default for time::StepClock {
         Self::new()
     }
 }
+mod mmd_world;
+pub use mmd_world::MmdWorld;

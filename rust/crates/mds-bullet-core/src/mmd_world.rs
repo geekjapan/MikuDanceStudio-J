@@ -1,0 +1,70 @@
+//! MMD's ground plane, 32-bit axis sweep, and persistent dynamics solver.
+
+use crate::core::discrete_dynamics_world::{DynamicsCollision, DynamicsState, StepError};
+use crate::core::mmd_collision_world::MmdCollisionWorld;
+use crate::math::{Transform, Vec3};
+use crate::world_objects::{BodyDesc, BodyHandle, JointDesc};
+use crate::{InvalidArgument, MmdStepClock};
+
+pub struct MmdWorld {
+    collision: MmdCollisionWorld,
+    dynamics: DynamicsState,
+    clock: MmdStepClock,
+}
+
+impl Default for MmdWorld {
+    fn default() -> Self {
+        Self {
+            collision: MmdCollisionWorld::new(),
+            dynamics: DynamicsState::default(),
+            clock: MmdStepClock::default(),
+        }
+    }
+}
+
+impl MmdWorld {
+    pub fn create_body(
+        &mut self,
+        desc: BodyDesc,
+        mode: i32,
+    ) -> Result<BodyHandle, InvalidArgument> {
+        self.collision.create_body(desc, mode)
+    }
+
+    pub fn create_joint(&mut self, desc: JointDesc, uid: i32) -> Result<usize, InvalidArgument> {
+        self.collision.create_joint(desc, uid)
+    }
+
+    pub fn set_gravity(&mut self, gravity: Vec3) -> Result<(), InvalidArgument> {
+        self.collision.objects_mut().set_gravity(gravity)
+    }
+
+    pub fn set_floor(&mut self, on: bool) -> Result<(), InvalidArgument> {
+        self.collision.set_floor(on)
+    }
+
+    pub fn set_kinematic(&mut self, body: BodyHandle, on: bool) -> Result<(), InvalidArgument> {
+        self.collision.set_kinematic(body, on)
+    }
+
+    pub fn set_motion_state(
+        &mut self,
+        body: BodyHandle,
+        world: Transform,
+    ) -> Result<(), InvalidArgument> {
+        self.collision.set_motion_state(body, world)
+    }
+
+    pub fn body_transform(&self, body: BodyHandle) -> Result<Transform, InvalidArgument> {
+        let objects = self.collision.objects();
+        Ok(objects.bodies()[objects.index(body)?].snapshot().world)
+    }
+
+    pub fn step(&mut self, dt: f32) -> Result<i32, StepError> {
+        let step = self
+            .clock
+            .advance(dt)
+            .map_err(|_| StepError::InvalidArgument)?;
+        self.dynamics.step(&mut self.collision, step, |_| {})
+    }
+}

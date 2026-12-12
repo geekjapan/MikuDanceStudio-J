@@ -1,7 +1,5 @@
-//! Compares `mds_media::wav` with the dump of `tools/wave_check`, which runs
-//! the real `src/media/wave_audio.cpp` and `wave_data_chunk.cpp` on the WAV
-//! files next to it. Regenerate the inputs and the dump with the commands in
-//! `tests/fixtures/rust/media/README.md`.
+//! C++ 版で採取したチャンク、波形、シーク位置を WAV ごとに調べる。
+//! 採取元と再実行手順は tests/fixtures/rust/media/README.md に記載。
 
 use mds_media::wav::{scan_data_chunk, Reject, Wave, CB_SIZE};
 use std::collections::BTreeMap;
@@ -52,10 +50,7 @@ fn frame_seeks(text: &str, name: &str) -> Vec<(i32, i32)> {
 #[test]
 fn wav_matches_cpp_dump() {
     let dir = fixtures();
-    let Ok(text) = std::fs::read_to_string(dir.join("wave-dump.txt")) else {
-        eprintln!("SKIP: tests/fixtures/rust/media/wave-dump.txt is missing (not a pass)");
-        return;
-    };
+    let text = std::fs::read_to_string(dir.join("wave-dump.txt")).expect("wave-dump.txt");
     let dump = parse_dump(&text);
     let mut on_disk: Vec<String> = std::fs::read_dir(dir.join("wav"))
         .expect("tests/fixtures/rust/media/wav")
@@ -148,20 +143,14 @@ fn wav_matches_cpp_dump() {
 #[test]
 fn seek_offset_is_the_block_aligned_byte_of_the_time() {
     let dir = fixtures().join("wav");
-    let Ok(bytes) = std::fs::read(dir.join("pcm16_stereo_22050.wav")) else {
-        eprintln!("SKIP: pcm16_stereo_22050.wav is missing (not a pass)");
-        return;
-    };
+    let bytes = std::fs::read(dir.join("pcm16_stereo_22050.wav")).expect("pcm16_stereo_22050.wav");
     let wave = Wave::from_bytes(bytes).unwrap();
     assert_eq!(wave.seek_offset(0.0), 44);
     // 88200 bytes a second: frame 7 of 30 is byte 20580, frame 15 is 44100.
     assert_eq!(wave.seek_offset(7.0 / 30.0), 44 + 20580);
     assert_eq!(wave.seek_offset(15.0 / 30.0), 44 + 44100);
 
-    let Ok(bytes) = std::fs::read(dir.join("pcm16_mono_11025.wav")) else {
-        eprintln!("SKIP: pcm16_mono_11025.wav is missing (not a pass)");
-        return;
-    };
+    let bytes = std::fs::read(dir.join("pcm16_mono_11025.wav")).expect("pcm16_mono_11025.wav");
     // 22050 bytes a second, 2 per block: frame 1 is byte 735, rounded down to 734.
     assert_eq!(
         Wave::from_bytes(bytes).unwrap().seek_offset(1.0 / 30.0),
@@ -172,10 +161,7 @@ fn seek_offset_is_the_block_aligned_byte_of_the_time() {
 #[test]
 fn pcm_is_cut_to_the_file() {
     let dir = fixtures().join("wav");
-    let Ok(bytes) = std::fs::read(dir.join("truncated_data.wav")) else {
-        eprintln!("SKIP: truncated_data.wav is missing (not a pass)");
-        return;
-    };
+    let bytes = std::fs::read(dir.join("truncated_data.wav")).expect("truncated_data.wav");
     let wave = Wave::from_bytes(bytes).unwrap();
     assert_eq!((wave.data.size, wave.pcm().len()), (4000, 2000));
 }
@@ -215,4 +201,18 @@ fn declared_size_does_not_size_the_allocation() {
 fn negative_declared_size_is_rejected() {
     let r = Wave::from_bytes(header_only(400, 1, 0xFFFF_FFF0));
     assert!(matches!(r, Err(Reject::NoDataChunk)));
+}
+
+#[test]
+fn truncated_pcm_tag_keeps_its_low_byte() {
+    let mut header = b"RIFF".to_vec();
+    header.resize(20, 0);
+    assert_eq!(Wave::from_bytes(header.clone()).err(), Some(Reject::NotPcm));
+    header.push(1);
+    assert_eq!(
+        Wave::from_bytes(header.clone()).err(),
+        Some(Reject::NoDataChunk)
+    );
+    header.push(1);
+    assert_eq!(Wave::from_bytes(header).err(), Some(Reject::NotPcm));
 }

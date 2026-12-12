@@ -97,15 +97,15 @@ def inverse(root, changes, originals):
 
 MUTANTS = {
     'executed-return': (DYNAMICS, 'Ok(step.requested)', 'Ok(step.executed)'),
-    'substep-gravity': (DYNAMICS, 'for _ in 0..step.executed {', 'for _ in 0..step.executed {\n                self.collision.prepare_dynamics_step(step.dt);'),
+    'substep-gravity': (DYNAMICS, 'for _ in 0..step.executed {', 'for _ in 0..step.executed {\n                collision.objects_mut().apply_gravity();'),
     'pair-owner': (OWNER, 'pair.proxies.map(|key| broadphase.owner(key))', 'pair.proxies.map(|_| 0)'),
     'contact-only-union': (DYNAMICS, 'self.islands.calculate(objects, pairs, &constraints);', 'self.islands.calculate(objects, pairs.filter(|pair| manifolds.iter().any(|m| !m.manifold.contacts().is_empty() && (m.bodies == *pair || m.bodies == [pair[1], pair[0]]))), &constraints);'),
     'workspace-group-reset': (DYNAMICS, 'result = solve_group(', 'if island.manifolds.iter().all(|&index| island_manifolds[index].bodies.iter().all(|&body| !bodies[body].snapshot().is_kinematic)) && constraints.iter().all(|&index| joints[index].bodies.iter().all(|&body| !bodies[body].snapshot().is_kinematic)) { *workspace = SolverWorkspace::default(); }\n                        result = solve_group('),
     'workspace-step-reset': (DYNAMICS, 'let workspace = &mut self.solver;', 'self.solver = SolverWorkspace::default();\n        let workspace = &mut self.solver;'),
     'missing-impulse-writeback': (CORE+'solver.rs', 'solver.writeback(bodies, manifolds);', 'let saved: Vec<_> = manifolds.iter().map(|m| m.points.iter().map(|p| p.applied_impulse).collect::<Vec<_>>()).collect();\n    solver.writeback(bodies, manifolds);\n    for (m, saved) in manifolds.iter_mut().zip(saved) { for (p, value) in m.points.iter_mut().zip(saved) { p.applied_impulse = value; } }'),
     'wrong-com': (CORE+'world_objects.rs', 'self.bodies[i].set_center_of_mass_transform(predicted);', 'self.bodies[i].set_world_transform(predicted);'),
-    'zero-step-sync': (OWNER, 'if synchronize {', 'if synchronize && remainder < 0.0 {'),
-    'force-clear': (OWNER, 'self.objects.clear_forces();', 'let _ = &self.objects;'),
+    'zero-step-sync': (DYNAMICS, 'if step.executed == 0 {', 'if step.executed == 0 && step.remainder < 0.0 {'),
+    'force-clear': (DYNAMICS, 'objects.clear_forces();', 'let _ = objects;'),
 }
 
 

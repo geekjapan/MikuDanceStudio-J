@@ -399,3 +399,67 @@ fn every_row_of_the_area_has_an_action() {
         ));
     }
 }
+
+#[test]
+fn view_switches_survive_save_and_reach_the_stage() {
+    let path = std::env::temp_dir().join(format!("mds-view-{}.pmm", std::process::id()));
+    for (ids, field, _) in SWITCHES {
+        for id in *ids {
+            if !matches!(
+                *id,
+                "menu:211"
+                    | "ctl:551"
+                    | "menu:215"
+                    | "ctl:557"
+                    | "menu:221"
+                    | "menu:254"
+                    | "menu:279"
+            ) {
+                continue;
+            }
+            let mut rig = Rig::new();
+            for _ in 0..2 {
+                let before = field(&rig.options());
+                rig.run(id).unwrap();
+                let after = rig.options();
+                assert_eq!(field(&after), !before, "{id}");
+                rig.editor.mme.switches.auto_save = false;
+                rig.editor.save_as(&path).unwrap();
+                rig.editor = mds_app::editor::Editor::open(&path).unwrap();
+                let p = &rig.editor.doc.pmm;
+                let values = [
+                    p.view.fps_overlay,
+                    p.view.ground_grid,
+                    p.view.ground_shadow,
+                    p.physics.projected_shadow_blend,
+                    p.self_shadow_mode,
+                ];
+                assert_eq!(
+                    values,
+                    [
+                        after.info,
+                        after.axes,
+                        after.ground_shadow,
+                        after.ground_shadow_transparent,
+                        after.self_shadow
+                    ]
+                    .map(u8::from),
+                    "{id}"
+                );
+                rig.editor
+                    .with_stage([640, 360], &[[0.0, 0.0]], |_, stage| {
+                        assert_eq!(stage.grid, after.axes, "{id}");
+                        assert_eq!(stage.ground_shadow.is_some(), after.ground_shadow, "{id}");
+                        if let Some(shadow) = stage.ground_shadow {
+                            assert_eq!(shadow.translucent, after.ground_shadow_transparent, "{id}");
+                        }
+                        if !after.self_shadow {
+                            assert!(stage.self_shadow.is_none());
+                        }
+                    })
+                    .unwrap();
+            }
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}

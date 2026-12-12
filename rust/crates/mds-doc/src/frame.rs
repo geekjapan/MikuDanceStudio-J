@@ -9,7 +9,8 @@
 //!
 //! The world is built (`PhysicsScene::open`, the PMM load) whenever the set
 //! of model slots changes; the C++ adds the bodies of an added model to the
-//! world it has. A pump with no model does nothing. Gate A of
+//! world it has. Before physics the renderer commits the camera view offsets and
+//! distance for an attached camera through `SetupFrameWorldTransform`. Gate A of
 //! `PhysicsFrame` is taken as open: the idle-physics suppress toggle (menu
 //! 299) is off at start-up, so every pump runs physics.
 
@@ -41,6 +42,8 @@ impl FrameLoop {
             }
             self.slots = slots;
         }
+        let posed = self.scene.as_ref().map_or(&[][..], |ps| &ps.scene.models);
+        doc.prepare_camera_frame(crate::camera_anchors(doc, posed), false);
         let Some(ps) = self.scene.as_mut() else {
             doc.edit.physics_reset_pending = false;
             return Ok(());
@@ -63,15 +66,23 @@ impl FrameLoop {
             ps.reset();
         }
         ps.tick(delta_time)?;
-        let models = doc.pmm.models.iter_mut().zip(&mut doc.edit.models);
-        for (sm, (dm, e)) in ps.scene.models.iter().zip(models) {
-            for (p, b) in dm.bone_pose.iter_mut().zip(&sm.bones) {
-                p.translation = b.trans;
-                p.rotation = b.rot_quat;
-            }
-            let backup = |k: [f32; 7]| ([k[3], k[4], k[5], k[6]], [k[0], k[1], k[2]]);
-            e.physics_pose = Some(sm.bones.iter().map(|b| backup(b.ik_backup)).collect());
-        }
+        write_back(doc, &ps.scene.models);
         Ok(())
+    }
+}
+
+/// PhysicsFrame の剛体読戻しを保存対象のボーン姿勢と登録用のバックアップに反映する。
+pub fn write_back(doc: &mut Document, models: &[Model]) {
+    for (dm, e) in doc.pmm.models.iter_mut().zip(&mut doc.edit.models) {
+        let Some(sm) = models.iter().find(|sm| sm.slot == dm.slot) else {
+            continue;
+        };
+        for (p, b) in dm.bone_pose.iter_mut().zip(&sm.bones) {
+            p.translation = b.trans;
+            p.rotation = b.rot_quat;
+            p.flags[0] = b.physics_disabled;
+        }
+        let backup = |k: [f32; 7]| ([k[3], k[4], k[5], k[6]], [k[0], k[1], k[2]]);
+        e.physics_pose = Some(sm.bones.iter().map(|b| backup(b.ik_backup)).collect());
     }
 }

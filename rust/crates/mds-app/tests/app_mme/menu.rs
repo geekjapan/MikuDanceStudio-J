@@ -480,3 +480,184 @@ fn resetting_keeps_the_mixed_case_adjacent_effect_loaded_at_open() {
     assert_eq!(editor.mme.assignments[0].effect, loaded);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// tests/mme_initialization_test.cpp の IEIEIEIBB。コンパイラの場所を途中で
+/// 直して初期化を成功させ、同じデバイスの次フレームで再試行しないことを確かめる。
+#[test]
+fn disabled_effects_retry_pending_initialization_until_the_device_is_ready() {
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    };
+    let lib = vkd3d_lib();
+    if let Err(e) = mds_shader::vkd3d::Vkd3d::open(&lib) {
+        eprintln!("SKIP: vkd3d-shader not loaded: {e} (not a pass)");
+        return;
+    }
+    let (mut editor, dir) = control("retry");
+    let mut viewport = mds_app::viewport::Viewport::new(gpu.device(), gpu.queue()).unwrap();
+    let missing = dir.join("no-such-compiler.dll");
+    editor.mme.vkd3d = Some(missing.clone());
+    let size = [64, 36];
+    let failures = |e: &Editor| {
+        e.mme
+            .log
+            .borrow()
+            .iter()
+            .filter(|s| s.contains("no-such-compiler"))
+            .count()
+    };
+    assert!(viewport.draw(&editor, size, 1).is_err());
+    assert_eq!(failures(&editor), 1);
+    for expected in 2..=3 {
+        assert!(!editor.mme.active());
+        viewport.draw(&editor, size, 1).unwrap();
+        assert_eq!(failures(&editor), expected);
+    }
+    editor.mme.vkd3d = Some(lib);
+    viewport.draw(&editor, size, 1).unwrap();
+    assert!(!editor.mme.active());
+    editor.mme.vkd3d = Some(missing);
+    viewport.draw(&editor, size, 1).unwrap();
+    assert_eq!(failures(&editor), 3);
+    editor.mme.unload();
+    assert!(editor.mme.active());
+    assert!(viewport.draw(&editor, size, 1).is_err());
+    assert_eq!(failures(&editor), 4);
+}
+
+/// tests/mme_host_object_cache_test.cpp の削除、再登録、残った個体の順番。
+#[test]
+fn reused_slot_does_not_inherit_the_removed_models_effect_or_turn_overrides() {
+    let (mut editor, dir) = control("object-cache");
+    let deleted = editor.doc.pmm.models[0].slot;
+    let retained = editor.doc.pmm.models[1].slot;
+    let target = (dir.join("turn.fx"), "MaterialMap".to_string());
+    assert!(!editor.mme.assignments[0].effect.is_empty());
+    editor.mme.assignments[1].effect = "retained.fx".into();
+    let rows = editor.mme.offscreen.entry(target.clone()).or_default();
+    for (object, effect) in ["deleted.fx", "live.fx"].into_iter().enumerate() {
+        rows.entry(object)
+            .or_default()
+            .effects
+            .insert(-1, effect.into());
+    }
+    editor
+        .apply(mds_doc::Command::DeleteModel(deleted))
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(editor.doc.pmm.models[0].slot, retained);
+        assert_eq!(editor.mme.assignments.len(), 1);
+        assert_eq!(editor.mme.assignments[0].effect, "retained.fx");
+        let kept = &editor.mme.offscreen[&target];
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[&0].effects[&-1], "live.fx");
+        editor.mme.objects_changed(&editor.doc);
+    }
+    editor.load_model(Path::new("chain8.pmx")).unwrap();
+    assert_eq!(editor.doc.pmm.models[0].slot, deleted);
+    assert_eq!(editor.doc.pmm.models[1].slot, retained);
+    assert_eq!(editor.mme.assignments.len(), 2);
+    assert!(editor.mme.assignments[0].effect.is_empty());
+    assert_eq!(editor.mme.assignments[1].effect, "retained.fx");
+    assert!(!editor.mme.offscreen[&target].contains_key(&0));
+    assert_eq!(editor.mme.offscreen[&target][&1].effects[&-1], "live.fx");
+    for index in [retained, deleted] {
+        editor.apply(mds_doc::Command::DeleteModel(index)).unwrap();
+    }
+    assert!(editor.mme.assignments.is_empty());
+    assert!(editor.mme.offscreen[&target].is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_failed_effect_does_not_reopen_an_acknowledged_shader_warning_each_frame() {
+    use egui::{Event, Key, LayerId, Modifiers, RawInput};
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter");
+        return;
+    };
+    let lib = vkd3d_lib();
+    if let Err(e) = mds_shader::vkd3d::Vkd3d::open(&lib) {
+        eprintln!("SKIP: {e}");
+        return;
+    }
+    let (mut editor, dir) = control("shader-retry");
+    editor.mme.vkd3d = Some(lib);
+    let file = dir.join("mmegold/control.fx");
+    let mut invalid = std::fs::read(&file).unwrap();
+    for (before, after) in [
+        ("ps_3_0 PS()", "ps_2_0 PS()"),
+        ("pass P0 {", "pass P0 <int Script=1;> {"),
+    ] {
+        let pos = invalid
+            .windows(before.len())
+            .position(|w| w == before.as_bytes())
+            .unwrap();
+        invalid.splice(pos..pos + before.len(), after.bytes());
+    }
+    std::fs::write(&file, invalid).unwrap();
+    let size = [160, 90];
+    let target = super::window::target(&gpu, size);
+    let gui = egui::Context::default();
+    // 同一内容のまま描画するときの警告は一度だけ。明示的な再読み込みと自動更新も試す。
+    for attempt in 0..3 {
+        if attempt == 1 {
+            editor.mme.unload();
+        }
+        if attempt == 2 {
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+            assert_eq!(editor.mme.reload_changed(), 1);
+        }
+        for frame in 0..5 {
+            let view = editor.view(frame, size, 0.).unwrap();
+            editor
+                .mme
+                .render_into(
+                    gpu.device(),
+                    gpu.queue(),
+                    &editor.doc,
+                    &editor.physics,
+                    &view,
+                    &target,
+                )
+                .unwrap();
+            let mut input = RawInput::default();
+            if frame == 1 {
+                for pressed in [true, false] {
+                    input.events.push(Event::Key {
+                        key: Key::Escape,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            let mut status = String::new();
+            let mut out = gui.run_ui(input, |ui| {
+                let mut c = ctx(&mut editor, &mut status);
+                c.egui = Some(gui.clone());
+                mds_app::ui::mme::pass(ui, &mut c);
+            });
+            out.textures_delta.clear();
+            let blocked = gui.memory(|m| !m.is_above_modal_layer(LayerId::background()));
+            assert_eq!(blocked, frame <= 1, "frame {frame}");
+        }
+        assert_eq!(editor.mme.reload_changed(), 0);
+        let attempts = editor
+            .mme
+            .log
+            .borrow()
+            .iter()
+            .filter(|line| line.starts_with("Loading effect file:") && line.ends_with("control.fx"))
+            .count();
+        assert_eq!(attempts, attempt + 1);
+    }
+}

@@ -17,6 +17,18 @@ use wgpu::util::DeviceExt;
 pub const VERTEX_FLOATS: usize = 3 + 3 + 2 + 16;
 pub const STRIDE: u64 = (VERTEX_FLOATS * 4) as u64;
 
+// FVF 66 は XYZ と D3DCOLOR。宣言にない入力用にゼロを 16 バイト残す。
+pub(crate) const EDGE_STRIDE: u64 = 32;
+
+pub(crate) fn edge_element(usage: &str, index: u32) -> (u64, wgpu::VertexFormat) {
+    use wgpu::VertexFormat as F;
+    match (usage, index) {
+        ("position", 0) => (0, F::Float32x3),
+        ("color", 0) => (12, F::Unorm8x4),
+        _ => (16, F::Float32x4),
+    }
+}
+
 /// The byte offset and format a vertex-shader input of this D3D usage and index reads, or
 /// `None` when the stream has no such element.
 pub fn element(usage: &str, index: u32) -> Option<(u64, wgpu::VertexFormat)> {
@@ -54,7 +66,7 @@ impl MaterialTexture {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        crate::resource::write_level(gpu, &texture, 0, image.width, image.height, &image.rgba);
+        crate::resource::write_level(gpu, &texture, 0, texture.size(), &image.rgba);
         Some(Self(texture))
     }
 
@@ -80,6 +92,8 @@ pub struct Material {
     pub specular: [f32; 3],
     pub power: f32,
     pub edge_color: [f32; 4],
+    first_vertex: Option<u32>,
+    pub(crate) vertex_diffuse: u32,
     /// `UseTexture`: the material has a main texture that loaded (`GetTexture`, read from the
     /// texture stages: a file that did not load binds none).
     pub has_texture: bool,
@@ -95,6 +109,7 @@ pub struct Material {
     pub textures: MaterialTextures,
     /// The material draws its edge (the PMX flag 0x10, the PMD edge byte).
     pub edge: bool,
+    pub(crate) pmx_flags: Option<u8>,
     /// Both sides of the faces draw, as `mds-render` culls: the PMX flag 0x01 or a diffuse alpha
     /// below 1.
     pub double_sided: bool,
@@ -105,8 +120,24 @@ pub struct Material {
     pub count: u32,
 }
 
+impl Material {
+    pub(crate) fn projects_ground(&self) -> bool {
+        self.pmx_flags
+            .is_none_or(|flags| flags & 2 != 0 && self.edge_color[3] > 0.0)
+    }
+
+    pub(crate) fn casts_shadow(&self) -> bool {
+        self.accessory.is_none()
+            && self.diffuse[3] != 0.98
+            && self
+                .pmx_flags
+                .is_none_or(|flags| flags & 4 != 0 && self.edge_color[3] > 0.0)
+    }
+}
+
 pub struct Model {
     pub vertices: wgpu::Buffer,
+    pub(crate) edge_vertices: Option<wgpu::Buffer>,
     pub indices: wgpu::Buffer,
     pub materials: Vec<Material>,
 }
@@ -165,8 +196,11 @@ impl Model {
                 toon_texture: pmx_toon(pmx, m),
                 textures: MaterialTextures::default(),
                 edge: m.flags & 0x10 != 0,
+                pmx_flags: Some(m.flags),
                 double_sided: m.flags & 0x01 != 0 || m.diffuse[3] < 1.0,
                 accessory: None,
+                first_vertex: indices.get(start as usize).copied(),
+                vertex_diffuse: 0xff00_0000,
                 start,
                 count,
             });
@@ -215,8 +249,11 @@ impl Model {
                 toon_texture: pmd_toon(pmd, m.toon),
                 textures: MaterialTextures::default(),
                 edge: m.edge != 0,
+                pmx_flags: None,
                 double_sided: m.diffuse[3] < 1.0,
                 accessory: None,
+                first_vertex: indices.get(start as usize).copied(),
+                vertex_diffuse: 0xff00_0000,
                 start,
                 count,
             });
@@ -265,6 +302,9 @@ impl Model {
                 toon_texture: None,
                 textures: MaterialTextures::default(),
                 edge: false,
+                first_vertex: None,
+                vertex_diffuse: 0,
+                pmx_flags: None,
                 double_sided: false,
                 accessory: Some([m.diffuse, m.ambient, m.specular, m.emissive]),
                 start,
@@ -282,6 +322,17 @@ impl Model {
     ) -> Model {
         Model {
             vertices: buffer(device, wgpu::BufferUsages::VERTEX, &floats(data)),
+            edge_vertices: materials
+                .first()
+                .filter(|m| m.accessory.is_none())
+                .map(|_| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("MME FVF 66"),
+                        size: ((data.len() / VERTEX_FLOATS) as u64 * EDGE_STRIDE).max(4),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                }),
             indices: buffer(
                 device,
                 wgpu::BufferUsages::INDEX,
@@ -340,13 +391,30 @@ impl Model {
             data.extend(std::iter::repeat_n(0.0, VERTEX_FLOATS - stride));
         }
         queue.write_buffer(&self.vertices, 0, &floats(&data));
+        let mut edge = Vec::with_capacity(skin.edge.len() * EDGE_STRIDE as usize);
+        for v in &skin.edge {
+            edge.extend(v.position.into_iter().flat_map(f32::to_ne_bytes));
+            let [a, r, g, b] = v.diffuse.to_be_bytes();
+            edge.extend([r, g, b, a]);
+            edge.extend([0; 16]);
+        }
+        if let Some(vertices) = &self.edge_vertices {
+            queue.write_buffer(vertices, 0, &edge);
+        }
         for (m, s) in self.materials.iter_mut().zip(&skin.materials) {
             m.diffuse = s.diffuse;
             m.mirror = s.diffuse_mirror;
             m.ambient = s.ambient;
             m.specular = s.specular;
             m.power = s.specular_power;
-            m.edge_color = s.edge_color;
+            m.vertex_diffuse = m
+                .first_vertex
+                .and_then(|i| skin.edge.get(i as usize))
+                .map_or(0, |v| v.diffuse);
+            // PMD の輪郭頂点は読み込み時の不透明な黒を保つ。材質で輪郭色を変えるのは PMX。
+            if skin.is_pmx() {
+                m.edge_color = s.edge_color;
+            }
         }
     }
 }

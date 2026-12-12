@@ -93,6 +93,13 @@ fn a_loop_restarts_the_sound() {
     assert!(e.playing());
     let loop_start = f64::from(loop_start_seconds(2));
     assert_eq!(audio::playing().unwrap().bytes.start, seek(&w, loop_start));
+    audio::set_muted(true);
+    e.pump(1000).unwrap();
+    assert!(e.playing());
+    assert_eq!(audio::playing(), None);
+    audio::set_muted(false);
+    e.pump(1500).unwrap();
+    assert_eq!(audio::playing().unwrap().bytes.start, seek(&w, loop_start));
 }
 
 /// Menu 284 plays 33 ms from the frame before on a frame step or a seek (`RefreshTimeline`,
@@ -142,7 +149,7 @@ fn the_switches_gate_the_frame_moves() {
     assert!(!audio::muted() && !audio::on_frame_move());
 }
 
-/// A new scene drops the WAV (`ResetAppState` zeroes the wave path).
+/// 新規シーンで WAV を無効にする。
 #[test]
 fn a_new_scene_has_no_wave() {
     let mut e = loaded("pcm16_mono_11025.wav");
@@ -150,4 +157,70 @@ fn a_new_scene_has_no_wave() {
     e.toggle_play(1).unwrap();
     e.apply(mds_doc::Command::NewScene).unwrap();
     assert!(e.wave.is_none() && e.doc.pmm.wave.enabled == 0);
+}
+
+#[test]
+fn strip_click_replaces_the_preview_and_play_interrupts_it() {
+    let mut e = loaded("pcm16_mono_11025.wav");
+    run(&mut e, "menu:284").unwrap();
+    e.seek(1).unwrap();
+    e.apply(mds_doc::Command::ClickFrame(2)).unwrap();
+    assert_eq!(audio::playing().unwrap().bytes, 734..1460);
+    e.options.start_frame = 3;
+    e.toggle_play(0).unwrap();
+    assert_eq!(audio::playing().unwrap().bytes, 2204..8820);
+    assert!(e.seek(4).is_err());
+    assert_eq!(audio::playing().unwrap().bytes, 2204..8820);
+    e.toggle_play(1).unwrap();
+    assert_eq!(audio::playing(), None);
+}
+
+#[test]
+fn replacing_or_dropping_the_scene_stops_its_wave() {
+    let mut e = loaded("pcm8_mono_8000.wav");
+    e.toggle_play(0).unwrap();
+    let next = Editor::empty();
+    assert!(audio::playing().is_some());
+    e.adopt(next).unwrap();
+    assert_eq!(audio::playing(), None);
+
+    answer(Some(wav("pcm16_stereo_44100.wav")));
+    run(&mut e, "menu:206").unwrap();
+    e.toggle_play(1).unwrap();
+    assert!(audio::playing().is_some());
+    drop(e);
+    assert_eq!(audio::playing(), None);
+}
+
+#[test]
+fn rejected_wave_clears_the_old_sound_and_marks_the_scene_modified() {
+    for (name, warns) in [
+        ("block_align_zero.wav", false),
+        ("format_float.wav", true),
+        ("missing.wav", true),
+        ("no_data_chunk.wav", false),
+    ] {
+        let mut e = loaded("pcm8_stereo_11025.wav");
+        e.modified = false;
+        audio::set_on_frame_move(true);
+        e.seek(1).unwrap();
+        assert!(audio::playing().is_some());
+        answer(Some(wav(name)));
+        assert_eq!(run(&mut e, "menu:206").is_err(), warns, "{name}");
+        assert_eq!(audio::playing(), None, "{name}");
+        assert!(e.modified && e.wave.is_none(), "{name}");
+        assert_eq!(e.doc.pmm.wave.enabled, 0, "{name}");
+        assert!(e.doc.pmm.wave.path.text.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn restoring_an_unreadable_wave_disables_it_without_dirtying_the_project() {
+    let mut doc = loaded("pcm8_mono_8000.wav").doc;
+    doc.pmm.wave.path.text = wav("missing.wav").to_string_lossy().into_owned();
+    let e = Editor::new(doc, None).unwrap();
+    assert!(!e.modified && e.wave.is_none());
+    assert_eq!(e.doc.pmm.wave.enabled, 0);
+    assert!(e.doc.pmm.wave.path.text.is_empty());
+    assert_eq!(e.doc.pmm.wave.path.raw, [0; 256]);
 }

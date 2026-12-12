@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Throwaway CPU diagnostic; equality is conditional on Rust's golden2 frame inputs."""
+"""CPU diagnostic using recorded native words; equality is conditional on Rust's golden2 frame inputs."""
 import argparse
 import datetime
 import hashlib
@@ -162,7 +162,7 @@ def snapshot(root, out, copy=False):
         path = root / name
         if path.is_file():
             hashes[name] = digest(path)
-            if copy and (name.startswith(('rust/', 'tools/skin_check/', 'src/model/', 'include/', 'recipes/bullet275/', 'tests/fixtures/rust/')) or name in ['tools/renderer-skin-frame-inputs/check.py', 'tools/renderer-skin-frame-inputs/test_check.py', '.github/workflows/renderer-skin-frame-inputs.yml']):
+            if copy and (name.startswith(('rust/', 'tools/renderer-skin-frame-inputs/', 'tests/fixtures/rust/')) or name in ['.github/workflows/renderer-skin-frame-inputs.yml']):
                 dest = out / 'inputs' / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, dest)
@@ -177,33 +177,23 @@ def run(root, out):
     for key in list(env):
         if key.startswith(('MDS_RENDER_', 'MDS_BT_', 'MDS_GJK_PAIR', 'MDS_SOLVER')):
             del env[key]
-    env.update(RUSTUP_TOOLCHAIN='1.95.0', CXX='clang++', TMPDIR=str(out / 'tmp'),
+    env.update(RUSTUP_TOOLCHAIN='1.95.0', CXX='false', TMPDIR=str(out / 'tmp'),
                CARGO_TARGET_DIR=str(out / 'target'), MDS_SKIN_FRAME_OUT=str(out / 'frames'),
-               ASAN_OPTIONS='detect_leaks=0', CC_ENABLE_DEBUG_OUTPUT='1')
+               CARGO_PROFILE_TEST_DEBUG='0', CARGO_INCREMENTAL='0')
     Path(env['TMPDIR']).mkdir()
     start = snapshot(root, out, copy=True)
     (out / 'source-start.json').write_text(json.dumps(start, indent=2) + '\n')
     try:
         capture(out, 'identity', ['git', 'rev-parse', 'HEAD'], root, env)
         capture(out, 'rust-version', ['rustc', '+1.95.0', '-vV'], root / 'rust', env)
-        capture(out, 'clang-version', ['clang++', '--version'], root, env)
         capture(out, 'host', ['uname', '-a'], root, env)
-        rustc_path = Path(capture(out, 'rustc-path', ['rustup', 'which', '--toolchain', '1.95.0', 'rustc'], root / 'rust', env).decode().strip())
-        compiler_paths = [rustc_path, Path(shutil.which('clang++')).resolve()]
-        (out / 'compiler-hashes.json').write_text(json.dumps({str(p): digest(p) for p in compiler_paths}, indent=2) + '\n')
-        capture(out, 'fetch-workspace', ['cargo', '+1.95.0', 'fetch', '--locked'], root / 'rust', env)
-        capture(out, 'fetch-ffi', ['cargo', '+1.95.0', 'fetch', '--locked', '--manifest-path', '../tools/skin_check/ffi/Cargo.toml'], root / 'rust', env)
-        # Build once, retaining the unchanged harness's old-case result as a baseline check.
-        capture(out, 'cpp-build-old-cases', ['sh', '-x', '../tools/skin_check/run.sh', str(out / 'old.dump')], root / 'rust', env)
-        baseline = root / 'tests/fixtures/rust/skin/skin.dump'
-        if not ((out / 'old.dump').read_bytes() == baseline.read_bytes()):
-            raise ValueError('old C++ dump baseline changed')
         binary_dir = out / 'binaries'
         binary_dir.mkdir()
-        native_build = Path(env['TMPDIR']) / 'skin_check'
-        for path in [*native_build.glob('*.o'), native_build / 'target/release/libskin_check_ffi.a', native_build / 'skin_check']:
-            shutil.copy2(path, binary_dir / path.name)
-        native = native_build / 'skin_check'
+        ref = Path(__file__).resolve().parent / 'reference'
+        hashes = json.loads((ref / 'hashes.json').read_text())
+        for name in ['cpp-frames.stdout', 'cases.txt', 'counts.txt']:
+            if digest(ref / name) != hashes['reference'][name]:
+                raise ValueError(f'記録のハッシュが異なります: {name}')
         build = capture(out, 'rust-build', ['cargo', '+1.95.0', 'test', '--locked', '-vv', '-p', 'mds-render', '--lib', '--no-run', '--message-format=json'], root / 'rust', env)
         artifacts = [json.loads(line) for line in build.decode().splitlines() if line.startswith('{')]
         executables = [a['executable'] for a in artifacts if a.get('reason') == 'compiler-artifact' and a.get('target', {}).get('name') == 'mds_render' and a.get('profile', {}).get('test') and a.get('executable')]
@@ -215,7 +205,7 @@ def run(root, out):
             shutil.copy2(path, dest)
         rust = binary_dir / 'mds-render-tests'
         shutil.copy2(executables[0], rust)
-        for executable in [native, rust]:
+        for executable in [rust]:
             executable.chmod(0o555)
             linked = capture(out, executable.name + '-ldd', ['ldd', str(executable)], root, env).decode()
             for lib in re.findall(r'(/[^\s()]+)', linked):
@@ -225,9 +215,6 @@ def run(root, out):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, dest)
         binary_start = {str(p.relative_to(binary_dir)): digest(p) for p in binary_dir.rglob('*') if p.is_file()}
-        if not (binary_start['skin_check'] == digest(native)):
-            raise ValueError('native executable differs from preserved binary')
-        (out / 'binary-start.json').write_text(json.dumps(binary_start, indent=2) + '\n')
         result = capture(out, 'rust-frames', [str(rust), '--exact', TEST, '--ignored', '--nocapture', '--test-threads=1'], root / 'rust', env).decode()
         if not (f'test {TEST} ... ok' in result and '1 passed; 0 failed; 0 ignored' in result):
             raise ValueError(result)
@@ -241,12 +228,21 @@ def run(root, out):
         if not (all(not Path(p).exists() and Path(p).resolve().is_relative_to(root / 'tests/fixtures/rust') for p in missing)):
             raise ValueError('invalid missing-fixture record')
         (out / 'fixture-read-hashes.json').write_text(json.dumps({p: digest(Path(p)) for p in reads}, indent=2) + '\n')
-        native_dump = capture(out, 'cpp-frames', [str(native), str(root / 'tests/fixtures/rust/golden2'), str(frames / 'cases.txt')], root / 'rust', env).decode()
+        golden = root / 'tests/fixtures/rust/golden2'
+        if {Path(p).resolve(): digest(Path(p)) for p in reads} != {
+                golden / k: v for k, v in hashes['inputs'].items()}:
+            raise ValueError('入力ファイルが採取時と異なります')
+        if {Path(p).resolve() for p in missing} != {golden / 'toon01.bmp'}:
+            raise ValueError('代替テクスチャーの探索結果が異なります')
+        for name in ['counts.txt', 'cases.txt']:
+            if (frames / name).read_bytes() != (ref / name).read_bytes():
+                raise ValueError(f'フレームの入力が採取時と異なります: {name}')
+        native_dump = (ref / 'cpp-frames.stdout').read_text()
         report = compare((frames / 'rust.dump').read_text(), native_dump, counts)
         (out / 'comparison.json').write_text(json.dumps(report, indent=2) + '\n')
         binary_end = {str(p.relative_to(binary_dir)): digest(p) for p in binary_dir.rglob('*') if p.is_file()}
         (out / 'binary-end.json').write_text(json.dumps(binary_end, indent=2) + '\n')
-        if not (binary_start == binary_end and binary_start['skin_check'] == digest(native)):
+        if binary_start != binary_end:
             raise ValueError('diagnostic binaries changed')
         if not (report['conditional_cpu_equal']):
             raise ValueError('CPU words differ; see comparison.json')

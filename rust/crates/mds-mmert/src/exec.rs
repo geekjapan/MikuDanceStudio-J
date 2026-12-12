@@ -43,7 +43,25 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn new(gpu: &Gpu, (w, h): (u32, u32)) -> Target {
+    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Target {
+        Self::with_formats(gpu, size, MAIN_COLOR, MAIN_DEPTH)
+    }
+
+    pub(crate) fn zplot(gpu: &Gpu, size: u32) -> Target {
+        Self::with_formats(
+            gpu,
+            (size, size),
+            wgpu::TextureFormat::R32Float,
+            wgpu::TextureFormat::Depth32Float,
+        )
+    }
+
+    fn with_formats(
+        gpu: &Gpu,
+        (w, h): (u32, u32),
+        color: wgpu::TextureFormat,
+        depth: wgpu::TextureFormat,
+    ) -> Target {
         let t = |label, format, usage| {
             gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -61,11 +79,15 @@ impl Target {
             })
         };
         Target {
-            color: t("main", MAIN_COLOR, resource::COLOR_USAGE),
+            color: t("main", color, resource::COLOR_USAGE),
             depth: t(
                 "main.depth",
-                MAIN_DEPTH,
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                depth,
+                if color == wgpu::TextureFormat::R32Float {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                },
             ),
         }
     }
@@ -74,45 +96,9 @@ impl Target {
 impl Target {
     /// The back buffer as RGBA8, top row first.
     pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
-        let (w, h) = (self.color.width(), self.color.height());
-        let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: u64::from(padded * h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            self.color.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: Some(h),
-                },
-            },
-            self.color.size(),
-        );
-        gpu.queue.submit([enc.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        gpu.wait()?;
-        rx.recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        let mapped = buf
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for row in mapped.chunks(padded as usize).take(h as usize) {
-            for px in row[..(w * 4) as usize].chunks(4) {
-                out.extend([px[2], px[1], px[0], px[3]]);
-            }
+        let mut out = resource::read_pixels(gpu, &self.color, usize::MAX)?;
+        for pixel in out.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
         }
         Ok(out)
     }
@@ -196,6 +182,7 @@ pub struct Effect {
     pub created: Vec<Option<Created>>,
     /// By technique record, then pass record.
     pub programs: Vec<Vec<Result<Program, String>>>,
+    pub(crate) hlsl_error: Option<String>,
     pub values: Vec<Vec<f32>>,
     row_major: Vec<bool>,
     /// The animated textures (`ANIMATEDTEXTURE`) that decoded.
@@ -210,6 +197,9 @@ struct PipelineKey {
     tech: usize,
     pass: usize,
     buffer: bool,
+    hull: bool,
+    projected: bool,
+    blend: Option<wgpu::BlendState>,
     cull: u32,
     z_func: wgpu::CompareFunction,
     colors: [Option<wgpu::TextureFormat>; 4],
@@ -223,6 +213,8 @@ pub enum LoadError {
     Parse(String),
     /// The SAS parse rejected it (the plan's `load rejected`).
     Rejected(String),
+    /// 非対話の読み込み検査で、描画可能でもダイアログが発生した。
+    Dialog(String),
     /// A resource has no wgpu equivalent.
     Resource(String),
 }
@@ -232,6 +224,7 @@ impl std::fmt::Display for LoadError {
         match self {
             LoadError::Parse(e) => write!(f, "parse: {e}"),
             LoadError::Rejected(e) => write!(f, "rejected: {}", e.lines().next().unwrap_or("")),
+            LoadError::Dialog(e) => f.write_str(e),
             LoadError::Resource(e) => write!(f, "resource: {e}"),
         }
     }
@@ -263,6 +256,7 @@ impl Effect {
             let anime = match Anime::open(file) {
                 Ok(a) => a,
                 Err(e) => {
+                    self.sas.has_errors = true;
                     self.sas.log.push_str(&e);
                     continue;
                 }
@@ -278,7 +272,9 @@ impl Effect {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             self.animes.push(AnimeTexture {
@@ -297,6 +293,29 @@ impl Effect {
     /// host frame clock `frame_time` (`GetCurrentFrameTime`, seconds). The host calls it after
     /// the frame's draws, as `OnEndScene` does, so a frame draws what the previous tick chose.
     pub fn tick_animes(&mut self, gpu: &Gpu, frame_time: f32) {
+        // MmeAnimeTick はアニメを次の画面に進める前に TEXTUREVALUE を読み出す。
+        for r in &self.sas.resources {
+            if r.semantic != SEM_TEXTURE_VALUE || r.texture_value_elements <= 0 {
+                continue;
+            }
+            let Some(param) = self.sas.fx.param_by_name(&r.texture_value_name) else {
+                continue;
+            };
+            let source = self.sas.bound[param]
+                .and_then(|i| self.created[i].as_ref())
+                .and_then(|c| Some((c.texture.as_ref()?, c.format)))
+                .or_else(|| {
+                    self.animes
+                        .iter()
+                        .find(|a| a.param == param)
+                        .map(|a| (&a.texture, 32))
+                });
+            let values = &mut self.values[r.param];
+            values.fill(0.0);
+            if let Some((texture, format)) = source {
+                resource::texture_values(gpu, texture, format, values);
+            }
+        }
         for a in &mut self.animes {
             let time = a
                 .seek
@@ -324,16 +343,12 @@ impl Effect {
 }
 
 impl Effect {
-    /// `MmeEngineLoadEffectFile` for `path`, with paths resolved below `root` as
-    /// [`mds_mme::plan`] does, then the resources and pass programs on `gpu`. `ViewportRatio`
-    /// targets are sized against `backbuffer` (width, height).
-    pub fn load(
-        gpu: &Gpu,
-        vk: &mds_shader::vkd3d::Vkd3d,
+    fn source(
         path: &std::path::Path,
         root: &std::path::Path,
         backbuffer: (u32, u32),
-    ) -> Result<Effect, LoadError> {
+        notify: &mut dyn FnMut(String),
+    ) -> Result<(mds_fx::Effect, Sas), LoadError> {
         let rel = path
             .strip_prefix(root)
             .unwrap_or(path)
@@ -346,8 +361,104 @@ impl Effect {
             dir,
             backbuffer: (backbuffer.0 as i32, backbuffer.1 as i32),
         };
-        let sas = parse(mds_mme::fx::Fx::new(&fx), &format!("<root>/{rel}"), &loc)
-            .map_err(LoadError::Rejected)?;
+        let sas = parse_reporting(
+            mds_mme::fx::Fx::new(&fx),
+            &format!("<root>/{rel}"),
+            &loc,
+            notify,
+        )
+        .map_err(LoadError::Rejected)?;
+        Ok((fx, sas))
+    }
+
+    /// エフェクトの単体検査。実行時に表示する警告はコンパイルの成否に含めない。
+    pub fn validate_file(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+    ) -> Result<(), LoadError> {
+        Self::inspect_file(path, backbuffer, vk).map(drop)
+    }
+
+    /// GPU を作らずにエフェクトを検査し、描画前のパラメーターを返す。
+    pub fn inspect_file(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+    ) -> Result<Sas, LoadError> {
+        Self::inspect(path, backbuffer, vk, false)
+    }
+
+    /// 旧形式の非対話出力では、PMM 復元中にダイアログが出たときも中止する。
+    pub fn inspect_for_output(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+    ) -> Result<Sas, LoadError> {
+        Self::inspect(path, backbuffer, vk, true)
+    }
+
+    fn inspect(
+        path: &std::path::Path,
+        backbuffer: (u32, u32),
+        vk: &mds_shader::vkd3d::Vkd3d,
+        stop_on_dialog: bool,
+    ) -> Result<Sas, LoadError> {
+        let root = path.ancestors().last().unwrap_or(std::path::Path::new("/"));
+        let mut dialog = None;
+        let parsed = Self::source(path, root, backbuffer, &mut |line| {
+            dialog.get_or_insert(line);
+        });
+        if let Some(line) = dialog.filter(|_| stop_on_dialog) {
+            return Err(LoadError::Dialog(format!("{}\n\n{line}", path.display())));
+        }
+        let (fx, sas) = parsed?;
+        if sas.has_errors {
+            return Err(LoadError::Rejected(sas.log));
+        }
+        for r in &sas.resources {
+            if let (SEM_ANIMATED, Some(file)) = (r.semantic, &r.resource_file) {
+                Anime::open(file).map_err(LoadError::Resource)?;
+            }
+        }
+        for entry in fx.entries() {
+            let name = format!("{}_{}", entry.profile, entry.function);
+            let compiled = mds_shader::compile_with(
+                vk,
+                &fx,
+                &entry,
+                &name,
+                &mds_shader::Options { flip_y: false },
+            );
+            if compiled.status == mds_shader::Status::Fail {
+                return Err(LoadError::Rejected(compiled.error.unwrap_or(name)));
+            }
+        }
+        Ok(sas)
+    }
+
+    /// `MmeEngineLoadEffectFile` for `path`, with paths resolved below `root` as
+    /// [`mds_mme::plan`] does, then the resources and pass programs on `gpu`. `ViewportRatio`
+    /// targets are sized against `backbuffer` (width, height).
+    pub fn load(
+        gpu: &Gpu,
+        vk: &mds_shader::vkd3d::Vkd3d,
+        path: &std::path::Path,
+        root: &std::path::Path,
+        backbuffer: (u32, u32),
+    ) -> Result<Effect, LoadError> {
+        Self::load_reporting(gpu, vk, path, root, backbuffer, &mut |_| {})
+    }
+
+    pub(crate) fn load_reporting(
+        gpu: &Gpu,
+        vk: &mds_shader::vkd3d::Vkd3d,
+        path: &std::path::Path,
+        root: &std::path::Path,
+        backbuffer: (u32, u32),
+        notify: &mut dyn FnMut(String),
+    ) -> Result<Effect, LoadError> {
+        let (fx, sas) = Self::source(path, root, backbuffer, notify)?;
         let created = sas
             .resources
             .iter()
@@ -367,6 +478,7 @@ impl Effect {
             fx,
             created,
             programs: Vec::new(),
+            hlsl_error: None,
             values,
             row_major,
             animes: Vec::new(),
@@ -376,12 +488,14 @@ impl Effect {
         };
         e.load_animes(gpu);
         let mut cache = ShaderCache::new();
+        let mut hlsl_error = None;
         for t in 0..e.sas.techniques.len() {
             let passes = (0..e.sas.techniques[t].passes.len())
-                .map(|p| e.program(gpu, vk, t, p, &mut cache))
+                .map(|p| e.program(gpu, vk, t, p, &mut cache, &mut hlsl_error))
                 .collect();
             e.programs.push(passes);
         }
+        e.hlsl_error = hlsl_error;
         Ok(e)
     }
 
@@ -409,6 +523,7 @@ impl Effect {
         tech: usize,
         pass: usize,
         cache: &mut ShaderCache,
+        hlsl_error: &mut Option<String>,
     ) -> Result<Program, String> {
         let t = &self.sas.techniques[tech];
         if !t.passes[pass].shader_mix_ok {
@@ -421,7 +536,7 @@ impl Effect {
             cache
                 .entry((entry.clone(), stage))
                 .or_insert_with(|| {
-                    shader::compile(vk, &self.fx, &entry, stage)
+                    shader::compile_for_effect(vk, &self.fx, &entry, stage, hlsl_error)
                         .map(std::sync::Arc::new)
                         .map_err(|e| format!("{} {}: {e}", entry.profile, entry.function))
                 })
@@ -548,7 +663,7 @@ impl Effect {
                             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
                         wgpu::ColorTargetState {
                             format,
-                            blend: st.blend.filter(|_| blendable),
+                            blend: key.blend.filter(|_| blendable),
                             write_mask: if written {
                                 st.write_mask[i]
                             } else {
@@ -572,13 +687,39 @@ impl Effect {
                 } else {
                     wgpu::CompareFunction::Always
                 }),
-                stencil: Default::default(),
+                stencil: if key.projected && format.has_stencil_aspect() {
+                    projected_stencil()
+                } else {
+                    Default::default()
+                },
                 bias: Default::default(),
             });
+            let edge_attributes: Vec<_>;
+            let (array_stride, attributes) = if key.hull {
+                edge_attributes =
+                    p.vs.inputs
+                        .iter()
+                        .map(|input| {
+                            let (offset, format) =
+                                p.vs.input_semantics.get(&input.location).map_or(
+                                    (16, wgpu::VertexFormat::Float32x4),
+                                    |(usage, index)| model::edge_element(usage, *index),
+                                );
+                            wgpu::VertexAttribute {
+                                format,
+                                offset,
+                                shader_location: input.location,
+                            }
+                        })
+                        .collect();
+                (model::EDGE_STRIDE, &edge_attributes)
+            } else {
+                (model::STRIDE, &p.attributes)
+            };
             let buffers = [Some(wgpu::VertexBufferLayout {
-                array_stride: model::STRIDE,
+                array_stride,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &p.attributes,
+                attributes,
             })];
             let pipe = gpu
                 .device
@@ -776,8 +917,8 @@ impl Effect {
                         param.and_then(|p| material_texture_slot(&self.sas.fx.params[p].semantic));
                     if let Some(material_slot) = semantic {
                         let texture = material.and_then(|m| match material_slot {
-                            0 if draw_type != bind::DRAW_EDGE => m.textures.texture.as_ref(),
-                            1 if draw_type != bind::DRAW_EDGE => m.textures.sphere.as_ref(),
+                            0 if draw_type <= bind::DRAW_OBJECT => m.textures.texture.as_ref(),
+                            1 if draw_type <= bind::DRAW_OBJECT => m.textures.sphere.as_ref(),
                             2 => m.textures.toon.as_ref(),
                             _ => None,
                         });
@@ -1209,6 +1350,21 @@ impl RunState {
     }
 }
 
+// SetProjectedStencil は参照値 2 を書き込み、同じ画素への重ね描きを防ぐ。
+pub(crate) fn projected_stencil() -> wgpu::StencilState {
+    let once = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Greater,
+        pass_op: wgpu::StencilOperation::Replace,
+        ..Default::default()
+    };
+    wgpu::StencilState {
+        front: once,
+        back: once,
+        read_mask: 0xff,
+        write_mask: 0xff,
+    }
+}
+
 /// What a draw puts on screen.
 pub struct DrawInput<'a> {
     pub scene: &'a bind::Scene,
@@ -1301,15 +1457,25 @@ impl Run<'_> {
         let colors = self.dev.colors();
         let depth = self.dev.depth_view(self.gpu);
         let program = self.effect.programs[tech][pass].as_ref().unwrap();
-        // The device state the host leaves for the draw: MikuMikuDance's edge preamble sets
-        // CULLMODE CW and ZFUNC LESS (`model_renderers.cpp`), the other passes CCW and LESSEQUAL.
         let edge = self.input.draw_type == bind::DRAW_EDGE;
+        let projected = self.input.draw_type == bind::DRAW_SHADOW;
+        let zplot = self.input.draw_type == bind::DRAW_ZPLOT;
+        let hull = (edge || projected) && geometry.is_some_and(|(m, _)| m.edge_vertices.is_some());
+        // 旧版の zplot の両面判定は輪郭ビットで、通常の両面描画ビットとは別。
         let cull = if buffer {
             1
         } else {
-            program.states.cull.unwrap_or(if edge { 2 } else { 3 })
+            program.states.cull.unwrap_or(
+                if projected || (zplot && material.is_some_and(|m| m.edge)) {
+                    1
+                } else if edge {
+                    2
+                } else {
+                    3
+                },
+            )
         };
-        let z_func = program.states.z_func.unwrap_or(if edge {
+        let z_func = program.states.z_func.unwrap_or(if edge || projected {
             wgpu::CompareFunction::Less
         } else {
             wgpu::CompareFunction::LessEqual
@@ -1318,6 +1484,13 @@ impl Run<'_> {
             tech,
             pass,
             buffer,
+            hull,
+            projected,
+            blend: program.states.blend_for(
+                !zplot
+                    && (!projected || self.input.scene.ground_shadow.is_none_or(|g| g.translucent)),
+                self.input.scene.additive_blend,
+            ),
             cull,
             z_func,
             colors: colors.map(|s| s.map(|i| self.dev.surfaces[i].format)),
@@ -1352,7 +1525,11 @@ impl Run<'_> {
             Some((m, s)) => {
                 let mat = &m.materials[s];
                 (
-                    &m.vertices,
+                    if hull {
+                        m.edge_vertices.as_ref().unwrap()
+                    } else {
+                        &m.vertices
+                    },
                     Some(&m.indices),
                     mat.start..mat.start + mat.count,
                 )
@@ -1415,16 +1592,35 @@ impl Run<'_> {
                 multiview_mask: None,
             });
         rp.set_pipeline(&pipeline);
+        if projected && stencil {
+            rp.set_stencil_reference(2);
+        }
         rp.set_bind_group(0, &groups[0], &[]);
         rp.set_bind_group(1, &groups[1], &[]);
+        // Draw=Buffer の頂点や UV は変えず、D3D9 の整数画素中心を wgpu に合わせる。
+        let [dx, dy] = if buffer || projected || edge || zplot {
+            mds_render::PIXEL_OFFSET_D3D9
+        } else {
+            [0.0; 2]
+        };
         rp.set_viewport(
-            vp.x as f32,
-            vp.y as f32,
+            vp.x as f32 + dx,
+            vp.y as f32 + dy,
             vp.width as f32,
             vp.height as f32,
             0.0,
             1.0,
         );
+        // SasDefaultDrawBufferPass はホストの深度テストを無効にするが、
+        // シザー矩形の外は描かない。小さい中間ターゲットでは描画面の範囲で切る。
+        if let Some([left, top, right, bottom]) = self.input.scene.scissor {
+            let right = right.min(vp.x + vp.width);
+            let bottom = bottom.min(vp.y + vp.height);
+            if left >= right || top >= bottom {
+                return Ok(());
+            }
+            rp.set_scissor_rect(left, top, right - left, bottom - top);
+        }
         rp.set_vertex_buffer(0, vertices.slice(..));
         match indices {
             Some(ib) => {
@@ -1607,6 +1803,31 @@ impl Run<'_> {
         S_OK
     }
 
+    /// SasNoteRunFailureFirstCause は再読み込みまで最初の失敗だけを記録する。
+    fn run_failure(&mut self, command: Option<(usize, u8)>, hr: u32) {
+        let sas = &mut self.effect.sas;
+        if sas.run_failed {
+            return;
+        }
+        let (location, index, name) = match command {
+            Some((index, id)) => (
+                if id == CMD_PASS {
+                    "Pass command loop"
+                } else {
+                    "script command"
+                },
+                index as i32,
+                CMD_NAMES[usize::from(id)],
+            ),
+            None => ("technique pass loop", -1, "PassCommands"),
+        };
+        sas.log.push_str(&format!(
+            "Error: script run failed, effect disabled (runFailed latch): {location}, command {index} ({name}), hr=0x{hr:08X}  {}\n",
+            sas.path
+        ));
+        sas.run_failed = true;
+    }
+
     /// `SasRunTechniqueWalk`: the result, and whether the walk suspended at `ScriptExternal`.
     pub fn walk(&mut self, st: &mut RunState, step: bool) -> (u32, bool) {
         let t = &self.effect.sas.techniques[self.tech];
@@ -1623,7 +1844,7 @@ impl Run<'_> {
             }
             self.restore(st);
             if hr != S_OK {
-                self.effect.sas.run_failed = true;
+                self.run_failure(None, hr);
             }
             return (hr, false);
         }
@@ -1640,7 +1861,7 @@ impl Run<'_> {
                     if let Some(p) = pass {
                         let hr = self.run_pass(p, st);
                         if hr != S_OK {
-                            self.effect.sas.run_failed = true;
+                            self.run_failure(Some((st.command, cmd.id)), hr);
                             self.restore(st);
                             return (hr, false);
                         }
@@ -1678,7 +1899,7 @@ impl Run<'_> {
                 CMD_RT0..=9 => {
                     let hr = self.apply(cmd, st, None);
                     if hr != S_OK {
-                        self.effect.sas.run_failed = true;
+                        self.run_failure(Some((st.command, cmd.id)), hr);
                         self.restore(st);
                         return (hr, false);
                     }

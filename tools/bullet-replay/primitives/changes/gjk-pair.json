@@ -1,0 +1,93 @@
+{
+  "delete-penetration": [
+    [
+      "src/core/gjk_epa.rs",
+      "    if let QueryResult::Success(solution) = penetration(shapes, transforms, guess, true) {\n",
+      "    if let QueryResult::Success(solution) = QueryResult::Failure(Status::Separated) {\n"
+    ]
+  ],
+  "delete-distance-fallback": [
+    [
+      "src/core/gjk_epa.rs",
+      "    } else if let QueryResult::Success(solution) = distance(shapes, transforms, guess) {\n",
+      "    } else if let QueryResult::Success(solution) = QueryResult::Failure(Status::GjkFailed) {\n"
+    ]
+  ],
+  "nonvalid-is-failure": [
+    [
+      "src/core/gjk_epa.rs",
+      "            if epa.evaluate(&mut gjk, guess.negate()) == EpaStatus::Failed {\n",
+      "            if epa.evaluate(&mut gjk, guess.negate()) != EpaStatus::Valid {\n"
+    ]
+  ],
+  "face-tie": [
+    [
+      "src/core/gjk_epa.rs",
+      "            if face.p >= maxp && sqd < mind {\n",
+      "            if face.p >= maxp && sqd <= mind {\n"
+    ]
+  ],
+  "stock-final-distance-gate": [
+    [
+      "src/core/gjk_pair.rs",
+      "    if let Some(mut point) = contact {\n",
+      "    if let Some(mut point) = contact.filter(|p| p.distance < 0.0 || p.distance * p.distance < maximum_distance_squared) {\n"
+    ]
+  ],
+  "rotate-fallback-normal": [
+    [
+      "src/core/gjk_pair.rs",
+      "            PenDepth::Separated(solution) => {\n                query.cached_axis = solution.normal;\n",
+      "            PenDepth::Separated(solution) => {\n                query.cached_axis = transforms[0].basis.apply(solution.normal);\n"
+    ]
+  ],
+  "normalize-fallback-normal": [
+    [
+      "src/core/gjk_pair.rs",
+      "            PenDepth::Separated(solution) => {\n                query.cached_axis = solution.normal;\n",
+      "            PenDepth::Separated(solution) => {\n                query.cached_axis = solution.normal.scale(1.0 / solution.normal.length());\n"
+    ]
+  ],
+  "remove-midpoint": [
+    [
+      "src/core/gjk_pair.rs",
+      "    let offset = transforms[0].origin.add(transforms[1].origin).scale(0.5);\n",
+      "    let offset = Vec3::ZERO;\n"
+    ]
+  ],
+  "fresh-simplex": [
+    [
+      "src/core/gjk_pair.rs",
+      "    let mut check_simplex = false;\n",
+      "    let mut check_simplex = false;\n    let mut fresh = VoronoiSimplexSolver::default();\n    let simplex = &mut fresh;\n"
+    ]
+  ],
+  "erase-cache": [
+    [
+      "src/core/gjk_pair.rs",
+      "    simplex.reset();\n",
+      "    simplex.reset();\n    simplex.cached_p1 = Vec3::ZERO;\n    simplex.cached_p2 = Vec3::ZERO;\n    simplex.cached_v = Vec3::ZERO;\n"
+    ]
+  ],
+  "clear-manifold": [
+    [
+      "src/core/contact.rs",
+      "            PairKind::ConvexConvex => {\n",
+      "            PairKind::ConvexConvex => {\n                self.count = 0;\n"
+    ]
+  ],
+  "strict-manifold-threshold": [
+    [
+      "src/core/contact.rs",
+      "        if distance > self.threshold {\n",
+      "        if distance >= self.threshold {\n"
+    ]
+  ],
+  "float-threshold-sum": [
+    [
+      "src/core/contact.rs",
+      "                let sum = self.shapes[1].margin() as f64\n                    + (self.threshold as f64 + self.shapes[0].margin() as f64);\n",
+      "                let sum = self.shapes[1].margin()\n                    + (self.threshold + self.shapes[0].margin());\n"
+    ]
+  ]
+}

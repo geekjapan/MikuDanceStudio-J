@@ -1,8 +1,7 @@
 # Native simplex snapshots
 
-These snapshots are selected from the existing frozen native Bullet captures in
-`tools/bullet-rust-simplex-check/fixtures`, never from Rust output. The Python
-comparator verifies each selection against a fresh native capture.
+旧版 `95dda43601f68d8b5040f1af07a3170ff35a2aa8` の `tools/bullet-rust-simplex-check/fixtures`
+にある Bullet の計測値から選んだ記録である。現在は [基礎演算の再生](../../../../../tools/bullet-replay/primitives/README.md) で検査する。
 
 The finite selection keeps all 286 structured scenarios and their 4,852 operations
 as one contiguous prefix. This preserves native cache history, including reset

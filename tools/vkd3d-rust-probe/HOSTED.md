@@ -1,101 +1,20 @@
-# Hosted all-unit compiler prototype
+# Rust 版シェーダーコンパイラの照合
 
-The [workflow](../../.github/workflows/vkd3d-rust-probe.yml) now runs one
-complete 24-unit translation, compilation, executable link, and shader
-comparison experiment. This supersedes the four standalone unit jobs; it
-has not been executed for this change. The root reviews and pushes the
-commit before any hosted attempt.
+[専用 CI](../../.github/workflows/vkd3d-rust-probe.yml) と同じ比較を Linux x86-64 GNU で実行する。リポジトリのルートで実行する。Rust 1.95.0、Python 3、GCC 13、Make、Bison、Flex、Perl JSON、XZ、binutils を使う。ネイティブ版は比較対象としてのみロードする。
 
-## Execution contract
-
-| Stage | Bound |
-| --- | --- |
-| Runner | Existing included standard `ubuntu-24.04`, Linux x64 only. |
-| Preparation | 35-minute job; package step 10 minutes, Rust 3, pinned native source/baseline 8, official C2Rust build 12, bundle 2. Job limit caps their aggregate. |
-| Packages | Explicit clang-18, llvm-18-dev, libclang-18-dev, libclang-cpp18-dev retained. apt acquisition uses 3 retries and 30-second HTTP/HTTPS timeouts. |
-| Tool | Official C2Rust `ac687698b6c13491dfec45c6a9ad9e8b4da35227`; Rust 1.95.0. No refactorer, guessed reorganization option, or extra toolchain. |
-| Translation | One call, no filter, `--fail-on-error --edition 2024`, 1,800 seconds. Exact shader/common source paths are checked against `full_compiler.UNITS`, not just a count. |
-| Builds | Raw stable, patched stable, then bootstrap and experimental flags if necessary. Each build/link gets 300 seconds. Native syntax checks remain capped at 120 seconds per unit. |
-| Numeric proof | Native C against actual configured `hlsl.h`, then stable Rust against complete translated layout declarations; each compiler 60 seconds, run 30 seconds. |
-| Runtime | Four shader shapes, VS/PS, shader models 2/3, SPIR-V/D3D assembly/D3D9 bytecode: 48 cases, 30 seconds per process. The 55-minute step and 70-minute job cap aggregate work. |
-| Trigger | Manual dispatch or executable-path push on `w3-shader-full-compiler-probe` only. No PR trigger. |
-| Authority | `contents: read`, checkout credentials disabled, no secrets, publication, deployment, larger runner, or paid service. Root alone pushes/dispatches. |
-| Artifacts | Pinned configured input, installed native baseline, and tool bundle for 1 day; setup and all experiment evidence for 7 days. Cargo targets excluded. |
-
-Preparation reuses `tools/vkd3d/build.sh linux-native` unchanged. The native
-library is solely the comparison oracle. The translated compiler's build
-and executable link use generated Rust and platform libraries, with no
-native vkd3d library on their link command. `ldd` records the executable's
-dependencies. No full local translation/build is part of this continuation.
-
-## Preservation and the parser correction
-
-`rust-raw/` preserves the emitted files byte for byte before license notices
-are restored in `rust/`; `raw_sha256` records every original file.
-`rust-working/` is a separate copy with restored original license notices.
-The existing source/header SHA256 records, syntax checks, extern inventory,
-and LGPL license copy remain. The untouched configured C input is copied.
-Cargo may add lockfiles; generated source bytes must remain unchanged.
-
-Only this known C2Rust output is corrected:
-
-```rust
-offset_of!(hlsl_attribute, args[(*yyvsp.offset(-2isize)).initializer.args_count as usize]) as size_t
+```sh
+export MDS_VKD3D_OUT="$(mktemp -d)"
+export CC=gcc-13 CXX=false
+rustup toolchain install 1.95.0 --profile minimal
+bash tools/vkd3d/build.sh linux-native
+python3 -B tools/vkd3d-rust-probe/check_stable_port.py \
+  "$MDS_VKD3D_OUT/linux-native/lib/libvkd3d-shader.so.1" "$MDS_VKD3D_OUT/comparison"
 ```
 
-Whitespace differences are allowed inside that exact token sequence. Exactly
-one occurrence, the expected `hlsl_src` array element, `size_t = usize`, and
-unsigned count declarations are required. Any mismatch stops patched builds.
-The replacement is the base field offset plus wrapping `size_of::<hlsl_src>()`
-times the index, both represented as `size_t`; it does not assume the element
-is a pointer. The patch receipt includes occurrence counts and both SHA256s.
+[配布ソース](../../rust/ports/vkd3d-shader/SOURCE.md)のハッシュ一覧と24単位の対応を確認し、原本と作業用コピーの双方を独立した出力先にビルドする。安定版で静的ライブラリを実リンクし、共有ライブラリの公開名23件も照合する。試作時のソース修正、ブートストラップ、C++ での再生成は不要。
 
-The native C proof evaluates real `offsetof(struct hlsl_attribute, args[n])`
-for 0, 1, 31, 65535, and UINT_MAX. Stable Rust checks the actual translated
-layout and every result. A failed proof blocks patched compilation. The
-UINT_MAX case follows the grammar's unsigned argument count; no out-of-range
-memory access is performed. This evidence does not establish other C ABI
-layouts or another target's pointer width.
+正常系は4種類の入力、頂点とピクセル、モデル2と3、出力3形式の48件。すべてで成功、空でない出力のバイト一致、診断一致を要求する。負例は2件とも -4 と空出力を要求し、E2004 と E5013 を区別する。作業用コピーではケースの順とライブラリの順を逆にして再試行し、出力、API 戻り値、診断を再照合する。記録は comparison/{original,working}/matrix に残る。
 
-## Link and comparison
+## 判定の範囲
 
-After an all-unit static library exists, `nm` records defined and undefined
-archive symbols. Those raw undefined entries include references resolved by
-other archive members, and are not all final external dependencies. The
-standalone Rust `shader_driver.rs` links the real public compile/free C ABI
-exports from that archive, plus system math/thread/dynamic-loader libraries.
-The actual linker result/log decides executable closure. If compilation does
-not produce an archive, link and symbol evidence are explicitly unavailable.
-
-The same executable invokes the pinned native library via `dlopen` only in
-its native comparison process. Its translated mode calls linked Rust exports.
-The deterministic matrix covers c4 uniforms, helpers, branches, struct IO,
-VS/PS and shader models 2/3. It compares return codes, diagnostics and output
-bytes. Nonempty output and success on both sides are required: matching
-unsupported-target rejections are failures. Process crashes/timeouts remain
-failures. Scan/reflection and GPU execution are explicitly `not_run`.
-
-## Status and acceptance
-
-Raw stable builds clear inherited bootstrap, Rust flags and compiler wrappers.
-All failures are retained. No feature attributes, real compiler functions,
-variadic definitions or foreign types are removed or stubbed. Bootstrap and
-experimental flags are recorded and remain prototype-only.
-
-Statuses distinguish `incomplete`, `syntax_failure`, `translation_failure`,
-`compiler_failure`, `patch_failure`, `linker_failure`, `runtime_unverified`,
-and `prototype_success`. A successful patched/bootstrap link and full matrix
-still yields only `prototype_success`. The all-unit validator checks exact
-input and translated inventories and always fails production stable acceptance
-for this experiment. A red hosted gate is expected until the faithful stable
-migration is independently complete; it must not be reported as stable PASS.
-
-Known gaps remain real c_variadic definitions, glibc extern types, other
-emitted compiler errors not reached previously, C runtime dependencies,
-unsafe aliasing/lifetimes/mutable statics, scan/reflection, Windows x64,
-Linux ARM64, and full Apple Silicon compiler acceptance. The unavailable
-2023 refactorer is not a Rust-2024 solution.
-
-Local checks are Python unit tests, actionlint, rustfmt, shell syntax, diff
-whitespace, and the tiny saved-parser native C/Rust numeric check. Configuration
-and those checks do not establish hosted translation, linkage, or semantics.
+旧版 b749b454ee4ca6011bfc07a8fbb6ac56c78eb704 にある C2Rust 実験では変換に失敗した。試作出力を拒否する validate.py の判定は維持する。今回の検査は監査可能な既存の Rust ソースを対象とし、C2Rust での再生成成功や全ターゲットでの本番採用を示すものではない。アプリの配布設定は変更しない。

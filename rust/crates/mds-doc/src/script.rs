@@ -44,33 +44,21 @@ pub struct Runner<H = Document> {
     /// The self-shadow range edit (561), once a script typed into it.
     shadow_range: Option<String>,
     gravity_open: bool,
-    /// The dialog the `dialog` lines drive, while it is open.
+    /// A modal dialog takes precedence over the two independent modeless windows.
     dialog: Option<Dialog>,
+    english: Option<EnglishDialog>,
+    physics: Option<PhysicsDialog>,
     frames: FrameLoop,
 }
 
 /// The dialogs of the `... open` commands.
 enum Dialog {
-    /// Menu 262, modeless.
-    Physics(PhysicsDialog),
-    /// Menu 259, modeless.
-    English(EnglishDialog),
     /// Menus 288 and 289, modal.
     ModelOrder(ModelOrderDialog),
     /// Menu 249, modal.
     AccessoryOrder(AccessoryOrderDialog),
     /// Button 442, modal.
     OutsideParent(OutsideParentDialog),
-}
-
-impl Dialog {
-    /// The frame loop does not run while a modal dialog is up.
-    fn modal(&self) -> bool {
-        matches!(
-            self,
-            Dialog::ModelOrder(_) | Dialog::AccessoryOrder(_) | Dialog::OutsideParent(_)
-        )
-    }
 }
 
 impl Default for Runner {
@@ -200,6 +188,8 @@ impl<H: Host> Runner<H> {
             shadow_range: None,
             gravity_open: false,
             dialog: None,
+            english: None,
+            physics: None,
             frames: FrameLoop::default(),
         }
     }
@@ -234,11 +224,11 @@ impl<H: Host> Runner<H> {
     }
 
     pub fn model_dialog_open(&self) -> bool {
-        matches!(self.dialog, Some(Dialog::Physics(_) | Dialog::English(_)))
+        !self.modal() && (self.english.is_some() || self.physics.is_some())
     }
 
     pub fn modal(&self) -> bool {
-        self.dialog.as_ref().is_some_and(Dialog::modal)
+        self.dialog.is_some()
     }
 
     pub fn step(
@@ -687,10 +677,16 @@ impl<H: Host> Runner<H> {
             ["undo"] => Command::Undo,
             ["redo"] => Command::Redo,
             ["physics", "model", "open"] => {
-                return self.open(|doc| Ok(Dialog::Physics(PhysicsDialog::open(doc)?)));
+                if self.physics.is_none() {
+                    self.physics = Some(PhysicsDialog::open(self.doc.borrow_mut())?);
+                }
+                return Ok(Vec::new());
             }
             ["english", "open"] => {
-                return self.open(|doc| Ok(Dialog::English(EnglishDialog::open(doc)?)));
+                if self.english.is_none() {
+                    self.english = Some(EnglishDialog::open(self.doc.borrow_mut())?);
+                }
+                return Ok(Vec::new());
             }
             ["model", which @ ("draw" | "calc"), "order", "open"] => {
                 let calc = *which == "calc";
@@ -711,16 +707,7 @@ impl<H: Host> Runner<H> {
                 return self.open(|doc| Ok(Dialog::OutsideParent(OutsideParentDialog::open(doc)?)));
             }
             ["dialog", rest @ ..] => {
-                let closed = match self.dialog.as_mut().ok_or("no dialog is open")? {
-                    Dialog::Physics(d) => d.run(self.doc.borrow_mut(), rest)?,
-                    Dialog::English(d) => d.run(self.doc.borrow_mut(), rest)?,
-                    Dialog::ModelOrder(d) => d.run(self.doc.borrow_mut(), rest)?,
-                    Dialog::AccessoryOrder(d) => d.run(self.doc.borrow_mut(), rest)?,
-                    Dialog::OutsideParent(d) => d.run(&mut self.doc, rest)?,
-                };
-                if closed {
-                    self.dialog = None;
-                }
+                self.dialog_step(rest)?;
                 return Ok(Vec::new());
             }
             ["view", "drag", button, modifier, dx, dy] => {
@@ -752,7 +739,7 @@ impl<H: Host> Runner<H> {
                 return Ok(Vec::new());
             }
             ["physics", "drag", what, axis, modifier, dy] => {
-                let Some(Dialog::Physics(d)) = self.dialog.as_mut() else {
+                let Some(d) = self.physics.as_mut() else {
                     return Err("the physics model dialog is not open".into());
                 };
                 if self.doc.borrow().camera_mode() {
@@ -836,6 +823,39 @@ impl<H: Host> Runner<H> {
         };
         self.doc.apply_command(cmd)?;
         Ok(Vec::new())
+    }
+
+    /// `ModelessDialog` in script_mode.cpp permits opening both windows, but
+    /// needs an unambiguous destination for each `dialog` command.
+    fn dialog_step(&mut self, rest: &[&str]) -> Result<(), String> {
+        if let Some(dialog) = &mut self.dialog {
+            let closed = match dialog {
+                Dialog::ModelOrder(d) => d.run(self.doc.borrow_mut(), rest)?,
+                Dialog::AccessoryOrder(d) => d.run(self.doc.borrow_mut(), rest)?,
+                Dialog::OutsideParent(d) => d.run(&mut self.doc, rest)?,
+            };
+            if closed {
+                self.dialog = None;
+            }
+            return Ok(());
+        }
+        match (&mut self.english, &mut self.physics) {
+            (Some(_), Some(_)) => {
+                return Err("both the English name and the physics model dialogs are open".into());
+            }
+            (Some(d), None) => {
+                if d.run(self.doc.borrow_mut(), rest)? {
+                    self.english = None;
+                }
+            }
+            (None, Some(d)) => {
+                if d.run(self.doc.borrow_mut(), rest)? {
+                    self.physics = None;
+                }
+            }
+            (None, None) => return Err("no dialog is open".into()),
+        }
+        Ok(())
     }
 
     fn open(

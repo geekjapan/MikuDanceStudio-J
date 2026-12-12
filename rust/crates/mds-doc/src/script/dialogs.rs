@@ -398,13 +398,20 @@ impl EnglishDialog {
 
     pub(super) fn run(&mut self, doc: &mut Document, w: &[&str]) -> Result<bool, String> {
         match w {
-            ["text", c, t] => {
+            [op @ ("text" | "edit"), c, t] => {
                 let k = ENGLISH_EDITS
                     .iter()
                     .position(|id| id == c)
                     .ok_or("not ported")?;
                 self.texts[k] = t.to_string();
+                // Only the four name edits have EnglishNameEditSubclassProc.
+                // Enter commits those immediately. The comment waits for close.
+                if *op == "edit" && k != 1 {
+                    self.commit(doc, k)?;
+                }
             }
+            // BN_CLICKED on an edit control is ignored by EnglishNameDlgProc.
+            ["click", c] if ENGLISH_EDITS.contains(c) => {}
             // `SelectEnglishNameBone`, `Morph`, `Group` (364-450): the box
             // of the old entry committed, then the new entry shown.
             ["select", c @ ("669" | "673" | "677"), i] => {

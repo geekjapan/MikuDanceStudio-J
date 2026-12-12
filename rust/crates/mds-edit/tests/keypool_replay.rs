@@ -61,16 +61,22 @@ fn replay_section(lines: &mut Lines, alphabet: &[Op], start: Model) -> (usize, u
             "state {id} differs after {}\n  C++ : {expected:#?}\n  Rust: {got:#?}",
             trace(&tree, id)
         );
-        snapshots.insert(snapshot(&model.tracks), id);
+        assert!(
+            snapshots.insert(snapshot(&model.tracks), id).is_none(),
+            "duplicate state {id}"
+        );
         let lines = state_lines(&model);
         states.push(State { model, lines });
     }
 
     // T lines: the successor of every state under every command.
     let (mut transitions, mut cuts) = (0, 0);
+    let mut next_id = 0;
     while let Some(l) = lines.next_if(|l| l.starts_with("T ")) {
         let f: Vec<&str> = l.split(' ').collect();
         let id: usize = f[1].parse().unwrap();
+        assert_eq!(id, next_id, "transition ids are consecutive");
+        next_id += 1;
         assert_eq!(f.len() - 2, alphabet.len());
         for (c, to) in f[2..].iter().enumerate() {
             let mut m = states[id].model.clone();
@@ -122,24 +128,22 @@ fn rust_operations_reproduce_the_cpp_dump() {
     }
 
     assert_eq!(alphabet.len(), 49);
-    let mut configs = 0;
-    while let Some(l) = lines.next_if(|l| l.starts_with("config ")) {
-        let f: Vec<i32> = l.split(' ').skip(1).map(|v| v.parse().unwrap()).collect();
+    for (auto, physics, mode) in [(0, 0, 2), (1, 1, 2), (1, 0, 1), (0, 1, 0)] {
+        let l = format!("config {auto} {physics} {mode}");
+        assert_eq!(lines.next(), Some(l.as_str()));
         let mut start = Model {
             tracks: Tracks::new(&rig()),
             rig: rig(),
             extra: extra(),
         };
-        start.rig.auto_interpolation = f[0] != 0;
-        start.extra.physics_checkbox = f[1] != 0;
-        start.extra.physics_mode = f[2];
+        start.rig.auto_interpolation = auto != 0;
+        start.extra.physics_checkbox = physics != 0;
+        start.extra.physics_mode = mode;
         let (states, transitions, cuts) = replay_section(&mut lines, &alphabet, start);
         println!(
             "keypool replay, {l}: {states} states and {transitions} transitions compared ({cuts} cut at the window bound)"
         );
         assert_eq!((states, transitions, cuts), (12_319, 121_814, 0), "{l}");
-        configs += 1;
     }
     assert_eq!(lines.next(), None, "unparsed lines at the end of the dump");
-    assert_eq!(configs, 4, "configurations in the dump");
 }

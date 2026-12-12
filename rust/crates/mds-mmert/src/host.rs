@@ -46,7 +46,7 @@ use crate::control::{Controls, Object};
 use crate::emm::Assignment;
 use crate::model::STRIDE;
 use crate::scene::{turn_binding, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
-use crate::{DrawInput, Effect, Gpu, Model, Scene, Target};
+use crate::{DrawInput, Effect, Gpu, LoadError, Model, Scene, Target};
 
 /// MMEffect `SasMmdPass`: the draw modes `plan::select` takes.
 const PASS_OBJECT: i32 = 0;
@@ -122,6 +122,15 @@ impl Loaded {
 struct Binding {
     turn: Option<(usize, usize)>, // the declaring effect's stable id and resource index
     subset: i32,
+}
+
+/// 内容が不正な FX も、割り当ての解除か再読み込みまでは同じ警告を繰り返さない。
+struct Rejected {
+    file: PathBuf,
+    stamp: Option<SystemTime>,
+    owner: usize,
+    binding: Binding,
+    active: bool,
 }
 
 /// An `OFFSCREENRENDERTARGET` of a loaded effect: a tab of the mapping dialog
@@ -232,6 +241,7 @@ pub struct Host {
     objects: Vec<Item>,
     /// The assigned effects, then those the offscreen turns load.
     effects: Vec<Loaded>,
+    rejected: Vec<Rejected>,
     next_effect: usize,
     standard: Option<Standard>,
     blit: Option<Blit>,
@@ -341,6 +351,7 @@ impl Host {
             backbuffer,
             objects: Vec::new(),
             effects: Vec::new(),
+            rejected: Vec::new(),
             next_effect: 0,
             standard: None,
             blit: None,
@@ -426,7 +437,7 @@ impl Host {
     /// Drops the effects whose file changed on disk since they loaded: those load again at the
     /// next frame. Returns how many.
     pub fn reload_changed(&mut self) -> usize {
-        let before = self.effects.len();
+        let before = self.effects.len() + self.rejected.len();
         let mut removed = std::collections::HashSet::new();
         self.effects.retain(|l| {
             let changed = stamp(&l.file) != l.stamp
@@ -438,7 +449,14 @@ impl Host {
             }
             !changed
         });
-        before - self.effects.len()
+        self.rejected.retain(|l| {
+            stamp(&l.file) == l.stamp
+                && !l
+                    .binding
+                    .turn
+                    .is_some_and(|(owner, _)| removed.contains(&owner))
+        });
+        before - self.effects.len() - self.rejected.len()
     }
 
     /// The last frame into `dst`, a texture of the target's size with `RENDER_ATTACHMENT` usage
@@ -470,6 +488,14 @@ impl Host {
             self.effects[i].active = true;
             return Some(i);
         }
+        if let Some(previous) = self
+            .rejected
+            .iter_mut()
+            .find(|l| l.file == file && l.owner == owner && l.binding == binding)
+        {
+            previous.active = true;
+            return None;
+        }
         // 自分へ戻る DefaultEffect は無限に別インスタンスを作らず、通常描画に戻す。
         let mut ancestor = binding.turn;
         while let Some((id, _)) = ancestor {
@@ -494,6 +520,13 @@ impl Host {
         // ApplySubsetEffectToModel は読込失敗時にダイアログを出さず、
         // その材質をモデル全体の割り当てで描く。欠損ファイルは EMM 読込時に検出する。
         let optional = binding.turn.is_none() && binding.subset >= 0;
+        let rejected = || Rejected {
+            file: file.to_owned(),
+            stamp: stamp(file),
+            owner,
+            binding,
+            active: true,
+        };
         match Effect::load_reporting(gpu, vk, file, root, self.backbuffer, &mut |line| {
             report.shader_warning(file, line);
         }) {
@@ -505,6 +538,7 @@ impl Host {
                     report.load_failure(file, e, optional);
                 }
                 if optional && (effect.sas.has_errors || effect.hlsl_error.is_some()) {
+                    self.rejected.push(rejected());
                     return None;
                 }
                 if first {
@@ -525,6 +559,10 @@ impl Host {
             }
             Err(e) => {
                 report.load_failure(file, &e.to_string(), optional);
+                // 読めないファイルや一時的なリソース不足は次のフレームで再試行する。
+                if matches!(e, LoadError::Rejected(_)) {
+                    self.rejected.push(rejected());
+                }
                 None
             }
         }
@@ -685,6 +723,9 @@ impl Host {
 
         // The assigned effects, loaded: (object, effect) per distinct file of each object.
         for l in &mut self.effects {
+            l.active = false;
+        }
+        for l in &mut self.rejected {
             l.active = false;
         }
         let mut assigned: Vec<(usize, usize)> = Vec::new();
@@ -915,6 +956,7 @@ impl Host {
             }
         }
         self.effects.retain(|l| l.active);
+        self.rejected.retain(|l| l.active);
         for l in &mut self.effects {
             l.effect.tick_animes(gpu, scene.time);
             // MmeFlushSasLogDelta。実行エラーはログにだけ追加し、出力は続ける。

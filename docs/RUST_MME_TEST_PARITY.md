@@ -20,7 +20,7 @@
 | `mme_posteffect_message_test.cpp` | **一部**。旧版の `MmeSnapshotMainTargets` が失敗した場合の和英メッセージ、HRESULT、Win32 のモーダル属性に対応する描画面退避処理は wgpu 側に未実装。`mds-mmert/src/host.rs` は通知の重複抑止と履歴を検査。`app_mme/probe.rs` の `script_failure_is_latched_but_keeps_the_native_dump_and_bound_parameters` では別の失敗経路である SAS 実行失敗のログと継続を確認。 |
 | `mme_ray_smoke_test.cpp` | `mds-mme/tests/plans.rs` と `mmert/corpus.rs` で実物の `ray.fx` を旧プランと照合。39 リソース、選択された技法 `DeferredLighting`、中断・再開と 31 回の `Draw=Buffer` が基準。実行できなかったパスは `skipped` として数える。 |
 | `mme_regression.cpp` | **一部**。`mds-mmert/src/control.rs` で名前表、同順位、大小文字、符号付き境界を確認。`mmert/control.rs` で単位行列、`mmert/host.rs` で材質分割と通常描画への復帰を確認。D3DXMesh の vtable、属性表の重複 ID、Lock/Unlock と失敗 HRESULT は Rust のメッシュが公開していない。 |
-| `mme_shader_message_test.cpp` | `mds-mme/tests/shader_messages.rs` で VS/PS の混在、PS 欠落、一致、技法選択、Script エラーとの順番を確認。`app_mme/probe.rs` で全体と材質だけの計 16 条件を実行する。混在単独では SAS を拒否せず、画面には通知し、非対話の旧形式出力は止める。D3D9 の `SkipValidation` は未対応。 |
+| `mme_shader_message_test.cpp` | `mds-mme/tests/shader_messages.rs` で VS/PS の混在、PS 欠落、一致、技法選択、Script エラーとの順番を確認。`app_mme/probe.rs` で全体と材質だけの計 16 条件を実行する。混在単独では SAS を拒否せず、画面には通知し、非対話の旧形式出力は止める。`app_mme/menu.rs` では混在と Script 不正が重なる場合、確認を一度閉じると次のフレームには出ず、明示的な再読み込みとファイル更新で再度通知されることを検査。D3D9 の `SkipValidation` は未対応。 |
 | `mme_snapshot_cache_test.cpp` | **一部**。`app_mme/window.rs` で A→同じ A→B→A、外部が保持する A の画素、再初期化後の画素を検証。旧版の複数カラー面・深度面のキャッシュ、編集・再生ごとの借用、失敗時のゲートと D3D9 Reset は未移植。 |
 | `embedded_mme_resources_test.cpp` | **一部**。`app_mme/menu.rs` と `mds-app/tests/ui_coverage.rs` で egui のメニュー、割り当て、ログ、About の操作を検査。Win32 のメニュー、ダイアログ、アイコン群と各画像 ID、RCDATA 117/118、マニフェストの PE 資源検査は旧版固有。 |
 

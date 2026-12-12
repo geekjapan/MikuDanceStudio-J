@@ -569,3 +569,95 @@ fn reused_slot_does_not_inherit_the_removed_models_effect_or_turn_overrides() {
     assert!(editor.mme.offscreen[&target].is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_failed_effect_does_not_reopen_an_acknowledged_shader_warning_each_frame() {
+    use egui::{Event, Key, LayerId, Modifiers, RawInput};
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter");
+        return;
+    };
+    let lib = vkd3d_lib();
+    if let Err(e) = mds_shader::vkd3d::Vkd3d::open(&lib) {
+        eprintln!("SKIP: {e}");
+        return;
+    }
+    let (mut editor, dir) = control("shader-retry");
+    editor.mme.vkd3d = Some(lib);
+    let file = dir.join("mmegold/control.fx");
+    let mut invalid = std::fs::read(&file).unwrap();
+    for (before, after) in [
+        ("ps_3_0 PS()", "ps_2_0 PS()"),
+        ("pass P0 {", "pass P0 <int Script=1;> {"),
+    ] {
+        let pos = invalid
+            .windows(before.len())
+            .position(|w| w == before.as_bytes())
+            .unwrap();
+        invalid.splice(pos..pos + before.len(), after.bytes());
+    }
+    std::fs::write(&file, invalid).unwrap();
+    let size = [160, 90];
+    let target = super::window::target(&gpu, size);
+    let gui = egui::Context::default();
+    // 同一内容のまま描画するときの警告は一度だけ。明示的な再読み込みと自動更新も試す。
+    for attempt in 0..3 {
+        if attempt == 1 {
+            editor.mme.unload();
+        }
+        if attempt == 2 {
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+            assert_eq!(editor.mme.reload_changed(), 1);
+        }
+        for frame in 0..5 {
+            let view = editor.view(frame, size, 0.).unwrap();
+            editor
+                .mme
+                .render_into(
+                    gpu.device(),
+                    gpu.queue(),
+                    &editor.doc,
+                    &editor.physics,
+                    &view,
+                    &target,
+                )
+                .unwrap();
+            let mut input = RawInput::default();
+            if frame == 1 {
+                for pressed in [true, false] {
+                    input.events.push(Event::Key {
+                        key: Key::Escape,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            let mut status = String::new();
+            let mut out = gui.run_ui(input, |ui| {
+                let mut c = ctx(&mut editor, &mut status);
+                c.egui = Some(gui.clone());
+                mds_app::ui::mme::pass(ui, &mut c);
+            });
+            out.textures_delta.clear();
+            let blocked = gui.memory(|m| !m.is_above_modal_layer(LayerId::background()));
+            assert_eq!(blocked, frame <= 1, "frame {frame}");
+        }
+        assert_eq!(editor.mme.reload_changed(), 0);
+        let attempts = editor
+            .mme
+            .log
+            .borrow()
+            .iter()
+            .filter(|line| line.starts_with("Loading effect file:") && line.ends_with("control.fx"))
+            .count();
+        assert_eq!(attempts, attempt + 1);
+    }
+}

@@ -316,6 +316,10 @@ fn render_to_picture_writes_the_frame() {
     let mut e = Editor::open(&fixtures().join("swing600-nophys.pmm")).unwrap();
     answer(Some(out.join("frame")));
     run(&mut e, "menu:276").unwrap();
+    let bmp = std::fs::read(out.join("frame.bmp")).unwrap();
+    assert!(bmp.starts_with(b"BM"));
+    answer(Some(out.join("frame.png")));
+    run(&mut e, "menu:276").unwrap();
     let data = std::fs::read(out.join("frame.png")).unwrap();
     let info = png::Decoder::new(std::io::Cursor::new(data))
         .read_info()

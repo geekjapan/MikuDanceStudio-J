@@ -266,12 +266,12 @@ const SAVE_AVI: Dialog = Dialog {
     folder: "user",
     save: true,
 };
-/// The C++ writes any D3DX picture format; this port writes PNG.
+/// 既定の拡張子は旧版の lpstrDefExt と同じ bmp。
 const SAVE_PICTURE: Dialog = Dialog {
     title: "画像ファイルに出力",
     title_en: "render to picture file",
-    filter: "PNG files(*.png)",
-    ext: &["png"],
+    filter: "All picture formats",
+    ext: mds_render::still::EXTENSIONS,
     folder: "user",
     save: true,
 };
@@ -682,7 +682,7 @@ fn render_picture(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 /// Menu 276: the frame on screen at the render size (menu 212, `settings.render_width` and
-/// `render_height`) with the frame dump's 8x pattern, as a PNG. The C++ opens a recording window
+/// `render_height`) with the frame dump's 8x pattern. The C++ opens a recording window
 /// at that size and writes the back buffer through D3DX.
 pub fn render_picture_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
     let size = ctx.editor.output_size();
@@ -692,7 +692,10 @@ pub fn render_picture_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
         .with_stage(size, &mds_render::SAMPLES_8X, |f, st| {
             mds_render::render_frame_with(&gpu, f, st)
         })??;
-    write(path, &mds_render::encode_png(size[0], size[1], &px))
+    write(
+        path,
+        &mds_render::still::encode(path, size[0], size[1], &px)?,
+    )
 }
 
 // ---- recording, WAV switches ----

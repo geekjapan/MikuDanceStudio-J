@@ -57,6 +57,7 @@ mod png;
 pub mod probe;
 mod renderer;
 pub mod scene;
+pub mod still;
 mod texture;
 mod view;
 

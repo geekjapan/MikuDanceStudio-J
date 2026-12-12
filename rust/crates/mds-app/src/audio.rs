@@ -70,6 +70,7 @@ pub fn frame_bytes(wave: &Wave, start: usize, k: u32, fps: f32) -> Range<usize> 
 struct Player {
     on_frame_move: bool,
     muted: bool,
+    volume_db100: i32,
     feed: Arc<Mutex<Feed>>,
     #[cfg(feature = "audio")]
     stream: Option<cpal::Stream>,
@@ -84,6 +85,8 @@ enum Feed {
         bytes: Range<usize>,
         #[cfg(feature = "audio")]
         position: u64,
+        #[cfg(feature = "audio")]
+        gain: f32,
     },
     Unavailable,
 }
@@ -112,6 +115,41 @@ pub fn muted() -> bool {
 
 pub fn set_muted(on: bool) {
     PLAYER.with_borrow_mut(|p| p.muted = on);
+}
+
+/// SetFrameNormalized (0x4C2B80)。元の float 格納と整数への切り捨てを再現する。
+/// IDirectSoundBuffer の +0x3C (x86) / +0x78 (x64) は SetVolume、単位は 1/100 dB。
+fn volume_db100(level: u8) -> i32 {
+    match level {
+        0 => -10_000,
+        100.. => 0,
+        _ => {
+            let fraction = (f64::from(level) / 100.) as f32;
+            let log = f64::from(fraction).log10() as f32;
+            (f64::from(log) * f64::from(33.2f32) * 100.) as i32
+        }
+    }
+}
+
+#[cfg(feature = "audio")]
+fn output_gain(db100: i32) -> f32 {
+    if db100 == -10_000 {
+        0.
+    } else {
+        10.0f32.powf(db100 as f32 / 2000.)
+    }
+}
+
+/// 再生中は読み出し位置を保ったまま次の出力バッファから変更する。
+pub(crate) fn set_volume(level: u8) {
+    let db100 = volume_db100(level);
+    PLAYER.with_borrow_mut(|p| p.volume_db100 = db100);
+    #[cfg(feature = "audio")]
+    with_feed(|feed| {
+        if let Feed::Playing { gain, .. } = feed {
+            *gain = output_gain(db100);
+        }
+    });
 }
 
 /// 出力中の区間。デバイスを開く前は、最後に指定した区間を返す。
@@ -147,6 +185,8 @@ pub fn play(wave: &Arc<Wave>, bytes: Range<usize>) {
             bytes: start..align(bytes.end).max(start),
             #[cfg(feature = "audio")]
             position: 0,
+            #[cfg(feature = "audio")]
+            gain: PLAYER.with_borrow(|p| output_gain(p.volume_db100)),
         };
     });
 }
@@ -267,6 +307,7 @@ mod device {
                 wave,
                 bytes,
                 position,
+                gain,
             } = self
             else {
                 return;
@@ -296,7 +337,7 @@ mod device {
                         [a, b, c, d] => i32::from_le_bytes([a, b, c, d]) as f32 / 2147483648.0,
                         _ => unreachable!(),
                     };
-                    *sample = T::from_sample(v);
+                    *sample = T::from_sample(v * *gain);
                 }
                 *position += u64::from(fmt.samples_per_sec);
             }
@@ -332,6 +373,90 @@ mod tests {
         f.extend(data.to_le_bytes());
         f.extend_from_slice(bytes);
         Arc::new(Wave::from_bytes(f).unwrap())
+    }
+
+    #[test]
+    fn volume_follows_the_original_float_stores_and_truncation() {
+        for (level, db100) in [
+            (0, -10_000),
+            (1, -6640),
+            (2, -5640),
+            (5, -4319),
+            (10, -3320),
+            (15, -2735),
+            (20, -2320),
+            (25, -1998),
+            (33, -1598),
+            (40, -1321),
+            (50, -999),
+            (60, -736),
+            (70, -514),
+            (75, -414),
+            (80, -321),
+            (85, -234),
+            (90, -151),
+            (99, -14),
+            (100, 0),
+            (255, 0),
+        ] {
+            assert_eq!(volume_db100(level), db100, "{level}");
+        }
+    }
+
+    #[cfg(feature = "audio")]
+    #[test]
+    fn slider_updates_the_running_wave_without_seeking_or_changing_recorded_pcm() {
+        use crate::ui::{view, Ctx};
+        let mut editor = crate::editor::Editor::empty();
+        let mut status = String::new();
+        let mut ctx = Ctx {
+            editor: &mut editor,
+            now_ms: 0,
+            egui: Some(egui::Context::default()),
+            viewport: None,
+            status: &mut status,
+        };
+        // 旧版では上端 0 が最大音量。読み込み前の指定も再生開始時に反映する。
+        view::set_frame_volume(&mut ctx, 50).unwrap();
+        let source: Vec<_> = [192u8, 64, 160, 32]
+            .into_iter()
+            .cycle()
+            .take(8000)
+            .collect();
+        let w = pcm(8000, 8, 1, &source);
+        ctx.editor.wave = Some(w.clone());
+        ctx.editor.options.stop_frame = 4;
+        ctx.editor.options.looped = true;
+        ctx.editor.toggle_play(0).unwrap();
+        let next = || {
+            let mut out = [0f32];
+            with_feed(|f| f.fill(&mut out, 8000, 1));
+            out[0]
+        };
+        assert!((next() - 0.15829602).abs() < 1e-6);
+        view::set_frame_volume(&mut ctx, 100).unwrap();
+        assert_eq!(next(), 0.);
+        view::set_frame_volume(&mut ctx, 0).unwrap();
+        assert_eq!(next(), 0.25);
+        view::set_frame_volume(&mut ctx, 75).unwrap();
+        assert!((next() + 0.07517289).abs() < 1e-6);
+        assert!(ctx.editor.playing());
+        assert_eq!(w.pcm(), source);
+        assert!(!ctx.editor.modified);
+        // ループ時の再開とフレーム送りは同じ音量を使う。
+        ctx.editor.pump(0).unwrap();
+        ctx.editor.pump(500).unwrap();
+        assert!(ctx.editor.playing());
+        assert!((next() - 0.05011526).abs() < 1e-6);
+        ctx.editor.toggle_play(501).unwrap();
+        assert_eq!(next(), 0.);
+        set_on_frame_move(true);
+        frame_moved(Some(&w), 1);
+        assert!((next() - 0.05011526).abs() < 1e-6);
+        set_muted(true);
+        play_from(Some(&w), 0.);
+        view::set_frame_volume(&mut ctx, 0).unwrap();
+        assert_eq!(next(), 0.);
     }
 
     #[test]

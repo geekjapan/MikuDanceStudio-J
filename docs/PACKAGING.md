@@ -31,7 +31,9 @@ export MDS_VKD3D_OUT="$MDS_PACKAGE_OUT/vkd3d"
 bash tools/package/package.sh linux-amd64
 ```
 
-Linux arm64 は `linux-arm64`、Mac 上の macOS 版は `macos` を指定します。Linux ホストで既に同じターゲットの vkd3d-shader、適用パッチの記録（`share/vkd3d/patches/`）、ソースアーカイブがある場合は `bash tools/package/package.sh linux-amd64 --native` でホストの Rust を使えます。ビルドには Clang、pkg-config、ALSA、libudev、Wayland の開発用パッケージを用意します。ネイティブビルドで必要な glibc はホスト環境に依存します。
+Linux arm64 は `linux-arm64`、Mac 上の macOS 版は `macos` を指定します。macOS では Xcode のコマンドラインツールと Bison 3 以上を使用します。Perl の JSON モジュールがない場合は、ビルド中に JSON 4.10 の SHA-256 を照合して作業フォルダーに展開します。
+
+Linux ホストで既に同じターゲットの vkd3d-shader、適用パッチの記録（`share/vkd3d/patches/`）、ソースアーカイブがある場合は `bash tools/package/package.sh linux-amd64 --native` でホストの Rust を使えます。ビルドには Clang、pkg-config、ALSA、libudev、Wayland の開発用パッケージを用意します。ネイティブビルドで必要な glibc はホスト環境に依存します。
 
 Windows 版の DLL は Linux などの Docker ホストで `bash tools/vkd3d/build.sh windows` を実行して用意します。生成した `$MDS_VKD3D_OUT/windows/bin/*.dll` を Windows ホストの `out/vkd3d` に置き、MSVC x64 ツールチェーンと Python を使える PowerShell から実行します。既定機能と `dxopenni` 付きの両方をビルドし、後者を梱包します。
 

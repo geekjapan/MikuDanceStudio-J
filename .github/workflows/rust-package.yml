@@ -114,7 +114,7 @@ jobs:
           if-no-files-found: error
 
   unix:
-    if: ${{ !inputs.release-tag }}
+    if: github.event_name == 'pull_request' && !inputs.release-tag
     needs: source
     strategy:
       fail-fast: false
@@ -132,8 +132,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
+      - name: PR のコミットを準備ジョブと照合
+        env:
+          EXPECTED_COMMIT: ${{ needs.source.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'

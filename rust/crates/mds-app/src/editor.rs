@@ -390,13 +390,18 @@ impl Editor {
         }
         let now = Files::of(&self.doc);
         if bodies {
-            // `CommitPhysicsEdits` puts the edited bodies into the world: it is built again from
-            // the edited PMDs.
+            // Rebuild the world with the edited model's current records.
             for (m, f) in self.doc.pmm.models.iter().zip(&self.doc.models) {
-                if let ModelFile::Pmd(pmd) = f {
-                    let bytes = pmd.write().map_err(|e| e.to_string())?;
-                    self.loaded.insert(m.path.text.clone(), bytes);
+                if m.slot != self.doc.pmm.selected_model_slot {
+                    continue;
                 }
+                let bytes = match f {
+                    ModelFile::Pmd(pmd) => pmd.write(),
+                    ModelFile::Pmx(pmx) => pmx.write(),
+                    ModelFile::Missing => continue,
+                }
+                .map_err(|e| e.to_string())?;
+                self.loaded.insert(m.path.text.clone(), bytes);
             }
         }
         if now.models != files.models || bodies {

@@ -252,6 +252,10 @@ pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
     presses.sort_by_key(|&(order, _)| order);
     presses.dedup_by_key(|(order, _)| *order);
     for (_, chord) in presses {
+        // フレーム送りで録画している間は再生切り替えと別フレームへの貼り付けを送らない。
+        if ctx.editor.recording.is_some() && matches!(chord, "P" | "F") {
+            continue;
+        }
         let mode = match ctx.editor.doc.pmm.settings.options[0] {
             0 => "model-mode",
             _ => "camera-mode",

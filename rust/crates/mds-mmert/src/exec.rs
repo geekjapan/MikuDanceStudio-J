@@ -417,6 +417,9 @@ impl Effect {
             return Err(LoadError::Rejected(sas.log));
         }
         for r in &sas.resources {
+            if r.uses_texture_shader() {
+                crate::texture_shader::compile(vk, &fx, r)?;
+            }
             if let (SEM_ANIMATED, Some(file)) = (r.semantic, &r.resource_file) {
                 Anime::open(file).map_err(LoadError::Resource)?;
             }
@@ -465,6 +468,16 @@ impl Effect {
             .map(|r| resource::create(gpu, r))
             .collect::<Result<Vec<_>, _>>()
             .map_err(LoadError::Resource)?;
+        for (r, c) in sas.resources.iter().zip(&created) {
+            if r.uses_texture_shader() {
+                let shader = crate::texture_shader::compile(vk, &fx, r)?;
+                let tex = c
+                    .as_ref()
+                    .and_then(|c| c.texture.as_ref())
+                    .ok_or_else(|| LoadError::Resource(r.name.clone()))?;
+                crate::texture_shader::fill(gpu, tex, &shader)?;
+            }
+        }
         let values = sas.fx.params.iter().map(bind::initial).collect();
         let row_major = fx
             .ast

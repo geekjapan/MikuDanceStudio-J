@@ -143,7 +143,7 @@ fn texture(
 }
 
 /// Creates the objects of `r` as `mds-mme` modelled them. `Ok(None)` for a resource that
-/// creates no texture (animated, value, and shader textures).
+/// creates no texture (animated and value textures).
 pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
     let Some(t) = r.texture else {
         return Ok(None);
@@ -153,7 +153,7 @@ pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
             .ok_or_else(|| format!("{}: format {} has no wgpu format", r.name, format_name(d3d)))
     };
     let render = matches!(r.semantic, SEM_RENDER_COLOR | SEM_OFFSCREEN);
-    let usage = if render {
+    let usage = if render || r.uses_texture_shader() {
         COLOR_USAGE
     } else {
         wgpu::TextureUsages::TEXTURE_BINDING
@@ -177,17 +177,31 @@ pub fn create(gpu: &Gpu, r: &Resource) -> Result<Option<Created>, String> {
         }
         _ => fmt_of(t.format)?,
     };
-    if render && format.is_compressed() {
+    if usage.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) && format.is_compressed() {
         return Err(format!("{}: a compressed render target", r.name));
     }
     let (size, dim) = match t.kind {
         TexKind::Plain => ((t.width, t.height, 1), wgpu::TextureDimension::D2),
         TexKind::Cube => ((t.width, t.width, 6), wgpu::TextureDimension::D2),
-        TexKind::Volume => {
-            let d = u32::try_from(r.req_depth).unwrap_or(1).max(1);
-            ((t.width, t.height, d), wgpu::TextureDimension::D3)
-        }
+        TexKind::Volume => (
+            (t.width, t.height, r.volume_depth()),
+            wgpu::TextureDimension::D3,
+        ),
     };
+    if r.uses_texture_shader() {
+        let limits = gpu.device.limits();
+        let max = if dim == wgpu::TextureDimension::D3 {
+            limits.max_texture_dimension_3d
+        } else {
+            limits.max_texture_dimension_2d
+        };
+        if size.0.max(size.1).max(size.2) > max || format.is_depth_stencil_format() {
+            return Err(format!(
+                "Error: failed to create texture (parameter: '{}'): Invalid call [8876086C]",
+                r.name
+            ));
+        }
+    }
     let tex = texture(gpu, &r.name, size, t.levels, dim, format, usage);
     if let Some(pixels) = pixels {
         upload_file(gpu, &tex, pixels);

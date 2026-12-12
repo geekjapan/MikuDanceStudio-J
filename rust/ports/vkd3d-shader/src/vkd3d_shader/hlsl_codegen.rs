@@ -9073,6 +9073,9 @@ unsafe extern "C" fn lower_resource_stores(
         || (*crate::required(resource_type)).sampler_dim.0
             == hlsl_sampler_dim::HLSL_SAMPLER_DIM_STRUCTURED_BUFFER.0
     {
+        let Some(val_type) = crate::RequiredPointer::checked(val_type) else {
+            return ::core::ptr::null_mut::<hlsl_ir_node>();
+        };
         let mut dimx: ::core::ffi::c_uint = (*crate::required(val_type)).e.numeric.dimx;
         if !((*crate::required(val_type)).class.0 <= hlsl_type_class::HLSL_CLASS_VECTOR.0) {
             let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;

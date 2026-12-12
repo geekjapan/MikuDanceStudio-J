@@ -128,6 +128,13 @@ impl WindowViewport {
         })
     }
 
+    pub(crate) fn prepare_models<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = &'a mds_render::Mesh>,
+    ) -> Result<(), mds_render::ModelUploadError> {
+        self.viewport.renderer.prepare_models(meshes)
+    }
+
     /// Draws the editor's frame at `size` pixels and returns the egui texture that shows it.
     pub fn show(&mut self, editor: &Editor, size: [u32; 2]) -> Result<egui::TextureId, String> {
         let (_, view, resized) = self.viewport.draw(editor, size, WINDOW_SAMPLES)?;

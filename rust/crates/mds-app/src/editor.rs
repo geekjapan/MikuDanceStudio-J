@@ -76,7 +76,7 @@ use mds_doc::{Command, Document, ModelFile};
 use mds_media::movie::PlaybackState;
 use mds_media::wav::Wave;
 use mds_physics::PhysicsScene;
-use mds_render::{CameraFrame, Frame, Light, ShadowMapSize, Stage};
+use mds_render::{CameraFrame, Frame, Light, Mesh, ShadowMapSize, Stage};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -248,8 +248,16 @@ impl Editor {
     /// the models before it; the physics world is built again with its bodies.
     pub fn load_model(&mut self, path: &Path) -> Result<(), String> {
         let path = path.to_string_lossy().into_owned();
-        let data = read_model(&self.dir, &path)?;
+        let data = self.model_data(&path)?;
         self.apply(Command::LoadModel { path, data })
+    }
+
+    pub(crate) fn model_data(&self, path: &str) -> Result<Vec<u8>, String> {
+        read_model(&self.dir, path)
+    }
+
+    pub(crate) fn meshes(&self) -> &[Mesh] {
+        &self.assets.meshes
     }
 
     /// `currentFrame`.
@@ -316,7 +324,7 @@ impl Editor {
     fn apply_command(&mut self, cmd: Command, prepare: bool) -> Result<(), String> {
         use Command::*;
         if let LoadModel { path, data } = cmd {
-            return self.add_model(path, data);
+            return self.add_model(path, data, |_, _| Ok(()));
         }
         // Commands that change no key and no pose the live models read.
         let edit = !matches!(
@@ -461,7 +469,12 @@ impl Editor {
         Ok(())
     }
 
-    fn add_model(&mut self, path: String, data: Vec<u8>) -> Result<(), String> {
+    pub(crate) fn add_model(
+        &mut self,
+        path: String,
+        data: Vec<u8>,
+        prepare: impl FnOnce(&[Mesh], &Mesh) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut doc = self.doc.clone();
         doc.apply_with_camera_pose(Command::LoadModel { path, data }, &mut |doc, request| {
             live_camera_anchors(doc, &mut self.physics.scene, request)
@@ -476,6 +489,7 @@ impl Editor {
             .ok_or("new model not found")?;
         let mesh = scene::model_mesh(&doc.models[at], model, &self.dir)?;
         let physics = self.new_world(&doc)?;
+        prepare(&self.assets.meshes, &mesh)?;
         self.doc = doc;
         self.assets.meshes.insert(at, mesh);
         self.install_world(physics);

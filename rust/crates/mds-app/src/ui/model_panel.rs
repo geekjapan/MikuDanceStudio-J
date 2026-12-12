@@ -222,9 +222,12 @@ fn load_dialog(ctx: &mut Ctx) -> Result<(), String> {
 
 /// `LoadModelFile` with the path as the dialog returns it (the PMM stores it as given).
 pub fn load(ctx: &mut Ctx, path: &str, data: Vec<u8>) -> Result<(), String> {
-    ctx.editor.apply(Command::LoadModel {
-        path: path.into(),
-        data,
+    ctx.editor.add_model(path.into(), data, |models, added| {
+        super::file::prepare_models(
+            ctx.egui.as_ref(),
+            ctx.viewport.as_deref_mut(),
+            models.iter().chain([added]),
+        )
     })
 }
 

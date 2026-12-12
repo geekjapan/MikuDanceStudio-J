@@ -5,6 +5,7 @@ use mds_app::{
     ui::{file, model_panel, Ctx},
     viewport::WindowViewport,
 };
+use mds_doc::Command;
 use mds_formats::pmx::Pmx;
 
 const LIMIT: u64 = 65_536;
@@ -71,6 +72,13 @@ fn failed_buffers_preserve_the_scene_and_allow_a_smaller_retry() {
     };
     let mut editor = Editor::empty();
     editor.apply(load("a.pmx", fixture("chain8.pmx"))).unwrap();
+    for edit in [
+        Command::SetFrame(15),
+        Command::SelectBones(vec![1, 2]),
+        Command::RegisterBoneKeys,
+    ] {
+        editor.apply(edit).unwrap();
+    }
     let id = viewport.show(&editor, SIZE).unwrap();
     let mut status = String::new();
     let mut ctx = Ctx {
@@ -107,6 +115,10 @@ fn failed_buffers_preserve_the_scene_and_allow_a_smaller_retry() {
             id
         );
     }
+    ctx.editor.apply(Command::Undo).unwrap();
+    assert!(ctx.editor.doc.save().unwrap() != before);
+    ctx.editor.apply(Command::Redo).unwrap();
+    assert!(ctx.editor.doc.save().unwrap() == before);
     model_panel::load(&mut ctx, "b.pmx", vertices(VERTICES)).unwrap();
     assert_eq!(ctx.editor.doc.pmm.selected_model_slot, 1);
     assert_eq!(ctx.editor.physics_opens, opens + 1);
@@ -125,7 +137,7 @@ fn rendering_a_rejected_mesh_twice_reports_the_same_allocation_error() {
         .unwrap();
     let first = viewport.show(&editor, SIZE).unwrap_err();
     assert_eq!(viewport.show(&editor, SIZE).unwrap_err(), first);
-    editor.apply(mds_doc::Command::DeleteModel(0)).unwrap();
+    editor.apply(Command::DeleteModel(0)).unwrap();
     editor.apply(load("bad.pmx", vertices(VERTICES))).unwrap();
     viewport.show(&editor, SIZE).unwrap();
 }
@@ -135,8 +147,15 @@ fn dropping_a_model_or_opening_a_project_checks_the_gpu_before_replacing_work() 
     let Some(mut viewport) = viewport() else {
         return;
     };
+    struct Files(std::path::PathBuf);
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let folder = std::env::temp_dir().join(format!("mds-pmx-limit-{}", std::process::id()));
     std::fs::create_dir(&folder).unwrap();
+    let _files = Files(folder.clone());
     let pmx = folder.join("too-large.pmx");
     let project = folder.join("large.pmm");
     std::fs::write(&pmx, too_many_indices(4)).unwrap();
@@ -172,5 +191,4 @@ fn dropping_a_model_or_opening_a_project_checks_the_gpu_before_replacing_work() 
     assert_eq!(ctx.editor.path.as_ref(), Some(&project));
     assert!(!ctx.editor.modified);
     viewport.show(&editor, SIZE).unwrap();
-    std::fs::remove_dir_all(folder).unwrap();
 }

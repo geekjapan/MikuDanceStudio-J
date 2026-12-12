@@ -29,7 +29,7 @@ pub const FRAME_SCALE: f32 = 30.0;
 /// [`message`](Self::message) under [`caption`](Self::caption); after any of
 /// them the caller clears the AVI path slot and the enabled flag
 /// (`AviFailTail`), as [`crate::background::MovieBackground::load`] does.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MovieError {
     /// `AVIFileOpenW` failed: unreadable, or not an AVI.
     Open,
@@ -343,20 +343,15 @@ fn scan<R: Read + Seek>(r: &mut R) -> Result<(VideoStream, Vec<FrameLoc>), Movie
     video.map(|v| (v, frames)).ok_or(MovieError::Open)
 }
 
-/// `MulDiv`: `a * b / c` rounded to nearest, halves away from zero; `i32`
-/// saturated.
-fn mul_div(a: i32, b: u64, c: u64) -> i32 {
-    let n = u128::from(a.unsigned_abs()) * u128::from(b) + u128::from(c / 2);
-    let q = (n / u128::from(c)).min(i32::MAX as u128) as i32;
-    if a < 0 {
-        -q
-    } else {
-        q
-    }
+// avifil32 はサンプル・ミリ秒の両方向で端数を切り捨てる。
+// ストリームの rate と scale はヘッダーを読むときに 0 を除外する。
+fn avi_units(value: i32, num: u64, den: u64) -> i32 {
+    let result = i128::from(value) * i128::from(num) / i128::from(den);
+    result.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
 }
 
 /// How the frame is chosen: the state `AviBgOverlayRefresh` reads.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PlaybackState {
     /// `PlaybackActive() != 0`.
     pub playback_active: bool,
@@ -376,18 +371,18 @@ pub struct PlaybackState {
 }
 
 impl MovieInfo {
-    /// `AVIStreamSampleToTime`: milliseconds of a sample (not offset by
-    /// `start`). avifil32's rounding is not in any C++ line; this is
-    /// `MulDiv` rounding, unverified against Windows. The thirty-fps flag
-    /// holds for truncation as well.
+    /// `AVIStreamSampleToTime` と同じく、`start` を引かずにミリ秒に変換する。
     pub fn sample_to_time(&self, sample: i32) -> i32 {
-        mul_div(sample, 1000 * u64::from(self.scale), u64::from(self.rate))
+        let sample = sample.max(self.start).min(self.end);
+        avi_units(sample, 1000 * u64::from(self.scale), u64::from(self.rate))
     }
 
-    /// `AVIStreamTimeToSample`: the sample at a time in milliseconds (same
-    /// rounding caveat as [`sample_to_time`](Self::sample_to_time)).
+    /// `AVIStreamTimeToSample` に対応する指定時刻のサンプル番号。
     pub fn time_to_sample(&self, ms: i32) -> i32 {
-        mul_div(ms, u64::from(self.rate), 1000 * u64::from(self.scale))
+        // 時刻換算では終端の番号を返せる。表示可能な最終サンプルは select_sample で決める。
+        avi_units(ms, u64::from(self.rate), 1000 * u64::from(self.scale))
+            .max(self.start)
+            .min(self.end)
     }
 
     /// The sample `AviBgOverlayRefresh` asks for (0x416A83..0x416B27),
@@ -417,13 +412,12 @@ impl MovieInfo {
 }
 
 impl<R: Read + Seek> Movie<R> {
-    /// `LoadAviFile` after the path is resolved: opens, checks, selects the
-    /// stream and decodes frame 0 as the C++ does for the header.
+    /// 対象ストリームを選び、その先頭のサンプルをデコードする。
     pub fn open(mut src: R) -> Result<Self, MovieError> {
         let (v, frames) = scan(&mut src)?;
         let start = v.start as i32;
         let length = i32::try_from(frames.len()).map_err(|_| MovieError::Frame)?;
-        let frame_ms = mul_div(1, 1000 * u64::from(v.scale), u64::from(v.rate));
+        let frame_ms = avi_units(1, 1000 * u64::from(v.scale), u64::from(v.rate));
         let mut movie = Movie {
             src,
             info: MovieInfo {
@@ -440,6 +434,15 @@ impl<R: Read + Seek> Movie<R> {
         };
         movie.frame(start)?;
         Ok(movie)
+    }
+
+    /// `LoadAviFile` は開始位置にかかわらずサンプル 0 からヘッダーを読む。
+    /// 0 から始まる場合、そのデコードは既に `open` で済んでいる。
+    pub fn into_background(self) -> Result<Self, MovieError> {
+        if self.info.start != 0 {
+            return Err(MovieError::Frame);
+        }
+        Ok(self)
     }
 
     pub fn info(&self) -> &MovieInfo {

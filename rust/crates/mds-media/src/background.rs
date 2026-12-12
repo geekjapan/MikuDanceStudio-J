@@ -91,7 +91,7 @@ impl MovieBackground {
     /// disabled, no movie.
     pub fn load(&mut self, resolved: &Path, vp: &Viewport) -> Result<(), MovieError> {
         self.movie = None;
-        match Movie::open_path(resolved) {
+        match Movie::open_path(resolved).and_then(Movie::into_background) {
             Ok(movie) => {
                 let i = movie.info();
                 self.placement = placement(vp, i.width, i.height);

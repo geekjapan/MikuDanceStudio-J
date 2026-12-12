@@ -8,7 +8,7 @@
 //!
 //! 1. Inputs: after each probed frame, every numeric parameter of every effect the probe lists
 //!    equals it within [`VALUE_TOL`] (the count of bit-equal values is printed). `MOUSEPOSITION`
-//!    follows the host's cursor and is not compared. [`KNOWN_INPUTS`] lists the known differences.
+//!    follows the host's cursor and is not compared.
 //! 2. Pixels: the 640x360 image against the golden PNG by the rule of [`LIMITS`], outside what
 //!    the host draws itself: the grid, axes, ground line, and bone marks (every pixel that is not
 //!    white in `offscreen-0.png`, whose effect draws nothing visible). The models without an effect
@@ -58,15 +58,6 @@ const SCENES: [(&str, &[u32]); 8] = [
 /// `|rust - probe| <= VALUE_TOL * max(1, |probe|)`. The probe's matrices come from D3DX on x64;
 /// the runtime's from `mds-math` and plain f32 products, which differ in the last bits.
 const VALUE_TOL: f32 = 1e-5;
-
-/// `(scene, effect file, parameter)` that differ from the probe, and why.
-const KNOWN_INPUTS: &[(&str, &str, &str, &str)] = &[(
-    "ray",
-    "ray-mmd/ray.fx",
-    "MaterialPower",
-    "a scene effect binds the stale device material of the host's last draw (5, chain8's power); \
-     the runtime has no device material and binds none (0.1)",
-)];
 
 /// Scenes whose every probed frame meets [`LIMITS`].
 const PIXEL_GATED: &[&str] = &[
@@ -267,7 +258,15 @@ impl Staged {
     /// today's mask.
     fn old_host_mask(&self, physics: &PhysicsScene, frame: u32) -> Vec<bool> {
         let light = evaluate_light(&self.pmm.light, f64::from(frame), LightMode::Playback).unwrap();
-        let (scene, _, _) = scene(&camera(&self.pmm, frame), light, frame, 0.0, (W, H)).unwrap();
+        let (scene, _, _) = scene(
+            &camera(&self.pmm, frame).into(),
+            [0.0; 2],
+            light,
+            frame,
+            0.0,
+            (W, H),
+        )
+        .unwrap();
         let view_proj = mul(&scene.view, &scene.projection);
         let mut mask = vec![false; (W * H) as usize];
         for (i, (m, pmx)) in self.pmm.models.iter().zip(&self.pmxs).enumerate().skip(1) {
@@ -332,12 +331,16 @@ impl Staged {
         let f = Frame {
             pmm: &self.pmm,
             poses: &physics.scene.models,
-            camera: &camera,
+            camera: &camera.into(),
+            view_offset: [0.0; 2],
+            shadow_map: Default::default(),
+            shadow_map_display: false,
             light,
             frame,
             elapsed,
             size: (W, H),
             assignments: &self.assignments,
+            offscreen: &Default::default(),
             resolve: &resolve,
         };
         let mut log = Vec::new();
@@ -384,9 +387,7 @@ struct InputScore {
     skipped: usize,
     /// Values of the parameters that differ.
     differing: usize,
-    /// The differences not in [`KNOWN_INPUTS`], then the known ones.
     failures: Vec<String>,
-    known: Vec<String>,
 }
 
 fn close(a: f32, b: f32) -> bool {
@@ -465,13 +466,7 @@ fn compare_inputs(scene: &str, host: &Staged, probe: &Probe, out: &mut InputScor
                 "{at}: {} {} ({}): rust {rust:?}, probe {:?}",
                 pe.path, p.name, p.semantic, p.values
             );
-            match KNOWN_INPUTS
-                .iter()
-                .find(|k| k.0 == scene && k.1 == pe.path && k.2 == p.name)
-            {
-                Some(k) => out.known.push(format!("{line} [known: {}]", k.3)),
-                None => out.failures.push(line),
-            }
+            out.failures.push(line);
         }
     }
 }
@@ -673,9 +668,6 @@ fn scenes_match_the_cpp_probes_and_images() {
         inputs.values - inputs.differing,
         inputs.skipped
     );
-    for k in &inputs.known {
-        eprintln!("  {k}");
-    }
     for f in &inputs.failures {
         eprintln!("  DIFFERS {f}");
     }

@@ -65,6 +65,17 @@ pub struct Channels {
     pub toon_tint: [f32; 4],
 }
 
+/// The inputs and output of the edge pass at its reference bone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeProbe {
+    pub bone: usize,
+    pub model_point: [f32; 3],
+    pub world_point: [f32; 3],
+    pub distance: f32,
+    pub scale: f32,
+    pub width: f32,
+}
+
 /// The scene values the edge reads.
 #[derive(Clone, Copy, Debug)]
 pub struct View {

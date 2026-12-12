@@ -374,3 +374,85 @@ fn the_automatic_interpolation_box_is_no_scene_edit() {
     r.run("key:]").unwrap();
     assert!(!r.editor.modified);
 }
+
+/// tests/model_key_selection_test.cpp の連結キーと表示・モーフの選択解除を確認する。
+#[test]
+fn physics_selection_preserves_the_links_and_the_unselected_key_data() {
+    use mds_formats::key_pool::KeyPool;
+    use mds_formats::pmm::{BoneKey, DisplayKey, MorphKey};
+    let mut r = Rig::open("swing600.pmm");
+    for (i, b) in r.editor.physics.scene.models[0]
+        .bones
+        .iter_mut()
+        .enumerate()
+    {
+        b.has_rigid_body = u8::from(i == 0 || i == 2);
+    }
+    let m = &mut r.editor.doc.pmm.models[0];
+    let n = m.bone_pose.len();
+    let bone = |frame, previous, next, physics_disabled| BoneKey {
+        frame,
+        previous,
+        next,
+        physics_disabled,
+        allocated: 1,
+        ..Default::default()
+    };
+    let mut bones = KeyPool::new(600_000, vec![bone(0, 0, 0, 0); n]).unwrap();
+    bones.heads_mut()[0].next = n as u32;
+    bones.heads_mut()[2] = bone(0, 0, 16, 1);
+    bones.insert(n as u32, bone(8, 0, 15, 1)).unwrap();
+    bones.insert(15, bone(15, n as u32, 0, 0)).unwrap();
+    bones.insert(16, bone(16, 2, 0, 0)).unwrap();
+    m.bone_keys = bones;
+    let ik = vec![1; m.ik_bones.len()];
+    let selectors = vec![[7, 19]; m.selector_bones.len()];
+    assert!(!ik.is_empty() && !selectors.is_empty());
+    m.display_keys = KeyPool::new(
+        1_000,
+        vec![DisplayKey {
+            frame: 91,
+            visible: 1,
+            ik_enabled: ik.clone(),
+            selectors: selectors.clone(),
+            allocated: 1,
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+
+    r.run("menu:274").unwrap();
+    assert_eq!(chain(&r, 0), [(0, 0, 1), (8, 1, 0), (15, 0, 1)]);
+    assert_eq!(chain(&r, 2), [(0, 1, 0), (16, 0, 1)]);
+    let m = r.editor.doc.selected_model().unwrap();
+    assert!(m.bone_keys.heads()[1..].iter().all(|k| k.allocated == 0));
+    let display = &m.display_keys.heads()[0];
+    assert_eq!(
+        (display.allocated, display.frame, display.visible),
+        (0, 91, 1)
+    );
+    assert_eq!(display.ik_enabled, ik);
+    assert_eq!(display.selectors, selectors);
+
+    // chain8_ik はモーフを持たないため、同じシーンの morph4 でも実行する。
+    r.editor.apply(Command::SelectModel(1)).unwrap();
+    let m = &mut r.editor.doc.pmm.models[1];
+    assert!(!m.morph_names.is_empty());
+    m.morph_keys = KeyPool::new(
+        20_000,
+        vec![
+            MorphKey {
+                frame: 42,
+                value: 0.25,
+                allocated: 1,
+                ..Default::default()
+            };
+            m.morph_names.len()
+        ],
+    )
+    .unwrap();
+    r.run("menu:274").unwrap();
+    for morph in r.editor.doc.selected_model().unwrap().morph_keys.heads() {
+        assert_eq!((morph.allocated, morph.frame, morph.value), (0, 42, 0.25));
+    }
+}

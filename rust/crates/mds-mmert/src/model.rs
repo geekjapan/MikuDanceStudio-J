@@ -54,7 +54,7 @@ impl MaterialTexture {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        crate::resource::write_level(gpu, &texture, 0, image.width, image.height, &image.rgba);
+        crate::resource::write_level(gpu, &texture, 0, texture.size(), &image.rgba);
         Some(Self(texture))
     }
 

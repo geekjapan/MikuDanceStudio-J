@@ -183,7 +183,7 @@ impl Skin {
         if self.edge.is_empty() {
             return;
         }
-        let distance = self.edge_distance(bones, view);
+        let distance = self.edge_probe(bones, view).width;
         match &mut self.vertices {
             Vertices::Pmx(vertices) => {
                 apply_pmx_morphs(vertices, &self.base, &self.uv_base, &self.morphs, weights);
@@ -230,16 +230,26 @@ impl Skin {
     /// `PmdEdgeDistance`, shared by PMD and PMX: the camera distance of the
     /// second bone (the first if there is one) scaled by the field of view
     /// and the edge thickness.
-    fn edge_distance(&self, bones: &[Mat4], view: &View) -> f32 {
-        let i = usize::from(bones.len() > 1);
-        let model_point = match bones.get(i) {
-            Some(m) => transform_position(self.bone_positions[i], m),
+    pub fn edge_probe(&self, bones: &[Mat4], view: &View) -> crate::EdgeProbe {
+        let i = usize::from(self.bone_positions.len() > 1);
+        let model_point = match self.bone_positions.get(i) {
+            Some(&p) => transform_position(p, bones.get(i).unwrap_or(&Mat4::IDENTITY)),
             None => [0.0; 3],
         };
         let world_point = transform_position(model_point, &view.world);
         let d: [f32; 3] = std::array::from_fn(|c| world_point[c] - view.camera_position[c]);
         let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        distance * EDGE_PER_DISTANCE * (view.camera_fov * EDGE_FOV + 1.0) * view.edge_scale
+        crate::EdgeProbe {
+            bone: i,
+            model_point,
+            world_point,
+            distance,
+            scale: view.edge_scale,
+            width: distance
+                * EDGE_PER_DISTANCE
+                * (view.camera_fov * EDGE_FOV + 1.0)
+                * view.edge_scale,
+        }
     }
 }
 

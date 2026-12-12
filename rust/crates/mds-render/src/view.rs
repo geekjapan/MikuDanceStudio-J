@@ -17,13 +17,23 @@ pub(crate) fn mul(a: &Mat, b: &Mat) -> Mat {
     r
 }
 
+/// 行ベクトルの D3DX 積。左の行列を先に適用し、成分の加算順も D3DX に合わせる。
+pub(crate) fn d3dx_multiply(a: &Mat, b: &Mat) -> Mat {
+    use mds_math::Mat4;
+    let m = Mat4::multiply(
+        &Mat4(*a.as_flattened().first_chunk().unwrap()),
+        &Mat4(*b.as_flattened().first_chunk().unwrap()),
+    );
+    *m.0.as_chunks::<4>().0.first_chunk().unwrap()
+}
+
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -85,6 +95,7 @@ pub struct View {
     /// The camera's signed distance: the camera sits at `(0, 0, distance)` of the space the frame
     /// world matrix maps to. 0 for a view not made from a [`Camera`].
     pub(crate) distance: f32,
+    pub(crate) offset: [f32; 2],
 }
 
 impl View {
@@ -170,14 +181,14 @@ impl CameraFrame {
     /// rotation. A point of the scene ends up in a space where the camera sits at
     /// `(0, 0, distance)` and looks along +z.
     pub fn world(&self) -> Mat {
-        let r = self.rotation;
-        let t = self.target;
-        let mut m = IDENTITY;
-        for i in 0..3 {
-            m[i][..3].copy_from_slice(&r[i]);
-            m[3][i] = -(0..3).map(|k| t[k] * r[k][i]).sum::<f32>();
+        let mut rotation = IDENTITY;
+        for (row, source) in rotation.iter_mut().zip(self.rotation) {
+            row[..3].copy_from_slice(&source);
         }
-        m
+        // SetupFrameWorldTransform と同じく、移動を負にしてから回転を掛ける。
+        let mut translation = IDENTITY;
+        translation[3][..3].copy_from_slice(&self.target.map(|x| -x));
+        d3dx_multiply(&translation, &rotation)
     }
 
     pub fn view(&self, width: u32, height: u32) -> View {
@@ -188,8 +199,7 @@ impl CameraFrame {
     /// which the model-mode pans move): the eye sits at `(x, y, distance)` of the camera space
     /// instead of `(0, 0, distance)` and looks along +z, so the picture is the one of the target
     /// moved by `x` along the camera's right axis and `y` along its up axis. The frame world
-    /// matrix, the point the edge distance is measured to, and the self-shadow's light view do
-    /// not move with the offsets: they are those of the camera without them.
+    /// matrix and the edge origin stay fixed. The shadow light follows the offset eye.
     pub fn view_with_offset(&self, offset: [f32; 2], width: u32, height: u32) -> View {
         let aspect = width as f32 / height as f32;
         let world = self.world();
@@ -220,53 +230,15 @@ impl CameraFrame {
             edge_origin: self.target,
             edge_fov: self.fov_deg,
             distance: self.distance,
+            offset,
         }
     }
 }
 
-/// The self-shadow light view and light view projection of a frame, from the frame world matrix
-/// `world`, the camera distance, the light direction `light` (PMM light direction times the
-/// rotation of `world`, not normalized: `SceneLight().Direction`), the mode and the distance value.
-/// The projection maps a scene point (not a frame world point) to the shadow map's clip space.
-///
-/// Read off the `shadow` lines of `tests/fixtures/rust/golden2/selfshadow.edge.txt` and
-/// `swing600-golden.edge.txt` (both orthographic cameras; `light_view_matches_the_probes` checks
-/// all six): the light looks from `50 * light` before the camera position `(0, 0, distance)` with
-/// up +z (so the map's y follows the camera's view direction), and in that view's coordinates
-/// `(x, y, z)` the projection is
-/// `(s x, s y - 1, z_scale z + a s y / 2, a s y + 1)` with `s` the x/y scale (2 or 3 times the
-/// distance in mode 1 or 2), `z_scale` 0.15 times the distance, and `a` 0.5 or 1 in mode 1 or 2.
-pub(crate) fn self_shadow_matrices(
-    world: &Mat,
-    distance: f32,
-    light: [f32; 3],
-    mode: u8,
-    range: f32,
-) -> (Mat, Mat) {
-    let target = [0.0, 0.0, distance];
-    let eye = std::array::from_fn(|i| target[i] - 50.0 * light[i]);
-    let light_view = look_at_lh(eye, target, [0.0, 0.0, 1.0]);
-    let (s, a) = if mode == 2 {
-        (3.0 * range, 1.0)
-    } else {
-        (2.0 * range, 0.5)
-    };
-    let proj = [
-        [s, 0.0, 0.0, 0.0],
-        [0.0, s, a * s / 2.0, a * s],
-        [0.0, 0.0, 0.15 * range, 0.0],
-        [0.0, -1.0, 0.0, 1.0],
-    ];
-    (light_view, mul(&proj, &mul(&light_view, world)))
-}
-
 impl View {
-    /// [`self_shadow_matrices`] for this view's camera and `light`.
-    pub(crate) fn self_shadow_view_proj(&self, light: &Light, mode: u8, range: f32) -> Mat {
-        let w = &self.edge_world;
-        let [x, y, z] = light.direction;
-        let rotated = std::array::from_fn(|c| x * w[0][c] + y * w[1][c] + z * w[2][c]);
-        self_shadow_matrices(w, self.distance, rotated, mode, range).1
+    pub(crate) fn self_shadow_view_proj(&self, light: &Light, mode: u8, distance: f32) -> Mat {
+        self.shadow_probe(light, crate::SelfShadow { mode, distance })
+            .projection
     }
 }
 
@@ -317,6 +289,7 @@ pub(crate) fn bounding_box_view(min: [f32; 3], max: [f32; 3], front: f32, aspect
         edge_origin: eye,
         edge_fov: DEFAULT_FOV_DEG,
         distance: 0.0,
+        offset: [0.0; 2],
     }
 }
 
@@ -447,8 +420,7 @@ mod tests {
     /// The view offsets: no fixture has them (every golden2 PMM stores 0, 0), so the expected
     /// values are derived. The offsets move the eye within the camera space, which draws the
     /// picture of the target moved along the camera's right and up axes (the pan of mds-app's
-    /// model view); the frame world matrix, the edge distance's point and the self-shadow light
-    /// view are the unmoved camera's.
+    /// model view). The world and the edge origin stay fixed, while the shadow target follows the eye.
     #[test]
     fn view_offset_moves_the_picture_not_the_frame_world() {
         let camera = Camera {
@@ -494,7 +466,7 @@ mod tests {
             assert_eq!(got.edge_origin, plain.edge_origin);
             assert_eq!(got.distance, plain.distance);
             let light = DEFAULT_LIGHT;
-            assert_eq!(
+            assert_ne!(
                 got.self_shadow_view_proj(&light, 1, 0.01125),
                 plain.self_shadow_view_proj(&light, 1, 0.01125)
             );
@@ -506,7 +478,7 @@ mod tests {
     }
 
     /// Every `shadow` line of the golden2 probes: the light view and light view projection that
-    /// `self_shadow_matrices` makes from the line's light direction, mode and distance, and the
+    /// `ShadowProbe` makes from the line's light direction, mode and distance, and the
     /// camera line's world matrix and distance, equal the recorded ones to float precision.
     #[test]
     fn light_view_matches_the_probes() {
@@ -532,13 +504,16 @@ mod tests {
                     "shadow" => {
                         lines += 1;
                         let c = camera.unwrap();
-                        let (lv, lvp) = self_shadow_matrices(
+                        let probe = crate::probe::ShadowProbe::new(
                             &c.world(),
-                            c.distance,
+                            [0.0, 0.0, c.distance],
                             [v[4], v[5], v[6]],
-                            v[2] as u8,
-                            v[3],
+                            crate::SelfShadow {
+                                mode: v[2] as u8,
+                                distance: v[3],
+                            },
                         );
+                        let (lv, lvp) = (probe.light_view, probe.projection);
                         let close = |got: &Mat, want: &[f32]| {
                             let scale = want.iter().fold(0f32, |m, x| m.max(x.abs()));
                             got.iter()
@@ -561,7 +536,7 @@ mod tests {
 mod matrix_frame_tests {
     use super::*;
     #[test]
-    fn composed_matrix_offsets_preserve_edges_and_light() {
+    fn composed_matrix_offsets_move_the_shadow_with_the_eye() {
         let mut c = CameraFrame::from(Camera {
             target: [2.0, 4.0, -3.0],
             rotation: [1.570795, -0.4, 0.7],
@@ -577,7 +552,7 @@ mod matrix_frame_tests {
         let moved = c.view_with_offset([3.0, -2.0], 640, 480);
         assert_eq!(base.edge_world, moved.edge_world);
         assert_eq!(base.edge_origin, moved.edge_origin);
-        assert_eq!(
+        assert_ne!(
             base.self_shadow_view_proj(
                 &Light {
                     direction: [0.2, -1.0, 0.5],

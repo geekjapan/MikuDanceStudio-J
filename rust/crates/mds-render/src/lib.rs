@@ -54,6 +54,7 @@ mod accessory;
 mod mesh;
 pub mod picture;
 mod png;
+pub mod probe;
 mod renderer;
 pub mod scene;
 mod texture;

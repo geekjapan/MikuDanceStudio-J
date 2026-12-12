@@ -1470,6 +1470,7 @@ dependencies = [
  "image",
  "mds-accessory",
  "mds-formats",
+ "mds-math",
  "mds-physics",
  "mds-pose",
  "mds-scene",

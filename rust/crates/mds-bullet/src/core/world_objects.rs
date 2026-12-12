@@ -580,6 +580,21 @@ impl WorldObjects {
         Ok(())
     }
 
+    pub(crate) fn remove_mmd_joint(&mut self, uid: i32) -> bool {
+        let Some(index) = self
+            .joint_data
+            .iter()
+            .rposition(|data| data.mmd_uid == Some(uid))
+        else {
+            return false;
+        };
+        // MMD adds constraints with collision suppression off. Bullet swaps the
+        // last constraint into the vacated solver slot.
+        self.joints.swap_remove(index);
+        self.joint_data.swap_remove(index);
+        true
+    }
+
     pub fn create_joint(
         &mut self,
         desc: JointDesc,

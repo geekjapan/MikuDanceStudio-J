@@ -223,30 +223,55 @@ enum Texels {
 
 fn read_texels(file: &std::path::Path, texture: Texture) -> Result<Option<Texels>, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let format = if bytes.starts_with(b"\xff\xd8") {
-        image::ImageFormat::Jpeg
-    } else if bytes.starts_with(b"#?") {
-        image::ImageFormat::Hdr
-    } else {
+    if bytes.starts_with(b"#?") {
+        return decode_hdr(&bytes)
+            .map(|image| Some(Texels::Hdr(image)))
+            .map_err(|e| format!("{}: {e}", file.display()));
+    }
+    if !bytes.starts_with(b"\xff\xd8") {
         return Ok(decode(&bytes, texture.format));
-    };
-    let image = image::load_from_memory_with_format(&bytes, format)
-        .map_err(|e| format!("{}: {e}", file.display()))?;
-    if image.width() == 0 || image.height() == 0 {
+    }
+    let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("{}: {e}", file.display()))?
+        .into_rgba8();
+    if rgba.width() == 0 || rgba.height() == 0 {
         return Err(format!("{}: empty texture", file.display()));
     }
-    Ok(Some(if format == image::ImageFormat::Hdr {
-        Texels::Hdr(image.into_rgba32f())
+    let size = (texture.width, texture.height);
+    let pixels = if rgba.dimensions() == size {
+        rgba.into_raw()
     } else {
-        let rgba = image.into_rgba8();
-        let size = (texture.width, texture.height);
-        let pixels = if rgba.dimensions() == size {
-            rgba.into_raw()
-        } else {
-            stretch_rgba(rgba.as_raw(), rgba.dimensions(), size, |v| v.round() as u8)
-        };
-        Texels::Rgba8(size.0, size.1, pixels)
-    }))
+        stretch_rgba(rgba.as_raw(), rgba.dimensions(), size, |v| v.round() as u8)
+    };
+    Ok(Some(Texels::Rgba8(size.0, size.1, pixels)))
+}
+
+fn decode_hdr(mut bytes: &[u8]) -> Result<image::Rgba32FImage, String> {
+    let meta = image::codecs::hdr::HdrDecoder::new(&mut bytes)
+        .map_err(|e| e.to_string())?
+        .metadata();
+    if meta.width == 0 || meta.height == 0 {
+        return Err("empty texture".into());
+    }
+    image::Limits::default()
+        .reserve_buffer(meta.width, meta.height, image::ColorType::Rgba32F)
+        .map_err(|e| e.to_string())?;
+    let mut image = image::Rgba32FImage::new(meta.width, meta.height);
+    // D3DX9 reconstructs the middle of each mantissa bin, including when E=0.
+    let scales: [f64; 256] = std::array::from_fn(|e| 2.0_f64.powi(e as i32 - 136));
+    let mut pos = 0;
+    let mut previous = None;
+    for row in image.rows_mut() {
+        let [r, g, b, e] =
+            oxideav_hdr::rle::decode_scanline(bytes, &mut pos, meta.width as usize, &mut previous)
+                .map_err(|e| e.to_string())?;
+        for (x, pixel) in row.enumerate() {
+            let scale = scales[usize::from(e[x])];
+            let [r, g, b] = [r[x], g[x], b[x]].map(|v| ((f64::from(v) + 0.5) * scale) as f32);
+            *pixel = image::Rgba([r, g, b, 1.0]);
+        }
+    }
+    Ok(image)
 }
 
 fn u16le(b: &[u8], i: usize) -> Option<u32> {
@@ -580,6 +605,29 @@ fn box_down(src: &[u8], sw: u32, sh: u32, w: u32, h: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radiance_float_texels_match_d3dx9() {
+        let bytes = include_bytes!("../tests/data/rgbe-centers.hdr");
+        let pixels = decode_hdr(bytes).unwrap();
+        // Microsoft D3DX9 9.29.952.3111 の D3DXCreateTextureFromFileExA に同じファイルを渡し、
+        // A32B32G32R32F のミップ 0 を LockRect で読み取った RGBA ビット列。
+        let expected = [
+            [0x3d000000, 0x3dc00000, 0x3e200000, 0x3f800000],
+            [0x3dc00000, 0x3e200000, 0x3e600000, 0x3f800000],
+            [0x3b800000, 0x3b800000, 0x3b800000, 0x3f800000],
+            [0x40008000, 0x3f810000, 0x3f020000, 0x3f800000],
+            [0x00001000, 0x00001000, 0x00001000, 0x3f800000],
+            [0x00006000, 0x0000a000, 0x0000e000, 0x3f800000],
+            [0x7a800000, 0x7e7f0000, 0x7eff8000, 0x3f800000],
+            [0x3d180000, 0x3c900000, 0x3b000000, 0x3f800000],
+        ];
+        assert_eq!(pixels.dimensions(), (8, 1));
+        for (i, (pixel, rgba)) in pixels.pixels().zip(expected).enumerate() {
+            assert_eq!(pixel.0.map(f32::to_bits), rgba, "pixel {i}");
+        }
+        assert!(decode_hdr(&bytes[..bytes.len() - 1]).is_err());
+    }
 
     #[test]
     fn tga_and_bmp_decode_to_top_down_rgba() {

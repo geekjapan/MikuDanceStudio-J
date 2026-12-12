@@ -39,17 +39,12 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> 
         .collect()
 }
 
-pub(super) fn render_into(
-    editor: &Editor,
-    gpu: &mds_render::Gpu,
-    view: &mds_app::mme::View,
-) -> Vec<u8> {
-    let (device, queue) = (gpu.device(), gpu.queue());
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+pub(super) fn target(gpu: &mds_render::Gpu, size: [u32; 2]) -> wgpu::Texture {
+    gpu.device().create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
-            width: view.size[0],
-            height: view.size[1],
+            width: size[0],
+            height: size[1],
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -58,12 +53,21 @@ pub(super) fn render_into(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
-    });
+    })
+}
+
+pub(super) fn render_into(
+    editor: &Editor,
+    gpu: &mds_render::Gpu,
+    view: &mds_app::mme::View,
+    texture: &wgpu::Texture,
+) -> Vec<u8> {
+    let (device, queue) = (gpu.device(), gpu.queue());
     editor
         .mme
-        .render_into(device, queue, &editor.doc, &editor.physics, view, &texture)
+        .render_into(device, queue, &editor.doc, &editor.physics, view, texture)
         .unwrap();
-    read(device, queue, &texture)
+    read(device, queue, texture)
 }
 
 #[test]
@@ -87,7 +91,8 @@ fn the_window_texture_gets_the_frame_without_a_read_back() {
         .mme
         .render(&editor.doc, &editor.physics, &view)
         .unwrap();
-    let shown = render_into(&editor, &gpu, &view);
+    let texture = target(&gpu, SIZE);
+    let shown = render_into(&editor, &gpu, &view, &texture);
     // The two models (control.fx on chain8, morph4 in the host's shading) are on the picture.
     let background = &read_back[..4];
     let drawn = read_back.chunks(4).filter(|p| p != &background).count();
@@ -129,11 +134,7 @@ fn the_window_texture_gets_the_frame_without_a_read_back() {
             .render(&editor.doc, &editor.physics, &view)
             .unwrap();
         assert_eq!(editor.mme.loaded(), 1, "the assigned effect loaded");
-        editor
-            .mme
-            .render_into(device, queue, &editor.doc, &editor.physics, &view, &texture)
-            .unwrap();
-        assert_eq!(read(device, queue, &texture), pixels);
+        assert_eq!(render_into(&editor, &gpu, &view, &texture), pixels);
         match &baseline {
             None => baseline = Some(pixels.clone()),
             Some(base) if offset == [0.0; 2] => assert_eq!(

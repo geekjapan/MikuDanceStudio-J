@@ -21,7 +21,7 @@ fn jpeg_and_hdr_effect_textures_reach_the_frame_dump() {
     fs::write(effects.join("gray.jpg"), include_bytes!("gray.jpg")).unwrap();
     fs::write(effects.join("post.fx"), include_str!("file-textures.fx")).unwrap();
 
-    // RGBE の RLE 走査線。前半4画素は (2, 1, 0.5)、後半4画素は (1, 0.5, 0.25)。
+    // RGBE の RLE 走査線。仮数 (128, 64, 32) を共有し、前半 4 画素が指数 130、後半が 129。
     let mut hdr = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n".to_vec();
     hdr.extend([2, 2, 0, 8, 136, 128, 136, 64, 136, 32, 132, 130, 132, 129]);
     fs::write(effects.join("light.hdr"), hdr).unwrap();
@@ -43,7 +43,8 @@ fn jpeg_and_hdr_effect_textures_reach_the_frame_dump() {
         .device()
         .features()
         .contains(wgpu::Features::FLOAT32_FILTERABLE));
-    let window = super::window::render_into(&editor, &gpu, &view);
+    let target = super::window::target(&gpu, view.size);
+    let window = super::window::render_into(&editor, &gpu, &view, &target);
     // Microsoft D3DX9 9.29.952.3111 でこの FX を描画して得た RGB。
     for (column, expected, tolerance) in [
         (80, [210, 127, 198], 2),

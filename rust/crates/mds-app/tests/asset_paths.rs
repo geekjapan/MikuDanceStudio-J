@@ -367,5 +367,15 @@ fn trace_uses_the_executable_and_project_not_the_launch_directory() {
     fs::write(&moved, b"bad relocated file").unwrap();
     assert_eq!(run(true), expected);
     run_path(&nested, false);
+    #[cfg(windows)]
+    for _ in 0..3 {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match fs::remove_dir_all(&dir) {
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result.unwrap(),
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }

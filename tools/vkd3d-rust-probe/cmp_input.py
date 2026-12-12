@@ -6,7 +6,7 @@ import shutil
 import stat
 from typing import NamedTuple
 
-CONTRACT_SHA256 = '22379a5de89fe08447d169d150a260a143ad1b738706c2a5463b07996c599a84'
+CONTRACT_SHA256 = 'a16ca2b110ffd0cf848e555f1a4eb44d9773541b878791ca7189ebac8743c4cd'
 CONTRACT_PATH = Path(__file__).with_name('cmp_input_contract.json')
 SITE = 'libs/vkd3d-shader/spirv.c'
 

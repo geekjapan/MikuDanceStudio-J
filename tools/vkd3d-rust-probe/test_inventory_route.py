@@ -101,14 +101,11 @@ def check_source_tree(source):
 
 
 class InventoryRouteTests(unittest.TestCase):
-    def test_include_callback_matches_llvm18_module_type(self):
-        exporter = patched_lines('c2rust-ast-exporter/src/AstExporter.cpp')
-        self.assertIn(
-            'void InclusionDirective(SourceLocation, const Token &, StringRef, bool,\n'
-            '                            CharSourceRange, OptionalFileEntryRef file, StringRef,\n'
-            '                            StringRef, const clang::Module *, SrcMgr::CharacteristicKind) override {\n'
-            '        inputs->included(file);\n'
-            '    }', exporter)
+    def test_translation_fixture_has_no_cpp_build_inputs(self):
+        from apply_c2rust_patch import patch_destinations
+        paths = patch_destinations(ROOT / "patches/c2rust-win64-abi.patch")
+        self.assertEqual(len(paths), 32)
+        self.assertEqual({Path(name).suffix for name in paths}, {".rs", ".c"})
 
     def test_inventory_only_and_legacy_map_route(self):
         source = patched_lines('c2rust-transpile/src/lib.rs')

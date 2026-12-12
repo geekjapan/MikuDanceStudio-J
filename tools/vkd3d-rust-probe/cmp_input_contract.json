@@ -1,6 +1,6 @@
 {
   "bound_helpers": {
-    "apply_c2rust_patch.py": "b33777b0b325b82bf4377a4486bc2ec3c2a640948c2e5c967c372c792c08c63f",
+    "apply_c2rust_patch.py": "14ce0c32a33a0c7eb3439b3e48c31f3022a6d0da5ff75ed52fcb8875d4d9400f",
     "full_compiler.py": "9df615a9625b828f786cac2cd3548b44184baa3b01f2cb753ea1762b91a0548f",
     "probe.py": "c74883cbcd49d15a85e2a35276287b612c8fb301721daf7a3188925581df8887",
     "shader_driver.rs": "30d5026d1bdbd70f6b32d1e043f8478ff1f62620a5159a63346f6ee75f60566a",
@@ -58,7 +58,7 @@
     "product_integration": "UNRUN; mandatory distribution generator integration is a later root-owned dependency",
     "stable_observation": "E0554; c_variadic; failed"
   },
-  "id": "linux-x64-5ab-3ef0-finite-cmp-integrated-v2",
+  "id": "linux-x64-5ab-3ef0-finite-cmp-integrated-v3",
   "manifests": {
     "hdr": {
       "vk_video/vulkan_video_codec_av1std.h": {

@@ -119,7 +119,7 @@ def main():
                 env["CARGO_BUILD_TARGET"] = "x86_64-pc-windows-gnu"
             else:
                 require(sys.platform == "win32", "Windows x64 または Wine で実行してください")
-            dll = args.dll or Path(env["SystemRoot"]) / "System32" / native.DLL
+            dll = args.dll or Path(env["SYSTEMROOT"]) / "System32" / native.DLL
             for opt in (2, 0):
                 path = out / f"opt{opt}"
                 path.mkdir()

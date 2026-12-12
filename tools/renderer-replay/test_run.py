@@ -24,6 +24,21 @@ EVIDENCE = None
 
 
 class Checks(unittest.TestCase):
+    def test_windows_paths_from_copied_environment(self):
+        # Windows の os.environ は dict にコピーした時点で大文字のキーだけを持つ。
+        env = {"SYSTEMROOT": "Windows", "PROGRAMFILES": "Program Files"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "platform", "win32"):
+            out = Path(tmp) / "out"
+            argv = ["run.py", "windows", "--out", str(out)]
+            with patch.object(run.os, "environ", env), patch.object(sys, "argv", argv), \
+                    patch.object(run, "profile", side_effect=StopIteration) as profile:
+                with self.assertRaises(StopIteration):
+                    run.main()
+                self.assertEqual(profile.call_args.args[-1], Path("Windows/System32/d3dx9_43.dll"))
+            with patch.object(shutil, "which", return_value=None), patch.object(census, "command") as run_cmd:
+                census.acquire(out, env)
+                self.assertEqual(run_cmd.call_args.args[2][0], Path("Program Files/LLVM/bin/llvm-objdump.exe"))
+
     def test_input_matrix_and_transform_order(self):
         inputs = common.inputs()
         source = inputs["floor-top.x"]

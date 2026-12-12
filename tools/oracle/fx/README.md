@@ -20,13 +20,14 @@ cargo clippy --locked --manifest-path tools\oracle\fx\Cargo.toml --all-targets -
 ```
 
 Cargo の実行ファイルは `tools\oracle\fx\target\release` にできる。
-`BUILD_TESTING=ON` の CMake ビルドでは従来のターゲット名と出力先を使える。
+CI と同じ出力先で引数の検証だけを実行する場合は次の手順を使う。
 
 ```powershell
 $root = 'C:\mds\repo'
 $corpus = 'C:\mds\corpus\ray-mmd'
-& "$root\tools\windows\build.ps1" -Root $root -Testing ON -Targets 'fx_reflect,mme_passplan'
-$bin = "$root\out\ci\build\Release"
+$bin = "$root\out\ci\fx\release"
+cargo +1.95.0 build --locked --release --bins --manifest-path "$root\tools\oracle\fx\Cargo.toml" --target-dir "$root\out\ci\fx"
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & "$root\tools\oracle\fx\test-args.ps1" -Bin $bin
 ```
 

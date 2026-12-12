@@ -645,6 +645,7 @@ impl Mme {
             resolve: &resolve,
         };
         let Runtime { gpu, vk, host, .. } = rt;
+        host.playing = physics.playing();
         let (report, errors) = gpu.scoped(|| host.render_in_viewport(gpu, vk, &f, stage, viewport));
         let mut l = self.log.borrow_mut();
         l.extend(report.log);

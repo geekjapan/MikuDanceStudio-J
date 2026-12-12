@@ -178,7 +178,7 @@ pub unsafe extern "C" fn mds_bt_body_get_transform(
         let world = unsafe { world.as_ref() }.ok_or(MDS_BT_ERR_NULL)?;
         let body = owned(&world.bodies, body)?;
         let t = world.simulation.public_transform(body.0).map_err(invalid)?;
-        unsafe { write_pose(t, out_position, out_rotation) }
+        unsafe { write_pose((t.origin, t.basis.rotation()), out_position, out_rotation) }
     })
 }
 

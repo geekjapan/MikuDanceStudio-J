@@ -2,7 +2,7 @@
 
 use crate::core::discrete_dynamics_world::{DynamicsCollision, DynamicsState, StepError};
 use crate::core::mmd_collision_world::MmdCollisionWorld;
-use crate::math::{Transform, Vec3};
+use crate::math::{Quat, Transform, Vec3};
 use crate::mmd_step_clock::{FIXED_STEP, MAX_SUBSTEPS};
 use crate::world_objects::{BodyDesc, BodyHandle, JointDesc};
 use crate::{InvalidArgument, MmdStepClock};
@@ -65,8 +65,15 @@ impl MmdWorld {
     }
 
     pub fn body_transform(&self, body: BodyHandle) -> Result<Transform, InvalidArgument> {
-        let objects = self.collision.objects();
-        Ok(objects.bodies()[objects.index(body)?].snapshot().world)
+        self.collision.body_transform(body)
+    }
+
+    pub fn body_matrix(&self, body: BodyHandle) -> Result<[f32; 16], InvalidArgument> {
+        self.collision.body_matrix(body)
+    }
+
+    pub fn body_pose(&self, body: BodyHandle) -> Result<(Vec3, Quat), InvalidArgument> {
+        self.collision.body_pose(body)
     }
 
     pub fn step(&mut self, dt: f32) -> Result<i32, StepError> {

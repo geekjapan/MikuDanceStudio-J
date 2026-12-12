@@ -116,13 +116,17 @@ unsafe fn array<const N: usize>(ptr: *const f32) -> Result<[f32; N], c_int> {
     Ok(unsafe { ptr.cast::<[f32; N]>().read() })
 }
 
-unsafe fn write_pose(t: Transform, origin: *mut f32, rotation: *mut f32) -> Status {
+unsafe fn write_pose(
+    (position, orientation): (Vec3, Quat),
+    origin: *mut f32,
+    rotation: *mut f32,
+) -> Status {
     if origin.is_null() || rotation.is_null() {
         return Err(MDS_BT_ERR_NULL);
     }
     unsafe {
-        origin.cast::<[f32; 3]>().write(t.origin.0);
-        rotation.cast::<[f32; 4]>().write(t.basis.rotation().0);
+        origin.cast::<[f32; 3]>().write(position.0);
+        rotation.cast::<[f32; 4]>().write(orientation.0);
     }
     Ok(())
 }

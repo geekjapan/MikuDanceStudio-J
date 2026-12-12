@@ -144,12 +144,13 @@ impl PhysicsScene {
         PhysicsScene::load(pmm, Scene::load(pmm, read)?, true)
     }
 
-    /// 編集中の各モデルを使い、ファイルを開き直さずに稼働中の物理シーンを作る。
-    pub fn open_running_with(
+    /// 読み込んだモデルからシーンを作る。稼働中なら [`open_running`](Self::open_running) と同じ初回処理を行う。
+    pub fn open_with(
         pmm: &Pmm,
+        running: bool,
         build: impl FnMut(usize, &mds_formats::pmm::Model) -> Result<Model, String>,
     ) -> Result<PhysicsScene, String> {
-        PhysicsScene::load(pmm, Scene::load_with(pmm, build)?, true)
+        PhysicsScene::load(pmm, Scene::load_with(pmm, build)?, running)
     }
 
     fn load(pmm: &Pmm, scene: Scene, pumped: bool) -> Result<PhysicsScene, String> {

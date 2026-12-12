@@ -76,6 +76,8 @@ fn models_loaded_from_the_same_name_keep_their_own_rigid_bodies() {
     let bodies = editor.physics.body_poses().unwrap();
     assert_eq!(bodies[0].len(), 8);
     assert_eq!(bodies[1].len(), 1);
+    let reopened = Editor::new(editor.doc.clone(), None).unwrap();
+    assert_eq!(reopened.physics.body_poses().unwrap(), bodies);
     editor.apply(Command::DeleteModel(1)).unwrap();
     let bodies = editor.physics.body_poses().unwrap();
     assert_eq!(bodies.len(), 1);

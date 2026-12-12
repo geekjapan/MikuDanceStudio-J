@@ -13,11 +13,8 @@
 //! host's window. With no window, the dump places it in the output; `MDS_FRAME_DUMP_PICTURE_VIEWPORT
 //! =<left>,<top>,<right>,<bottom>` names the viewport instead ([`Request::picture_viewport`]).
 //!
-//! A PMM whose objects have effects ([`Mme::autoload`]: the `.emm` beside it, or an effect file
-//! beside an object) dumps through MME instead, as the C++ `--mds-mme-dump` does (README of
-//! `tests/fixtures/rust/mmegold`): every frame from 0 is drawn, frame 0 once more before them
-//! (the draw while the application loads, which makes `ELAPSEDTIME` 0 at frame 0 and 1/30 after
-//! it), with the camera and light tracks in playback mode and `TIME` the frame's time.
+//! MME は描画の後にアニメーションテクスチャを更新する。読み込み時の描画で最初の画像を選ぶ。
+//! 連続出力はフレーム 0 から毎回描画し、指定出力は保存位置での初回描画後に指定フレームだけ描画する。
 
 mod probe;
 pub use probe::{run_msaa_probe, run_probe, Probe};
@@ -176,7 +173,10 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
         }
         Ok(())
     };
-    let mut mme = Mme::autoload(&doc, Some(&request.pmm));
+    let (mut mme, dialog) = Mme::autoload_report(&doc, Some(&request.pmm));
+    if let (Mode::Requested(_), Some(message)) = (mode, dialog) {
+        return Err(message);
+    }
     if mme.active() {
         mme.backbuffer = Some(MME_BACKBUFFER);
         return run_mme(&mut doc, &mme, &mut physics, &request.frames, mode, write);
@@ -225,10 +225,44 @@ pub fn run_mode(gpu: &Gpu, request: &Request, mode: Mode) -> Result<(), String> 
     Ok(())
 }
 
-/// A native diagnostic cannot answer the PMM loader's request for a
-/// replacement accessory. Check the loaded meshes before starting playback.
+/// RestoreSceneMedia opens WAV only when enabled, and tries every nonempty
+/// AVI and picture path before it reads the display flags. A headless
+/// diagnostic cannot dismiss a loader dialog.
+fn checked_media(
+    doc: &mds_doc::Document,
+    dir: &Path,
+) -> Result<Option<std::sync::Arc<mds_render::Image>>, String> {
+    use mds_media::wav::{Error, Reject, Wave};
+
+    let pmm = &doc.pmm;
+    if pmm.wave.enabled != 0 {
+        let path = scene::resolve(dir, &pmm.wave.path.text);
+        if let Err(e @ (Error::Io(_) | Error::Reject(Reject::NotPcm))) = Wave::load(&path) {
+            return Err(format!("{}: {e}", path.display()));
+        }
+    }
+    if !pmm.avi.path.text.is_empty() {
+        let path = scene::resolve(dir, &pmm.avi.path.text);
+        let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        mds_media::movie::Movie::open(file)
+            .map_err(|e| format!("{}: {}", path.display(), e.message(true)))?;
+    }
+    let picture = &pmm.picture;
+    if picture.path.text.is_empty() {
+        return Ok(None);
+    }
+    let path = scene::resolve(dir, &picture.path.text);
+    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let image = mds_render::Image::decode(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((picture.enabled != 0).then(|| std::sync::Arc::new(image)))
+}
+
 fn checked_assets(doc: &mds_doc::Document, dir: &Path) -> Result<Assets, String> {
-    let assets = Assets::load(doc, dir)?;
+    let assets = Assets {
+        meshes: scene::meshes(doc, dir)?,
+        accessories: Assets::load_accessories(doc, dir),
+        picture: checked_media(doc, dir)?,
+    };
     if let Some(i) = assets.accessories.iter().position(Option::is_none) {
         return Err(format!(
             "could not load accessory: {}",
@@ -264,8 +298,19 @@ fn run_mme(
     write: impl Fn(u32, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let last = *frames.last().ok_or("no frames")?;
-    let mut draw = |physics: &PhysicsScene, frame: u32, elapsed: f32| {
-        let (prepared, light) = dump_view(doc, physics, frame, mode, CameraMode::Playback)?;
+    let initial_frame = match mode {
+        Mode::Continuous => 0,
+        Mode::Requested(_) => doc.pmm.timeline.current_frame as u32,
+    };
+    let mut draw = |physics: &PhysicsScene, playback: Option<u32>, elapsed: f32| {
+        let frame = playback.unwrap_or(initial_frame);
+        let (prepared, light) = dump_view(
+            doc,
+            physics,
+            playback.unwrap_or(0),
+            mode,
+            CameraMode::Playback,
+        )?;
         let camera = scene::camera_frame(prepared);
         let view = View {
             camera: &camera,
@@ -280,11 +325,19 @@ fn run_mme(
             elapsed,
             size: [WIDTH, HEIGHT],
         };
-        mme.render(doc, physics, &view)
+        let mut stage = mds_render::scene::stage_at(&doc.pmm, frame);
+        if matches!(mode, Mode::Requested(_)) {
+            stage.self_shadow = requested_shadow(doc, playback.unwrap_or(0));
+        }
+        mme.render_with_stage(
+            doc,
+            physics,
+            &view,
+            stage,
+            matches!(mode, Mode::Requested(_)),
+        )
     };
-    if matches!(mode, Mode::Continuous) {
-        draw(physics, 0, 0.0)?;
-    }
+    draw(physics, None, 0.0)?;
     // MmeUpdateFrameTime takes the first playback draw's elapsed time from
     // the clock and subsequent draws' deltas from the playback cursor.
     let started = std::time::Instant::now();
@@ -307,7 +360,7 @@ fn run_mme(
             Mode::Continuous if frame == 0 => 0.0,
             Mode::Continuous => 1.0 / 30.0,
         };
-        let px = draw(physics, frame, elapsed)?;
+        let px = draw(physics, Some(frame), elapsed)?;
         if save {
             requested.next();
             write(frame, &px)?;
@@ -381,6 +434,31 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn saved_shadow_key_controls_the_initial_view() {
+        let bytes = include_bytes!("../../../../tests/fixtures/rust/golden2/selfshadow.pmm");
+        let mut pmm = mds_formats::pmm::Pmm::read(bytes).unwrap();
+        pmm.physics_interval = 0.075;
+        for camera_mode in [0, 1] {
+            pmm.settings.options[0] = camera_mode;
+            pmm.appearance.follow_camera = 0;
+            for (cursor, expected) in [(29, 1), (30, 2), (31, 1)] {
+                pmm.timeline.current_frame = cursor;
+                let mut doc = mds_doc::Document::startup();
+                doc.load_scene(&pmm.write().unwrap(), |_| None).unwrap();
+                let shadow = super::requested_shadow(&doc, 0).unwrap();
+                assert_eq!(shadow.mode, expected);
+                assert_eq!(shadow.distance, if expected == 2 { 0.005 } else { 0.01125 });
+                if camera_mode == 0 {
+                    assert_eq!(
+                        super::requested_shadow(&doc, 30).unwrap().distance,
+                        shadow.distance
+                    );
+                }
+            }
+        }
     }
 
     #[test]

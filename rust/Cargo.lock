@@ -1311,6 +1311,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mds-bullet-core"
+version = "0.1.0"
+dependencies = [
+ "mds-crtmath",
+]
+
+[[package]]
 name = "mds-bullet-sys"
 version = "0.1.0"
 dependencies = [
@@ -1435,6 +1442,7 @@ dependencies = [
 name = "mds-physics"
 version = "0.1.0"
 dependencies = [
+ "mds-bullet-core",
  "mds-bullet-sys",
  "mds-crtmath",
  "mds-formats",

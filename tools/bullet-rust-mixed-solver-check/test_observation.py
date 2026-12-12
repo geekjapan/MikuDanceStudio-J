@@ -30,6 +30,14 @@ class ObservationTests(unittest.TestCase):
             self.assertFalse(verify(out,profiles)['raw_bit_equality'])
             (out/'compiler-banner.txt').write_bytes(b'Microsoft compiler 19.44.35230 for x64\r\n')
             with self.assertRaisesRegex(ValueError,'unknown or ambiguous'):verify(out,profiles)
+            banner=out/'compiler-banner.txt'
+            windows['measured_banners']=[{'name':'patch', 'text':banner.read_text(), 'sha256':digest(banner)}]
+            profile_path.write_text(json.dumps(windows))
+            self.assertEqual(verify(out,profiles)['profile'],'patch')
+            banner.write_bytes(b'Microsoft compiler 19.44.35230 for x64\n')
+            with self.assertRaisesRegex(ValueError,'raw compiler identity'):verify(out,profiles)
+            banner.write_bytes(b'Microsoft compiler 19.44.35231 for x64\r\n')
+            with self.assertRaisesRegex(ValueError,'unknown or ambiguous'):verify(out,profiles)
             (out/'compiler-banner.txt').write_bytes(b'Microsoft compiler 19.44.35229 for x64\n')
             with self.assertRaisesRegex(ValueError,'raw compiler identity'):verify(out,profiles)
             (out/'compiler-banner.txt').unlink();profile_path.write_text(json.dumps(profile))

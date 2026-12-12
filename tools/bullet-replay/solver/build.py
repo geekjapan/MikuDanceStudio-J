@@ -107,7 +107,8 @@ class Build:
     def execute(self, label, args, *, stdin=None, consume=None, failing_test=False):
         self.verify()
         command = list(map(str, args))
-        self.commands.append({"label": label.relative_to(self.out).as_posix(), "argv": command})
+        entry = {"label": label.relative_to(self.out).as_posix(), "argv": command, "returncode": None}
+        self.commands.append(entry)
         save(self.out / "commands.json", self.commands)
         stderr = Path(str(label) + ".stderr")
         with stderr.open("wb") as errors:
@@ -126,14 +127,18 @@ class Build:
                         code = process.wait()
                     except BaseException:
                         process.kill()
+                        entry["returncode"] = process.wait()
+                        save(self.out / "commands.json", self.commands)
                         raise
                     finally:
                         timer.cancel()
-        self.verify()
+        entry["returncode"] = code
+        save(self.out / "commands.json", self.commands)
         if failing_test:
             require(code == 101 and b"test result: FAILED" in output, f"変異が試験を通過、または異常停止 {label}")
         else:
             require(code == 0, f"コマンドが終了 {code}、詳細は {stderr}")
+        self.verify()
         return output
 
     def setup(self):

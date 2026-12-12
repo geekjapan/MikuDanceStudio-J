@@ -301,17 +301,17 @@ fn activation_replay(mmd: bool) {
         let settings = DeactivationSettings {
             time: if case >= 10 {
                 0.0
-            } else if case >= 4 && case <= 6 {
+            } else if (4..=6).contains(&case) {
                 1.0
             } else {
                 2.0
             },
             disabled: (7..=9).contains(&case),
         };
-        for j in 0..handles.len() {
+        for (j, &handle) in handles.iter().enumerate() {
             let i = base + j;
             if j == 6 || j == 9 {
-                w.set_kinematic(handles[j], true).unwrap();
+                w.set_kinematic(handle, true).unwrap();
             }
             let (b, o, _) = w.solver_parts();
             o[i].activation.force_activation_state(match j {

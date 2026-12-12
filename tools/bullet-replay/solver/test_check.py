@@ -320,6 +320,22 @@ class IntegrityChecks(unittest.TestCase):
                     if fail_early:
                         self.assertEqual(status["error"], "initial error")
 
+    def test_preserve_exit_code_and_source_violation_together(self):
+        def work(build, *args):
+            extra = build.generated / "added.rs"
+            program = "import pathlib,sys; pathlib.Path(sys.argv[1]).touch(); raise SystemExit(9)"
+            build.execute(self.root / "changed", [sys.executable, "-I", "-c", program, extra])
+
+        with patch("build.sources", return_value={}), patch("check.sources", return_value={}), \
+                patch("check.verify", work), self.assertRaises(ValueError):
+            check.check(self.root, False)
+        status = json.loads((self.root / "status.json").read_bytes())
+        self.assertEqual(status["integrity"], "FAIL")
+        self.assertIn("終了 9", status["error"])
+        self.assertIn("生成ソース", status["integrity_error"])
+        commands = json.loads((self.root / "commands.json").read_bytes())
+        self.assertEqual(commands[0]["returncode"], 9)
+
     def test_early_error_never_leaves_a_pass_or_running_status(self):
         with patch("build.sources", side_effect=ValueError("bad input")), self.assertRaises(ValueError):
             check.check(self.root, False)

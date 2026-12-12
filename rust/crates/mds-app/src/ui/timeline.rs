@@ -1278,7 +1278,32 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
     );
     let mut area = egui::ScrollArea::both()
         .id_salt("timeline grid")
+        .scroll_source(egui::scroll_area::ScrollSource {
+            mouse_wheel: false,
+            ..Default::default()
+        })
         .auto_shrink([false, false]);
+    // ui_scroll_mouse.cpp:158 は縦ホイール1回で3行移動する。慣性で再加算しない。
+    if ui.ui_contains_pointer() {
+        let delta = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|event| {
+                    let egui::Event::MouseWheel { delta, unit, .. } = event else {
+                        return None;
+                    };
+                    Some(match unit {
+                        egui::MouseWheelUnit::Line => *delta * (3. * ROW),
+                        egui::MouseWheelUnit::Page => *delta * ui.available_size(),
+                        egui::MouseWheelUnit::Point => *delta,
+                    })
+                })
+                .fold(Vec2::ZERO, |sum, d| sum + d)
+        });
+        if delta != Vec2::ZERO {
+            area = area.scroll_offset((Vec2::from(p.scroll) - delta).max(Vec2::ZERO));
+        }
+    }
     // The shown frame scrolls into view when it changes (a step, a jump, playback) or on 429.
     let first = (p.scroll[0] / CELL) as u32;
     let outside = shown < first || shown >= first + p.columns.max(1);

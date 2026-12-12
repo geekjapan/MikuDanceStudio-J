@@ -149,7 +149,7 @@ fn external_draws_use_separate_surfaces_and_refresh_only_the_saved_color() {
 }
 
 #[test]
-fn the_scene_can_write_hdr_values_into_both_post_targets() {
+fn the_scene_uses_the_main_viewport_when_writing_both_hdr_targets() {
     let Some(gpu) = common::gpu() else { return };
     let Some(vk) = common::vkd3d() else { return };
     let (mut host, pmm, poses) = visibility::models(&gpu);
@@ -159,6 +159,9 @@ fn the_scene_can_write_hdr_values_into_both_post_targets() {
     let (pixels, errors) =
         gpu.scoped(|| draw_scene(&gpu, &vk, &mut host, &pmm, &poses, &assignments));
     assert!(errors.is_empty(), "{errors:?}");
+    let body = &host.effects().iter().find(|l| l.owner == 0).unwrap().effect;
+    let viewport = body.sas.fx.param_by_name("ViewportSize").unwrap();
+    assert_eq!(body.values[viewport], [W as f32, H as f32]);
     assert!(
         pixels.chunks_exact(4).all(|p| p == [255, 255, 0, 255]),
         "{:?}",

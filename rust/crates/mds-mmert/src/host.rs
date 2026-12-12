@@ -1414,7 +1414,8 @@ impl Host {
         self.skin(gpu, p.o, drawn);
         let model = self.objects[p.o].model.as_ref().unwrap();
         let mut scene = drawn.scenes[p.o].clone();
-        if base.offscreen_owner.is_some() || target.external.is_some() {
+        // 主画面の物体の VIEWPORTPIXELSIZE は ScriptExternal の作業面に依存しない。
+        if base.offscreen_owner.is_some() {
             scene.viewport = target.size();
         }
         if mode == p.object_pass {

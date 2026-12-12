@@ -26,3 +26,11 @@ clang++ -std=c++17 -O2 -fdeclspec -ffp-contract=off -fno-fast-math -DBT_NO_PROFI
 cmp "$out/native.tsv" "$fixtures/mmd-step-clock.tsv"
 cargo +1.95.0 test --locked --release -p mds-bullet-core --test mmd_step_clock
 ```
+
+## ジョイント解除
+
+`mmd-remove-joint.tsv` は `6eee9738fa5bd2d9b98d3a340ef598f484635922` の `ReleasePhysConstraint` と同梱の Bullet 2.75 を Linux x86_64 で実行した記録。各行は削除要求 UID、残数、`stepSimulation` の戻り値、残数分の UID を配列順に並べ、最後に動的剛体 8 個の Y 座標を生成順に float32 の 16 進ビット列で記録した。
+
+衝突を無効にした半径 0.5 の球を高さ 10 に重ねる。運動学的な球 1 個と質量 1 の動的な各球を全軸固定の 6DoF で結ぶ。生成時の UID は順に 7、11、7、19、-1、23、0、11。各行の UID を末尾から探し、最初に一致した制約を外す。重力の Y 成分は -98。各操作後に初回は 0 秒、以降は 1/60 秒を渡し、上限 10、固定刻み 1/60 秒で進める。
+
+`rust/` で `cargo +1.95.0 test --locked -p mds-bullet-core --test mmd_remove_joint` を実行すると、C++ を使わずに比較できる。

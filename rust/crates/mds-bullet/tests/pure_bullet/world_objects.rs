@@ -238,6 +238,10 @@ fn joints_keep_collision_refs_and_shim_specific_equilibrium_and_zero_bits() {
     assert_eq!(w.joint_data()[2].mmd_uid, Some(17));
     assert!(w.joint_data()[2].use_linear_reference_frame_a);
     assert!(!w.joint_data()[2].disable_collisions);
+    assert!(w.remove_mmd_joint(17));
+    assert!(!w.remove_mmd_joint(17));
+    assert_eq!(w.joints().len(), 2);
+    assert!(w.joint_data().iter().all(|joint| joint.mmd_uid.is_none()));
     for data in w.data() {
         assert_eq!(data.disabled_collision_refs.len(), 1);
         assert_eq!(data.disabled_collision_refs[0].bodies, [0, 1]);

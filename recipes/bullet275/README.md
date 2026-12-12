@@ -1,11 +1,9 @@
-# Bullet 2.75 for MikuDanceStudio
+# Bullet 2.75
 
-`bullet-src/src` is the source tree used by this project's local Conan recipe.
-It is a modified Bullet 2.75 distribution, not an unmodified upstream release.
-It includes the existing MMD floating-point/solver reconstruction changes and
-optional environment-controlled diagnostics. Source copyright/license notices
-are preserved. See `LICENSE.txt` and the source-file comments.
+Rust 版の物理処理は [mds-bullet-core](../../rust/crates/mds-bullet-core) と
+[mds-bullet](../../rust/crates/mds-bullet) にある。
+配布物には [Bullet 2.75 のライセンス](LICENSE.txt) を同梱する。
 
-The tree was previously local-only and ignored by Git. It is now versioned so
-clean checkouts and release runners build the same physics dependency. Do not
-substitute a newer Bullet release or an unmodified 2.75 archive.
+浮動小数点演算とソルバーを変更した旧版のソースと Conan レシピは
+`71cb2391e22196c7fa140c9230370c2a2ccca512` の同じディレクトリにある。
+[比較手順](../../tools/bullet-replay/README.md)では旧版の記録と Rust の実行結果を照合する。

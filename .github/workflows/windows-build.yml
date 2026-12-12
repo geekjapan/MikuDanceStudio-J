@@ -54,6 +54,19 @@ jobs:
             ${{ runner.temp }}/directx-diagnostic/response.json
             ${{ runner.temp }}/directx-diagnostic/directx_Jun2010_redist.exe
           if-no-files-found: error
+      - name: Rust の D3DX9 直接インポートと DLL 欠損時の起動中止を確認
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'd3dx_import_probe.exe'
+          $fixture = Join-Path $env:RUNNER_TEMP 'incomplete_d3dx_runtime.dll'
+          rustc +1.95.0 --edition=2021 tests/d3dx_import_probe.rs -o $probe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc +1.95.0 --edition=2021 --crate-type cdylib tests/incomplete_d3dx_runtime.rs -o $fixture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I tests/check_d3dx_imports.py $probe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $probe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I tests/check_d3dx_loader_failure.py $probe $fixture d3dx9_43
       - name: Rust の数学検証ツールを D3DX9 と UCRT の取得値に照合
         run: rustup run 1.95.0 python -I tools/oracle/test_math_oracles.py
       - name: カメラ再読み込みを旧 C++ 版の記録と D3DX9 の実行結果に照合

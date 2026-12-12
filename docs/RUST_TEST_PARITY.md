@@ -6,26 +6,26 @@
 
 ## 対応表
 
-40本の内訳は照合22本、一部12本、固有6本。照合した22本の旧ソースは比較元のコミットに保存し、現行版では Cargo で検査する。
+40本の内訳は照合24本、一部12本、固有4本。旧ソースは比較元のコミットに保存し、現行版では Cargo と Windows の Rust 検証ツールで検査する。
 
 | 比較元 | 範囲 | Rust の検証箇所 | 検証できる挙動と残る差 |
 | --- | --- | --- | --- |
 | `tests/accessory_drag_test.cpp` | 照合 | `app/ui_viewport/drag_precision.rs` | 位置と回転の全軸、他の軸・カメラを変更しないこと、アクセサリ未選択。 |
 | `tests/accessory_selection_test.cpp` | 一部 | `app/ui_timeline/navigation.rs` | スロット0と254、他行の解除、影フラグの保持と前後移動。旧画面の再描画回数は観測しない。 |
 | `tests/axis_mesh_test.cpp` | 照合 | `mds-accessory/tests/x_files.rs`、`app/ui_viewport/geometry.rs` | `axis.x` を製品に埋め込み、6材質を D3DX 出力順に各17語で照合。画面では軸の向きと位置、ボーン・ジョイントごとの表示条件も確認する。 |
-| `tests/background_hotkeys_test.cpp` | 一部 | `app/ui_model/window.rs`、`app/ui_model/bone.rs` | A・S・D のモードと入力欄の抑止。背面・最小化状態への配信を含む Win32 の48通りは未再現。 |
+| `tests/background_hotkeys_test.cpp` | 一部 | `app/ui_model/window.rs`、`app/ui_model/bone.rs` | A・S・D のモードと入力欄の抑止。[48通りの入力](RUST_UI_EVENTS.md)を再生。OS からの配信は未確認。 |
 | `tests/bone_binding_test.cpp` | 一部 | `doc/slot_boundaries.rs`、`app/ui_dialog/model_dialogs.rs` | 外部親の解除、対象外のモデル・地面 `-2`・適用区間の保持、ダイアログの確定と取消。全ての空モデルの並びは未照合。 |
 | `tests/bone_mirror_paste_test.cpp` | 照合 | `doc/panel.rs` | 左右名の一致と不一致、対になるボーンの選択、反転後の姿勢、履歴の折り返し、空のコピー、存在しない名前の履歴枠。 |
 | `tests/bone_pick_test.cpp` | 照合 | `app/ui_viewport/math.rs`、`app/ui_viewport/mouse.rs` | 物理モード0〜3、表示とボーン種別、固定軸の7・8画素境界、重複時の循環と Shift 切替。 |
 | `tests/camera_position_test.cpp` | 照合 | `doc/save.rs` | XYZ の一括再生、編集、キー登録、保存、隣接する再生設定。旧構造体の32・64ビット位置は Rust の保存形式に依存しない。 |
 | `tests/camera_world_transform_test.cpp` | 一部 | `app/camera_canonical.rs`、`app/ui_viewport/mouse.rs`、`doc/camera_reload.rs` | 親切替、追従、姿勢と手編集の分離、再読込。D3D9 の World・View・ライト設定回数は未照合。 |
 | `tests/charset_conv_test.cpp` | 一部 | `mds-formats/src/text.rs`、`doc/save.rs` | CP932 の復号不能バイトと保存。Windows ロケールを順に試す代替変換とバッファ不足時の切替は未対応。 |
-| `tests/d3dx_import_probe.cpp` | 固有 | `mds-math/tests/d3dx_vectors.rs`、#257 の `tools/oracle/math_vectors.rs` | DLL の計算値は比較する。旧アプリの PE インポート表を調べる試験は wgpu 版には適用しない。 |
+| `tests/d3dx_import_probe.cpp` | 照合 | `tests/d3dx_import_probe.rs`、`tests/check_d3dx_imports.py` | 検証用 PE の直接インポート、移動・拡大・積・転置と回転角。 |
 | `tests/dialog_order_arrays_test.cpp` | 一部 | `doc/slot_boundaries.rs`、`app/ui_dialog/model_dialogs.rs` | 欠番を含むモデル99、アクセサリ7・254の独立した並び替え。旧ダイアログ毎の一時配列寿命は未観測。 |
 | `tests/drag_precision_test.cpp` | 一部 | `app/ui_viewport/drag_precision.rs`、`mds-app/src/ui/accessory_panel.rs`、`doc/panel.rs` | x64 での12組の上下移動と修飾キー、角度表示とボーン初期化の丸め。画面から到達できない選択状態は後述。 |
 | `tests/global_key_registration_test.cpp` | 照合 | `doc/global_registration.rs` | カメラ・照明・影・重力の相対貼り付け、先頭・中間・末尾、重複、1万件満杯での上書き、リンク順。 |
-| `tests/incomplete_d3dx_runtime.cpp` | 固有 | #257 の Windows 計測用 DLL 呼び出しを参照 | D3DX プローブ用の不完全な DLL。Windows のエントリ到達前の失敗を Wine では再現できない。 |
-| `tests/input_sequence_test.cpp` | 一部 | `app/ui_model/window.rs` | Ctrl+Z と Enter、P と Enter、X・Enter・A、Ctrl+V と F、Ctrl+V と Ctrl+C、P と F を両到着順で検証。Shift 併用時の優先順位と、録画中の P・F がステータスを変えないことも照合。入力欄とモードの抑止も確認。旧15コントロールの個別の HWND までは区別しない。 |
+| `tests/incomplete_d3dx_runtime.cpp` | 照合 | `tests/incomplete_d3dx_runtime.rs`、`tests/check_d3dx_loader_failure.py` | Windows CI で欠損 DLL を一時ディレクトリに置き、終了値と main 未到達を確認する。 |
+| `tests/input_sequence_test.cpp` | 一部 | `app/ui_model/window.rs` | Ctrl+Z と Enter、P と Enter、X・Enter・A、Ctrl+V と F、Ctrl+V と Ctrl+C、P と F を両到着順で検証。Shift 併用時の優先順位と、録画中の P・F がステータスを変えないことも照合。入力欄とモードの抑止も確認。[15個の入力先](RUST_UI_EVENTS.md)を検証。個別の HWND は区別しない。 |
 | `tests/mesh_fallback_test.cpp` | 固有 | `mds-accessory/tests/mesh_dump.rs`、`mds-mmert/tests/host.rs` | メッシュ内容と標準の描画経路を別々に検証する。D3D9 の `MaxVertexIndex` 65535・65536 による切替と HRESULT の伝播は未再現。 |
 | `tests/mmd_math_test.cpp` | 固有 | `mds-math/tests/d3dx_vectors.rs`、`mds-crtmath/tests/digests.rs` | x64 の DLL と UCRT を照合。旧 MSVC Win32 の12モード、固定29演算と CPU 依存3演算の全体は未照合。 |
 | `tests/mmd_math_x87_reference.cpp` | 固有 | 上記の旧 x86 専用の参照実装 | 同じ CPU の x87 命令との比較が必要。#257 の全入力走査とは別の検証。 |

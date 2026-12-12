@@ -88,12 +88,17 @@ fn the_bodies_follow_the_current_viewport_when_resized_or_hidden() {
     let mut r = Rig::open("swing600.pmm");
     let red = Color32::from_rgb(255, 0, 0);
     let green = Color32::from_rgb(155, 255, 0);
-    for (w, h, enabled) in [
-        (800., 600., false),
-        (800., 600., true),
-        (1140., 720., true),
-        (700., 480., false),
+    // 1280×720 の映像をツールバーと下部パネルの間に収める。
+    // 横長では左右、縦長では上下の余白を除いた領域に剛体を描く。
+    assert_eq!(r.editor.output_size(), [1280, 720]);
+    for (w, h, expected_rect) in [
+        (800., 600., None),
+        (800., 600., Some([40., 31., 760., 437.])),
+        (1140., 720., Some([103., 31., 1037., 557.])),
+        (600., 900., Some([8., 220., 592., 548.])),
+        (700., 480., None),
     ] {
+        let enabled = expected_rect.is_some();
         if physics::bodies_shown(&r.egui, &r.editor) != enabled {
             r.run("menu:264").unwrap();
         }
@@ -131,13 +136,12 @@ fn the_bodies_follow_the_current_viewport_when_resized_or_hidden() {
                 _ => None,
             })
             .collect();
-        if !enabled {
+        let Some([left, top, right, bottom]) = expected_rect else {
             assert!(painted.is_empty());
             continue;
-        }
-        let picture = painted[0].0;
-        assert!(picture.width() > w - 30. && picture.width() <= w);
-        assert!(picture.height() < h - 150.);
+        };
+        let picture = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+        assert!(!painted.is_empty());
         let expected = segments(&r.editor, [picture.width() as i32, picture.height() as i32]);
         assert_eq!(painted.len(), expected.len());
         assert!(painted.iter().any(|s| s.2 == red) && painted.iter().any(|s| s.2 == green));

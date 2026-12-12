@@ -1,6 +1,5 @@
-//! The D3DX entry points the checked C++ calls, as `mds-math` computes them.
-//! `shim/mikudancestudio/d3dx_dyn.hpp` declares them. The `mds_crt_*`
-//! functions come from `mds-crtmath` itself.
+//! 旧スキニング検証ツールからも使用できる `mds-math` の C API。
+//! `mds_crt_*` 関数は `mds-crtmath` が公開する。
 //!
 //! Every input is read before the output is written, because the callers
 //! pass the output as an input too (`multiply(&m, &m, &t)`).

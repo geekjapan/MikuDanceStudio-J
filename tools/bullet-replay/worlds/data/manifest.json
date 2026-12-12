@@ -1,0 +1,126 @@
+{
+  "policy": "generic-reference",
+  "source": "83aa3e151c43129ee880976419a4492cdac4a73f",
+  "suites": {
+    "dbvt-broadphase": {
+      "cases": 16,
+      "files": {
+        "alternating.xz": {
+          "sha256": "e9ce6ac6990a4acd819ade437a626386c8549a1cfabe7107e13ac1c3ba803ecf",
+          "size": 10387304
+        },
+        "ascending.xz": {
+          "sha256": "9b2bc1b0c988d40b9556e8429d59f7ebc05f9a36719f45d0140ce8ef2fc76905",
+          "size": 10387304
+        },
+        "cases.json": {
+          "sha256": "f8fe010b301b7c172e7e3f33fd19d151615fa11eba6385fcf1b27c290413176c",
+          "size": 1149
+        },
+        "commands.txt": {
+          "sha256": "8c9d89b5a7323e554e0184227d51324b71233ae418458b764a18eff930bebefb",
+          "size": 44481
+        },
+        "descending.xz": {
+          "sha256": "01ea397cc802aed02142a3cc3895c900e363de4ff04fc215f9d52edd3cdad378",
+          "size": 10387304
+        },
+        "expected.xz": {
+          "sha256": "5c1160c0130e0dd32672e272a8bcd00c6e2acc52bec14a5432484f6be76a1818",
+          "size": 10988448
+        },
+        "ordinary.xz": {
+          "sha256": "7bac440399122eee181631f39f956c10b06f9b40789c89e215c48dab85c9cdca",
+          "size": 10387304
+        }
+      },
+      "steps": 1193
+    },
+    "discrete-world": {
+      "cases": 81,
+      "files": {
+        "alternating.xz": {
+          "sha256": "075ce3ef899453f1ab4ed396caacbf33d3c6c4a76f6f15ba0a6cb4ab4fa40f3f",
+          "size": 140554
+        },
+        "ascending.xz": {
+          "sha256": "e586e92ced1c15d57e4e98b22d1cc519a067a9d16488425242818e2112cf3d50",
+          "size": 140554
+        },
+        "cases.json": {
+          "sha256": "5fe60ce3e790d1208f87f94a515040b4260dc3c368ab9c947019bb6456c96cd5",
+          "size": 8413
+        },
+        "commands.txt": {
+          "sha256": "e3f4323a88ac296d14a9c5e3b7ecf4e807c688b82105c1d3c97d4d0aa268f84d",
+          "size": 24708
+        },
+        "descending.xz": {
+          "sha256": "e2e8ffb0d940b7514cf64a0e9eb4999e2d7d22836e02bb241d8f26624617f3fd",
+          "size": 140554
+        },
+        "expected.xz": {
+          "sha256": "746825712dc5a1599316964bb5b848cd5967bc8c9d0472368e57562bfe462749",
+          "size": 768807
+        },
+        "ordinary.xz": {
+          "sha256": "7d6340ba5a1ad5ef7f49e08dc0dcdc150e2cfb6bd7b879c98cd85da2e43e22d6",
+          "size": 140554
+        }
+      },
+      "steps": 707
+    },
+    "dynamics-world": {
+      "cases": 16,
+      "files": {
+        "alternating.xz": {
+          "sha256": "59cb40472aba3b570c8d01564d0de80c6eda105b3adec098c27529bc1f57ff01",
+          "size": 61072
+        },
+        "ascending.xz": {
+          "sha256": "e6bca05d3eb401c1103d8ebf7f958e8a9f4fe5b63f95b2db23e094486c926353",
+          "size": 61072
+        },
+        "cases.json": {
+          "sha256": "3c17b3e3439633482482080af98ef3d2616f4913f5e3bcaa3a30409214627c48",
+          "size": 1766
+        },
+        "commands.txt": {
+          "sha256": "51543d56bf8c91bbd0f4c29dc9e28c2bb83ca78e7b186ae6fe01d60bd6082af2",
+          "size": 8795
+        },
+        "descending.xz": {
+          "sha256": "6b887038993679735f7805289dff996d6566e719fb0a4f2bc2d2fd289464c05c",
+          "size": 61072
+        },
+        "expected.xz": {
+          "sha256": "95b86c373556483e1212f72138be2680c6f13446f39ecdaeacc4d2af944df600",
+          "size": 473652
+        },
+        "ordinary.xz": {
+          "sha256": "58e8399073af0db7ffea82f657b13b2e019a52bc2a2414c141870f21f6a35408",
+          "size": 61072
+        }
+      },
+      "steps": 212
+    },
+    "mmd-collision": {
+      "cases": 55,
+      "files": {
+        "cases.json": {
+          "sha256": "4e5ce620fcc4a41cd0f50b839e3c32614bdb7875652292fc913c0af917b8e78b",
+          "size": 7387
+        },
+        "commands.txt": {
+          "sha256": "e32039e19f54e6171b311642ccb0c2bdb8fce6fc72a9607453b22392380d9bd0",
+          "size": 18602
+        },
+        "expected.xz": {
+          "sha256": "3c2188123018fb620e32e4bc7216440563c03614eea328a429bde7eb061cb3bb",
+          "size": 1139672
+        }
+      },
+      "steps": 612
+    }
+  }
+}

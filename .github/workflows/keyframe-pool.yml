@@ -7,8 +7,6 @@ on:
       - '.github/workflows/keyframe-pool.yml'
       - '.claude/skills/verify-keyframe-pool/**'
       - 'tools/keypool_check/**'
-      - 'src/**'
-      - 'include/**'
       - 'rust/crates/mds-edit/**'
       - 'rust/crates/mds-formats/**'
       - 'rust/crates/mds-math/**'
@@ -19,8 +17,6 @@ on:
       - '.github/workflows/keyframe-pool.yml'
       - '.claude/skills/verify-keyframe-pool/**'
       - 'tools/keypool_check/**'
-      - 'src/**'
-      - 'include/**'
       - 'rust/crates/mds-edit/**'
       - 'rust/crates/mds-formats/**'
       - 'rust/crates/mds-math/**'
@@ -39,7 +35,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CXX: clang++
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: '0'
     defaults:
@@ -49,31 +44,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Prepare compiler and isolated output
+      - name: Prepare Rust and isolated output
+        working-directory: rust
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm
           mkdir -p "$RUNNER_TEMP/keyframe-pool/baseline" "$RUNNER_TEMP/keyframe-pool/mutation"
-          clang++ --version | tee "$RUNNER_TEMP/keyframe-pool/compiler.log"
+          rustc -Vv | tee "$RUNNER_TEMP/keyframe-pool/compiler.log"
+          echo "RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)" >> "$GITHUB_ENV"
           git rev-parse HEAD | tee "$RUNNER_TEMP/keyframe-pool/commit.txt"
       - name: Check the mutation gate
         run: python3 -m unittest discover -s tools/keypool_check -p 'test_*.py'
-      - name: Run the unchanged depth-4 verifier and generate the oracle
+      - name: Run the depth-4 Rust search and full-pool checks
         run: |
           set -o pipefail
           export TMPDIR="$RUNNER_TEMP/keyframe-pool/baseline"
           tools/keypool_check/run.sh 4 --dump "$TMPDIR/keypool-depth4.txt" 2>&1 | tee "$TMPDIR/depth4.log"
-          test ! -s "$TMPDIR/keypool_check/asan.log"
           if grep -Eq 'VIOLATION|KNOWN.*FINDING|cut at tracked-window bound' "$TMPDIR/depth4.log"; then
             echo '::error::A violation or exploration cut is not a verified baseline.'
             exit 1
           fi
-      - name: Compare the generated oracle with the committed fixture
+      - name: Compare the Rust dump with the pinned C++ fixture
         run: |
           set -o pipefail
+          echo 'fa3ab370962892e45011deb10327ab0112b0056e81942588c398bb0e365d4069  rust/crates/mds-edit/tests/data/keypool-depth4.txt' | sha256sum --check
           cmp "$RUNNER_TEMP/keyframe-pool/baseline/keypool-depth4.txt" \
             rust/crates/mds-edit/tests/data/keypool-depth4.txt 2>&1 | tee "$RUNNER_TEMP/keyframe-pool/oracle-comparison.log"
-          echo 'PASS: generated depth-4 oracle is byte-identical' | tee -a "$RUNNER_TEMP/keyframe-pool/oracle-comparison.log"
+          echo 'PASS: Rust depth-4 dump matches the C++ fixture' | tee -a "$RUNNER_TEMP/keyframe-pool/oracle-comparison.log"
       - name: Confirm the verifier catches removal of the production guard
         if: ${{ !cancelled() }}
         run: |

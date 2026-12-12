@@ -73,10 +73,10 @@ use crate::scene::{self, read_model, Assets, Shot};
 use crate::ui::dialog::AviSettings;
 use crate::{audio, file};
 use mds_doc::{Command, Document, ModelFile};
+use mds_media::movie::PlaybackState;
 use mds_media::wav::Wave;
 use mds_physics::PhysicsScene;
-use mds_render::{CameraFrame, Frame, Light, ShadowMapSize, Stage};
-use std::collections::HashMap;
+use mds_render::{CameraFrame, Frame, Light, Mesh, ShadowMapSize, Stage};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -120,9 +120,6 @@ pub struct Editor {
     last_pump_ms: Option<u64>,
     /// An edit while playing left the live models' keys behind the document's.
     keys_stale: bool,
-    /// The bytes of the models `Command::LoadModel` added, by stored path: the physics world is
-    /// built again from them, wherever the file was.
-    loaded: HashMap<String, Vec<u8>>,
     /// Menu 299 on and the English names dialog closed: gate A may close ([`Editor::message`]).
     /// The window sets it every pass.
     pub low_power: bool,
@@ -147,19 +144,24 @@ impl Editor {
             .and_then(Path::parent)
             .unwrap_or(Path::new("."))
             .to_path_buf();
-        let read = |p: &str| read_model(&dir, p);
-        let physics = match running {
-            true => PhysicsScene::open_running(&doc.pmm, read)?,
-            false => PhysicsScene::open(&doc.pmm, read)?,
-        };
+        Self::build_in(doc, path, running, dir)
+    }
+
+    pub(crate) fn build_in(
+        doc: Document,
+        path: Option<PathBuf>,
+        running: bool,
+        dir: PathBuf,
+    ) -> Result<Editor, String> {
+        let physics = Self::document_world(&doc, running)?;
         let mut doc = doc;
         let frame =
             doc.prepare_camera_frame(mds_doc::camera_anchors(&doc, &physics.scene.models), false);
         Ok(Editor {
-            mme: Mme::autoload(&doc, path.as_deref()),
+            mme: Mme::autoload_in(&doc, path.as_deref(), &dir).0,
             last_reload_ms: 0,
             assets: Assets::load(&doc, &dir)?,
-            wave: wave_of(&doc, &dir),
+            wave: wave_of(&mut doc, &dir),
             recording: None,
             camera: scene::camera_frame(frame),
             camera_offset: frame.offset,
@@ -176,7 +178,6 @@ impl Editor {
             playback: None,
             last_pump_ms: None,
             keys_stale: false,
-            loaded: HashMap::new(),
             low_power: false,
             message_seen: 1,
             floor: true,
@@ -224,7 +225,7 @@ impl Editor {
         fresh.floor = self.floor;
         fresh.shadow_map = self.shadow_map;
         fresh.shadow_map_display = self.shadow_map_display;
-        fresh.reapply_physics_menus(self.physics.always_on_off)?;
+        self.reapply_physics_menus(&mut fresh.physics)?;
         fresh.physics_opens += self.physics_opens;
         let (old, new) = (&mut self.mme, &mut fresh.mme);
         new.switches = old.switches;
@@ -233,6 +234,7 @@ impl Editor {
         let mut log = old.log.take();
         log.append(new.log.get_mut());
         *new.log.get_mut() = log;
+        audio::stop();
         *self = fresh;
         Ok(())
     }
@@ -243,8 +245,16 @@ impl Editor {
     /// the models before it; the physics world is built again with its bodies.
     pub fn load_model(&mut self, path: &Path) -> Result<(), String> {
         let path = path.to_string_lossy().into_owned();
-        let data = read_model(&self.dir, &path)?;
+        let data = self.model_data(&path)?;
         self.apply(Command::LoadModel { path, data })
+    }
+
+    pub(crate) fn model_data(&self, path: &str) -> Result<Vec<u8>, String> {
+        read_model(&self.dir, path)
+    }
+
+    pub(crate) fn meshes(&self) -> &[Mesh] {
+        &self.assets.meshes
     }
 
     /// `currentFrame`.
@@ -305,17 +315,34 @@ impl Editor {
 
     /// Applies a document command and brings the derived state up to date with it.
     pub fn apply(&mut self, cmd: Command) -> Result<(), String> {
-        self.apply_command(cmd, true)
+        self.apply_reporting(cmd, |e| e.to_string())
     }
 
-    fn apply_command(&mut self, cmd: Command, prepare: bool) -> Result<(), String> {
+    pub(crate) fn apply_reporting(
+        &mut self,
+        cmd: Command,
+        describe: impl FnOnce(mds_doc::Error) -> String,
+    ) -> Result<(), String> {
+        self.apply_command(cmd, true, describe)
+    }
+
+    fn apply_command(
+        &mut self,
+        cmd: Command,
+        prepare: bool,
+        describe: impl FnOnce(mds_doc::Error) -> String,
+    ) -> Result<(), String> {
         use Command::*;
+        if let LoadModel { path, data } = cmd {
+            return self.add_model(path, data, |_, _| Ok(()));
+        }
         // Commands that change no key and no pose the live models read.
         let edit = !matches!(
             cmd,
             SelectModel(_)
                 | SelectCameraMode
                 | SetFrame(_)
+                | StepFrame { .. }
                 | FinishPlayback { .. }
                 | SelectBones(_)
                 | ClearBoneMarks
@@ -340,20 +367,25 @@ impl Editor {
             SetFloorVisible(on) => (None, Some(on)),
             _ => (None, None),
         };
-        if let LoadModel { path, data } = &cmd {
-            self.loaded.insert(path.clone(), data.clone());
-        }
         let wave = match &cmd {
             LoadWave { data, .. } => Some(Wave::from_bytes(data.clone())),
             _ => None,
         };
+        let reload_movie = matches!(&cmd, LoadBackgroundMovie { .. });
+        let reload_picture = matches!(&cmd, LoadBackgroundPicture { .. });
         let files = Files::of(&self.doc);
         let physics = &mut self.physics;
         self.doc
             .apply_with_camera_pose(cmd, &mut |doc, request| {
                 live_camera_anchors(doc, &mut physics.scene, request)
             })
-            .map_err(|e| e.to_string())?;
+            .inspect_err(|e| match e {
+                // 新しいメディアの読み込みに失敗したときも、前の描画内容を残さない。
+                mds_doc::Error::BackgroundPicture(_) => self.assets.picture = None,
+                mds_doc::Error::BackgroundMovie(_) => self.assets.movie = None,
+                _ => {}
+            })
+            .map_err(describe)?;
         if let Some(m) = physics_mode {
             // `ModelKinematicSync` of every model (`command_view_menu.cpp:1048` to `:1110`).
             self.physics.set_physics_mode(m)?;
@@ -366,8 +398,13 @@ impl Editor {
         if let Some(w) = wave {
             audio::stop();
             self.wave = None;
-            if self.doc.pmm.wave.enabled != 0 {
-                self.wave = Some(Arc::new(w.map_err(|e| format!("WAV: {e:?}"))?));
+            match w {
+                Ok(wave) => self.wave = Some(Arc::new(wave)),
+                Err(mds_media::wav::Reject::NotPcm) => {
+                    self.modified |= dirty;
+                    return Err("WAVE: WAVE(PCM)ファイルではありません".into());
+                }
+                Err(_) => {}
             }
         }
         if new_scene {
@@ -376,16 +413,6 @@ impl Editor {
             return Ok(());
         }
         let now = Files::of(&self.doc);
-        if bodies {
-            // `CommitPhysicsEdits` puts the edited bodies into the world: it is built again from
-            // the edited PMDs.
-            for (m, f) in self.doc.pmm.models.iter().zip(&self.doc.models) {
-                if let ModelFile::Pmd(pmd) = f {
-                    let bytes = pmd.write().map_err(|e| e.to_string())?;
-                    self.loaded.insert(m.path.text.clone(), bytes);
-                }
-            }
-        }
         if now.models != files.models || bodies {
             self.models_changed()?;
         }
@@ -393,7 +420,10 @@ impl Editor {
             self.assets.accessories = Assets::load_accessories(&self.doc, &self.dir);
             self.mme.objects_changed(&self.doc);
         }
-        if now.picture != files.picture {
+        if reload_movie || now.movie != files.movie {
+            self.assets.movie = scene::movie(&self.doc, &self.dir);
+        }
+        if reload_picture || now.picture != files.picture {
             self.assets.picture = scene::picture(&self.doc, &self.dir);
         }
         if edit {
@@ -401,7 +431,9 @@ impl Editor {
             self.assets.set_edge_scales(&self.doc);
             self.sync_keys()?;
             if follow && !self.playing() {
-                self.physics.seek(self.current_frame());
+                let frame = self.current_frame();
+                self.physics.seek(frame);
+                audio::frame_moved(self.wave.as_ref(), frame);
             }
         }
         if prepare {
@@ -445,12 +477,19 @@ impl Editor {
         &self.camera
     }
 
+    pub(crate) fn wave_read_failed(&mut self) {
+        audio::stop();
+        self.wave = None;
+        disable_wave(&mut self.doc);
+        self.modified = true;
+    }
+
     /// The world again from the document, after a new scene.
     fn rebuild(&mut self) -> Result<(), String> {
         self.playback = None;
         self.camera_track = Default::default();
         audio::stop();
-        self.wave = wave_of(&self.doc, &self.dir);
+        self.wave = wave_of(&mut self.doc, &self.dir);
         self.models_changed()?;
         self.assets = Assets::load(&self.doc, &self.dir)?;
         self.options = Options::of(&self.doc.pmm.timeline);
@@ -458,32 +497,80 @@ impl Editor {
         Ok(())
     }
 
-    /// The meshes and the physics world again, after the set of models changed.
-    fn models_changed(&mut self) -> Result<(), String> {
+    pub(crate) fn add_model(
+        &mut self,
+        path: String,
+        data: Vec<u8>,
+        prepare: impl FnOnce(&[Mesh], &Mesh) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut doc = self.doc.clone();
+        doc.apply_with_camera_pose(Command::LoadModel { path, data }, &mut |doc, request| {
+            live_camera_anchors(doc, &mut self.physics.scene, request)
+        })
+        .map_err(|e| e.to_string())?;
+        let (at, model) = doc
+            .pmm
+            .models
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.slot == doc.pmm.selected_model_slot)
+            .ok_or("new model not found")?;
+        let mesh = scene::model_mesh(&doc.models[at], model, &self.dir)?;
+        let physics = self.new_world(&doc)?;
+        prepare(&self.assets.meshes, &mesh)?;
+        self.doc = doc;
+        self.assets.meshes.insert(at, mesh);
+        self.install_world(physics);
+        self.modified = true;
+        self.refresh_camera();
+        Ok(())
+    }
+
+    fn document_world(doc: &Document, running: bool) -> Result<PhysicsScene, String> {
+        PhysicsScene::open_with(&doc.pmm, running, |i, source| {
+            match doc.models.get(i).ok_or("missing document model")? {
+                ModelFile::Pmd(p) => mds_pose::model::Model::from_pmd(source.slot, p),
+                ModelFile::Pmx(p) => mds_pose::model::Model::from_pmx(source.slot, p),
+                ModelFile::Missing => Err("model file not found".into()),
+            }
+            .map_err(|e| format!("{}: {e}", source.path.text))
+        })
+    }
+
+    fn new_world(&self, doc: &Document) -> Result<PhysicsScene, String> {
+        let mut physics = Self::document_world(doc, true)?;
+        self.reapply_physics_menus(&mut physics)?;
+        Ok(physics)
+    }
+
+    fn install_world(&mut self, physics: PhysicsScene) {
         self.playback = None;
-        self.assets.meshes = scene::meshes(&self.doc, &self.dir)?;
-        let read = |p: &str| match self.loaded.get(p) {
-            Some(b) => Ok(b.clone()),
-            None => read_model(&self.dir, p),
-        };
-        let always_on_off = self.physics.always_on_off;
-        self.physics = PhysicsScene::open_running(&self.doc.pmm, read)?;
+        self.physics = physics;
+        // open_with は全モデルのキーを適用し、次の更新での安定化を予約済み。
+        self.keys_stale = false;
+        self.doc.edit.physics_reset_pending = false;
         self.physics_opens += 1;
-        self.reapply_physics_menus(always_on_off)?;
         self.sync_physics_pose();
         self.mme.objects_changed(&self.doc);
+    }
+
+    fn models_changed(&mut self) -> Result<(), String> {
+        let meshes = scene::meshes(&self.doc, &self.dir)?;
+        let physics = self.new_world(&self.doc)?;
+        self.assets.meshes = meshes;
+        self.install_world(physics);
         Ok(())
     }
 
     /// The menu state the C++ keeps in its one world onto a new world: the floor (285) and
     /// `playbackAlwaysOnOffMode` (271, `command_view_menu.cpp:1163`, cleared only at start-up,
     /// `app_defaults.cpp:239`).
-    fn reapply_physics_menus(&mut self, always_on_off: bool) -> Result<(), String> {
-        self.physics.always_on_off = always_on_off;
-        match self.floor {
-            true => Ok(()),
-            false => self.physics.set_floor_visible(false),
+    fn reapply_physics_menus(&self, physics: &mut PhysicsScene) -> Result<(), String> {
+        physics.always_on_off = self.physics.always_on_off;
+        if !self.floor {
+            physics.set_floor_visible(false)?;
         }
+        Ok(())
     }
 
     /// The edited keys and the saved pose into the live models (an edit moves the keys in place
@@ -529,13 +616,8 @@ impl Editor {
     /// `StepFrame` (`src/window/ui_frame_step.cpp`), buttons 418 and 419 and the arrow keys.
     pub fn step_frame(&mut self, forward: bool) -> Result<(), String> {
         self.stopped()?;
-        let current = self.current_frame();
-        let frame = match forward {
-            true => current + 1,
-            false if current == 0 => return Ok(()),
-            false => current - 1,
-        };
-        self.apply(Command::SetFrame(frame))?;
+        self.apply(Command::StepFrame { forward })?;
+        let frame = self.current_frame();
         self.physics.step_frame(frame, forward);
         audio::frame_moved(self.wave.as_ref(), frame);
         Ok(())
@@ -573,7 +655,9 @@ impl Editor {
         audio::stop();
         let current = self.doc.pmm.timeline.current_frame;
         let frame = playback::stop_frame(&self.options, cursor, current).max(0) as u32;
-        self.apply_command(Command::FinishPlayback { frame: Some(frame) }, false)?;
+        self.apply_command(Command::FinishPlayback { frame: Some(frame) }, false, |e| {
+            e.to_string()
+        })?;
         if self.keys_stale {
             self.sync_keys()?;
         }
@@ -585,7 +669,7 @@ impl Editor {
     /// when `dropped`; [`Document::lip_sync`]), then the frame the load moved to in the live
     /// models, as a seek. Both callers set `SceneModified` after the load, whatever it did
     /// (`command_file_menu.cpp:1169`, `ui_dropfiles.cpp:261`). The `.txt` it writes beside the VSQ
-    /// ([`mds_vsq::txt_path`]) is a text-mode file, with CRLF lines on Windows. The inner `Err` is
+    /// ([`mds_vsq::txt_file`]) is a text-mode file, with CRLF lines on Windows. The inner `Err` is
     /// a load that stopped, whose message box is the caller's.
     pub fn lip_sync(
         &mut self,
@@ -604,8 +688,7 @@ impl Editor {
         self.physics.seek(frame);
         self.refresh_camera();
         let run = run.map_err(|e| e.to_string())?;
-        let name = path.to_string_lossy();
-        let txt = mds_vsq::txt_path(&name).ok_or("a VSQ path without .vsq")?;
+        let txt = mds_vsq::txt_file(path).ok_or("a VSQ path without .vsq")?;
         let mut text = Vec::with_capacity(run.txt.len());
         for &b in &run.txt {
             if cfg!(windows) && b == b'\n' {
@@ -613,7 +696,10 @@ impl Editor {
             }
             text.push(b);
         }
-        std::fs::write(&txt, text).map_err(|e| format!("{txt}: {e}"))?;
+        file::write_atomic(&txt, |writer| {
+            use std::io::Write;
+            writer.write_all(&text).map_err(|e| e.to_string())
+        })?;
         Ok(run.outcome.map(|_| ()))
     }
 
@@ -669,7 +755,14 @@ impl Editor {
 
     /// One window pass at wall-clock `now_ms`; see the module doc.
     pub fn pump(&mut self, now_ms: u64) -> Result<(), String> {
-        let result = self.pump_inner(now_ms);
+        let dt = self
+            .last_pump_ms
+            .map_or(0.0, |t| now_ms.saturating_sub(t) as f32 * 0.001);
+        self.pump_with_delta(now_ms, dt)
+    }
+
+    pub(crate) fn pump_with_delta(&mut self, now_ms: u64, dt: f32) -> Result<(), String> {
+        let result = self.pump_inner(now_ms, dt);
         self.sync_physics_pose();
         if result.is_ok() {
             self.refresh_camera();
@@ -677,10 +770,7 @@ impl Editor {
         result
     }
 
-    fn pump_inner(&mut self, now_ms: u64) -> Result<(), String> {
-        let dt = self
-            .last_pump_ms
-            .map_or(0.0, |t| now_ms.saturating_sub(t) as f32 * 0.001);
+    fn pump_inner(&mut self, now_ms: u64, dt: f32) -> Result<(), String> {
         self.last_pump_ms = Some(now_ms);
         let gate = self.render_gate();
         if self.mme.switches.auto_reload && now_ms >= self.last_reload_ms + 100 {
@@ -787,19 +877,28 @@ impl Editor {
             samples: &mds_render::SAMPLES_8X,
             picture_viewport: None,
         };
-        let px = match self.mme.active() {
-            true => self.mme.render(
-                &self.doc,
-                &self.physics,
-                &self.view_while(frame, r.size(), 1.0 / r.settings.fps, true)?,
-            )?,
-            false => {
-                let light = self.light_while(frame, true)?;
-                scene::with_stage_lit(&self.doc, &self.assets, &shot, light, |f, s| {
-                    mds_render::render_frame_with(r.gpu(), f, &self.render_stage(s, r.size()))
-                })??
-            }
-        };
+        let light = self.light_while(frame, true)?;
+        let px = scene::with_stage_at(
+            &self.doc,
+            &self.assets,
+            &shot,
+            light,
+            recording_time(r),
+            |f, s| {
+                let stage = self.render_stage(s, r.size());
+                if self.mme.active() {
+                    self.mme.render_with_stage(
+                        &self.doc,
+                        &self.physics,
+                        &self.view_while(frame, r.size(), 1.0 / r.settings.fps, true)?,
+                        stage,
+                        false,
+                    )
+                } else {
+                    mds_render::render_frame_with(r.gpu(), f, &stage)
+                }
+            },
+        )??;
         r.write(&px)?;
         r.n += 1;
         let s = &r.settings;
@@ -922,9 +1021,28 @@ impl Editor {
             picture_viewport: None,
         };
         let light = self.light(shot.frame)?;
-        scene::with_stage_lit(&self.doc, &self.assets, &shot, light, |frame, stage| {
-            draw(frame, &self.render_stage(stage, size))
-        })
+        let time = if let Some(r) = self.recording.as_ref() {
+            recording_time(r)
+        } else if let Some(p) = self.playback {
+            PlaybackState {
+                playback_active: true,
+                cursor_seconds: p.cursor,
+                ..Default::default()
+            }
+        } else {
+            PlaybackState {
+                current_frame: shot.frame as i32,
+                ..Default::default()
+            }
+        };
+        scene::with_stage_at(
+            &self.doc,
+            &self.assets,
+            &shot,
+            light,
+            time,
+            |frame, stage| draw(frame, &self.render_stage(stage, size)),
+        )
     }
 
     fn render_stage<'a>(&self, stage: &Stage<'a>, [width, height]: [u32; 2]) -> Stage<'a> {
@@ -941,19 +1059,43 @@ impl Editor {
     }
 }
 
+// 同じ録画フレームの画面再描画でサンプルを重ねて進めない。
+fn recording_time(r: &Recording) -> PlaybackState {
+    PlaybackState {
+        playback_active: true,
+        frame_step: true,
+        record_fps: r.settings.fps,
+        cursor_seconds: r.cursor,
+        sequential_sample: r.settings.start_frame.wrapping_add(r.n as i32),
+        ..Default::default()
+    }
+}
+
 /// The whole frame a cursor at `cursor` seconds shows ([`Playback::frame`]).
 fn cursor_frame(cursor: f32) -> u32 {
     mds_scene::playback_frame(cursor).map_or(0, |f| f as u32)
 }
 
 /// The document's WAV, read from its path, when it is enabled and loads.
-fn wave_of(doc: &Document, dir: &Path) -> Option<Arc<Wave>> {
+fn wave_of(doc: &mut Document, dir: &Path) -> Option<Arc<Wave>> {
     let w = &doc.pmm.wave;
     if w.enabled == 0 {
         return None;
     }
-    let bytes = std::fs::read(scene::resolve(dir, &w.path.text)).ok()?;
-    Wave::from_bytes(bytes).ok().map(Arc::new)
+    match Wave::load(scene::resolve(dir, &w.path.text)) {
+        Ok(wave) => Some(Arc::new(wave)),
+        Err(_) => {
+            disable_wave(doc);
+            None
+        }
+    }
+}
+
+fn disable_wave(doc: &mut Document) {
+    let w = &mut doc.pmm.wave;
+    w.enabled = 0;
+    w.path.text.clear();
+    w.path.raw.fill(0);
 }
 
 /// The files a document names: when they change, the derived meshes are loaded again.
@@ -961,6 +1103,7 @@ fn wave_of(doc: &Document, dir: &Path) -> Option<Arc<Wave>> {
 struct Files {
     models: Vec<(u8, String)>,
     accessories: Vec<(u8, String)>,
+    movie: (u32, String),
     picture: (u32, String),
 }
 
@@ -978,6 +1121,7 @@ impl Files {
                 .iter()
                 .map(|a| (a.slot, a.path.text.clone()))
                 .collect(),
+            movie: (p.avi.enabled, p.avi.path.text.clone()),
             picture: (p.picture.enabled, p.picture.path.text.clone()),
         }
     }

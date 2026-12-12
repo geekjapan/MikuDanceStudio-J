@@ -394,7 +394,8 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     if let Some(real) = ui.input(|i| i.viewport().fullscreen) {
         with(&egui, ctx.editor, |o| o.fullscreen = real);
     }
-    let esc = !egui.egui_wants_keyboard_input()
+    let esc = super::viewport_active(ui.ctx())
+        && !egui.egui_wants_keyboard_input()
         && ui.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none());
     if esc && with(&egui, ctx.editor, |o| o.fullscreen) {
         ctx.run("key:Esc@fullscreen");

@@ -198,6 +198,51 @@ fn paste_to_another_accessory_without_a_copy_changes_nothing() {
     assert!(!is_open(&rig));
 }
 
+#[test]
+fn accessory_paste_asks_before_replacing_the_destination() {
+    use mds_doc::GlobalTrack;
+    let mut rig = camera_rig();
+    let data = std::fs::read(super::fixtures().join("accessory/cube.x")).unwrap();
+    for name in [r"C:\acc\a.x", r"C:\acc\b.x"] {
+        rig.editor
+            .apply(Command::LoadAccessory {
+                path: name.into(),
+                data: data.clone(),
+            })
+            .unwrap();
+    }
+    let accessories = &rig.editor.doc.pmm.accessories;
+    let (a, b) = (accessories[0].slot, accessories[1].slot);
+    for command in [
+        Command::SelectCameraMode,
+        Command::SelectAccessory(a),
+        Command::SetFrame(10),
+        Command::AccessoryEdit {
+            field: 0,
+            value: 4.0,
+        },
+        Command::RegisterGlobalKeys(vec![GlobalTrack::Accessory(a)]),
+        Command::Copy,
+        Command::SelectAccessory(b),
+        Command::SetFrame(30),
+    ] {
+        rig.editor.apply(command).unwrap();
+    }
+    let before = rig.editor.doc.save().unwrap();
+    rig.run("key:F").unwrap();
+    let gui = rig.egui.as_ref().unwrap();
+    let question = edit::current(gui).unwrap().message.unwrap();
+    assert!(question.0.contains("アクセサリ"));
+    edit::close(gui);
+    assert!(before == rig.editor.doc.save().unwrap());
+    rig.answer("menu:250", &[]).unwrap();
+    assert!(rig.editor.doc.pmm.accessories[1]
+        .keys
+        .records()
+        .iter()
+        .any(|(_, k)| k.frame == 30 && k.position[0] == 4.0 && k.selected == 1));
+}
+
 /// Menu 300 in camera mode: the seven readout boxes (position, angles in degrees, distance),
 /// with what the camera panel shows; OK sets the boxes that were edited the way the readout
 /// edits do (`CommitEditControlTail`: the stored pitch is the negated X, the distance is

@@ -4,12 +4,15 @@
 //! collect and fill steps between them and
 //! [`EditState::physics_scratch`](crate::EditState::physics_scratch).
 //!
-//! The group (719), combo (707, 708, 741..743), add, delete, copy and paste
-//! controls are not driven; their record fields stay as the dialog read
-//! them, which is what the C++ collect step writes back.
+//! 追加・削除後のコンボ順と編集レコード番号は `records` で別々に扱う。
 
+mod records;
+pub(super) use records::Clipboard;
+use records::Slots;
+
+use super::dialogs::{Action::*, DialogInput};
 use super::{atof, Host};
-use crate::{Command, Document, PhysicsField, PI_LIT};
+use crate::{Command, Document, ModelFile, PhysicsField, PI_LIT};
 use mds_formats::pmd::{Joint, Rigid};
 use mds_formats::text::FixedSjis;
 use std::collections::HashMap;
@@ -44,8 +47,8 @@ const BODY_LIST: u16 = 704;
 const JOINT_LIST: u16 = 736;
 
 /// The edits of `CollectBodyEdits` (693-735), in its order.
-const BODY_EDITS: [u16; 15] = [
-    BODY_NAME, 709, 710, 711, 712, 713, 714, 715, 716, 717, MASS, 720, 721, 722, 723,
+const BODY_EDITS: [u16; 16] = [
+    BODY_NAME, 709, 710, 711, 712, 713, 714, 715, 716, 717, MASS, 720, 721, 722, 723, 719,
 ];
 /// The edits of `CollectJointEdits` (782-830), in its order.
 const JOINT_EDITS: [u16; 25] = [
@@ -81,10 +84,14 @@ pub(super) struct PhysicsDialog {
     /// `selectedRigidIndex` and `selectedJointIndex`.
     body: Option<usize>,
     joint: Option<usize>,
+    bodies: Slots,
+    joints: Slots,
     /// The bone-alignment check box (731).
     align: bool,
     /// The joint page radio (801) is checked.
     joint_page: bool,
+    /// 上限と下限の両方を補正したときは二度通知する。
+    angle_warnings: usize,
 }
 
 fn f2(v: f32) -> String {
@@ -103,6 +110,8 @@ impl PhysicsDialog {
             p.rotation = [0.0, 0.0, 0.0, 1.0];
         }
         let mut d = PhysicsDialog {
+            bodies: Slots::new(rigids.len()),
+            joints: Slots::new(joints.len()),
             body: (!rigids.is_empty()).then_some(0),
             joint: (!joints.is_empty()).then_some(0),
             ..PhysicsDialog::default()
@@ -145,6 +154,7 @@ impl PhysicsDialog {
     fn y_limit(&mut self, id: u16, max: usize) -> f32 {
         let mut v = atof(self.text(id), max) as f32;
         if v <= -90.0 || v >= 90.0 {
+            self.angle_warnings += 1;
             let (value, text) = if v > -90.0 {
                 (80.0, "80.00")
             } else {
@@ -193,6 +203,14 @@ impl PhysicsDialog {
         for (k, v) in damping.into_iter().enumerate() {
             self.set(DAMPING + k as u16, format!("{:.3}", f64::from(v)));
         }
+        // 719 は PMD マスクを反転させた 1 始まりのリスト。
+        self.set(
+            719,
+            (0..16)
+                .filter(|&bit| r.mask & (1 << bit) == 0)
+                .map(|bit| format!("{} ", bit + 1))
+                .collect(),
+        );
         self.align = r.mode == 2;
     }
 
@@ -236,6 +254,19 @@ impl PhysicsDialog {
             715..=717 => r.rotation[usize::from(id - ROTATION)] = self.degrees(id),
             MASS if enter => r.mass = self.clamped(id),
             MASS => r.mass = self.float(id),
+            // PhysicsEditSubclassProc は 719 を処理しない。確定は一覧切替や
+            // OK の CollectBodyEdits のみ。削除直前の Enter は反映されない。
+            719 if enter => {}
+            719 => {
+                let mut mask = 0;
+                for token in super::edit_text(self.text(id), 100).split(' ') {
+                    let group = super::atol(token, 100);
+                    if (1..=16).contains(&group) {
+                        mask |= 1 << (group - 1);
+                    }
+                }
+                r.mask = !mask;
+            }
             720 => r.linear_damping = self.float(id),
             721 => r.angular_damping = self.float(id),
             722 => r.restitution = self.float(id),
@@ -351,39 +382,90 @@ impl PhysicsDialog {
     }
 
     /// One `dialog` line. `Ok(true)` when it closed the dialog.
-    pub(super) fn run(&mut self, host: &mut impl Host, w: &[&str]) -> Result<bool, String> {
+    pub(super) fn run(
+        &mut self,
+        host: &mut impl Host,
+        input: DialogInput<'_>,
+        clip: &mut Clipboard,
+    ) -> Result<bool, String> {
+        if matches!((input.id, input.action), (735, Click)) && self.bodies.order.is_empty() {
+            let (caption, text) = if host.english() {
+                ("add joint", "There is no Body.\nPlease add body first.")
+            } else {
+                (
+                    "ジョイント追加",
+                    "剛体が一つもありません\n先に剛体を追加して下さい",
+                )
+            };
+            host.dialog_message(caption, text)?;
+            return Ok(false);
+        }
         let doc = host.borrow_mut();
+        let i = doc.active_model().map_err(super::e)?;
         let (rigids, joints) = doc
             .edit
             .physics_scratch
             .as_mut()
             .ok_or("the physics model dialog is closed")?;
-        if !self.run_on(w, rigids, joints)? {
+        let closed = self.run_on(input, rigids, joints, &doc.models[i], clip)?;
+        for _ in 0..std::mem::take(&mut self.angle_warnings) {
+            let (caption, text) = if host.english() {
+                ("angle limit", "y-axis limit must between -90 to 90")
+            } else {
+                (
+                    "Joint角度制限",
+                    "Bulletの仕様上、y軸の角度制限は-90<y<90の間しか設定できません",
+                )
+            };
+            host.dialog_message(caption, text)?;
+        }
+        if !closed {
             return Ok(false);
         }
-        // OK and cancel both seek the model. Only OK rebuilds the live
-        // physics world, so send that command through the application host.
-        let i = doc.active_model().map_err(super::e)?;
+        let doc = host.borrow_mut();
+        // OK とキャンセルはどちらもポーズを戻し、OK だけ物理ワールドを再構築する。
         doc.seek(i);
-        let (rigids, joints) = doc.edit.physics_scratch.take().unwrap();
-        if w == ["ok"] {
-            host.apply_command(Command::SetPhysicsModel { rigids, joints })?;
+        let (mut rigids, mut joints) = doc.edit.physics_scratch.take().unwrap();
+        if matches!(input.action, Confirm) {
+            doc.edit.physics_sources = Some(self.compact(&mut rigids, &mut joints)?);
+            let result = host.apply_command(Command::SetPhysicsModel { rigids, joints });
+            host.borrow_mut().edit.physics_sources = None;
+            result?;
         }
         Ok(true)
     }
 
     fn run_on(
         &mut self,
-        w: &[&str],
-        rigids: &mut [Rigid],
-        joints: &mut [Joint],
+        input: DialogInput<'_>,
+        rigids: &mut Vec<Rigid>,
+        joints: &mut Vec<Joint>,
+        model: &ModelFile,
+        clip: &mut Clipboard,
     ) -> Result<bool, String> {
-        let id = |s: &str| s.parse::<u16>().map_err(|_| format!("bad control id {s}"));
-        match w {
-            ["text", c, text] if typed(id(c)?) => self.set(id(c)?, text.to_string()),
-            ["edit", c, text] if typed(id(c)?) => {
-                let c = id(c)?;
+        let control = input.id;
+        if (self.body.is_none() && (705..=731).contains(&control))
+            || (self.joint.is_none() && (737..=767).contains(&control))
+            || (control == ALIGN
+                && self
+                    .body
+                    .and_then(|i| rigids.get(i))
+                    .is_some_and(|r| r.mode == 0))
+        {
+            return Err(input.disabled());
+        }
+        // PhysicsModelDlgProc は追加・削除などを LOWORD だけで処理した後、
+        // CBN_SELCHANGE と他の通知を分ける。IDOK と IDCANCEL は後者のみ。
+        let action = match (control, input.action) {
+            (685 | 706 | 724..=731 | 735 | 737..=739 | 800 | 801, Select(_)) => Click,
+            _ => input.action,
+        };
+        match (control, action) {
+            (c, Edit { text, enter }) if typed(c) => {
                 self.set(c, text.to_string());
+                if !enter {
+                    return Ok(false);
+                }
                 if BODY_EDITS.contains(&c) {
                     if let Some(r) = self.body.and_then(|i| rigids.get_mut(i)) {
                         self.read_body(r, c, true)?;
@@ -392,34 +474,71 @@ impl PhysicsDialog {
                     self.read_joint(j, c, true)?;
                 }
             }
-            ["select", c, item] => {
-                let item: usize = item.parse().map_err(|_| format!("bad item {item}"))?;
-                match id(c)? {
-                    BODY_LIST if item < rigids.len() => {
+            (c @ (685 | 706 | 724 | 725 | 735 | 737 | 738 | 739), Click) => {
+                self.records(c, rigids, joints, clip)?
+            }
+            (c, Select(item)) => {
+                let missing = || input.missing_item();
+                let bone_position = |index: usize| match model {
+                    ModelFile::Pmx(p) => p.bones.get(index).map(|b| b.position),
+                    ModelFile::Pmd(p) => p.bones.get(index).map(|b| b.position),
+                    ModelFile::Missing => None,
+                };
+                match c {
+                    BODY_LIST => {
+                        let slot = *self.bodies.order.get(item).ok_or_else(missing)?;
                         self.collect_body(rigids)?;
-                        self.body = Some(item);
+                        self.body = Some(slot);
                         self.show_body(rigids);
                     }
-                    JOINT_LIST if item < joints.len() => {
+                    JOINT_LIST => {
+                        let slot = *self.joints.order.get(item).ok_or_else(missing)?;
                         self.collect_joint(joints)?;
-                        self.joint = Some(item);
+                        self.joint = Some(slot);
                         self.show_joint(joints);
                     }
-                    BODY_LIST | JOINT_LIST => return Err(format!("combo {c} has no item {item}")),
-                    _ => return Err("not ported".into()),
+                    707 => {
+                        // 関連ボーンの先頭は「なし」。原点ボーン 743 にはこの項目がない。
+                        if item > 0 && (bone_position(item - 1).is_none() || item > 32768) {
+                            return Err(missing());
+                        }
+                        rigids[self.body.ok_or("no rigid body")?].bone = (item as i32 - 1) as i16;
+                    }
+                    708 => {
+                        if item >= 16 {
+                            return Err(missing());
+                        }
+                        rigids[self.body.ok_or("no rigid body")?].group = item as u8;
+                    }
+                    741 | 742 => {
+                        let slot = *self.bodies.order.get(item).ok_or_else(missing)?;
+                        let j = &mut joints[self.joint.ok_or("no joint")?];
+                        if c == 741 {
+                            j.rigid_a = slot as u32;
+                        } else {
+                            j.rigid_b = slot as u32;
+                        }
+                    }
+                    743 => {
+                        let position = bone_position(item).ok_or_else(missing)?;
+                        joints[self.joint.ok_or("no joint")?].position = position;
+                        for (a, v) in position.into_iter().enumerate() {
+                            self.set(JOINT_POSITION + a as u16, format!("{:.4}", f64::from(v)));
+                        }
+                    }
+                    _ => {}
                 }
             }
             // The page radios (1500-1507) collect the page they leave.
-            ["click", "800"] => {
+            (800, Click) => {
                 self.collect_joint(joints)?;
                 self.joint_page = false;
             }
-            ["click", "801"] => {
+            (801, Click) => {
                 self.collect_body(rigids)?;
                 self.joint_page = true;
             }
-            ["click", c] => {
-                let c = id(c)?;
+            (c @ SPHERE..=ALIGN, Click) => {
                 let r = self
                     .body
                     .and_then(|i| rigids.get_mut(i))
@@ -443,17 +562,17 @@ impl PhysicsDialog {
                             m => m,
                         };
                     }
-                    _ => return Err("not ported".into()),
+                    _ => {}
                 }
             }
             // OK (1515-1540) and cancel (1541-1556): both seek the model.
-            ["ok"] => {
+            (_, Confirm) => {
                 self.collect_body(rigids)?;
                 self.collect_joint(joints)?;
                 return Ok(true);
             }
-            ["cancel"] => return Ok(true),
-            _ => return Err("not ported".into()),
+            (_, Cancel) => return Ok(true),
+            _ => {}
         }
         Ok(false)
     }

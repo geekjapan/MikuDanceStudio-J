@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "script_cli/commands.rs"]
+mod commands;
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/rust")
 }
@@ -324,7 +327,12 @@ fn script_controls_follow_the_active_panel() {
     let bone = "2324d75e275c305acb6cd41cfa200a6bd2fa959368b3a6fa9c3fc9fd452f2e9e";
     for (commands, digest) in [
         ("register bone", empty),
+        // 500 は Model() を通らず、カメラモードに切り替えても残るスロットを使う。
+        ("load model chain8.pmx\nselect camera\nregister bone", "1ef2622bf22b5aea4536d9659bbbee23d56271a09549bdd5a5b2e5c8c54d09d7"),
         ("register accessory", empty),
+        // StopPlayback の直後は空のクリップボードでも 250 のメニューは有効。
+        ("play 0 120\nstop\npaste different", "0c9ae40670cca8bad60d378974edfba60b5ba1d3eb5124c156f274f566f27288"),
+        ("load model chain8.pmx\nplay 0 120\nstop\npaste different", "d60ee0398a3a98372b2de864025230449de8786389166334632ed2ad2220a590"),
         ("load model chain8.pmx\ncamera distance 23", model),
         ("load model chain8.pmx\nframe 10\nselect bone センター\ncamera position 1 2 3\ncamera rotation 10 20 30\nregister bone", bone),
         ("load model chain8.pmx\nframe 10\nselect bone センター\nbone position 1 2 3\nbone rotation 10 20 30\nregister bone", bone),

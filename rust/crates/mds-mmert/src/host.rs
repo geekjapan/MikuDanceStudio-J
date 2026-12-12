@@ -769,8 +769,14 @@ impl Host {
                     *e -= 1;
                 }
             }
+            // シーン効果も割り当て先の材質を参照する。所有者は ScriptExternal の
+            // 描画一覧から除かれているので、エフェクトと一緒に一時的に取り出せる。
+            self.skin(gpu, owner, &drawn);
+            let model = self.objects[owner].model.take();
+            let subset = usize::try_from(post.binding.subset).unwrap_or(0);
             let input = DrawInput {
                 scene: &drawn.scenes[owner],
+                geometry: model.as_ref().map(|m| (m, subset)),
                 owner: Some(owner),
                 ..base
             };
@@ -780,6 +786,7 @@ impl Host {
                 .frame_with_scene(gpu, &target, &input, &mut |_, t| {
                     inner.extend(self.draw_plans(gpu, t, &plans, &drawn, &base, None));
                 });
+            self.objects[owner].model = model;
             self.effects.insert(p, post);
             skipped.extend(r.skipped);
             skipped.extend(inner);

@@ -7,8 +7,6 @@ on:
       - 'rust/crates/mds-bullet/tests/**'
       - 'rust/crates/mds-crtmath/**'
       - 'tools/bullet-replay/solver/**'
-      - 'tools/bullet-rust-dbvt-check/fixtures.rs'
-      - 'tools/bullet-rust-dbvt-check/native-topdown-nontermination.tsv'
       - '.github/workflows/bullet-solver-replay.yml'
   workflow_dispatch:
 

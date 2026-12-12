@@ -1507,9 +1507,15 @@ impl Run<'_> {
         rp.set_pipeline(&pipeline);
         rp.set_bind_group(0, &groups[0], &[]);
         rp.set_bind_group(1, &groups[1], &[]);
+        // Draw=Buffer の頂点や UV は変えず、D3D9 の整数画素中心を wgpu に合わせる。
+        let [dx, dy] = if buffer {
+            mds_render::PIXEL_OFFSET_D3D9
+        } else {
+            [0.0; 2]
+        };
         rp.set_viewport(
-            vp.x as f32,
-            vp.y as f32,
+            vp.x as f32 + dx,
+            vp.y as f32 + dy,
             vp.width as f32,
             vp.height as f32,
             0.0,

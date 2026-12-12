@@ -15,7 +15,7 @@ python3 -I -B tools/bullet-replay/primitives/check.py --out-dir out/primitive
 ## 比較する演算
 
 `rust/crates/mds-bullet/tests/pure_bullet.rs` の試験を製品と同じ Rust ソースで実行する。
-`fixtures.txt` は旧 `bullet-rust-math-check --rust-only` で実行した 97 件の名前を記録したもの。新しい試験も実行し、基準にある名前の欠落、重複や無視を検出する。
+`fixtures.txt` は旧 `bullet-rust-math-check --rust-only` で実行した 97 件の名前を記録したもの。DBVT のアドレス順位を入れ替える試験も含め、現在は 98 件を実行する。基準にある名前の欠落、重複や無視を検出する。
 通常の試験で使う数値は各試験が指定するホスト用のデータを参照する。対象は Windows x64、Linux x64・ARM64、macOS ARM64。
 
 旧版が Linux x64 で計測した 18 系統のうち、次の 10 系統は既存の固定データと試験を使う。

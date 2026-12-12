@@ -1,151 +1,85 @@
-# Packaging mds-app
+# Rust 版 mds-app の梱包と検証
 
-Wave 3 ships one Rust binary, `mds-app`, on Windows, macOS, and Linux
-([RUST_WAVE3_PLAN.md](RUST_WAVE3_PLAN.md), slice `package`). The scripts in
-`tools/package/` build one archive per platform locally and run the packaged
-binary from the unpacked archive. Nothing here publishes anything, and the
-release workflow `.github/workflows/release.yml` still builds the C++ app.
+[配布用ワークフロー](../.github/workflows/rust-package.yml) は PR で Windows x64、Linux x64、macOS arm64 を検証します。PR から GitHub Release は作成しません。既存タグと Windows x64 の配布物の扱いは [RELEASES.md](RELEASES.md) にあります。
 
-## Archives
-
-| Platform | Target | Built | Archive |
+| 環境 | `--target` | Rust のターゲット | 通常のアーカイブ名 |
 |---|---|---|---|
-| macOS | `aarch64-apple-darwin` | on the Mac | `mds-app-<VERSION>-<commit>-macos.tar.gz` |
-| Linux | `aarch64-unknown-linux-gnu` (or `x86_64` with `linux-amd64`) | in a pinned `rust:1-bookworm` container | `mds-app-<VERSION>-<commit>-linux-arm64.tar.gz` |
-| Windows | `x86_64-pc-windows-msvc` | on the Windows host, from the Mac | `mds-app-<VERSION>-<commit>-windows-x86_64.zip` |
+| Windows x64 | `windows-x64` | `x86_64-pc-windows-msvc` | `mds-app-<VERSION>-<commit>-windows-x86_64.zip` |
+| Linux x64 | `linux-amd64` | `x86_64-unknown-linux-gnu` | `mds-app-<VERSION>-<commit>-linux-amd64.tar.gz` |
+| Linux arm64（ローカル） | `linux-arm64` | `aarch64-unknown-linux-gnu` | `mds-app-<VERSION>-<commit>-linux-arm64.tar.gz` |
+| macOS arm64 | `macos` | `aarch64-apple-darwin` | `mds-app-<VERSION>-<commit>-macos.tar.gz` |
 
-Each archive has one top folder with:
+## 同梱物と実行環境
 
-- `mds-app` (`mds-app.exe`). Bullet 2.75 is linked in through `mds-bullet-sys`.
-- The vkd3d-shader 2.1 library from `tools/vkd3d/build.sh`, beside the
-  binary, where `mds-shader` looks for it when `MDS_VKD3D_LIB` is unset:
-  `libvkd3d-shader.1.dylib`, `libvkd3d-shader.so.1`, or
-  `libvkd3d-shader-1.dll`. The Windows DLL is a MinGW build and needs
-  `libgcc_s_seh-1.dll`, which ships beside it.
-- `licenses/` (below) and a short `README.txt`.
+各アーカイブには同じ名前のトップフォルダーが 1 つあり、隣に `.sha256` ファイルが生成されます。全体を展開し、フォルダー内の `mds-app`（Windows では `mds-app.exe`）を起動します。実行ファイルはシステムフォントを使います。リポジトリの `res/` やテスト用 PMM は不要です。
 
-`mds-app` reads no files of `res/` at run time. It uses system fonts for the
-Japanese text (`rust/crates/mds-app/src/window.rs`). The Windows build has the `dxopenni`
-feature. The MoCap menu then loads `Data\DxOpenNI.dll` beside the exe. That
-DLL is not in the package, and without it the menu reports that Kinect is
-unavailable, as it does without the feature.
+- 物理演算は `mds-physics` から Rust の `mds-bullet-core` を使います。アプリの通常依存・ビルド依存に `mds-bullet-sys` は含まれません。
+- MME 用に [tools/vkd3d/build.sh](../tools/vkd3d/build.sh) でパッチを適用したネイティブ版 vkd3d-shader 2.1 を同梱します。`MDS_VKD3D_LIB` が未設定なら実行ファイルの隣から読み込みます。
+- Windows は Windows 10 以降と DirectX 12 対応アダプターを想定します。MSVC の C ランタイムは静的リンクです。`libvkd3d-shader-1.dll` と `licenses/mingw-runtime/dlls.tsv` に記載した `libgcc_s_seh-1.dll` を同梱します。`dxopenni` 機能を有効にした実行ファイルを使い、Kinect 用の `Data/DxOpenNI.dll` は必要な場合に別途用意します。
+- Linux のコンテナ版は Debian 12（glibc 2.36）でビルドします。`libvkd3d-shader.so.1` を同梱します。ALSA、`libwayland-client0`、Vulkan ローダーとドライバーが必要です。エディターのウィンドウには X11 または Wayland の実行環境も必要です。
+- macOS は Apple silicon、macOS 11 以降と Metal 対応環境を想定します。`libvkd3d-shader.1.dylib` を同梱します。配布用の署名と公証は行いません。
+- `README.txt` に起動例、対象環境、コミットを記録します。`VERSION`、`LICENSE`、`LICENSE-MIT`、`README.md`、`PACKAGING.md`、`RELEASES.md`、`licenses/` も同梱します。
 
-### Run-time requirements
+## ローカルでのビルド
 
-- macOS 11 or later on Apple silicon. `package.sh` builds vkd3d-shader with
-  `MACOSX_DEPLOYMENT_TARGET=11.0` and refuses a library that targets a later
-  version. The binary is not signed or notarized.
-  A downloaded copy carries the quarantine flag; remove it with
-  `xattr -d com.apple.quarantine`.
-- Linux: glibc 2.36 or later (Debian 12), `libasound2`, `libwayland-client0`,
-  `libvulkan1`, and a Vulkan driver. The window also needs the X11 or Wayland
-  libraries that winit opens at run time.
-- Windows 10 or later with a DX12 adapter. The C runtime is linked statically
-  (`+crt-static`), so no Visual C++ redistributable is needed.
-
-## Build
+リポジトリのルートから実行します。Git、Python 3、rustup と `rust/rust-toolchain.toml` 指定のツールチェーンを使用します。ライセンス検査では Rust の文書が必要です。Windows 用 DLL と Linux 版の標準ビルドには Docker、macOS 版には Xcode のコマンドラインツールと Bison 3 以上が必要です。
 
 ```sh
-tools/package/package.sh macos          # here; needs Xcode tools and bison >= 3
-tools/package/package.sh linux-arm64    # Docker; linux-amd64 runs under emulation
-tools/package/package-windows.sh        # the Windows host over ssh (tools/windows/README.md)
+(cd rust && rustup show active-toolchain && rustup component add rust-docs)
+export MDS_PACKAGE_OUT="/tmp/mds-package"
+export MDS_VKD3D_OUT="$MDS_PACKAGE_OUT/vkd3d"
+bash tools/package/package.sh linux-amd64
 ```
 
-Output goes to `$MDS_PACKAGE_OUT`, else `${TMPDIR}/mds-package`, never into
-the repository. The vkd3d-shader build is `$MDS_VKD3D_OUT`, else
-`<out>/vkd3d`. The scripts run `tools/vkd3d/build.sh` when the library is
-missing.
+Linux arm64 は `linux-arm64`、Mac 上の macOS 版は `macos` を指定します。Linux ホストで既に同じターゲットの vkd3d-shader、適用パッチの記録（`share/vkd3d/patches/`）、ソースアーカイブがある場合は `bash tools/package/package.sh linux-amd64 --native` でホストの Rust を使えます。ビルドには Clang、pkg-config、ALSA、libudev、Wayland の開発用パッケージを用意します。ネイティブビルドで必要な glibc はホスト環境に依存します。
 
-`package-windows.sh` needs a clean, committed tree. It sends the branch as a
-git bundle and the vkd3d DLLs to `C:\mds\w2-package` (`MDS_WINDOWS_DIR`), and
-runs `package.ps1` there over ssh. That script builds `mds-app` twice, with
-the default features and with `dxopenni`, prints `dumpbin /dependents` of
-both, and zips the `dxopenni` build. Delete the host folder when you are done.
+Windows 版の DLL は Linux などの Docker ホストで `bash tools/vkd3d/build.sh windows` を実行して用意します。生成した `$MDS_VKD3D_OUT/windows/bin/*.dll` を Windows ホストの `out/vkd3d` に置き、MSVC x64 ツールチェーンと Python を使える PowerShell から実行します。既定機能と `dxopenni` 付きの両方をビルドし、後者を梱包します。
 
-## Licenses
+```powershell
+./tools/package/package.ps1 -Root "$PWD" -Vkd3d out/vkd3d -Out out/package
+$zip = Get-ChildItem out/package -Filter '*.zip' -File
+python -I tools/package/smoke.py $zip.FullName --target windows-x64
+```
 
-`tools/package/licenses.py` writes `licenses/`, which every archive carries:
+[tools/windows/README.md](../tools/windows/README.md) の専用 Windows ホストを使用する場合は、従来の `tools/package/package-windows.sh` も利用できます。このスクリプトは SSH でコミット済みのソースを送り、リモートの作業ツリーを更新します。`-DedicatedHost` は専用ホストの `tools/windows/env.ps1` を読み込み、両ビルドの DLL 依存関係も `dumpbin /dependents` で記録します。
 
-| Path | What |
-|---|---|
-| `LICENSE`, `LICENSE-MIT`, `FORK.md` | Copies of the repository's files. `FORK.md` says which paths are MIT and which are license pending. |
-| `bullet-2.75/` | `recipes/bullet275/LICENSE.txt` (zlib). |
-| `vkd3d/` | `LICENSE`, `COPYING` (LGPL-2.1), and `AUTHORS` from the vkd3d 2.1 tarball, the applied patches, and `SOURCE.md`, which names the source tarball, its sha256, and the patches. |
-| `mingw-runtime/` | The Debian copyright file of the package `libgcc_s_seh-1.dll` comes from, written by `tools/package/mingw-copyright.sh`. |
-| `mds-crtmath/` | The AOCL-LibM notice from `rust/crates/mds-crtmath/README.md`. |
-| `rust/` | `COPYRIGHT-library.html` and the license texts of the pinned toolchain's standard library, which is linked into `mds-app`. |
-| `crates.tsv`, `THIRD-PARTY.txt` | Every third-party crate of the dependency graph and its license files. `THIRD-PARTY.txt` gives each distinct text once, after the crates that use it. |
-| `fetched/` | Texts of crates whose packages have none. |
+## 展開後の検証
 
-The graph is `cargo metadata` with the `dxopenni` feature, for the targets
-of the three packages, following normal and build dependencies from
-`mds-app`. It can include a few crates that a given platform does not link
-(for example `egui_glow`). A crate's texts are the files named `LICENSE*`,
-`COPYING*`, `NOTICE*`, `COPYRIGHT*`, or `UNLICENSE*` in its package, outside
-`tests/`, plus `fonts/*.txt` of `epaint_default_fonts`.
+`tools/package/smoke.py` はアーカイブと `.sha256` を、ビルド元と同じコミットのチェックアウトで検証します。次は Linux x64 の例です。
 
-When a package has none, `licenses.py --fetch` downloads the license files of
-its repository with `gh api`, at the commit in its `.cargo_vcs_info.json`, or
-at its release tag when that commit is not on GitHub, and records the URL in
-`fetched/<crate>/SOURCE`. Without the texts the script fails and names the
-crate. `dispatch 0.2.0` declares MIT but has no license file in its package or
-its repository; `fetched/dispatch-0.2.0/NOTE` records that instead of a text.
+```sh
+python3 -I tools/package/smoke.py "$MDS_PACKAGE_OUT"/*-linux-amd64.tar.gz --target linux-amd64
+```
 
-`package.sh` runs `licenses.py` and stops if `licenses/` then differs from
-the commit. After a dependency change, run `licenses.py --fetch`, then
-commit `licenses/`. Run `mingw-copyright.sh` when the vkd3d Windows build
-changes its runtime DLLs.
+1. SHA-256、アーカイブ名、同梱文書と実行ファイル、全ライブラリの CPU 種別を照合します。重複、余分なファイル、ディレクトリ外へのパス、リンクを拒否します。
+2. 空のディレクトリに展開し、別の作業ディレクトリから同梱アプリを起動します。`MDS_VKD3D_LIB` と `MDS_FRAME_DUMP_PICTURE_VIEWPORT` は引き継ぎません。
+3. `--mds-trace` で `swing600.pmm` の 600 フレームを出力し、`tests/fixtures/rust/l2/swing600-600.trace` と照合します。不正なフレーム数で前の出力が残ることも確かめます。
+4. `--mds-mesh-dump` でテキスト形式とバイナリ形式の X ファイルを読み、`accessory/dump/` の記録と照合します。
+5. `mmegold/anime.pmm` の MME トレースを 2 フレーム生成します。検証用コピーのシェーダーライブラリを一時的に外し、起動したアプリが読み込み失敗を返して既存の出力を保護することを確認します。
+6. `--frame-dump` で `swing600-golden.pmm` の 0、150、300、599 フレームを出力します。`compare.py` が地面線とボーン軸を除外し、RGB の最大差が 4 以内の画素が 99.99% 以上、全画素の最大差が 48 以内であることを確認します。`--mds-frame-dump` では MME の 0、3 フレームを PNG として読み戻します。
 
-License generation also needs the pinned toolchain's `rust-docs` component,
-which the minimal Rust profile does not install. From `rust/`, run
-`rustup component add rust-docs` if it is missing. Generated files are staged
-before replacement, so a missing input leaves the previous generated files
-intact. The cached `fetched/` and `mingw-runtime/` notices are preserved.
+Linux CI は Vulkan のソフトウェア描画を使える状態にし、PNG 検査と GUI での保存・再読込を必須とします。以下の手順で仮想画面にエディターを開き、再生後の画面を 1280×720 の PNG に、シーンを別の PMM に保存します。保存した PMM を読み直し、600 フレームのトレースを改めて照合します。Xvfb と xauth が必要です。
 
-## Smoke test
+```sh
+xvfb-run -a -s '-screen 0 1280x960x24' python3 -I tools/package/smoke.py \
+  "$MDS_PACKAGE_OUT"/*-linux-amd64.tar.gz --target linux-amd64 --gui
+```
 
-`tools/package/smoke.sh <archive>` (macOS, Linux) and `smoke.ps1` (Windows,
-run by `package-windows.sh` in the console session through
-`tools/windows/runtask.ps1`) unpack the archive into a new folder. Then they
-run the binary from there, with `MDS_VKD3D_LIB` unset:
+Windows と macOS の CI は `--allow-no-adapter` を指定し、アプリが終了コード 1 と `mds-app: no wgpu adapter` だけを返した場合に限り PNG 検査を未実施として記録します。トレース、メッシュ、MME の検査はどの環境でも必須です。エディターの手動操作、実機の Kinect、MME 画像の画素一致はこの検査の対象外です。
 
-1. `--frame-dump` of `tests/fixtures/rust/swing600.pmm` at frames 0, 150, 300,
-   and 599.
-2. The same for `swing600-golden.pmm`, which is the scene of the golden images.
-   `compare.py` scores its PNGs against `tests/fixtures/rust/golden/` by the
-   rule of `rust/crates/mds-app/tests/frame_dump.rs`: at least 0.9999 of the
-   pixels within 4, no pixel off by more than 48, and the same overlay mask.
-3. `--frame-dump` of the MME scene `tests/fixtures/rust/mmegold/anime.pmm`,
-   frames 0 and 3. The effect needs vkd3d-shader. If the library beside the
-   binary does not load, the MME runtime does not start and the dump fails.
-   This dump is not scored.
+従来の `smoke.sh` は Linux では新しい Debian コンテナ、macOS ではホストで描画を検証します。`smoke.ps1` は Windows のコンソールセッションで動作します。どちらも `swing600.pmm`、`swing600-golden.pmm`、`mmegold/anime.pmm` を描画します。
 
-Linux runs in a new `debian:bookworm` container with only the run-time
-packages. Docker on the Mac has no GPU, so wgpu runs on Mesa lavapipe
-(llvmpipe), the only Vulkan driver there. Mesa prints
-`error: XDG_RUNTIME_DIR is invalid or not set` there while wgpu probes the
-window systems; the dumps do not need one. The logs are
-`<out>/smoke-<platform>.log`.
+## ライセンス検査
 
-A comparison failure or interrupted comparator makes the shell script fail;
-its output and diagnostics remain in the log. Run the local gate checks with
-`python3 -I tools/package/test_smoke.py` and
-`python3 -I tools/package/test_licenses.py`. They use temporary directories
-and stand-ins, without builds, GPUs, containers, or Windows host access.
+`python3 -I tools/package/licenses.py --check` は生成結果と `licenses/` を照合します。梱包時に `licenses/` がビルド元のコミットと異なる場合は停止します。Rust の標準ライブラリ、Bullet 2.75、AMD AOCL-LibM、vkd3d-shader のソース情報・適用パッチ、MinGW ランタイム、依存クレートの表示を含みます。vkd3d の元アーカイブは `$MDS_VKD3D_OUT/dl/vkd3d-2.1.tar.xz` に必要です。
 
-## Unverified
+`cargo metadata --locked` で、上記 4 ターゲットについて `mds-app/dxopenni` を含む通常依存・ビルド依存を列挙します。各ターゲットでリンクしないクレートが含まれる場合があります。ライセンス文書を持たないクレートは `licenses/fetched/` の保存済み文書を使います。`dispatch 0.2.0` の `NOTE` は全文が見つからなかった記録です。プロジェクト内の保留部分は [FORK.md](FORK.md) に記載しています。
 
-- `mds-app` does not print its wgpu adapter. The logs list the system's
-  adapters, and the backend is fixed per platform (Metal, DX12, Vulkan in
-  `mds_render::Gpu::new`). Which adapter wgpu chose is inferred.
-- The editor window was not opened from a package. The smoke test is
-  headless.
-- The Kinect path of the `dxopenni` build is not exercised: no device and no
-  `DxOpenNI.dll`. It is only confirmed to build with MSVC.
-- The packages were run only on the build machines: macOS 27 on an M4 Pro,
-  Windows on the RTX 3090 host, and the Debian 12 container. Older OS
-  versions, other GPUs, and `linux-amd64` were not run.
-- The MME frame is not compared with its golden image.
-- The Linux run-time library list comes from the smoke container, not from
-  an audit of every `dlopen` (Wayland, X11, and xdg-desktop-portal for the
-  file dialogs).
+依存変更時は `python3 -I tools/package/licenses.py` で再生成します。新しい外部文書を取得する場合は `--fetch` を指定します。`gh api` で公開時のコミットまたは該当リリースタグから取り寄せます。Windows のランタイムが変わった場合は `bash tools/package/mingw-copyright.sh` で `dlls.tsv` と対応する表示を更新します。
+
+```sh
+python3 -I scripts/test_release.py
+python3 -I tools/package/test_distribution.py
+python3 -I tools/package/test_licenses.py
+python3 -I tools/package/test_smoke.py
+```

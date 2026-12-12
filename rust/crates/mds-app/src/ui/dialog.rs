@@ -1255,6 +1255,16 @@ fn edited(f: &Form, i: usize) -> Option<f64> {
     (f.t[i] != shown(f.f[i])).then(|| atof(window_text(&f.t[i], 20)))
 }
 
+fn check_numeric(f: &Form) -> Result<(), String> {
+    if (0..f.t.len())
+        .filter_map(|i| edited(f, i))
+        .any(|v| !(v as f32).is_finite())
+    {
+        return Err("numeric input out of range".into());
+    }
+    Ok(())
+}
+
 fn degrees_of(rad: f32) -> f32 {
     (f64::from(rad) / PI_LIT * 180.0) as f32
 }
@@ -1346,6 +1356,7 @@ fn bone_numeric_body(ui: &mut egui::Ui, _: &mut Ctx, f: &mut Form, en: bool) -> 
 /// The position and the angles of the selected bone as typed: `PushBoneEditUndo`, the pose, the
 /// edited mark (`SetBonePose`). A rotation box left alone keeps the stored quaternion.
 fn ok_bone_numeric(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
+    check_numeric(f)?;
     let bone = f.f[6] as usize;
     let pose = ctx
         .editor
@@ -1365,12 +1376,20 @@ fn ok_bone_numeric(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
     })
 }
 
+fn camera_z(ctx: &Ctx, z: f32) -> f32 {
+    if ctx.editor.doc.pmm.appearance.camera_parent_model >= 0 {
+        -z
+    } else {
+        z
+    }
+}
+
 fn camera_numeric_init(ctx: &Ctx) -> Form {
     let s = &ctx.editor.doc.pmm.camera_state;
     numeric_form(&[
         s[0],
         s[1],
-        s[2],
+        camera_z(ctx, s[2]),
         degrees_of(-s[6]),
         degrees_of(s[7]),
         degrees_of(s[8]),
@@ -1387,6 +1406,7 @@ fn camera_numeric_body(ui: &mut egui::Ui, _: &mut Ctx, f: &mut Form, en: bool) -
 /// units of the camera panel's readout; one `SetCameraFromMenu` (`SceneModified`,
 /// `command_view_menu.cpp:1771`).
 fn ok_camera_numeric(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
+    check_numeric(f)?;
     let p = &ctx.editor.doc.pmm;
     let s = p.camera_state;
     let radians = |i: usize, sign: f64, current: f32| {
@@ -1394,7 +1414,11 @@ fn ok_camera_numeric(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
     };
     let at = |i: usize, current: f32| edited(f, i).map_or(current, |v| v as f32);
     let cmd = Command::SetCameraFromMenu {
-        position: [at(0, s[0]), at(1, s[1]), at(2, s[2])],
+        position: [
+            at(0, s[0]),
+            at(1, s[1]),
+            edited(f, 2).map_or(s[2], |v| camera_z(ctx, v as f32)),
+        ],
         rotation: [
             radians(3, -1.0, s[6]),
             radians(4, 1.0, s[7]),

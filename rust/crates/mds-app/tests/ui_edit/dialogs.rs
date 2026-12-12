@@ -309,3 +309,14 @@ fn numeric_input_edits_the_selected_bone() {
     let y = rig.with_ctx(|ctx| camera_panel::readout_text(ctx, 4));
     assert_eq!(y, "30.0");
 }
+
+#[test]
+fn numeric_overflow_does_not_apply_an_earlier_field() {
+    let mut bone = Rig::open("swing600.pmm");
+    bone.editor.apply(Command::SelectBones(vec![1])).unwrap();
+    for mut rig in [bone, camera_rig()] {
+        let before = rig.editor.doc.save().unwrap();
+        assert!(rig.answer("menu:300", &["123", "2", "-1e200"]).is_err());
+        assert_eq!(rig.editor.doc.save().unwrap(), before);
+    }
+}

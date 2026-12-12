@@ -48,3 +48,4 @@ dxopenni = ["mds-kinect/dxopenni"]
 
 [dev-dependencies]
 png = "0.18"
+pollster = "1"

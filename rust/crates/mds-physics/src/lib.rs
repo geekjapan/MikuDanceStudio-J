@@ -125,7 +125,7 @@ impl PhysicsScene {
         pmm: &Pmm,
         read: impl FnMut(&str) -> Result<Vec<u8>, String>,
     ) -> Result<PhysicsScene, String> {
-        PhysicsScene::load(pmm, read, false)
+        PhysicsScene::load(pmm, Scene::load(pmm, read)?, false)
     }
 
     /// [`open`](Self::open) in an application that has pumped since
@@ -141,15 +141,19 @@ impl PhysicsScene {
         pmm: &Pmm,
         read: impl FnMut(&str) -> Result<Vec<u8>, String>,
     ) -> Result<PhysicsScene, String> {
-        PhysicsScene::load(pmm, read, true)
+        PhysicsScene::load(pmm, Scene::load(pmm, read)?, true)
     }
 
-    fn load(
+    /// 読み込んだモデルからシーンを作る。稼働中なら [`open_running`](Self::open_running) と同じ初回処理を行う。
+    pub fn open_with(
         pmm: &Pmm,
-        read: impl FnMut(&str) -> Result<Vec<u8>, String>,
-        pumped: bool,
+        running: bool,
+        build: impl FnMut(usize, &mds_formats::pmm::Model) -> Result<Model, String>,
     ) -> Result<PhysicsScene, String> {
-        let scene = Scene::load(pmm, read)?;
+        PhysicsScene::load(pmm, Scene::load_with(pmm, build)?, running)
+    }
+
+    fn load(pmm: &Pmm, scene: Scene, pumped: bool) -> Result<PhysicsScene, String> {
         let mut world = MmdWorld::default();
         if pumped {
             world

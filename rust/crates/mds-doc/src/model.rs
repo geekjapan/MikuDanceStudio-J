@@ -932,10 +932,11 @@ pub fn push_pose_edit(m: &pmm::Model, h: &mut History) {
 }
 
 /// `SnapshotPoseBeforeFrameChange` (VA 0x004A0080): with any bone edited
-/// and not registered, every bone's pose and the frame being left.
+/// and not registered, every bone's pose and the frame at the snapshot.
+/// RefreshFrameContext updates the buttons after the seek, unless following the camera.
 pub fn push_frame_change(m: &pmm::Model, h: &mut History, frame: u32) {
     if m.bone_pose.iter().any(|p| p.flags[1] != 0) {
-        h.push(Entry::BonePoseWithFrame {
+        h.advance(Entry::BonePoseWithFrame {
             frame,
             pose: snapshot(m, 0..m.bone_pose.len()),
         });

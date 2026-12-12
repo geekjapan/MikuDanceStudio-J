@@ -130,3 +130,83 @@ fn native_mme_dump_writes_the_rendered_frame_and_its_effects() {
     assert!(!out.join("control-1.png").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn post_processing_uses_the_material_of_its_owner() {
+    if mds_render::Gpu::new().expect("device").is_none()
+        || mds_shader::vkd3d::Vkd3d::open(&vkd3d_lib()).is_err()
+    {
+        eprintln!("SKIP: no wgpu adapter or vkd3d-shader");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mds-post-mat-{}", std::process::id()));
+    let out = dir.join("out");
+    stage("control", &dir, Path::new(""));
+    stage("ray", &dir, Path::new(""));
+    fs::create_dir(&out).unwrap();
+    // 旧 x64 版でモデル順と割り当てを変えて計測した。光沢は各オブジェクトで異なる。
+    for (model, power) in [("chain8.pmx", 12.5), ("morph4.pmx", 19.75)] {
+        let path = dir.join(model);
+        let mut pmx = mds_formats::pmx::Pmx::read(&fs::read(&path).unwrap()).unwrap();
+        pmx.materials[0].specular_power = power;
+        fs::write(path, pmx.write().unwrap()).unwrap();
+    }
+    fs::write(
+        dir.join("ray.x"),
+        b"xof 0303txt 0032\n\
+        Mesh triangle { 3; 0;0;0;,1;0;0;,0;1;0;; 1; 3;0,1,2;;\n\
+        MeshMaterialList { 1; 1; 0;;\n\
+        Material { 0.1;0.25;0.55;0.75;;42.75;0;0;0;;0;0;0;; } } }\n",
+    )
+    .unwrap();
+    let fx = dir.join("mmegold/post.fx");
+    let source = fs::read_to_string(&fx).unwrap().replace(
+        "float2 ViewportSize",
+        "float power : SPECULARPOWER;\nfloat4 colorDiffuse : DIFFUSE;\nint SubsetCount;\nbool use_toon;\nfloat2 ViewportSize",
+    );
+    fs::write(&fx, source).unwrap();
+    for (scene, owner, power, color, toon) in [
+        ("control", "Pmd0", "12.5", "0.75 0.75 0.75 1", 1),
+        ("control", "Pmd1", "19.75", "0.75 0.75 0.75 1", 1),
+        (
+            "ray",
+            "Acs0",
+            "42.75",
+            "0.100000009 0.25 0.550000012 0.75",
+            0,
+        ),
+    ] {
+        let emm = dir.join(format!("{scene}.emm"));
+        let mapping = fs::read_to_string(&emm).unwrap();
+        let header = mapping.split_once("[Effect]").unwrap().0;
+        fs::write(
+            &emm,
+            format!(
+                "{header}[Effect]\r\nDefault = none\r\n{owner} = {}\r\n",
+                fx.display()
+            ),
+        )
+        .unwrap();
+        let result = run(&dir.join(format!("{scene}.pmm")), &out, &["0", "3"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        for frame in [0, 3] {
+            let probe = fs::read_to_string(out.join(format!("{scene}-{frame}.mme.txt"))).unwrap();
+            for field in [
+                format!("power SPECULARPOWER 0 3 1x1x0 {power}"),
+                format!("colorDiffuse DIFFUSE 1 3 1x4x0 {color}"),
+                "SubsetCount - 0 2 1x1x0 1".into(),
+                format!("use_toon - 0 1 1x1x0 {toon}"),
+            ] {
+                assert!(
+                    probe.contains(&format!("param {field}\n")),
+                    "{owner}: {field}\n{probe}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

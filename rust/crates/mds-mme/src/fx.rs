@@ -261,13 +261,11 @@ impl Fx {
                     .passes
                     .iter()
                     .map(|p| {
-                        let shader = |state: &str| {
-                            p.states.iter().rev().find_map(|s| match &s.value {
-                                StateValue::Compile(c) if s.name.eq_ignore_ascii_case(state) => {
-                                    Some((c.profile.clone(), c.function.clone()))
-                                }
-                                _ => None,
-                            })
+                        let shader = |state: &str| match p.state(state) {
+                            Some(StateValue::Compile(c)) => {
+                                Some((c.profile.clone(), c.function.clone()))
+                            }
+                            _ => None,
                         };
                         Pass {
                             name: p.name.clone().unwrap_or_default(),

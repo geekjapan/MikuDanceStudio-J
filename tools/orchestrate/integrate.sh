@@ -6,9 +6,7 @@
 #   2. Cargo.lock: on a conflict take the base's lock and let cargo add the
 #      slice's packages back. Fail if a package the slice added to the lock
 #      now resolves to another version than the one the slice tested.
-#   3. tools/rust/check.sh, scripts/format_sources.py --check when the
-#      slice changed src/ or include/, and tools/ui_inventory/generate.py
-#      --check when it changed src/, include/, res/, or tools/ui_inventory/.
+#   3. tools/rust/check.sh と、アプリ・リソース・一覧の変更時の UI 一覧検査。
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 [ $# -eq 1 ] || die "usage: integrate.sh <id>"
@@ -53,10 +51,8 @@ fi
 (cd rust && cargo metadata -q --locked --format-version 1 >/dev/null)
 
 tools/rust/check.sh
-if [ -n "$(git diff --name-only "$fork" "$slice_head" -- src include)" ]; then
-  uvx --from clang-format==23.1.0 python3 -I scripts/format_sources.py --check --clang-format clang-format
-fi
-if [ -n "$(git diff --name-only "$fork" "$slice_head" -- src include res tools/ui_inventory)" ]; then
+if [ -n "$(git diff --name-only "$fork" "$slice_head" -- rust/crates/mds-app res tools/ui_inventory)" ]; then
+  rustfmt +1.95.0 --edition 2021 --check tools/ui_inventory/inventory.rs
   python3 -I tools/ui_inventory/generate.py --check
 fi
 echo "integrated: w2-$id at $(git rev-parse --short HEAD); push it and open the PR"

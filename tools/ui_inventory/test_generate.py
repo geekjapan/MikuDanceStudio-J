@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Self-check of generate.py --check: stale rows fail, the rust column does not."""
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -33,4 +34,32 @@ with tempfile.TemporaryDirectory() as tmp:
 
     g.TSV.write_text("\n".join(lines[:-3]) + "\n", encoding="utf-8")
     assert check() == 1, "a dropped row must fail --check"
+
+# 作業木の旧ソースや Git 履歴をコピーせず、配布するファイルだけで実行する。
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    here = root / "tools/ui_inventory"
+    here.mkdir(parents=True)
+    for name in ("generate.py", "inventory.rs", "inventory.tsv", "reference.tsv", "README.md"):
+        shutil.copy(g.HERE / name, here)
+    for path in g.RESOURCES:
+        (root / path).parent.mkdir(parents=True)
+        shutil.copy(g.ROOT / path, root / path)
+
+    def verify(status):
+        run = subprocess.run([sys.executable, "-I", here / "generate.py", "--check"],
+                             cwd=root, capture_output=True)
+        if run.returncode != status:
+            raise RuntimeError((run.returncode, run.stdout, run.stderr))
+        return run
+
+    verify(0)
+    for path in [here / "reference.tsv", *(root / name for name in g.RESOURCES)]:
+        saved = path.read_bytes()
+        path.write_bytes(saved + b"x")
+        result = verify(1)
+        if b"SHA-256" not in result.stderr:
+            raise RuntimeError(result.stderr)
+        path.write_bytes(saved)
 print("ok")

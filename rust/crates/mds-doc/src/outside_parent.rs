@@ -7,10 +7,9 @@
 //! the combos show, button 632 writes the copy back as a display key, and
 //! the close seeks.
 //!
-//! The bone matrices are those of the saved pose without physics
-//! ([`crate::panel::posed_scene`]), where the C++ reads the frame loop's.
+//! エディターは物理更新後の行列を渡す。単体の Document は保存姿勢から行列を作る。
 
-use crate::{model, not, panel, Document, Error, OutsideParent};
+use crate::{model, not, Document, Error, OutsideParent};
 use mds_math::{Mat4, Quat};
 
 /// `D3DXMatrixInverse`, which the C++ calls without checking the result.
@@ -45,11 +44,13 @@ impl Document {
     ///
     /// The translation becomes `p · X - p`, and the rotation that of `X`
     /// without its translation row.
-    pub(crate) fn apply_outside_parent(
+    pub fn apply_outside_parent(
         &mut self,
         selector: u32,
         parent: OutsideParent,
+        models: &[mds_pose::model::Model],
     ) -> Result<(), Error> {
+        self.edit.reported = None;
         let i = self.outside_parent_model()?;
         let (_, skeleton) = self.keyed()?;
         let mode = self.pmm.physics.playback_mode;
@@ -61,8 +62,8 @@ impl Document {
             .filter(|&b| b < m.bone_pose.len())
             .ok_or(not("no such selector bone"))?;
         let missing = || not("the model file is missing or does not match the PMM");
-        let mut scene = panel::posed_scene(self);
-        let pose = scene[i].take().ok_or_else(missing)?;
+        let by_slot = |slot| models.iter().find(|m| m.slot == slot).ok_or_else(missing);
+        let pose = by_slot(m.slot)?;
         let bone = pose.bones.get(b).ok_or_else(missing)?;
         let p = bone.position;
         let x = match parent {
@@ -75,16 +76,10 @@ impl Document {
             },
             OutsideParent::Ground => bone.mat_init,
             OutsideParent::Bone { model, bone: t } => {
-                let j = self
-                    .pmm
-                    .models
-                    .iter()
-                    .position(|m| m.slot == model)
-                    .ok_or(not("no model in that slot"))?;
-                let tpose = match j == i {
-                    true => &pose,
-                    false => scene[j].as_ref().ok_or_else(missing)?,
-                };
+                if !self.pmm.models.iter().any(|m| m.slot == model) {
+                    return Err(not("no model in that slot"));
+                }
+                let tpose = by_slot(model)?;
                 let target = tpose.bones.get(t as usize).ok_or(not("no such bone"))?;
                 let q = target.position;
                 let mut x = Mat4::multiply(&Mat4::translation(q[0], q[1], q[2]), &target.mat_extra);

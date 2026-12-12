@@ -1,40 +1,20 @@
-//! Rust traces of the RM-1 PMM fixtures against C++ L1 traces committed in
-//! `tests/l1/`. The C++ side ran on macOS arm64 (Apple clang, `-O3
-//! -ffp-contract=off`); the Linux amd64 and arm64 runs of `check-linux.sh`
-//! compare against the same files, so a platform libm leak would fail there.
-//!
-//! * `<fixture>-600.trace`: `mds_scene_cli <pmm> out.pmm --root
-//!   tests/fixtures/rust --trace <file> --frames 600` (the stateless
-//!   `EvaluatePmmSceneFrame` path).
-//! * `<fixture>-seconds.trace`, `<fixture>-half-frames-40.trace`: the
-//!   fractional-frame playback path, from `playback_trace.cpp` (this
-//!   directory), built against `libmikudancestudio_formats.a`. The C++ trace
-//!   mode cannot evaluate a fractional frame, so the driver calls
-//!   `StartPmmScenePlayback` and `AdvancePmmScenePlayback` instead:
-//!   `playback_trace <pmm> <out> --seconds 0,0.0166667,0.5,1.2345,3.3333,7.77,10,19.99,19.9999,25`
-//!   and `playback_trace <pmm> <out> --half-frames 40`.
+//! Rust CLI output against the C++ traces in `tests/l1/`.
+//! See `tests/l1/README.md` for the pinned sources and capture commands.
 
 use mds_formats::pmm::Pmm;
-use mds_scene::trace::{write_playback_trace, write_scene_trace};
+use mds_scene::trace::write_scene_trace;
 use mds_scene::{evaluate_scene_frame, load_scene};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/rust")
+        .join(name)
 }
 
 fn scene(name: &str) -> Pmm {
-    let data = std::fs::read(root().join("tests/fixtures/rust").join(name)).unwrap();
-    load_scene(&data).unwrap()
-}
-
-fn reference(name: &str) -> Vec<u8> {
-    std::fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/l1")
-            .join(name),
-    )
-    .unwrap()
+    load_scene(&std::fs::read(fixture(name)).unwrap()).unwrap()
 }
 
 /// `mds-trace-diff` semantics, then the stricter byte comparison.
@@ -44,55 +24,66 @@ fn assert_same_trace(actual: &[u8], expected: &[u8], what: &str) {
     assert!(actual == expected, "{what}: traces differ in formatting");
 }
 
-const SECONDS: [f32; 10] = [
-    0.0,
-    0.016_666_7,
-    0.5,
-    1.2345,
-    3.3333,
-    7.77,
-    10.0,
-    19.99,
-    19.9999,
-    25.0,
-];
+const SECONDS: &str = "0,0.0166667,0.5,1.2345,3.3333,7.77,10,19.99,19.9999,25";
 
-fn half_frames(n: u32) -> Vec<f32> {
-    (0..=2 * n).map(|k| k as f32 / 60.0f32).collect()
-}
-
-fn check_fixture(fixture: &str, stem: &str) {
-    let scene = scene(fixture);
-
-    let mut out = Vec::new();
-    write_scene_trace(&mut out, &scene, 600).unwrap();
-    assert_same_trace(&out, &reference(&format!("{stem}-600.trace")), "600 frames");
-
-    let mut out = Vec::new();
-    write_playback_trace(&mut out, &scene, &SECONDS).unwrap();
-    assert_same_trace(
-        &out,
-        &reference(&format!("{stem}-seconds.trace")),
-        "seconds",
-    );
-
-    let mut out = Vec::new();
-    write_playback_trace(&mut out, &scene, &half_frames(40)).unwrap();
-    assert_same_trace(
-        &out,
-        &reference(&format!("{stem}-half-frames-40.trace")),
-        "half frames",
-    );
+fn check_fixture(stem: &str) {
+    let input = fixture(&format!("{stem}.pmm"));
+    let dir = std::env::temp_dir().join(format!("mds-scene-{stem}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for (suffix, mode, value) in [
+        ("600", "--frames", "600"),
+        ("seconds", "--seconds", SECONDS),
+        ("half-frames-40", "--half-frames", "40"),
+    ] {
+        let name = format!("{stem}-{suffix}.trace");
+        let out = dir.join(&name);
+        let result = Command::new(env!("CARGO_BIN_EXE_mds-scene"))
+            .arg("trace")
+            .arg(&input)
+            .args([mode, value, "--out"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let actual = std::fs::read(&out).unwrap();
+        let expected = std::fs::read(Path::new("tests/l1").join(&name)).unwrap();
+        assert_same_trace(&actual, &expected, &name);
+        std::fs::remove_file(out).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]
 fn swing600_matches_cpp() {
-    check_fixture("swing600.pmm", "swing600");
+    check_fixture("swing600");
 }
 
 #[test]
 fn camera3_matches_cpp() {
-    check_fixture("camera3.pmm", "camera3");
+    check_fixture("camera3");
+}
+
+#[test]
+fn failed_playback_preserves_the_previous_trace() {
+    let dir = std::env::temp_dir().join(format!("mds-scene-failed-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let out = dir.join("previous.trace");
+    std::fs::write(&out, b"previous").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_mds-scene"))
+        .arg("trace")
+        .arg(fixture("camera3.pmm"))
+        .args(["--seconds", "1,0", "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(7));
+    assert_eq!(std::fs::read(&out).unwrap(), b"previous");
+    std::fs::remove_file(out).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 /// Past the last key every track holds: frames 600..700 repeat frame 599.

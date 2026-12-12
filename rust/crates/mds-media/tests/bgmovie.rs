@@ -219,7 +219,7 @@ fn solid(w: usize, h: usize, bpp: usize, seed: u8, bottom_up: bool) -> (Vec<u8>,
             let at = row * stride + x * bpp / 8;
             stored[at..at + 3].copy_from_slice(&[b, g, r]);
             if bpp == 32 {
-                stored[at + 3] = 0x40; // never read
+                stored[at + 3] = 0x40; // AVI は不透明、背景画像はこの値を保持する。
             }
             rgba.extend([r, g, b, 255]);
         }
@@ -424,6 +424,8 @@ fn thirty_fps_timing_flag_is_a_33_ms_frame() {
         (30, 1, true),
         (30000, 1001, true),
         (25, 1, false),
+        (301, 10, true),
+        (3031, 100, false),
         (60, 1, false),
         (24, 1, false),
     ] {
@@ -433,7 +435,9 @@ fn thirty_fps_timing_flag_is_a_33_ms_frame() {
             "{rate}/{scale}"
         );
     }
-    let m = timed(25, 1, 0, 2);
+    let short = timed(25, 1, 0, 2);
+    assert_eq!(short.info().sample_to_time(25), 80);
+    let m = timed(25, 1, 0, 26);
     assert_eq!(
         (m.info().sample_to_time(1), m.info().sample_to_time(25)),
         (40, 1000)
@@ -473,6 +477,28 @@ fn stopped_movie_picks_the_sample_from_the_scene_frame() {
         ..state()
     }; // 500 ms
     assert_eq!(slow.info().select_sample(&mut st), 12);
+}
+
+#[test]
+fn avi_clock_truncates_at_the_two_integer_conversions() {
+    let m = timed(15, 1, 0, 100);
+    assert_eq!(m.info().sample_to_time(1), 66);
+    assert_eq!(m.info().time_to_sample(66), 0);
+    assert_eq!(m.info().time_to_sample(67), 1);
+    for (frame, sample) in [(1, 0), (2, 0), (3, 1), (4, 1), (5, 2), (6, 3)] {
+        let mut st = PlaybackState {
+            current_frame: frame,
+            ..state()
+        };
+        assert_eq!(m.info().select_sample(&mut st), sample, "frame {frame}");
+    }
+    let m = timed(60, 1, 0, 100);
+    assert_eq!(m.info().sample_to_time(1), 16);
+    assert_eq!(m.info().time_to_sample(33), 1);
+    assert_eq!(m.info().time_to_sample(100), 6);
+    let m = timed(30, 1, 0, 90);
+    assert_eq!(m.info().sample_to_time(91), 3000);
+    assert_eq!(m.info().time_to_sample(4000), 90);
 }
 
 #[test]
@@ -528,6 +554,7 @@ fn selected_sample_stays_inside_the_stream() {
     let mut m = m;
     assert!(m.frame(9).is_err() && m.frame(15).is_err());
     assert!(m.frame(10).is_ok() && m.frame(14).is_ok());
+    assert!(matches!(m.into_background(), Err(MovieError::Frame)));
 }
 
 fn vp(l: i32, r: i32, t: i32, b: i32, scale: f32) -> Viewport {
@@ -605,7 +632,12 @@ fn solid_dib_file(bpp: usize) -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn bmp_decodes_both_depths() {
     for bpp in [24, 32] {
-        let (file, want) = solid_dib_file(bpp);
+        let (file, mut want) = solid_dib_file(bpp);
+        if bpp == 32 {
+            for alpha in want[3..].iter_mut().step_by(4) {
+                *alpha = 0x40;
+            }
+        }
         let pic = picture::decode(&file).unwrap();
         assert_eq!((pic.width, pic.height), (5, 3));
         assert_eq!(pic.rgba, want, "{bpp} bit");
@@ -630,12 +662,12 @@ fn bmp_png_and_jpeg_equal_ffmpeg() {
 }
 
 #[test]
-fn picture_formats_d3dx_reads_but_this_port_does_not_are_unsupported() {
-    let tga = picture::decode(&read("picture.tga")).unwrap_err();
-    assert!(matches!(tga, PictureError::Unsupported(_)), "{tga:?}");
+fn tga_matches_bmp_and_bad_picture_files_do_not_load() {
+    let tga = picture::decode(&read("picture.tga")).unwrap();
+    assert_eq!(tga, picture::decode(&read("picture.bmp")).unwrap());
     assert_eq!(
         picture::decode(b"DDS \0\0\0\0").unwrap_err(),
-        PictureError::Unsupported("DDS".into())
+        PictureError::Open
     );
     assert!(picture::decode(&read("picture.png")[..40]).unwrap_err() == PictureError::Open);
     assert!(picture::decode(&[]).unwrap_err() != PictureError::Open);

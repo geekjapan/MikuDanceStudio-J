@@ -1,6 +1,6 @@
 # mds-skin fixtures
 
-`skin.dump` is the output of `tools/skin_check` on `cases.txt`. The harness
+`skin.dump` is the output of the original `tools/skin_check` at `56cc6c79` on `cases.txt`. The harness
 loads each model with the real C++ loaders (`src/model/pmx_load.cpp`,
 `src/model/pmd_load.cpp`). For each case it runs the real `ModelApplyMorphs`
 (`src/model/morph_apply.cpp`) and `UpdateModelVertexBuffers`
@@ -16,18 +16,17 @@ writes the same text from Rust and requires it to be byte-identical.
 | `skin_dup.pmx` | `4bcd391e3c9ce0bcae283b9eb3c15bbb84ea62adc0cd79949b5e9559c43be431` |
 | `skin_uv4.pmx` | `2f80eeafdb75f07c240151df2baa1bdf76e82d58a8e638c47459c705b76a4bed` |
 
-## Regenerate
+## 検証手順
 
-From the repository root, on macOS with Apple clang and cargo:
+`tools/skin_check/run.sh` で Rust の頂点バッファと材質を出力する。引数に保存先も指定できる。
 
 ```sh
-python3 -I tests/fixtures/rust/skin/gen_skin.py --write   # the models and cases.txt
-tools/skin_check/run.sh tests/fixtures/rust/skin/skin.dump
-shasum -a 256 tests/fixtures/rust/skin/*.dump tests/fixtures/rust/skin/cases.txt
+python3 -I tests/fixtures/rust/skin/gen_skin.py --check
+tools/skin_check/run.sh | diff -u tests/fixtures/rust/skin/skin.dump -
+(cd rust && cargo test --locked -p mds-skin --test skin_check)
 ```
 
-`gen_skin.py --check` compares the generated files with the committed
-ones without writing anything.
+[旧 C++ 版の再実行手順](../../../../tools/oracle/fixture-reports.md)を参照。
 
 The cases cover `chain8.pmx`, `chain8.pmd` and `morph4.pmx` (in
 `tests/fixtures/rust`) plus the four models here, 26 cases in total.
@@ -58,7 +57,7 @@ named twice in one morph gets a second, unused `b` record. `skin_uv4.pmx` has
 four additional UVs and a morph of every UV kind from 3 to 7, two of them
 (kind 7) sharing a vertex, and a group morph.
 
-## How the harness computes
+## How the original harness computed the reference data
 
 The harness does not invent any D3DX math. `tools/skin_check/ffi` is a
 static library that exports `mds-math` (D3DX) and `mds-crtmath` (the MSVC

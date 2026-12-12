@@ -15,13 +15,16 @@ struct Scene {
     // The ground shadow color and alpha.
     ground_shadow: vec4<f32>,
     // x: the height the ground shadow is lifted to; yz: the multisample position this
-    // render stands for, in pixels from the pixel center (y down); w unused.
+    // render stands for, in pixels from the pixel center (y down).
+    // w は固定機能の透視投影で複数の描画に共通の頂点位置を使うときに 1。
     ground_shadow_plane: vec4<f32>,
     // Self-shadow: the light view projection of a scene point (`view::self_shadow_matrices`).
     light_view_proj: mat4x4<f32>,
     // x: 1 when the self-shadow map applies; y: the depth difference factor; z: 1 when the factor
     // is also scaled by the map's v (mode 2, `parthf`); w: the map's size in texels.
     self_shadow: vec4<f32>,
+    // The self-shadow map display: left, top, right, bottom in output pixels.
+    display: vec4<f32>,
 }
 
 struct Material {
@@ -68,17 +71,36 @@ struct VsOut {
     @location(2) uv: vec2<f32>,
     // Self-shadow off: the highlight, lit per vertex.
     @location(3) specular: vec3<f32>,
+    @location(4) shadow: vec4<f32>,
 }
 
 fn shifted(clip: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(clip.x + scene.screen.z * clip.w, clip.y + scene.screen.w * clip.w, clip.z, clip.w);
 }
 
+// D3D9 の MSAA では一度の投影で全サンプルの被覆と深度が決まる。
+// 個別描画では View::clip と同じ順で積和を取り、シフトの前に本体と
+// 輪郭の XY を同じ 1/256 画素単位にそろえる。Z と W は丸めない。
+fn model_clip(p: vec3<f32>) -> vec4<f32> {
+    let m = scene.view_proj;
+    if scene.ground_shadow_plane.w == 0.0 {
+        return shifted(m * vec4<f32>(p, 1.0));
+    }
+    let c = m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3];
+    if c.w <= 0.0 || c.z < 0.0 {
+        return shifted(c);
+    }
+    let scale = scene.screen.xy * (256.0 * 0.5);
+    let xy = round((c.xy / c.w) * scale) / scale * c.w;
+    return shifted(vec4<f32>(xy, c.zw));
+}
+
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
     var o: VsOut;
-    o.clip = shifted(scene.view_proj * vec4<f32>(v.position, 1.0));
+    o.clip = model_clip(v.position);
     o.world = v.position;
+    o.shadow = scene.light_view_proj * vec4<f32>(v.position, 1.0);
     o.normal = v.normal;
     o.uv = v.uv;
     o.specular = vertex_specular(v.position, v.normal);
@@ -110,23 +132,17 @@ fn center_uv(uv: vec2<f32>) -> vec2<f32> {
     return uv - dpdx(uv) * o.x - dpdy(uv) * o.y;
 }
 
-// How lit a point is under self-shadow, 1 lit to 0 in shadow, from the depth the shadow map holds
-// where the point projects. Outside the map nothing is shadowed. The depth is filtered between
-// the four nearest texels (golden2 `selfshadow-*.png` shows no texel steps on the models; 0.996
-// and 0.995 within 4 against 0.991 and 0.990 with the nearest texel). The comparison `1 - saturate(max(z - map, 0) * k - 0.3)`, with k 1500 in mode 1 and
-// 8000 times the map's v in mode 2, takes the constants the golden2 README names; its form is
-// fitted to golden2 `selfshadow-0.png` and `selfshadow-30.png` (the penumbra ramps).
 // The shadow map at a texel, clamped to its edge.
 fn map_depth(texel: vec2<i32>) -> f32 {
     let n = i32(scene.self_shadow.w) - 1;
     return textureLoad(shadow_map, clamp(texel, vec2<i32>(0), vec2<i32>(n)), 0);
 }
 
-fn lit_fraction(world: vec3<f32>) -> f32 {
+// D3D9 の ZCalcTex は頂点で計算し、補間後に同次除算する。
+fn lit_fraction(c: vec4<f32>) -> f32 {
     if scene.self_shadow.x == 0.0 || mat.params.z == 0.0 {
         return 1.0;
     }
-    let c = scene.light_view_proj * vec4<f32>(world, 1.0);
     if c.w <= 0.0 {
         return 1.0;
     }
@@ -136,13 +152,16 @@ fn lit_fraction(world: vec3<f32>) -> f32 {
         return 1.0;
     }
     let t = uv * scene.self_shadow.w - 0.5;
-    let f = fract(t);
     let i = vec2<i32>(floor(t));
-    let depth = mix(
-        mix(map_depth(i), map_depth(i + vec2<i32>(1, 0)), f.x),
-        mix(map_depth(i + vec2<i32>(0, 1)), map_depth(i + vec2<i32>(1, 1)), f.x),
-        f.y,
-    );
+    // 境界で遠い側の深度が混ざると明暗が反転する。旧画像に合わせて
+    // 補間係数と積を 1/256 に丸め、4 項の和と縦横の重みを保つ。
+    let f = floor(fract(t) * 256.0 + 0.5) / 256.0;
+    let xy = floor(f.x * f.y * 256.0 + 0.5) / 256.0;
+    let weights = vec4<f32>(1.0 - f.x - f.y + xy, f.x - xy, f.y - xy, xy);
+    let depth = dot(weights, vec4<f32>(
+        map_depth(i), map_depth(i + vec2<i32>(1, 0)),
+        map_depth(i + vec2<i32>(0, 1)), map_depth(i + vec2<i32>(1, 1)),
+    ));
     var k = scene.self_shadow.y;
     if scene.self_shadow.z == 1.0 {
         k = k * uv.y;
@@ -156,15 +175,14 @@ fn center_value(v: vec3<f32>) -> vec3<f32> {
     return v - dpdx(v) * o.x - dpdy(v) * o.y;
 }
 
-// The scene point at the pixel center, as `center_uv` takes the texture coordinate there.
-fn center_world(world: vec3<f32>) -> vec3<f32> {
+fn center_light(c: vec4<f32>) -> vec4<f32> {
     let o = scene.ground_shadow_plane.yz;
-    return world - dpdx(world) * o.x - dpdy(world) * o.y;
+    return c - dpdx(c) * o.x - dpdy(c) * o.y;
 }
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
-    let lit = lit_fraction(center_world(i.world));
+    let lit = lit_fraction(center_light(i.shadow));
     // Without self-shadow (toon 1) the normal is used as interpolated, not renormalized.
     var n = i.normal;
     if scene.light_dir.w != 1.0 {
@@ -233,7 +251,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 // emissive and diffuse values are extrapolated.
 @fragment
 fn fs_accessory(i: VsOut) -> @location(0) vec4<f32> {
-    let lit = lit_fraction(center_world(i.world));
+    let lit = lit_fraction(center_light(i.shadow));
     let n = normalize(i.normal);
     let uv = center_uv(i.uv);
     let to_light = -normalize(scene.light_dir.xyz);
@@ -313,7 +331,7 @@ fn fs_picture(i: PictureOut) -> @location(0) vec4<f32> {
 @vertex
 fn vs_edge(v: EdgeIn) -> EdgeOut {
     var o: EdgeOut;
-    o.clip = shifted(scene.view_proj * vec4<f32>(v.position, 1.0));
+    o.clip = model_clip(v.position);
     o.color = v.color;
     return o;
 }
@@ -342,13 +360,7 @@ fn ground_shadow_clip(position: vec3<f32>) -> vec4<f32> {
     return shifted(scene.view_proj * vec4<f32>(p, 1.0));
 }
 
-@vertex
-fn vs_ground_shadow(v: VsIn) -> @builtin(position) vec4<f32> {
-    return ground_shadow_clip(v.position);
-}
-
-// The edge hull casts a ground shadow too (golden2 `groundshadow-*.png`: the shadow's edges reach
-// as far as the hull's shadow does, one multisample past the body's).
+// The ground shadow is the edge hull's (winprobe2: no body is drawn under the ground matrix).
 @vertex
 fn vs_ground_shadow_edge(v: EdgeIn) -> @builtin(position) vec4<f32> {
     return ground_shadow_clip(v.position);
@@ -357,4 +369,67 @@ fn vs_ground_shadow_edge(v: EdgeIn) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_ground_shadow() -> @location(0) vec4<f32> {
     return scene.ground_shadow;
+}
+
+// The ground grid and the axes: each segment from `a` to `b` is a quad one pixel wide across the
+// line, as Direct3D 9 rasterizes a line under multisampling (golden2 `perspective-0.png`: the
+// eight samples of a column across a horizontal grid line fall on exactly one row each).
+struct LineIn {
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    // x: 0 at `a`, 1 at `b`; y: -1 or 1, the side of the line.
+    @location(3) corner: vec2<f32>,
+}
+
+@vertex
+fn vs_line(v: LineIn) -> EdgeOut {
+    var o: EdgeOut;
+    o.color = v.color;
+    var a = scene.view_proj * vec4<f32>(v.a, 1.0);
+    var b = scene.view_proj * vec4<f32>(v.b, 1.0);
+    if a.z < 0.0 && b.z < 0.0 {
+        o.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+        return o;
+    }
+    // Cut at the near plane, so a line that passes the camera keeps its part in front.
+    if a.z < 0.0 {
+        a = mix(a, b, a.z / (a.z - b.z));
+    } else if b.z < 0.0 {
+        b = mix(b, a, b.z / (b.z - a.z));
+    }
+    let half = scene.screen.xy * 0.5;
+    var d = b.xy / b.w * half - a.xy / a.w * half;
+    if dot(d, d) == 0.0 {
+        d = vec2<f32>(1.0, 0.0);
+    }
+    d = normalize(d);
+    var p = a;
+    if v.corner.x == 1.0 {
+        p = b;
+    }
+    let across = vec2<f32>(-d.y, d.x) * (0.5 * v.corner.y) / half;
+    o.clip = shifted(vec4<f32>(p.xy + across * p.w, p.z, p.w));
+    return o;
+}
+
+// The self-shadow map display: a quad in output pixels (`scene.display`), the map's depth in gray.
+@vertex
+fn vs_display(@builtin(vertex_index) k: u32) -> PictureOut {
+    let c = array<u32, 6>(0u, 1u, 2u, 2u, 1u, 3u)[k];
+    let corner = vec2<f32>(f32(c & 1u), f32((c >> 1u) & 1u));
+    let r = scene.display;
+    let p = mix(r.xy, r.zw, corner);
+    var o: PictureOut;
+    o.clip = shifted(vec4<f32>(2.0 * p.x / scene.screen.x - 1.0, 1.0 - 2.0 * p.y / scene.screen.y, 0.0, 1.0));
+    o.uv = corner;
+    return o;
+}
+
+@fragment
+fn fs_display(i: PictureOut) -> @location(0) vec4<f32> {
+    let n = i32(scene.self_shadow.w);
+    let texel = clamp(vec2<i32>(i.uv * scene.self_shadow.w), vec2<i32>(0), vec2<i32>(n - 1));
+    let depth = textureLoad(shadow_map, texel, 0);
+    return vec4<f32>(depth, depth, depth, 1.0);
 }

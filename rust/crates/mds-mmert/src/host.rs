@@ -45,7 +45,7 @@ use crate::bind::{look_at_lh, mul, perspective_lh, Mat, DRAW_EDGE, DRAW_OBJECT};
 use crate::control::{Controls, Object};
 use crate::emm::Assignment;
 use crate::model::STRIDE;
-use crate::scene::{turn_draw, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
+use crate::scene::{turn_binding, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
 use crate::{DrawInput, Effect, Gpu, Model, Scene, Target};
 
 /// MMEffect `SasMmdPass`: the draw modes `plan::select` takes.
@@ -89,10 +89,37 @@ pub struct Frame<'a> {
 
 /// A loaded effect and the object (an index into the objects) it is assigned to.
 pub struct Loaded {
+    id: usize,
+    binding: Binding,
     pub file: PathBuf,
     pub stamp: Option<SystemTime>,
     pub effect: Effect,
     pub owner: usize,
+}
+
+impl Loaded {
+    /// 割り当てに記載されたファイル名。オフスクリーンの効果には割り当て行がない。
+    pub fn assignment_path<'a>(&self, assignments: &'a [Assignment]) -> Option<&'a str> {
+        if self.binding.turn.is_some() {
+            return None;
+        }
+        let assignment = assignments.get(self.owner)?;
+        if self.binding.subset < 0 {
+            Some(&assignment.effect)
+        } else {
+            assignment
+                .subsets
+                .get(&self.binding.subset)
+                .map(String::as_str)
+        }
+    }
+}
+
+/// A material binding is scoped to the render turn, object, and material subset.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Binding {
+    turn: Option<(usize, usize)>, // the declaring effect's stable id and resource index
+    subset: i32,
 }
 
 /// An `OFFSCREENRENDERTARGET` of a loaded effect: a tab of the mapping dialog
@@ -175,10 +202,12 @@ pub struct FrameReport {
 }
 
 impl FrameReport {
-    fn load_failure(&mut self, file: &Path, reason: &str) {
+    fn load_failure(&mut self, file: &Path, reason: &str, optional: bool) {
         let message = format!("{}: {reason}", file.display());
-        self.dialog
-            .get_or_insert_with(|| format!("Failed to load effect file: {message}"));
+        if !optional {
+            self.dialog
+                .get_or_insert_with(|| format!("Failed to load effect file: {message}"));
+        }
         self.log.push(message);
     }
 }
@@ -189,6 +218,7 @@ pub struct Host {
     objects: Vec<Item>,
     /// The assigned effects, then those the offscreen turns load.
     effects: Vec<Loaded>,
+    next_effect: usize,
     standard: Option<Standard>,
     blit: Option<Blit>,
     depth: Option<Depth>,
@@ -297,6 +327,7 @@ impl Host {
             backbuffer,
             objects: Vec::new(),
             effects: Vec::new(),
+            next_effect: 0,
             standard: None,
             blit: None,
             depth: None,
@@ -382,7 +413,17 @@ impl Host {
     /// next frame. Returns how many.
     pub fn reload_changed(&mut self) -> usize {
         let before = self.effects.len();
-        self.effects.retain(|l| stamp(&l.file) == l.stamp);
+        let mut removed = std::collections::HashSet::new();
+        self.effects.retain(|l| {
+            let changed = stamp(&l.file) != l.stamp
+                || l.binding
+                    .turn
+                    .is_some_and(|(owner, _)| removed.contains(&owner));
+            if changed {
+                removed.insert(l.id);
+            }
+            !changed
+        });
         before - self.effects.len()
     }
 
@@ -404,26 +445,46 @@ impl Host {
         vk: &Vkd3d,
         file: &Path,
         owner: usize,
+        binding: Binding,
         report: &mut FrameReport,
     ) -> Option<usize> {
-        if let Some(i) = self.effects.iter().position(|l| l.file == file) {
+        if let Some(i) = self
+            .effects
+            .iter()
+            .position(|l| l.file == file && l.owner == owner && l.binding == binding)
+        {
             return Some(i);
         }
         // The effect's includes and textures may sit anywhere above it (`..\ray.conf`), so the
         // root it resolves below is the file system's.
         let root = file.ancestors().last().unwrap_or(Path::new("/"));
-        report
-            .log
-            .push(format!("Loading effect file: {}", file.display()));
+        let first = !self.effects.iter().any(|l| l.file == file);
+        if first {
+            report
+                .log
+                .push(format!("Loading effect file: {}", file.display()));
+        }
+        // ApplySubsetEffectToModel は読込失敗時にダイアログを出さず、
+        // その材質をモデル全体の割り当てで描く。欠損ファイルは EMM 読込時に検出する。
+        let optional = binding.turn.is_none() && binding.subset >= 0;
         match Effect::load(gpu, vk, file, root, self.backbuffer) {
             Ok(effect) => {
                 if effect.sas.has_errors {
-                    report.load_failure(file, &effect.sas.log);
+                    report.load_failure(file, &effect.sas.log, optional);
                 }
                 if let Some(e) = &effect.hlsl_error {
-                    report.load_failure(file, e);
+                    report.load_failure(file, e, optional);
                 }
+                if optional && (effect.sas.has_errors || effect.hlsl_error.is_some()) {
+                    return None;
+                }
+                if first {
+                    report.log.push("done.\n\n".to_owned());
+                }
+                self.next_effect += 1;
                 self.effects.push(Loaded {
+                    id: self.next_effect,
+                    binding,
                     file: file.to_path_buf(),
                     stamp: stamp(file),
                     effect,
@@ -432,7 +493,7 @@ impl Host {
                 Some(self.effects.len() - 1)
             }
             Err(e) => {
-                report.load_failure(file, &e.to_string());
+                report.load_failure(file, &e.to_string(), optional);
                 None
             }
         }
@@ -593,17 +654,49 @@ impl Host {
 
         // The assigned effects, loaded: (object, effect) per distinct file of each object.
         let mut assigned: Vec<(usize, usize)> = Vec::new();
+        let mut failed_subsets = HashSet::new();
         for o in 0..self.objects.len() {
             let a = assignment(o);
-            let files = std::iter::once(&a.effect).chain(a.subsets.values());
-            for p in files.filter(|p| !p.is_empty()) {
+            let files =
+                std::iter::once((-1, &a.effect)).chain(a.subsets.iter().map(|(&s, p)| (s, p)));
+            for (subset, p) in files.filter(|(_, p)| !p.is_empty()) {
                 let file = (f.resolve)(p);
-                if let Some(e) = self.effect_for(gpu, vk, &file, o, &mut report) {
+                if let Some(e) = self.effect_for(
+                    gpu,
+                    vk,
+                    &file,
+                    o,
+                    Binding { turn: None, subset },
+                    &mut report,
+                ) {
                     if !assigned.contains(&(o, e)) {
                         assigned.push((o, e));
                     }
+                } else if subset >= 0 {
+                    failed_subsets.insert((o, subset));
                 }
             }
+        }
+        // MmeUpdateControlObjects は非表示の割り当てや、サブセットで隠れた
+        // 効果も更新する。描画時の行列と材質は実際に描いた場合だけ設定する。
+        for &(owner, index) in &assigned {
+            let subset = self.effects[index].binding.subset;
+            if subset >= 0
+                && self.objects[owner]
+                    .model
+                    .as_ref()
+                    .is_none_or(|m| (subset as usize) >= m.materials.len())
+            {
+                continue;
+            }
+            let effect = &mut self.effects[index].effect;
+            crate::control::resolve(
+                &effect.sas,
+                &mut effect.values,
+                &controls,
+                Some(owner),
+                None,
+            );
         }
         let post = |effects: &[Loaded], e: usize| effects[e].effect.sas.script_class == 1;
         // A post effect's object carries it and draws as no object.
@@ -675,10 +768,11 @@ impl Host {
                         resolve: f.resolve,
                     };
                     let res = &self.effects[c].effect.sas.resources[r];
+                    let turn = Some((self.effects[c].id, r));
                     let draws = (0..model.materials.len())
-                        .map(|s| turn_draw(res, &obj, Some(s as i32)))
+                        .map(|s| turn_binding(res, &obj, Some(s as i32)))
                         .collect();
-                    plans.push(self.plan(gpu, vk, o, draws, &mut report));
+                    plans.push(self.plan(gpu, vk, o, turn, draws, &mut report));
                 }
                 skipped.extend(self.draw_plans(gpu, &turn, &plans, &drawn, &base, Some(owner)));
             }
@@ -697,16 +791,23 @@ impl Host {
             let draws = (0..model.materials.len() as i32)
                 .map(|s| {
                     if !a.subset_shown(s) {
-                        return TurnDraw::Hide;
+                        return (TurnDraw::Hide, -1);
                     }
-                    let p = a.subsets.get(&s).filter(|p| !p.is_empty());
-                    match p.unwrap_or(&a.effect) {
-                        p if p.is_empty() => TurnDraw::Host,
-                        p => TurnDraw::Effect((f.resolve)(p)),
-                    }
+                    let p = a
+                        .subsets
+                        .get(&s)
+                        .filter(|p| !p.is_empty() && !failed_subsets.contains(&(o, s)));
+                    let subset = if p.is_some() { s } else { -1 };
+                    let file = p.unwrap_or(&a.effect);
+                    let draw = if file.is_empty() {
+                        TurnDraw::Host
+                    } else {
+                        TurnDraw::Effect((f.resolve)(file))
+                    };
+                    (draw, subset)
                 })
                 .collect();
-            plans.push(self.plan(gpu, vk, o, draws, &mut report));
+            plans.push(self.plan(gpu, vk, o, None, draws, &mut report));
         }
         if posts.is_empty() {
             skipped.extend(self.draw_plans(gpu, &target, &plans, &drawn, &base, None));
@@ -721,8 +822,14 @@ impl Host {
                     *e -= 1;
                 }
             }
+            // シーン効果も割り当て先の材質を参照する。所有者は ScriptExternal の
+            // 描画一覧から除かれているので、エフェクトと一緒に一時的に取り出せる。
+            self.skin(gpu, owner, &drawn);
+            let model = self.objects[owner].model.take();
+            let subset = usize::try_from(post.binding.subset).unwrap_or(0);
             let input = DrawInput {
                 scene: &drawn.scenes[owner],
+                geometry: model.as_ref().map(|m| (m, subset)),
                 owner: Some(owner),
                 ..base
             };
@@ -732,6 +839,7 @@ impl Host {
                 .frame_with_scene(gpu, &target, &input, &mut |_, t| {
                     inner.extend(self.draw_plans(gpu, t, &plans, &drawn, &base, None));
                 });
+            self.objects[owner].model = model;
             self.effects.insert(p, post);
             skipped.extend(r.skipped);
             skipped.extend(inner);
@@ -789,7 +897,8 @@ impl Host {
         gpu: &Gpu,
         vk: &Vkd3d,
         o: usize,
-        draws: Vec<TurnDraw>,
+        turn: Option<(usize, usize)>,
+        draws: Vec<(TurnDraw, i32)>,
         report: &mut FrameReport,
     ) -> Plan {
         let n = draws.len();
@@ -798,23 +907,25 @@ impl Host {
             host: vec![false; n],
             effects: Vec::new(),
         };
-        for (s, d) in draws.into_iter().enumerate() {
+        for (s, (d, subset)) in draws.into_iter().enumerate() {
             match d {
                 TurnDraw::Hide => {}
                 TurnDraw::Host => plan.host[s] = true,
-                TurnDraw::Effect(file) => match self.effect_for(gpu, vk, &file, o, report) {
-                    Some(e) if self.has_technique(e, o, s) => {
-                        match plan.effects.iter_mut().find(|(x, _)| *x == e) {
-                            Some((_, mask)) => mask[s] = true,
-                            None => {
-                                let mut mask = vec![false; n];
-                                mask[s] = true;
-                                plan.effects.push((e, mask));
+                TurnDraw::Effect(file) => {
+                    match self.effect_for(gpu, vk, &file, o, Binding { turn, subset }, report) {
+                        Some(e) if self.has_technique(e, o, s) => {
+                            match plan.effects.iter_mut().find(|(x, _)| *x == e) {
+                                Some((_, mask)) => mask[s] = true,
+                                None => {
+                                    let mut mask = vec![false; n];
+                                    mask[s] = true;
+                                    plan.effects.push((e, mask));
+                                }
                             }
                         }
+                        _ => plan.host[s] = true,
                     }
-                    _ => plan.host[s] = true,
-                },
+                }
             }
         }
         plan

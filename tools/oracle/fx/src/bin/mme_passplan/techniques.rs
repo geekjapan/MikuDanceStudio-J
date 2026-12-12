@@ -96,7 +96,7 @@ pub fn settings(fx: &Effect, meta: &Metadata<'_>, log: &mut Log) -> Option<Setti
     }
     if let Some(mut script) = annotation(p, "Script", false, log) {
         config.candidates.clear();
-        script.retain(|c| !c.is_ascii_whitespace());
+        script.retain(|c| !super::space(c));
         for token in script.split(';').filter(|s| !s.is_empty()) {
             let Some((key, value)) = token
                 .split_once('=')
@@ -164,7 +164,7 @@ impl Compiled<'_> {
 }
 
 fn subset_number(s: &str) -> Option<i32> {
-    let s = s.trim_ascii();
+    let s = s.trim_matches(super::space);
     let s = s.strip_prefix('+').unwrap_or(s);
     let (digits, base) = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         (hex, 16)
@@ -181,11 +181,11 @@ fn subset_number(s: &str) -> Option<i32> {
 
 fn ranges(value: &str) -> Option<BTreeMap<i32, i32>> {
     let mut result = BTreeMap::new();
-    for token in value.trim_ascii().split_terminator(',') {
+    for token in value.trim_matches(super::space).split_terminator(',') {
         let (first, last) = if let Some((first, last)) = token.split_once('-') {
             (
                 subset_number(first)?,
-                if last.trim_ascii().is_empty() {
+                if last.trim_matches(super::space).is_empty() {
                     i32::MAX
                 } else {
                     subset_number(last)?

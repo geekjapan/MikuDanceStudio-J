@@ -19,6 +19,10 @@ use windows::Win32::Storage::FileSystem::{
     GetFileAttributesA, GetFullPathNameA, INVALID_FILE_ATTRIBUTES,
 };
 
+fn space(c: char) -> bool {
+    matches!(c, ' ' | '\t'..='\r')
+}
+
 struct Runtime<'a> {
     device: &'a IDirect3DDevice9,
     caps: D3DCAPS9,
@@ -36,6 +40,18 @@ struct Log {
 }
 
 impl Log {
+    // SasLogFormat は 1024 バイトのバッファに改行ごと書き込む。
+    // byte_string の 1 文字は 1 バイト。改行が切れたときは次の出力とつながる。
+    fn finish_sas(&mut self) {
+        let mut text = String::new();
+        for line in self.parse.drain(..) {
+            text.extend(line.chars().chain(['\n']).take(1023));
+        }
+        if !text.is_empty() {
+            self.parse.push(text);
+        }
+    }
+
     fn error(&mut self, message: String) {
         self.failed = true;
         self.parse.push(format!("Error: {message}"));
@@ -289,7 +305,10 @@ fn plan(device: &IDirect3DDevice9, root: &str, path: &str) -> String {
         log.engine.push(format!("Loading effect file: {path}"));
         in_effect_dir(file, || {
             match Effect::compile(device, file, rt.scratch.is_some(), 0x1000, pool.as_ref()) {
-                Ok(fx) => inspect_effect(&rt, &fx, &mut out, &mut log),
+                Ok(fx) => {
+                    inspect_effect(&rt, &fx, &mut out, &mut log);
+                    log.finish_sas();
+                }
                 Err(error) => {
                     log.failed = true;
                     log.parse.push(compile_error(error));

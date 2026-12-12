@@ -6,7 +6,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use windows::core::{w, HRESULT, PCWSTR};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
+use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, CP_UTF8};
 use windows::Win32::Graphics::Direct3D9::*;
 use windows::Win32::Storage::FileSystem::GetFullPathNameW;
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_OVERLAPPED};
@@ -108,10 +108,18 @@ fn wide(path: &OsStr) -> Vec<u16> {
     path.encode_wide().chain([0]).collect()
 }
 
-pub fn ansi_path(bytes: &[u8]) -> OsString {
+fn decode_path(codepage: u32, bytes: &[u8]) -> OsString {
     let mut wide = vec![0; bytes.len()];
-    let n = unsafe { MultiByteToWideChar(CP_ACP, Default::default(), bytes, Some(&mut wide)) };
+    let n = unsafe { MultiByteToWideChar(codepage, Default::default(), bytes, Some(&mut wide)) };
     OsString::from_wide(&wide[..n as usize])
+}
+
+pub fn ansi_path(bytes: &[u8]) -> OsString {
+    decode_path(CP_ACP, bytes)
+}
+
+pub fn utf8_path(bytes: &[u8]) -> OsString {
+    decode_path(CP_UTF8, bytes)
 }
 
 pub fn absolute(path: &OsStr) -> Option<PathBuf> {

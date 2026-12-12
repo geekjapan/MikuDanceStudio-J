@@ -1,5 +1,6 @@
 use fx_oracles::{
-    absolute, ansi_path, byte_string, in_effect_dir, Effect, Host, Mode, Parameter, Value,
+    absolute, ansi_path, byte_string, in_effect_dir, utf8_path, Effect, Host, Mode, Parameter,
+    Value,
 };
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
@@ -117,13 +118,16 @@ fn read_list(path: &OsStr) -> Vec<OsString> {
     // The legacy --list path passes UTF-8 bytes to the ANSI CRT. The file contents use UTF-8.
     let narrow = ansi_path(path.to_string_lossy().as_bytes());
     let bytes = std::fs::read(narrow).unwrap_or_default();
-    let data = String::from_utf8_lossy(&bytes);
-    data.strip_prefix('\u{feff}')
-        .unwrap_or(&data)
-        .split('\n')
-        .map(|line| line.trim_end_matches(['\r', ' ']))
-        .filter(|line| !line.is_empty())
-        .map(|line| OsString::from(line.split_once('\0').map_or(line, |(name, _)| name)))
+    bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(&bytes)
+        .split(|&b| b == b'\n')
+        .filter_map(|line| {
+            let end = line.iter().rposition(|&b| !matches!(b, b'\r' | b' '))? + 1;
+            // 不正な UTF-8 の置換単位も旧版と同じ Windows API に合わせる。
+            let name = line[..end].split(|&b| b == 0).next().unwrap_or_default();
+            Some(utf8_path(name))
+        })
         .collect()
 }
 

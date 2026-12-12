@@ -14,6 +14,8 @@ use crate::actions::Action;
 use mds_doc::{Command, GlobalTrack};
 use mds_render::ShadowMapSize;
 
+pub(super) const PANEL: super::Panel = super::Panel::new(6, "ctl:566", "ctl:567");
+
 const ACTIONS: &[Action] = &[
     Action::run("ctl:556", fine_shadow, false),
     Action::inline("ctl:560"),
@@ -22,8 +24,8 @@ const ACTIONS: &[Action] = &[
     Action::run("ctl:563", mode_1, false),
     Action::run("ctl:564", mode_2, false),
     Action::run("ctl:565", register, false),
-    Action::inline("ctl:566"),
-    Action::inline("ctl:567"),
+    Action::run(PANEL.collapse, |c| PANEL.set(c, false), false),
+    Action::run(PANEL.expand, |c| PANEL.set(c, true), false),
     Action::run("key:Ctrl+G", fine_shadow_notice, false),
     Action::run("key:Shift+G", shadow_map_display, false),
 ];

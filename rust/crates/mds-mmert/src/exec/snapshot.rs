@@ -411,9 +411,15 @@ mod tests {
                 assert_eq!(main.depth, t.base.depth);
                 fallback = true;
             });
-            assert!(err.is_err() && fallback);
+            assert!(fallback);
+            let message = err.unwrap_err();
+            let detail = message
+                .strip_prefix("Failed to process post effect: ")
+                .unwrap();
+            assert!(!detail.trim().is_empty());
             assert_eq!(too_large.bindings(), bindings);
             assert!(cache.entries.is_empty());
+            cache.end_frame(true);
             let mut next = Device::main(&gpu, &main);
             next.draw_scene(&gpu, &mut cache, 3, false, 0xff00_ff00, |t| {
                 assert_eq!(main.color, t.base.color);

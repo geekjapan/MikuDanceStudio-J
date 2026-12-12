@@ -14,14 +14,14 @@
 | `mme_buffer_pass_test.cpp` | `mmert/offscreen.rs` の `draw_buffer_respects_the_hosts_scissor_and_the_turn_size` が、深度 0 の赤い面で [16,48)² だけが緑になることを全画素で確認。中間面が 256×128、160×90 のときも `VIEWPORTPIXELSIZE` は 1024×512、640×360 を保つ。wgpu では各描画パスの終了時にバッファや描画状態の有効範囲が終わる。 |
 | `mme_effect_mapping_test.cpp` | `mmert/offscreen.rs` の Ray の行、先頭一致、同名でも別個体の所有者判定、対象別の上書きと材質 7 の表示復帰。`app_mme/menu.rs` で割り当て画面を介した操作も確認。 |
 | `mme_host_object_cache_test.cpp` | `app_mme/menu.rs` の `reused_slot_does_not_inherit_the_removed_models_effect_or_turn_overrides` で、削除、二度の更新、同じ枠への再登録、全削除を確認。生き残った個体の効果とオフスクリーン設定は添字変更にも追従する。 |
-| `mme_initialization_test.cpp` | `app_mme/menu.rs` で 3 回の初期化失敗、成功後の再試行停止、通常描画の継続、再読み込み後の再初期化を同一デバイスで確認。旧試験の呼び出し列は `IEIEIEIBB`。 |
+| `mme_initialization_test.cpp` | `app_mme/menu.rs` で `disabled_effects_retry_pending_initialization_until_the_device_is_ready` を実行し、3 回の初期化失敗、成功後の再試行停止、通常描画の継続、再読み込み後の再初期化を同一デバイスで確認。旧試験の呼び出し列は `IEIEIEIBB`。 |
 | `mme_log_test.cpp` | `mds-app/src/ui/mme.rs` で CR、LF、CRLF、空行、末尾行、NUL を照合。`mds-mmert/src/host.rs` でフレーム内の同一通知を一度だけ出し履歴は全部残す。`app_mme/probe.rs` では空の作業フォルダーと既存の `MMEffect.txt` の両方でファイルへの書き込みがないことを検査。 |
-| `mme_offscreen_turn_test.cpp` | **一部**。`mmert/offscreen.rs` で子の実描画、自己非表示、別ターゲットの割り当て、`ScriptExternal` での描画を確認。実物の Ray の D3D9 での周回境界と最初の描画は下記 Wine 環境で到達できなかった。 |
-| `mme_posteffect_message_test.cpp` | **一部**。旧版の `MmeSnapshotMainTargets` が失敗した場合の和英メッセージ、HRESULT、Win32 のモーダル属性に対応する描画面退避処理は wgpu 側に未実装。`mds-mmert/src/host.rs` は通知の重複抑止と履歴を検査。`app_mme/probe.rs` の `script_failure_is_latched_but_keeps_the_native_dump_and_bound_parameters` では別の失敗経路である SAS 実行失敗のログと継続を確認。 |
+| `mme_offscreen_turn_test.cpp` | **一部**。`mmert/offscreen.rs` の `ray_material_map_selects_the_sky_effects_and_hides_its_owner` で実物の `ray.fx` の `MaterialMap` を読み、所有者の非表示と空を描く 2 種類のモデルの子エフェクトを照合。`a_turn_draws_its_objects_into_the_offscreen_target` では小さな `turn.fx` を 2 周させ、描画先のクリアと再描画後の全画素、別の `ScnMap` のマゼンタの保持を確認。下記 Wine 環境では旧版の Ray が最初の描画まで到達しなかった。 |
+| `mme_posteffect_message_test.cpp` | **一部**。`mds-mmert/src/exec/snapshot.rs` の `a_failed_allocation_restores_the_input_and_releases_prior_snapshots` はテクスチャの上限超過で `Failed to process post effect:` と詳細を受け取り、次フレームも元の面で描画できることを確認。`Host::draw_posts` は診断を `skipped` に記録する。旧版の HRESULT、日英の切り替え、モーダル属性と重複抑止はこの経路では未検証。 |
 | `mme_ray_smoke_test.cpp` | `mds-mme/tests/plans.rs` と `mmert/corpus.rs` で実物の `ray.fx` を旧プランと照合。39 リソース、選択された技法 `DeferredLighting`、中断・再開と 31 回の `Draw=Buffer` が基準。実行できなかったパスは `skipped` として数える。 |
 | `mme_regression.cpp` | **一部**。`mds-mmert/src/control.rs` で名前表、同順位、大小文字、符号付き境界を確認。`mmert/control.rs` で単位行列、`mmert/host.rs` で材質分割と通常描画への復帰を確認。D3DXMesh の vtable、属性表の重複 ID、Lock/Unlock と失敗 HRESULT は Rust のメッシュが公開していない。 |
 | `mme_shader_message_test.cpp` | `mds-mme/tests/shader_messages.rs` で VS/PS の混在、PS 欠落、一致、技法選択、Script エラーとの順番を確認。`app_mme/probe.rs` で全体と材質だけの計 16 条件を実行する。混在単独では SAS を拒否せず、画面には通知し、非対話の旧形式出力は止める。`app_mme/menu.rs` では混在と Script 不正が重なる場合、確認を一度閉じると次のフレームには出ず、明示的な再読み込みとファイル更新で再度通知されることを検査。D3D9 の `SkipValidation` は未対応。 |
-| `mme_snapshot_cache_test.cpp` | **一部**。`app_mme/window.rs` で A→同じ A→B→A、外部が保持する A の画素、再初期化後の画素を検証。旧版の複数カラー面・深度面のキャッシュ、編集・再生ごとの借用、失敗時のゲートと D3D9 Reset は未移植。 |
+| `mme_snapshot_cache_test.cpp` | **一部**。`mds-mmert/src/exec/snapshot.rs` で 2 枚のカラー面と深度面の再利用、編集・再生時の破棄条件、サイズ変更、形式とクリア状態に応じた借用、確保失敗時の解放と復帰を確認。`mmert/host/post.rs` で退避前後の色と深度、`app_mme/window.rs` でリサイズ前の画像保持を確認。複数の HRESULT の注入と実機での D3D9 Reset は対象外。 |
 | `embedded_mme_resources_test.cpp` | **一部**。`app_mme/menu.rs` と `mds-app/tests/ui_coverage.rs` で egui のメニュー、割り当て、ログ、About の操作を検査。Win32 のメニュー、ダイアログ、アイコン群と各画像 ID、RCDATA 117/118、マニフェストの PE 資源検査は旧版固有。 |
 
 ## Rust での再現

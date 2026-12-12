@@ -342,6 +342,27 @@ fn the_front_view_of_the_golden_strips_shows_their_edge_color() {
     );
 }
 
+#[test]
+fn camera_reference_after_seek_keeps_the_bodies_moving() {
+    let simulate = |change_reference| {
+        let mut e = open("swing600.pmm");
+        e.apply(Command::SetPhysicsMode(2)).unwrap();
+        e.seek(30).unwrap();
+        for pass in 1..=5 {
+            e.pump(pass * 33).unwrap();
+        }
+        let before = e.physics.body_poses().unwrap();
+        if change_reference {
+            e.apply(Command::SetCameraReference(2)).unwrap();
+        }
+        e.pump(198).unwrap();
+        let after = e.physics.body_poses().unwrap();
+        assert_ne!(before, after);
+        after
+    };
+    assert_eq!(simulate(true), simulate(false));
+}
+
 /// Gate A of `PhysicsFrame` (`physics_frame.cpp:688`) with menu 299 on: `AdvanceFrameRenderGate`
 /// (`frame_driver.cpp:61-77`) walks the message counter 1, 2, 3, 0 when nothing holds it, so the
 /// third stopped pump after the last message runs no physics, and a message opens it again. With

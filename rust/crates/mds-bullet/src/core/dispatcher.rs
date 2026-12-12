@@ -70,6 +70,20 @@ impl CollisionDispatcher {
         &mut self.manifolds
     }
 
+    pub(crate) fn move_body(&mut self, from: usize, to: usize) {
+        let inputs = self
+            .algorithms
+            .iter_mut()
+            .flatten()
+            .map(|a| &mut a.input_bodies);
+        let manifolds = self.manifolds.iter_mut().map(|m| &mut m.bodies);
+        for index in inputs.chain(manifolds).flatten() {
+            if *index == from {
+                *index = to;
+            }
+        }
+    }
+
     pub fn near_pair(
         &mut self,
         pair_algorithm: &mut Option<AlgorithmKey>,

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Write tests/fixtures/pose_cases.txt: the sensor frames, model bones and
-options that cxx/harness.cpp and tests/pose_oracle.rs both run.
+"""Kinect 検証用の入力を標準出力に書き出す。乱数のシードは固定。
 
-Usage: tests/cxx/gen_cases.py > tests/fixtures/pose_cases.txt
-Deterministic: a fixed seed and no input but this file.
+    python3 tests/gen_cases.py | cmp - tests/fixtures/pose_cases.txt
 """
 import random
 import struct

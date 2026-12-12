@@ -134,6 +134,45 @@ pub fn accessory(dir: &Path, stored: &str) -> Option<AccessoryMesh> {
     Some(mesh)
 }
 
+pub(crate) enum MediaIssue {
+    Wave(mds_media::wav::Error),
+    Movie(mds_media::movie::MovieError),
+    Picture(String),
+}
+
+/// PMM の復元では、WAV は有効時だけ、AVI と画像は表示フラグにかかわらず開く。
+pub(crate) fn checked_media(
+    doc: &Document,
+    dir: &Path,
+) -> Result<Option<Arc<Image>>, (PathBuf, MediaIssue)> {
+    use mds_media::movie::{Movie, MovieError};
+    use mds_media::wav::{Error, Reject, Wave};
+
+    let pmm = &doc.pmm;
+    if pmm.wave.enabled != 0 {
+        let path = resolve(dir, &pmm.wave.path.text);
+        let bytes = std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Wave(e.into())))?;
+        if let Err(e @ Reject::NotPcm) = Wave::validate(&bytes) {
+            return Err((path, MediaIssue::Wave(Error::Reject(e))));
+        }
+    }
+    if !pmm.avi.path.text.is_empty() {
+        let path = resolve(dir, &pmm.avi.path.text);
+        let file = std::fs::File::open(&path)
+            .map_err(|_| (path.clone(), MediaIssue::Movie(MovieError::Open)))?;
+        Movie::open(file).map_err(|e| (path, MediaIssue::Movie(e)))?;
+    }
+    let picture = &pmm.picture;
+    if picture.path.text.is_empty() {
+        return Ok(None);
+    }
+    let path = resolve(dir, &picture.path.text);
+    let bytes =
+        std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Picture(e.to_string())))?;
+    let image = Image::decode(&bytes).map_err(|e| (path, MediaIssue::Picture(e.to_string())))?;
+    Ok((picture.enabled != 0).then(|| Arc::new(image)))
+}
+
 /// The background picture of `pmm.picture` when it is enabled and decodes.
 pub fn picture(doc: &Document, dir: &Path) -> Option<Arc<Image>> {
     let p = &doc.pmm.picture;
@@ -239,9 +278,10 @@ pub fn with_stage_lit<R>(
         height,
         view: shot
             .camera
-            .view_with_offset(shot.view_offset, width, height),
+            .view_with_offset(shot.view_offset, width, height)
+            .with_edge_origin(state_camera(doc).target),
         light,
-        background: BACKGROUND,
+        background: scene::clear_color(pmm),
         toon: true,
         models: &drawn,
         samples: shot.samples,

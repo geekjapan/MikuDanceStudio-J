@@ -8,7 +8,7 @@
 //! controls are not driven; their record fields stay as the dialog read
 //! them, which is what the C++ collect step writes back.
 
-use super::atof;
+use super::{atof, Host};
 use crate::{Command, Document, PhysicsField, PI_LIT};
 use mds_formats::pmd::{Joint, Rigid};
 use mds_formats::text::FixedSjis;
@@ -94,12 +94,10 @@ fn f2(v: f32) -> String {
 }
 
 impl PhysicsDialog {
-    /// `InitPhysicsModelDialog` (574-691) on the selected PMD.
+    /// `InitPhysicsModelDialog` (574-691) on the selected model.
     pub(super) fn open(doc: &mut Document) -> Result<PhysicsDialog, String> {
-        let (i, pmd) = doc.selected_pmd().map_err(super::e)?;
-        let physics = pmd.extension.as_ref().and_then(|x| x.physics.as_ref());
-        let rigids = physics.map(|p| p.rigids.clone()).unwrap_or_default();
-        let joints = physics.and_then(|p| p.joints.clone()).unwrap_or_default();
+        let i = doc.active().ok_or("no model selected")?;
+        let (rigids, joints) = doc.models[i].physics_records().map_err(super::e)?;
         // The bones' edit transforms are neutralized (677-682); OK and
         // cancel seek them back.
         for p in &mut doc.pmm.models[i].bone_pose {
@@ -355,22 +353,32 @@ impl PhysicsDialog {
     }
 
     /// One `dialog` line. `Ok(true)` when it closed the dialog.
-    pub(super) fn run(&mut self, doc: &mut Document, w: &[&str]) -> Result<bool, String> {
-        let closed = "the physics model dialog is closed";
-        let (mut rigids, mut joints) = doc.edit.physics_scratch.take().ok_or(closed)?;
-        let r = self.run_on(doc, w, &mut rigids, &mut joints);
-        if !matches!(r, Ok(true)) {
-            doc.edit.physics_scratch = Some((rigids, joints));
+    pub(super) fn run(&mut self, host: &mut impl Host, w: &[&str]) -> Result<bool, String> {
+        let doc = host.borrow_mut();
+        let (rigids, joints) = doc
+            .edit
+            .physics_scratch
+            .as_mut()
+            .ok_or("the physics model dialog is closed")?;
+        if !self.run_on(w, rigids, joints)? {
+            return Ok(false);
         }
-        r
+        // OK and cancel both seek the model. Only OK rebuilds the live
+        // physics world, so send that command through the application host.
+        let i = doc.active_model().map_err(super::e)?;
+        doc.seek(i);
+        let (rigids, joints) = doc.edit.physics_scratch.take().unwrap();
+        if w == ["ok"] {
+            host.apply_command(Command::SetPhysicsModel { rigids, joints })?;
+        }
+        Ok(true)
     }
 
     fn run_on(
         &mut self,
-        doc: &mut Document,
         w: &[&str],
-        rigids: &mut Vec<Rigid>,
-        joints: &mut Vec<Joint>,
+        rigids: &mut [Rigid],
+        joints: &mut [Joint],
     ) -> Result<bool, String> {
         let id = |s: &str| s.parse::<u16>().map_err(|_| format!("bad control id {s}"));
         match w {
@@ -389,20 +397,17 @@ impl PhysicsDialog {
             ["select", c, item] => {
                 let item: usize = item.parse().map_err(|_| format!("bad item {item}"))?;
                 match id(c)? {
-                    BODY_LIST => {
+                    BODY_LIST if item < rigids.len() => {
                         self.collect_body(rigids)?;
-                        if item < rigids.len() {
-                            self.body = Some(item);
-                            self.show_body(rigids);
-                        }
+                        self.body = Some(item);
+                        self.show_body(rigids);
                     }
-                    JOINT_LIST => {
+                    JOINT_LIST if item < joints.len() => {
                         self.collect_joint(joints)?;
-                        if item < joints.len() {
-                            self.joint = Some(item);
-                            self.show_joint(joints);
-                        }
+                        self.joint = Some(item);
+                        self.show_joint(joints);
                     }
+                    BODY_LIST | JOINT_LIST => return Err(format!("combo {c} has no item {item}")),
                     _ => return Err("not ported".into()),
                 }
             }
@@ -447,20 +452,9 @@ impl PhysicsDialog {
             ["ok"] => {
                 self.collect_body(rigids)?;
                 self.collect_joint(joints)?;
-                let i = doc.active_model().map_err(super::e)?;
-                doc.seek(i);
-                doc.apply(Command::SetPhysicsModel {
-                    rigids: std::mem::take(rigids),
-                    joints: std::mem::take(joints),
-                })
-                .map_err(super::e)?;
                 return Ok(true);
             }
-            ["cancel"] => {
-                let i = doc.active_model().map_err(super::e)?;
-                doc.seek(i);
-                return Ok(true);
-            }
+            ["cancel"] => return Ok(true),
             _ => return Err("not ported".into()),
         }
         Ok(false)

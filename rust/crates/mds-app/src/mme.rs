@@ -20,7 +20,7 @@ use mds_mmert::host::{Frame, Host, OffscreenTarget, Source};
 use mds_mmert::scene::Offscreen;
 use mds_mmert::Gpu;
 use mds_physics::PhysicsScene;
-use mds_render::CameraFrame;
+use mds_render::{scene::stage_at, CameraFrame, Stage};
 use mds_shader::vkd3d::Vkd3d;
 
 /// The menu state of MMEffect (`MmeContext::effectEnabled`, `g_autoReload`, `g_emmAutoSave`).
@@ -120,6 +120,21 @@ pub fn live(doc: &Document) -> Vec<Live> {
     models.chain(accessories).collect()
 }
 
+// ExpGetPmdFilename / ExpGetAcsFilename は使用中スロットを数えた番号を受け取る。
+// assignments と描画メッシュの対応順はそのままに、EMM のキーだけをこの番号にする。
+fn emm_objects(doc: &Document) -> Vec<Live> {
+    let mut objects = live(doc);
+    let mut slots: Vec<_> = objects.iter_mut().collect();
+    slots.sort_by_key(|o| (o.model, o.slot));
+    let mut next = [0, 0];
+    for object in slots {
+        let index = &mut next[usize::from(object.model)];
+        object.slot = *index;
+        *index += 1;
+    }
+    objects
+}
+
 /// An effect path as an EMM or the assignment stores it, on this system: `\` as the separator,
 /// relative to `dir`, with the case-insensitive lookup of Windows.
 pub fn effect_file(dir: &Path, stored: &str) -> PathBuf {
@@ -159,7 +174,19 @@ impl Mme {
     /// The assignment of `doc` when it was loaded from `pmm` (see the module doc); `None` is a
     /// scene not saved yet.
     pub fn autoload(doc: &Document, pmm: Option<&Path>) -> Mme {
+        Self::autoload_report(doc, pmm).0
+    }
+
+    pub(crate) fn autoload_report(doc: &Document, pmm: Option<&Path>) -> (Mme, Option<String>) {
         let dir = pmm.and_then(Path::parent).unwrap_or(Path::new("."));
+        Self::autoload_in(doc, pmm, dir)
+    }
+
+    pub(crate) fn autoload_in(
+        doc: &Document,
+        pmm: Option<&Path>,
+        dir: &Path,
+    ) -> (Mme, Option<String>) {
         let mut mme = Mme::none(dir);
         mme.assign_beside(doc);
         if let Some(path) = pmm.map(emm_path).and_then(|p| {
@@ -169,11 +196,13 @@ impl Mme {
                 mds_formats::path::resolve_path_ci(&p)
             }
         }) {
-            if let Err(e) = mme.load_emm(doc, &path) {
-                mme.log.borrow_mut().push(e);
-            }
+            let dialog = mme.load_mapping(doc, &path).unwrap_or_else(|e| {
+                mme.log.borrow_mut().push(e.clone());
+                Some(e)
+            });
+            return (mme, dialog);
         }
-        mme
+        (mme, None)
     }
 
     /// The effect file beside each object file, where the object has none.
@@ -194,14 +223,19 @@ impl Mme {
 
     /// `MmeEmmLoad`: the rows of the EMM at `path` over the assignment.
     pub fn load_emm(&mut self, doc: &Document, path: &Path) -> Result<(), String> {
+        self.load_mapping(doc, path).map(|_| ())
+    }
+
+    fn load_mapping(&mut self, doc: &Document, path: &Path) -> Result<Option<String>, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.to_string_lossy();
         let (parsed, log) = emm::parse_emm(&bytes, &name);
+        let dialog = log.iter().find(|l| l.message_box).map(|l| l.text.clone());
         self.log
             .borrow_mut()
             .extend(log.into_iter().map(|l| l.text));
         let parsed = parsed.ok_or_else(|| format!("{name}: not an EMM file"))?;
-        let live = live(doc);
+        let live = emm_objects(doc);
         self.assignments
             .resize_with(live.len(), Assignment::default);
         let dir = self.dir.clone();
@@ -210,17 +244,24 @@ impl Mme {
         let (default, report) =
             emm::apply_emm(&parsed, &name, &live, &mut self.assignments, &cwd, &exists);
         self.default = default;
+        let dialog = dialog.or_else(|| {
+            report
+                .log
+                .iter()
+                .find(|l| l.message_box)
+                .map(|l| l.text.clone())
+        });
         self.log
             .borrow_mut()
             .extend(report.log.into_iter().map(|l| l.text));
         self.unload();
-        Ok(())
+        Ok(dialog)
     }
 
     /// `MmeEmmSave`: the EMM bytes of the assignment.
     pub fn save_emm(&self, doc: &Document) -> Vec<u8> {
         let cwd = self.dir.to_string_lossy();
-        emm::save_emm(&live(doc), &self.assignments, &self.default, &cwd)
+        emm::save_emm(&emm_objects(doc), &self.assignments, &self.default, &cwd)
     }
 
     /// The folder relative effect paths resolve against.
@@ -232,10 +273,7 @@ impl Mme {
     /// it) in shader assembly, with `\r\n` line breaks (`DlgDisassembleNormalizeLineEnds`,
     /// `:1406`); empty when it does not load, as the C++ shows an empty window.
     pub fn disassemble(&self, stored: &str) -> String {
-        let vk = match &self.vkd3d {
-            Some(p) => Vkd3d::open(p),
-            None => Vkd3d::load(),
-        };
+        let vk = self.compiler();
         let text =
             vk.and_then(|vk| mds_shader::disassemble_file(&vk, &effect_file(&self.dir, stored)));
         match text {
@@ -271,6 +309,35 @@ impl Mme {
                 .assignments
                 .iter()
                 .any(|a| !a.effect.is_empty() || a.subsets.values().any(|p| !p.is_empty()))
+    }
+
+    /// 補助出力は、割り当てられたエフェクトをファイルごとに一度だけ検証する。
+    pub(crate) fn validate_effects(&self, backbuffer: (u32, u32)) -> Result<(), String> {
+        if !self.active() {
+            return Ok(());
+        }
+        let vk = self.compiler()?;
+        let mut visited = std::collections::HashSet::new();
+        for assignment in &self.assignments {
+            let files = std::iter::once(&assignment.effect).chain(assignment.subsets.values());
+            for stored in files.filter(|p| !p.is_empty()) {
+                let file = effect_file(&self.dir, stored);
+                if visited.insert(file.clone()) {
+                    mds_mmert::Effect::validate_file(&file, backbuffer, &vk).map_err(|e| {
+                        format!("Failed to load effect file: {}: {e}", file.display())
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compiler(&self) -> Result<Vkd3d, String> {
+        match &self.vkd3d {
+            Some(p) => Vkd3d::open(p),
+            None => Vkd3d::load(),
+        }
+        .map_err(|e| format!("MME: vkd3d-shader: {e}"))
     }
 
     /// The objects changed (a model or accessory loaded or deleted): the assignment follows
@@ -317,9 +384,23 @@ impl Mme {
         physics: &PhysicsScene,
         view: &View,
     ) -> Result<Vec<u8>, String> {
+        self.render_with_stage(doc, physics, view, stage_at(&doc.pmm, view.frame), false)
+    }
+
+    pub(crate) fn render_with_stage(
+        &self,
+        doc: &Document,
+        physics: &PhysicsScene,
+        view: &View,
+        stage: Stage<'_>,
+        stop_on_dialog: bool,
+    ) -> Result<Vec<u8>, String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view, None)?;
-        self.frame(rt, doc, physics, view);
+        let dialog = self.frame(rt, doc, physics, view, stage);
+        if let (true, Some(error)) = (stop_on_dialog, dialog) {
+            return Err(error);
+        }
         let target = rt.host.target().ok_or("no MME frame")?;
         let mut px = target.read(&rt.gpu)?;
         for p in px.chunks_exact_mut(4) {
@@ -341,7 +422,7 @@ impl Mme {
     ) -> Result<(), String> {
         let mut slot = self.runtime.borrow_mut();
         let rt = self.runtime_on(&mut slot, doc, view, Some((device, queue)))?;
-        self.frame(rt, doc, physics, view);
+        self.frame(rt, doc, physics, view, stage_at(&doc.pmm, view.frame));
         let Runtime { gpu, host, .. } = rt;
         host.output_into(gpu, texture)
     }
@@ -371,7 +452,14 @@ impl Mme {
         Ok(slot.as_mut().expect("runtime built above"))
     }
 
-    fn frame(&self, rt: &mut Runtime, doc: &Document, physics: &PhysicsScene, view: &View) {
+    fn frame(
+        &self,
+        rt: &mut Runtime,
+        doc: &Document,
+        physics: &PhysicsScene,
+        view: &View,
+        stage: Stage<'_>,
+    ) -> Option<String> {
         let dir = &self.dir;
         let resolve = |p: &str| effect_file(dir, p);
         let f = Frame {
@@ -389,17 +477,17 @@ impl Mme {
             offscreen: &self.offscreen,
             resolve: &resolve,
         };
-        let mut log = Vec::new();
         let Runtime { gpu, vk, host, .. } = rt;
-        let (skipped, errors) = gpu.scoped(|| host.render(gpu, vk, &f, &mut log));
+        let (report, errors) = gpu.scoped(|| host.render_with_stage(gpu, vk, &f, stage));
         let mut l = self.log.borrow_mut();
-        l.extend(log);
-        if !skipped.is_empty() {
-            l.push(format!("skipped draws: {skipped:?}"));
+        l.extend(report.log);
+        if !report.skipped.is_empty() {
+            l.push(format!("skipped draws: {:?}", report.skipped));
         }
         if !errors.is_empty() {
             l.push(format!("wgpu errors: {errors:?}"));
         }
+        report.dialog
     }
 
     fn start(
@@ -412,11 +500,7 @@ impl Mme {
             Some((d, q)) => Gpu::from_device(d, q, "window"),
             None => Gpu::new()?.ok_or("MME: no wgpu adapter")?,
         };
-        let vk = match &self.vkd3d {
-            Some(p) => Vkd3d::open(p),
-            None => Vkd3d::load(),
-        }
-        .map_err(|e| format!("MME: vkd3d-shader: {e}"))?;
+        let vk = self.compiler()?;
         let mut host = Host::new(self.backbuffer.unwrap_or((size[0], size[1])));
         let mut log = self.log.borrow_mut();
         for (m, file) in doc.pmm.models.iter().zip(&doc.models) {

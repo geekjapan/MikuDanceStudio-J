@@ -316,10 +316,14 @@ fn score(px: &[u8], gold: &[u8], mask: &[bool], name: &str, dir: Option<&Path>) 
 }
 
 fn gate(scene: &str, frame: u32) {
+    gate_map(scene, scene, frame, ShadowMapSize::default());
+}
+
+fn gate_map(scene: &str, stem: &str, frame: u32, size: ShadowMapSize) {
     let Some(gpu) = gpu_or_skip() else { return };
     let pmm = pmm(scene);
-    let (px, view) = render_at(&gpu, &pmm, frame, ShadowMapSize::default());
-    let name = format!("{scene}-{frame}");
+    let (px, view) = render_at(&gpu, &pmm, frame, size);
+    let name = format!("{stem}-{frame}");
     let (w, h, gold) = read_png(&golden2().join(format!("{name}.png")));
     assert_eq!((w, h), (W, H));
     let mask = grid_mask(&view);
@@ -402,7 +406,22 @@ fn groundshadow_30() {
     gate("groundshadow", 30);
 }
 
-/// No golden image has the 4096 map. It must render, change the picture (the map is used), and
+#[test]
+fn selfshadow4096_0() {
+    gate_map("selfshadow", "selfshadow4096", 0, ShadowMapSize::Texels4096);
+}
+
+#[test]
+fn selfshadow4096_30() {
+    gate_map(
+        "selfshadow",
+        "selfshadow4096",
+        30,
+        ShadowMapSize::Texels4096,
+    );
+}
+
+/// The larger map must render, change the picture (the map is used), and
 /// keep it close to the 2048 map's; the 2048 render after it checks that the map is made again.
 #[test]
 fn selfshadow_0_map_4096() {

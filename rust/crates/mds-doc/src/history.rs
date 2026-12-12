@@ -24,7 +24,7 @@ pub struct PoseSnapshot {
     pub edited: u8,
 }
 
-/// `UndoOperation`, without `ChainedBoneKeys` (range scaling is not ported).
+/// `UndoOperation`
 #[derive(Clone, Debug, Default)]
 pub enum Entry {
     #[default]
@@ -34,6 +34,12 @@ pub enum Entry {
     BonePose(Vec<PoseSnapshot>),
     /// A key edit: every bone's pose, the touched records, and the frame.
     BoneKeys {
+        frame: u32,
+        pose: Vec<PoseSnapshot>,
+        keys: Vec<(u32, Option<BoneKey>)>,
+    },
+    /// 範囲変更の削除側。直後の登録側とまとめて戻す。
+    ChainedBoneKeys {
         frame: u32,
         pose: Vec<PoseSnapshot>,
         keys: Vec<(u32, Option<BoneKey>)>,
@@ -118,36 +124,38 @@ impl History {
 
     /// `UndoModelEdit` and the button tail. Returns the frame to move to.
     pub fn undo(&mut self, m: &mut Model) -> Option<u32> {
-        let c = self.cursor;
         let mut frame = None;
-        match std::mem::take(&mut self.undo[c]) {
-            Entry::Empty => {
-                self.undo_dirty = false;
-            }
-            entry => {
-                self.redo[c] = match &entry {
-                    Entry::BonePose(pose) => Entry::BonePose(apply_pose(m, pose)),
-                    Entry::BonePoseWithFrame { frame: f, pose } => {
-                        frame = Some(*f);
-                        Entry::BonePose(apply_pose(m, pose))
-                    }
+        for _ in 0..SLOTS {
+            let c = self.cursor;
+            self.redo[c] = match &self.undo[c] {
+                Entry::Empty => break,
+                Entry::BonePose(pose) => Entry::BonePose(apply_pose(m, pose)),
+                Entry::BonePoseWithFrame { frame: f, pose } => {
+                    frame = Some(*f);
+                    Entry::BonePose(apply_pose(m, pose))
+                }
+                Entry::BoneKeys {
+                    frame: f,
+                    pose,
+                    keys,
+                }
+                | Entry::ChainedBoneKeys {
+                    frame: f,
+                    pose,
+                    keys,
+                } => {
+                    frame = Some(*f);
+                    apply_pose(m, pose);
                     Entry::BoneKeys {
-                        frame: f,
-                        pose,
-                        keys,
-                    } => {
-                        frame = Some(*f);
-                        apply_pose(m, pose);
-                        Entry::BoneKeys {
-                            frame: *f,
-                            pose: Vec::new(),
-                            keys: apply_keys(&mut m.bone_keys, keys),
-                        }
+                        frame: *f,
+                        pose: Vec::new(),
+                        keys: apply_keys(&mut m.bone_keys, keys),
                     }
-                    Entry::Empty => unreachable!(),
-                };
-                self.undo[c] = entry;
-                self.cursor = (c + SLOTS - 1) % SLOTS;
+                }
+            };
+            self.cursor = (c + SLOTS - 1) % SLOTS;
+            if !matches!(self.undo[self.cursor], Entry::ChainedBoneKeys { .. }) {
+                break;
             }
         }
         if matches!(self.undo[self.cursor], Entry::Empty) || self.cursor == self.latest {
@@ -159,24 +167,34 @@ impl History {
 
     /// `RedoModelEdit` and the button tail. Returns the frame to move to.
     pub fn redo(&mut self, m: &mut Model) -> Option<u32> {
-        self.cursor = (self.cursor + 1) % SLOTS;
-        let c = self.cursor;
         let mut frame = None;
-        match &self.redo[c] {
-            Entry::Empty => self.redo_dirty = false,
-            Entry::BonePose(pose) => {
-                apply_pose(m, pose);
+        for _ in 0..SLOTS {
+            self.cursor = (self.cursor + 1) % SLOTS;
+            let c = self.cursor;
+            match &self.redo[c] {
+                Entry::Empty => {
+                    self.redo_dirty = false;
+                    break;
+                }
+                Entry::BonePose(pose) => {
+                    apply_pose(m, pose);
+                }
+                Entry::BoneKeys { keys, .. } => {
+                    apply_keys(&mut m.bone_keys, keys);
+                    frame = match &self.undo[c] {
+                        Entry::BoneKeys { frame, .. }
+                        | Entry::ChainedBoneKeys { frame, .. }
+                        | Entry::BonePoseWithFrame { frame, .. } => Some(*frame),
+                        _ => None,
+                    };
+                }
+                Entry::BonePoseWithFrame { .. } | Entry::ChainedBoneKeys { .. } => {
+                    unreachable!("redo holds only poses and keys")
+                }
             }
-            Entry::BoneKeys { keys, .. } => {
-                apply_keys(&mut m.bone_keys, keys);
-                frame = match &self.undo[c] {
-                    Entry::BoneKeys { frame, .. } | Entry::BonePoseWithFrame { frame, .. } => {
-                        Some(*frame)
-                    }
-                    _ => None,
-                };
+            if !matches!(self.undo[c], Entry::ChainedBoneKeys { .. }) {
+                break;
             }
-            Entry::BonePoseWithFrame { .. } => unreachable!("redo holds no frame entries"),
         }
         if self.cursor == self.latest {
             self.redo_dirty = false;

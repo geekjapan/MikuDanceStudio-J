@@ -201,7 +201,7 @@ fn windows_script_outputs() {
             count += 1;
         }
     }
-    assert_eq!(count, 53);
+    assert_eq!(count, 54);
     fs::remove_dir_all(root).unwrap();
 }
 

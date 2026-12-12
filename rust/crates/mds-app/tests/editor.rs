@@ -168,3 +168,45 @@ fn seeks_keep_the_world_and_two_runs_agree() {
     assert!(a == b, "two runs differ");
     eprintln!("{} trace lines, identical in two runs", a.lines().count());
 }
+
+/// tests/model_lifetime_test.cpp と tests/physics_scene_dispose_test.cpp の
+/// 途中失敗と再初期化を、モデルの読込・シーンの差し替えで観測する。
+#[test]
+fn partial_model_load_and_repeated_scene_replacement_leave_no_stale_bodies() {
+    fn snapshot(editor: &Editor) -> String {
+        let mut out = String::new();
+        editor
+            .physics
+            .write_frame(&mut out, editor.current_frame())
+            .unwrap();
+        out
+    }
+
+    let mut editor = Editor::empty();
+    let empty = snapshot(&editor);
+    let fresh = snapshot(&open("swing600-golden.pmm"));
+    assert!(fresh.contains(" rigid "));
+    let data = std::fs::read(dir().join("chain8.pmx")).unwrap();
+    for size in [0, 8, data.len() / 2] {
+        editor.adopt(open("swing600-golden.pmm")).unwrap();
+        assert_eq!(snapshot(&editor), fresh);
+        let before = editor.doc.save().unwrap();
+        let opens = editor.physics_opens;
+        let result = editor.apply(Command::LoadModel {
+            path: "chain8.pmx".into(),
+            data: data[..size].to_vec(),
+        });
+        assert!(result.is_err(), "accepted {size} bytes");
+        assert_eq!(editor.physics_opens, opens);
+        assert_eq!(snapshot(&editor), fresh);
+        assert!(editor.doc.save().unwrap() == before);
+        editor.seek(37).unwrap();
+        editor.reset_physics();
+        for _ in 0..2 {
+            editor.adopt(Editor::empty()).unwrap();
+            assert_eq!(snapshot(&editor), empty);
+            assert!(editor.physics.body_poses().unwrap().is_empty());
+            assert!(editor.doc.pmm.models.is_empty());
+        }
+    }
+}

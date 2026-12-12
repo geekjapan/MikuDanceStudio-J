@@ -17,7 +17,8 @@ CONTRACT = {
     "dimensions": (640, 360),
     "gates": {stem.replace("-", "_"): stem for stem in GATES},
     "calls": {**{stem.replace("-", "_"): 1 for stem in GATES},
-              "grid_lines": 11, "selfshadow_0_map_4096": 2, "shadow_map_display_draws_the_map_in_gray": 4},
+              "grid_lines": 11, "selfshadow_0_map_4096": 2, "shadow_map_display_draws_the_map_in_gray": 4,
+              "the_cube_adds_to_the_background_only_while_enabled": 4},
     "pixel": [sample.fbits(.5)] * 2,
     "offsets": [[sample.fbits(x / 16) for x in pair] for pair in OFFSETS],
 }
@@ -247,7 +248,7 @@ def golden_log(directory):
     expected = {k: "FAILED" if k in FAILURES else "ok" for k in CONTRACT["calls"]}
     require(len(outcomes) == len(expected) and dict(outcomes) == expected, "golden2 の結果が変化した")
     summary = re.findall(r"^test result: (.+)$", stdout, re.M)
-    require(len(summary) == 1 and re.fullmatch(r"FAILED\. 14 passed; 2 failed; 0 ignored; 0 measured; "
+    require(len(summary) == 1 and re.fullmatch(rf"FAILED\. {len(expected) - len(FAILURES)} passed; {len(FAILURES)} failed; 0 ignored; 0 measured; "
             r"0 filtered out; finished in [0-9]+\.[0-9]{2}s", summary[0]), "golden2 が未完了")
     adapters = re.findall(r"^SAMPLE_ADAPTER (.+)\|(\w+)$", stderr, re.M)
     require(len(adapters) == len(expected) and {test for _, test in adapters} == expected.keys(),

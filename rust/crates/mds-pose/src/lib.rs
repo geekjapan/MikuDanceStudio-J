@@ -66,15 +66,10 @@ impl Scene {
         pmm: &Pmm,
         mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
     ) -> Result<Scene, String> {
-        let physics_mode = i32::from(pmm.physics.playback_mode);
-        if !(0..=3).contains(&physics_mode) {
-            return Err(format!("bad physics mode {physics_mode}"));
-        }
-        let mut models = Vec::with_capacity(pmm.models.len());
-        for source in &pmm.models {
+        Self::load_with(pmm, |_, source| {
             let path = source.path.text.as_str();
             let data = read(path)?;
-            let mut model = if path.to_ascii_lowercase().ends_with(".pmd") {
+            if path.to_ascii_lowercase().ends_with(".pmd") {
                 Model::from_pmd(
                     source.slot,
                     &Pmd::read(&data).map_err(|e| format!("{path}: {e}"))?,
@@ -85,7 +80,25 @@ impl Scene {
                     &Pmx::read(&data).map_err(|e| format!("{path}: {e}"))?,
                 )
             }
-            .map_err(|e| format!("{path}: {e}"))?;
+            .map_err(|e| format!("{path}: {e}"))
+        })
+    }
+
+    /// PMM 順に各モデルを作ってから、スロット順に並べる。ファイル名は一意とは限らない。
+    pub fn load_with(
+        pmm: &Pmm,
+        mut build: impl FnMut(usize, &mds_formats::pmm::Model) -> Result<Model, String>,
+    ) -> Result<Scene, String> {
+        let physics_mode = i32::from(pmm.physics.playback_mode);
+        if !(0..=3).contains(&physics_mode) {
+            return Err(format!("bad physics mode {physics_mode}"));
+        }
+        let mut models = Vec::with_capacity(pmm.models.len());
+        for (index, source) in pmm.models.iter().enumerate() {
+            let mut model = build(index, source)?;
+            if model.slot != source.slot {
+                return Err("model slot differs from PMM".into());
+            }
             model.apply_pmm(source)?;
             models.push(model);
         }

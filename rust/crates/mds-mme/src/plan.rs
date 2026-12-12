@@ -1,4 +1,4 @@
-//! The plan text of `tools/oracle/mme_passplan.cpp`, line for line. The format is described in
+//! The plan text of `tools/oracle/fx/src/bin/mme_passplan/`, line for line. The format is described in
 //! `tests/fixtures/rust/mme/README.md`.
 
 use std::fmt::Write;

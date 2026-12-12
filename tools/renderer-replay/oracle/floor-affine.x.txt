@@ -1,0 +1,33 @@
+mds-mesh-dump 1
+file "floor-affine.x"
+raw fvf 18 options 544 vertices 4 faces 2 stride 24
+decl 0 2 0 0
+decl 12 2 3 0
+v 0 -1.5 2 -4.25 0 1 0
+v 1 -1.5 2 3.75 0 1 0
+v 2 2.5 2 3.75 0 1 0
+v 3 2.5 2 -4.25 0 1 0
+f 0 0 1 2 0
+f 1 0 2 3 0
+table 1
+t 0 0 2 0 4
+materials 1
+m 0 0.800000012 0.800000012 0.800000012 1 0 0 0 1 0 0 0 1 0.100000001 0.100000001 0.100000001 1 5 -
+frame 0 "Diagnostic" 2 0 0 0 0 3 0 0 0 0 4 0 0.5 2 -0.25 1
+container "Floor" vertices 4 faces 2 materials 1
+record fvf 274 options 544 vertices 4 faces 2 stride 32
+decl 0 2 0 0
+decl 12 2 3 0
+decl 24 1 5 0
+v 0 -1.5 2 -4.25 0 1 0 0 0
+v 1 -1.5 2 3.75 0 1 0 0 0
+v 2 2.5 2 3.75 0 1 0 0 0
+v 3 2.5 2 -4.25 0 1 0 0 0
+f 0 0 1 2 0
+f 1 0 2 3 0
+table 1
+t 0 0 2 0 4
+materials 1
+rm 0 0.0800000057 0.0800000057 0.0800000057 1 0.800000012 0.800000012 0.800000012 1 0 0 0 1 0.100000001 0.100000001 0.100000001 1 5 0 "" ""
+name "floor-affine.x"
+place 1 1 0 0 0 0 0 0 0 -1 0 1 0

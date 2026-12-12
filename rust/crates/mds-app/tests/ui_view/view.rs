@@ -399,3 +399,11 @@ fn every_row_of_the_area_has_an_action() {
         ));
     }
 }
+
+#[test]
+fn antialias_is_enabled_at_startup() {
+    let mut rig = Rig::new();
+    assert!(rig.options().antialias);
+    rig.run("menu:277").unwrap();
+    assert!(!rig.options().antialias);
+}

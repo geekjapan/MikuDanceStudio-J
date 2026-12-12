@@ -178,41 +178,55 @@ pub const COMPLETE: &[&str] = &[
     "viewport",
 ];
 
-/// The inventory name of a key with its modifiers (`Ctrl+S`, `Numpad2`, `Enter`, `]`), or
-/// `None` for keys the inventory does not name and for the arrows.
+/// 停止時にキーが実行する操作名。矢印キーはタイムラインで長押しを扱う。
 pub fn chord(key: Key, m: egui::Modifiers) -> Option<String> {
-    let name = match key {
-        Key::Num0
-        | Key::Num1
-        | Key::Num2
-        | Key::Num3
-        | Key::Num4
-        | Key::Num5
-        | Key::Num6
-        | Key::Num7
-        | Key::Num8
-        | Key::Num9 => format!("Numpad{}", key.name()),
-        Key::Enter | Key::Delete | Key::Tab => key.name().to_string(),
-        Key::Escape => "Esc".into(),
-        Key::CloseBracket => "]".into(),
-        k if k.name().len() == 1 && k.name().as_bytes()[0].is_ascii_uppercase() => {
-            k.name().to_string()
-        }
+    shortcut(key, m, false).map(|(_, name)| name.to_owned())
+}
+
+// ConsumeKeyboardInput は一度に読み取ったキーをこの順で処理する。
+// 修飾キーの優先順位は各操作で異なる。特に V は停止中の Ctrl、G は Shift が先。
+fn shortcut(key: Key, m: egui::Modifiers, playing: bool) -> Option<(u8, &'static str)> {
+    let ctrl = m.command || m.ctrl;
+    Some(match key {
+        Key::E if ctrl && m.shift && !m.alt => (0, "Ctrl+Shift+E"),
+        Key::B => (1, "B"),
+        Key::V if ctrl && !playing => (2, "Ctrl+V"),
+        Key::V if m.shift => (2, "Shift+V"),
+        Key::V => (2, "V"),
+        Key::C => (3, if ctrl { "Ctrl+C" } else { "C" }),
+        Key::CloseBracket => (4, "]"),
+        Key::Delete => (5, "Delete"),
+        Key::H => (6, "H"),
+        Key::I => (7, "I"),
+        Key::K => (8, "K"),
+        Key::U => (9, "U"),
+        Key::J => (10, "J"),
+        Key::Tab => (11, if m.shift { "Shift+Tab" } else { "Tab" }),
+        Key::Enter if m.alt => (12, "Alt+Enter"),
+        Key::G if m.shift => (13, "Shift+G"),
+        Key::G if ctrl => (13, "Ctrl+G"),
+        Key::G => (13, "G"),
+        Key::L => (14, "L"),
+        Key::S if ctrl => (15, "Ctrl+S"),
+        Key::P => (16, "P"),
+        Key::F => (17, "F"),
+        Key::X => (18, if ctrl { "Ctrl+X" } else { "X" }),
+        Key::Z => (19, if ctrl { "Ctrl+Z" } else { "Z" }),
+        Key::Enter => (20, "Enter"),
+        Key::A => (21, "A"),
+        Key::S => (22, "S"),
+        Key::D => (23, "D"),
+        Key::Escape => (24, "Esc"),
+        Key::Num2 => (25, "Numpad2"),
+        Key::Num4 => (26, "Numpad4"),
+        Key::Num6 => (27, "Numpad6"),
+        Key::Num8 => (28, "Numpad8"),
+        Key::Num5 => (29, "Numpad5"),
+        Key::Num0 => (30, "Numpad0"),
+        Key::Num1 => (31, "Numpad1"),
+        Key::R => (32, "R"),
         _ => return None,
-    };
-    let mut out = String::new();
-    // Command is Ctrl on Windows and Linux and Cmd on macOS.
-    if m.command || m.ctrl {
-        out.push_str("Ctrl+");
-    }
-    if m.shift {
-        out.push_str("Shift+");
-    }
-    if m.alt {
-        out.push_str("Alt+");
-    }
-    out.push_str(&name);
-    Some(out)
+    })
 }
 
 /// Runs the action of every key press of this pass (see the module doc).
@@ -230,30 +244,14 @@ pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
                     repeat: false,
                     modifiers,
                     ..
-                } => match key {
-                    // Enter tests Alt only. Ctrl+Z and Ctrl+V share the
-                    // modifier snapshot with Enter and F in the same pass.
-                    Key::Enter | Key::F | Key::P if !modifiers.alt => Some(key.name().to_owned()),
-                    _ => chord(*key, *modifiers),
-                },
+                } => shortcut(*key, *modifiers, ctx.editor.playing()),
                 _ => None,
             })
             .collect()
     });
-    // key_ladder.cpp dispatches a snapshot, independently of key arrival
-    // order. Paste comes before P/F, then redo and undo before registration.
-    presses.sort_by_key(|k| match k.as_str() {
-        "P" => 1,
-        "F" => 2,
-        "Ctrl+X" | "X" => 3,
-        "Ctrl+Z" | "Z" => 4,
-        "Enter" => 5,
-        "A" => 6,
-        "S" => 7,
-        "D" => 8,
-        _ => 0,
-    });
-    for chord in presses {
+    presses.sort_by_key(|&(order, _)| order);
+    presses.dedup_by_key(|(order, _)| *order);
+    for (_, chord) in presses {
         let mode = match ctx.editor.doc.pmm.settings.options[0] {
             0 => "model-mode",
             _ => "camera-mode",

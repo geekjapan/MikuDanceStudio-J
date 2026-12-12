@@ -150,3 +150,74 @@ fn pmx_morph_and_group_lists_skip_fixed_entries() {
     assert_eq!(model.frames[1].name_en, before.frames[1].name_en);
     assert_eq!(model.frames[2].name_en.text, "Group");
 }
+
+#[test]
+fn pmx_physics_cancel_discards_the_draft_and_ok_updates_both_lists() {
+    let mut r = Runner::new();
+    commands(&mut r, &["load model chain8.pmx"]);
+    let before = pmx(&r).clone();
+    let edits = [
+        "physics model open",
+        "dialog select 704 1",
+        "dialog edit 705 Body",
+        "dialog edit 718 4.25",
+        "dialog text 713 2.75",
+        "dialog click 801",
+        "dialog select 736 1",
+        "dialog edit 740 Constraint",
+        "dialog edit 745 6.25",
+    ];
+    commands(&mut r, &edits);
+    let (rigids, joints) = r.doc.edit.physics_scratch.as_ref().unwrap();
+    assert_eq!(rigids[1].mass, 4.25);
+    assert_eq!(joints[1].position[1], 6.25);
+    commands(&mut r, &["dialog cancel"]);
+    assert_eq!(before.write().unwrap(), pmx(&r).write().unwrap());
+    commands(&mut r, &edits);
+    commands(&mut r, &["dialog ok"]);
+    assert!(r.doc.edit.physics_scratch.is_none());
+    let model = mds_formats::pmx::Pmx::read(&pmx(&r).write().unwrap()).unwrap();
+    let body = &model.rigids[1];
+    assert_eq!(body.mass, 4.25);
+    assert_eq!(body.name.text, "Body");
+    assert_eq!(body.name_en, before.rigids[1].name_en);
+    assert_eq!(body.bone, before.rigids[1].bone);
+    let origin = model.bones[body.bone as usize].position;
+    assert_ne!(origin[1], 0.0);
+    assert_eq!(body.position[1], origin[1] + 2.75);
+    let joint = &model.joints.as_ref().unwrap()[1];
+    let old = &before.joints.as_ref().unwrap()[1];
+    assert_eq!(joint.name.text, "Constraint");
+    assert_eq!(joint.name_en, old.name_en);
+    assert_eq!(joint.kind, old.kind);
+    assert_eq!((joint.rigid_a, joint.rigid_b), (old.rigid_a, old.rigid_b));
+    assert_eq!(joint.position[1], 6.25);
+    commands(&mut r, &["physics model open"]);
+    let (rigids, joints) = r.doc.edit.physics_scratch.as_ref().unwrap();
+    assert_eq!(rigids[1].position[1], 2.75);
+    assert_eq!(joints[1].position[1], 6.25);
+}
+
+#[test]
+fn pmx_without_physics_has_empty_lists_and_keeps_the_following_bytes() {
+    let mut r = Runner::new();
+    let mut model =
+        mds_formats::pmx::Pmx::read(include_bytes!("../../../../tests/fixtures/rust/morph4.pmx"))
+            .unwrap();
+    model.rigids.clear();
+    model.joints = None;
+    model.trailing = vec![0, 0, 0, 0, 17, 42];
+    let original = model.write().unwrap();
+    r.doc
+        .apply(mds_doc::Command::LoadModel {
+            path: "empty.pmx".into(),
+            data: original.clone(),
+        })
+        .unwrap();
+    commands(&mut r, &["physics model open"]);
+    for id in [704, 736] {
+        assert!(step(&mut r, &format!("dialog select {id} 0")).is_err());
+    }
+    commands(&mut r, &["dialog ok"]);
+    assert_eq!(pmx(&r).write().unwrap(), original);
+}

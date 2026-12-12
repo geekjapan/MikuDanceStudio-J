@@ -849,7 +849,7 @@ impl<H: Host> Runner<H> {
                 }
             }
             (None, Some(d)) => {
-                if d.run(self.doc.borrow_mut(), rest)? {
+                if d.run(&mut self.doc, rest)? {
                     self.physics = None;
                 }
             }

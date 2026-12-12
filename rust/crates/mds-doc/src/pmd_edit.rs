@@ -4,6 +4,7 @@
 use crate::add_model::sjis;
 use crate::{not, Document, Error, ModelFile, PhysicsField};
 use mds_formats::pmd::{Joint, Pmd, Rigid};
+use mds_formats::pmx;
 use mds_formats::text::{decode_sjis, FixedSjis, PmxText};
 
 /// The English name the dialog of menu 259 edits
@@ -80,6 +81,164 @@ fn pmx_text(text: String, encoding: u8) -> PmxText {
         text.as_bytes().to_vec()
     };
     PmxText { raw, text }
+}
+
+/// The dialog uses the same fixed-width, bone-relative records for both
+/// formats. PMX stores absolute positions, with bone zero as the reference
+/// for an unbound rigid body (pmx_load.cpp, rigid body loop).
+fn bone_origin(p: &pmx::Pmx, bone: i32) -> Result<[f32; 3], Error> {
+    p.bones
+        .get(bone.max(0) as usize)
+        .map(|b| b.position)
+        .ok_or(not("no such rigid body bone"))
+}
+
+fn physics_name(name: &PmxText) -> FixedSjis<20> {
+    let name = sjis(&name.text, 20);
+    let mut raw = [0; 20];
+    raw[..name.raw.len()].copy_from_slice(&name.raw);
+    FixedSjis {
+        raw,
+        text: name.text,
+    }
+}
+
+impl ModelFile {
+    /// Copy both lists for editing. A cancelled dialog drops these records.
+    pub fn physics_records(&self) -> Result<(Vec<Rigid>, Vec<Joint>), Error> {
+        let p = match self {
+            Self::Pmd(p) => {
+                return Ok(p
+                    .extension
+                    .as_ref()
+                    .and_then(|x| x.physics.as_ref())
+                    .map(|x| (x.rigids.clone(), x.joints.clone().unwrap_or_default()))
+                    .unwrap_or_default());
+            }
+            Self::Pmx(p) => p,
+            Self::Missing => return Err(not("the model file is missing")),
+        };
+        let mut rigids = Vec::with_capacity(p.rigids.len());
+        for r in &p.rigids {
+            let origin = bone_origin(p, r.bone)?;
+            rigids.push(Rigid {
+                name: physics_name(&r.name),
+                bone: i16::try_from(r.bone)
+                    .map_err(|_| not("bone index outside the physics editor's range"))?,
+                group: r.group,
+                mask: r.mask,
+                shape: r.shape,
+                size: r.size,
+                position: std::array::from_fn(|a| r.position[a] - origin[a]),
+                rotation: r.rotation,
+                mass: r.mass,
+                linear_damping: r.linear_damping,
+                angular_damping: r.angular_damping,
+                restitution: r.restitution,
+                friction: r.friction,
+                mode: r.mode,
+            });
+        }
+        let joints = p
+            .joints
+            .iter()
+            .flatten()
+            .map(|j| Joint {
+                name: physics_name(&j.name),
+                rigid_a: j.rigid_a as u32,
+                rigid_b: j.rigid_b as u32,
+                position: j.position,
+                rotation: j.rotation,
+                translation_min: j.translation_min,
+                translation_max: j.translation_max,
+                rotation_min: j.rotation_min,
+                rotation_max: j.rotation_max,
+                spring_translation: j.spring_translation,
+                spring_rotation: j.spring_rotation,
+            })
+            .collect();
+        Ok((rigids, joints))
+    }
+}
+
+/// Keep the original PMX bytes for unedited names, including characters
+/// that do not fit in the dialog's 20-byte Shift-JIS fields.
+fn edited_name(old: Option<&PmxText>, name: FixedSjis<20>, encoding: u8) -> PmxText {
+    match old {
+        Some(t) if physics_name(t).text == name.text => t.clone(),
+        _ => pmx_text(name.text, encoding),
+    }
+}
+
+fn commit_pmx_physics(
+    p: &mut pmx::Pmx,
+    rigids: Vec<Rigid>,
+    joints: Vec<Joint>,
+    sources: Option<&[Vec<usize>; 2]>,
+) -> Result<(), Error> {
+    let source = |list: usize, index: usize| match sources {
+        Some(ids) => ids[list].get(index).copied(),
+        None => Some(index),
+    };
+    let enc = p.globals[0];
+    let mut bodies = Vec::with_capacity(rigids.len());
+    for (i, r) in rigids.into_iter().enumerate() {
+        let old = source(0, i).and_then(|index| p.rigids.get(index));
+        let bone = i32::from(r.bone);
+        let origin = bone_origin(p, bone)?;
+        bodies.push(pmx::Rigid {
+            name: edited_name(old.map(|r| &r.name), r.name, enc),
+            name_en: old
+                .map(|r| r.name_en.clone())
+                .unwrap_or_else(|| pmx_text(String::new(), enc)),
+            bone,
+            group: r.group,
+            mask: r.mask,
+            shape: r.shape,
+            size: r.size,
+            position: std::array::from_fn(|a| r.position[a] + origin[a]),
+            rotation: r.rotation,
+            mass: r.mass,
+            linear_damping: r.linear_damping,
+            angular_damping: r.angular_damping,
+            restitution: r.restitution,
+            friction: r.friction,
+            mode: r.mode,
+        });
+    }
+    let mut constraints = Vec::with_capacity(joints.len());
+    for (i, j) in joints.into_iter().enumerate() {
+        if j.rigid_a as usize >= bodies.len() || j.rigid_b as usize >= bodies.len() {
+            return Err(not("joint references a missing rigid body"));
+        }
+        let old = source(1, i).and_then(|index| p.joints.as_ref()?.get(index));
+        constraints.push(pmx::Joint {
+            name: edited_name(old.map(|j| &j.name), j.name, enc),
+            name_en: old
+                .map(|j| j.name_en.clone())
+                .unwrap_or_else(|| pmx_text(String::new(), enc)),
+            kind: old.map_or(0, |j| j.kind),
+            rigid_a: j.rigid_a as i32,
+            rigid_b: j.rigid_b as i32,
+            position: j.position,
+            rotation: j.rotation,
+            translation_min: j.translation_min,
+            translation_max: j.translation_max,
+            rotation_min: j.rotation_min,
+            rotation_max: j.rotation_max,
+            spring_translation: j.spring_translation,
+            spring_rotation: j.spring_rotation,
+        });
+    }
+    // A newly added body may need a wider signed PMX rigid index.
+    if bodies.len() > 32768 {
+        p.globals[7] = 4;
+    } else if bodies.len() > 128 {
+        p.globals[7] = p.globals[7].max(2);
+    }
+    p.joints = (!bodies.is_empty()).then_some(constraints);
+    p.rigids = bodies;
+    Ok(())
 }
 
 /// `strcpy_s`: the bytes and a NUL; the rest of the buffer keeps what it
@@ -217,15 +376,23 @@ impl Document {
         rigids: Vec<Rigid>,
         joints: Vec<Joint>,
     ) -> Result<(), Error> {
-        let (i, pmd) = self.selected_pmd()?;
-        let x = pmd
-            .extension
-            .as_mut()
-            .ok_or(not("a PMD without the toon section"))?;
-        x.physics = Some(mds_formats::pmd::Physics {
-            rigids,
-            joints: Some(joints),
-        });
+        let i = self.active_model()?;
+        match &mut self.models[i] {
+            ModelFile::Pmx(p) => {
+                commit_pmx_physics(p, rigids, joints, self.edit.physics_sources.as_ref())?
+            }
+            ModelFile::Pmd(p) => {
+                let x = p
+                    .extension
+                    .as_mut()
+                    .ok_or(not("a PMD without the toon section"))?;
+                x.physics = Some(mds_formats::pmd::Physics {
+                    rigids,
+                    joints: Some(joints),
+                });
+            }
+            ModelFile::Missing => return Err(not("the model file is missing")),
+        }
         self.skeletons[i] = crate::model::Skeleton::new(&self.models[i], &self.pmm.models[i]);
         Ok(())
     }

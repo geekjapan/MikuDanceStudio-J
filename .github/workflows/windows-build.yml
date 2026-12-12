@@ -15,7 +15,6 @@ jobs:
       matrix:
         include:
           - arch: x64
-            platform: x64
     defaults:
       run:
         shell: pwsh
@@ -30,43 +29,22 @@ jobs:
         run: python -I tools/windows/test_runtask.py
       - name: Test DirectX response diagnostics and execution guards
         run: ./tools/ci/test-directx-runtime.ps1
-      - name: Select fresh job-owned Conan cache
-        run: |
-          $cache = Join-Path $env:RUNNER_TEMP 'mds-conan-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}'
-          "CONAN_HOME=$cache" >> $env:GITHUB_ENV
-      - name: Install Conan
-        run: python -m pip install conan==2.27.1
-      - name: Build vendored Bullet and configure dependencies
-        run: |
-          if (Test-Path $env:CONAN_HOME) { throw "Conan cache already exists" }
-          conan profile detect --force
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $common = @('--profile:all', 'profiles/x64', '-s', 'compiler.cppstd=17', '-s', 'build_type=Release', '--build=missing', '--lockfile=')
-          conan create recipes/bullet275 @common
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          conan install . @common --output-folder=out/ci
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Set up pinned Rust for Windows checks
         run: |
           rustup toolchain install 1.95.0 --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup run 1.95.0 rustc -Vv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Configure Release
+      - name: D3DX9 の計測ツールを Cargo でビルド
         run: >-
-          cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A ${{ matrix.platform }}
-          -DCMAKE_TOOLCHAIN_FILE="$env:GITHUB_WORKSPACE/out/ci/build/generators/conan_toolchain.cmake"
-          -DBUILD_TESTING=ON -DMIKUDANCESTUDIO_DIAG=OFF
-      - name: Build Release
-        env:
-          RUSTUP_TOOLCHAIN: '1.95.0'
-        run: cmake --build out/ci/build --config Release --parallel 4
+          cargo +1.95.0 build --locked --release --bins
+          --manifest-path tools/oracle/fx/Cargo.toml --target-dir out/ci/fx
       - name: Install legacy DirectX test runtime
         run: |
           . ./tools/ci/install-directx-runtime.ps1
           Install-DirectXRuntime -OutputDirectory (Join-Path $env:RUNNER_TEMP 'directx-diagnostic')
       - name: D3DX9 検証ツールの引数と異常時の終了コードを確認
-        run: ./tools/oracle/fx/test-args.ps1 -Bin out/ci/build/Release
+        run: ./tools/oracle/fx/test-args.ps1 -Bin out/ci/fx/release
       - name: Preserve DirectX response diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -99,23 +77,24 @@ jobs:
           cargo +1.95.0 test --locked -p mds-doc --test camera_reload 2>&1 |
             Tee-Object -FilePath ../out/ci/build/camera-reload-comparison.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: カメラドラッグ後の PMM を C++ 製品版の保存結果と照合
+      - name: Windows で入力、編集、描画条件、物理の回帰を確認
         working-directory: rust
-        run: cargo +1.95.0 test --locked -p mds-doc --test camera_drag
-      - name: Run Release regressions
-        run: >-
-          ctest --test-dir out/ci/build -C Release --output-on-failure
-          --timeout 90 --no-tests=error
-          --output-junit "$env:GITHUB_WORKSPACE/out/ci/build/test-results.xml"
-      - name: Preserve test results
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CXX: 'false'
+        run: |
+          cargo +1.95.0 test --locked -p mds-doc -p mds-media -p mds-kinect -p mds-accessory -p mds-mme -p mds-pose -p mds-math -p mds-bullet `
+            --test camera_drag --test global_registration --test model_seek --test model_visibility --test script --test panel --test dialogs --test model_dialogs --test save `
+            --test wav_dump --test pose_oracle --test x_files --test backbuffer --test shader_messages --test trace_format --test d3dx_vectors --test mmd_collision_world `
+            -- --test-threads=1 2>&1 | Tee-Object -FilePath ../out/ci/build/regression.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Windows の回帰結果を保存
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ matrix.arch }}
-          path: |
-            out/ci/build/test-results.xml
-            out/ci/build/Testing/Temporary/*.log
-          if-no-files-found: warn
+          path: out/ci/build/regression.log
+          if-no-files-found: error
       - name: カメラの検証に使ったソースと入出力を確認
         if: always()
         run: |

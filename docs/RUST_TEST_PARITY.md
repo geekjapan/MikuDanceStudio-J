@@ -25,7 +25,7 @@
 | `tests/drag_precision_test.cpp` | 一部 | `app/ui_viewport/drag_precision.rs`、`mds-app/src/ui/accessory_panel.rs`、`doc/panel.rs` | x64 での12組の上下移動と修飾キー、角度表示とボーン初期化の丸め。画面から到達できない選択状態は後述。 |
 | `tests/global_key_registration_test.cpp` | 照合 | `doc/global_registration.rs` | カメラ・照明・影・重力の相対貼り付け、先頭・中間・末尾、重複、1万件満杯での上書き、リンク順。 |
 | `tests/incomplete_d3dx_runtime.cpp` | 固有 | #257 の Windows 計測用 DLL 呼び出しを参照 | D3DX プローブ用の不完全な DLL。Windows のエントリ到達前の失敗を Wine では再現できない。 |
-| `tests/input_sequence_test.cpp` | 一部 | `app/ui_model/window.rs` | Ctrl+Z と Enter、P と Enter、X・Enter・A、Ctrl+V と F、Ctrl+V と Ctrl+C を両到着順で検証。Shift 併用時の優先順位も照合。入力欄とモードの抑止も確認。旧15コントロールの個別の HWND までは区別しない。 |
+| `tests/input_sequence_test.cpp` | 一部 | `app/ui_model/window.rs` | Ctrl+Z と Enter、P と Enter、X・Enter・A、Ctrl+V と F、Ctrl+V と Ctrl+C、P と F を両到着順で検証。Shift 併用時の優先順位も照合。入力欄とモードの抑止も確認。旧15コントロールの個別の HWND までは区別しない。 |
 | `tests/mesh_fallback_test.cpp` | 固有 | `mds-accessory/tests/mesh_dump.rs`、`mds-mmert/tests/host.rs` | メッシュ内容と標準の描画経路を別々に検証する。D3D9 の `MaxVertexIndex` 65535・65536 による切替と HRESULT の伝播は未再現。 |
 | `tests/mmd_math_test.cpp` | 固有 | `mds-math/tests/d3dx_vectors.rs`、`mds-crtmath/tests/digests.rs` | x64 の DLL と UCRT を照合。旧 MSVC Win32 の12モード、固定29演算と CPU 依存3演算の全体は未照合。 |
 | `tests/mmd_math_x87_reference.cpp` | 固有 | 上記の旧 x86 専用の参照実装 | 同じ CPU の x87 命令との比較が必要。#257 の全入力走査とは別の検証。 |
@@ -84,7 +84,9 @@ cargo test --locked -p mds-mmert --test host
 
 今回の Linux 検証では上の14クレートで953件成功、失敗0件。既定で除外される `full_sweep` と `a_file_over_one_gibibyte_reads_back` の2件はこの集計に含めない。続けて物理キー選択と反転貼り付けに各1件を加え、該当する2本のテストバイナリの50件全てが成功した。`mds-mmert` の `host` は別に5件成功。再実行分を重複計上しない合計は960件となる。変更した8クレートの Clippy とワークスペースの整形検査も通過した。
 
-同時押しの追加比較では、旧版で Ctrl+Shift+Z と Enter が復元後の 47 フレームに登録されることを確認した。Ctrl+Shift+V と F については、旧版が貼り付けと別フレームへの貼り付けをこの順に指示した（`WM_COMMAND` の 421、250）。Rust では 8 本を貼り付けた後に次のダイアログが開いた。クリップボードが空の Ctrl+V と Ctrl+C は、旧版の V、C の順で処理すると Rust の登録は 0 本になった。Rust ではキーの到着順を両方試した。修正前に失敗した 4 件を含め、修正後の `cargo test --locked -p mds-app --test ui_model --test ui_timeline` は 91 件成功。アクセサリの角度は通常値と丸めの境界を合わせた 129 件で、旧版の UCRT と同じ設定で生成した文字列と一致した。
+同時押しの追加比較では、旧版で Ctrl+Shift+Z と Enter が復元後の 47 フレームに登録されることを確認した。Ctrl+Shift+V と F については、旧版が貼り付けと別フレームへの貼り付けをこの順に指示した（`WM_COMMAND` の 421、250）。Rust では 8 本を貼り付けた後に次のダイアログが開いた。クリップボードが空の Ctrl+V と Ctrl+C は、旧版の V、C の順で処理すると Rust の登録は 0 本になった。Rust ではキーの到着順を両方試した。修正前に失敗した 4 件を含め、修正後の `cargo test --locked -p mds-app --test ui_model --test ui_timeline` は 91 件成功。P と F の同時押しでは旧版の実際の再生処理と確認画面で、再生開始時も `408`、`250` の順で指示され、コピー済み 8 本で `paste to difference flame` が開くことを確認した。Rust で再生開始・停止時の両順、OK と取り消しを試験した。メニューによる貼り付けと録画中の F は引き続き抑止する。ボーンとアクセサリのどちらも確認前に貼り付けない。
+
+アクセサリの角度は通常値と丸めの境界を合わせた 129 件で、旧版の UCRT と同じ設定で生成した文字列と一致した。
 
 ## 旧版の独立した再計測
 

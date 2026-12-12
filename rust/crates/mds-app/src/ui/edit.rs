@@ -72,7 +72,7 @@ const ACTIONS: &[Action] = &[
     Action::run("key:R", key_multiply_bone, true),
     Action::run("menu:252", multiply_morph, true),
     Action::run("menu:250", paste_different, true),
-    Action::run("key:F", paste_different, true),
+    Action::run("key:F", paste_different, false),
 ];
 
 pub fn actions() -> &'static [Action] {
@@ -166,6 +166,8 @@ pub struct Form {
     pub ok: Commit,
     /// The dialog stays open when OK fails (`ScreenSizeDlgProc` ends only on success).
     pub sticky: bool,
+    /// 通常再生中に F で開いた貼り付け確認にだけ許可する。
+    pub during_playback: bool,
 }
 
 impl Form {
@@ -176,6 +178,7 @@ impl Form {
             fields: Vec::new(),
             ok,
             sticky: false,
+            during_playback: false,
         }
     }
 
@@ -231,12 +234,12 @@ pub fn set_text(egui: &egui::Context, index: usize, text: &str) {
 }
 
 /// OK: the commit runs and the form closes, unless the form is [`Form::sticky`] and the commit
-/// failed. A form never outlives playback (the menus are grayed then).
+/// failed. Playback disables menu forms, with a separate gate for the F shortcut.
 pub fn submit(ctx: &mut Ctx) -> Result<(), String> {
     let egui = ctx.egui.clone().ok_or("no window")?;
     let form = current(&egui).ok_or("no dialog is open")?;
     close(&egui);
-    if ctx.editor.playing() {
+    if ctx.editor.recording.is_some() || (ctx.editor.playing() && !form.during_playback) {
         return Err("not while playing".into());
     }
     let r = (form.ok)(ctx, &form.fields);
@@ -613,24 +616,34 @@ fn commit_multiply_morph(ctx: &mut Ctx, f: &[Field]) -> Result<(), String> {
     ctx.editor.apply(Command::MultiplyMorph { scale, add })
 }
 
-/// Menu 250 and key F (`command_file_menu.cpp:1471`): with copied bone keys, the question, then
-/// the keys on the selected bone. The accessory path of camera mode has no document command: the
-/// command refuses it, and the question is not asked.
+/// 250 のメニューは再生中に無効だが、F キーでは通常再生中も確認を開く。
 fn paste_different(ctx: &mut Ctx) -> Result<(), String> {
-    if camera_mode(ctx) {
-        return ctx.editor.apply(Command::PasteToSelectedBone);
-    }
-    if ctx.editor.doc.edit.model_clipboard.bones.is_empty() {
+    if ctx.editor.recording.is_some() {
         return Ok(());
     }
-    let form = Form::new(
+    let message = if camera_mode(ctx) {
+        if ctx.editor.doc.edit.global_clipboard.accessories.is_empty() {
+            return Ok(());
+        }
+        (
+            "現在コピー領域に格納されているアクセサリのフレームデータを\nアクセサリ名を無視して操作対象アクセサリのフレームを削除します\n\nよろしいですか？",
+            "Trying to paste accessary flame data to difference accessary\nwhich is selected for manipulate.\n\nAre you ok?",
+        )
+    } else {
+        if ctx.editor.doc.edit.model_clipboard.bones.is_empty() {
+            return Ok(());
+        }
+        (
+            "現在コピー領域に格納されているフレームデータをボーン名を無視して\n操作対象ボーン(画面左上に表示)を選択して\n削除します\n\nよろしいですか？",
+            "Trying to paste flame data to difference bone\nwhich is selected for manipulate.\n\nAre you ok?",
+        )
+    };
+    let mut form = Form::new(
         ("別ﾌﾚｰﾑへﾍﾟｰｽﾄ", "paste to difference flame"),
         |ctx, _| ctx.editor.apply(Command::PasteToSelectedBone),
     )
-    .message((
-        "現在コピー領域に格納されているフレームデータをボーン名を無視して\n操作対象ボーン(画面左上に表示)を選択して\n削除します\n\nよろしいですか？",
-        "Trying to paste flame data to difference bone\nwhich is selected for manipulate.\n\nAre you ok?",
-    ));
+    .message(message);
+    form.during_playback = ctx.editor.playing();
     open(ctx, form)
 }
 

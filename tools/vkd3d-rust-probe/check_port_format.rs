@@ -277,8 +277,8 @@ impl Audit {
                 "ir/cf_flattener_create_block_name:*(*flattener).block_names.offset(block_idasisize)=buffer.buffer",
                 "ir/vsir_program_flatten_control_flow_constructs:(*program).block_names=flattener.block_names",
                 "ir/vsir_program_flatten_control_flow_constructs:(*program).block_name_count=flattener.block_name_count",
-                "spirv/spirv_compiler_generate_spirv:(*compiler).block_names=(*program).block_names",
-                "spirv/spirv_compiler_generate_spirv:(*compiler).block_name_count=(*program).block_name_count",
+                "spirv/spirv_compiler_generate_spirv:(*crate::required(compiler)).block_names=(*program).block_names",
+                "spirv/spirv_compiler_generate_spirv:(*crate::required(compiler)).block_name_count=(*program).block_name_count",
             ],
             "ブロック名または件数の代入経路が異なる"
         );

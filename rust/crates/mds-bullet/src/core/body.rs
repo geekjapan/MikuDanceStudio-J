@@ -237,15 +237,56 @@ impl RigidBody {
     }
 
     pub fn add_force(&mut self, force: Vec3) {
-        self.state.total_force = self.state.total_force.add(Vec3(std::array::from_fn(|i| {
-            force.0[i] * self.linear_factor.0[i]
-        })));
+        self.state.total_force = self
+            .state
+            .total_force
+            .add(product(force, self.linear_factor));
     }
 
     pub fn add_torque(&mut self, torque: Vec3) {
-        self.state.total_torque = self.state.total_torque.add(Vec3(std::array::from_fn(|i| {
-            torque.0[i] * self.angular_factor.0[i]
-        })));
+        self.state.total_torque = self
+            .state
+            .total_torque
+            .add(product(torque, self.angular_factor));
+    }
+
+    pub fn apply_force(&mut self, force: Vec3, relative: Vec3) {
+        self.add_force(force);
+        self.add_torque(relative.cross(product(force, self.linear_factor)));
+    }
+
+    pub fn apply_central_impulse(&mut self, impulse: Vec3) {
+        let delta = product(impulse, self.linear_factor).scale(self.state.inverse_mass);
+        self.state.linear_velocity = self.state.linear_velocity.add(delta);
+    }
+
+    pub fn apply_torque_impulse(&mut self, torque: Vec3) {
+        let delta = self.state.inverse_inertia_world.apply(torque);
+        self.state.angular_velocity = self
+            .state
+            .angular_velocity
+            .add(product(delta, self.angular_factor));
+    }
+
+    pub fn apply_impulse(&mut self, impulse: Vec3, relative: Vec3) {
+        if self.state.inverse_mass != 0. {
+            self.apply_central_impulse(impulse);
+            self.apply_torque_impulse(relative.cross(product(impulse, self.linear_factor)));
+        }
+    }
+
+    /// 事前に逆質量と逆慣性を掛けた成分を受け取る internalApplyImpulse。
+    pub fn apply_solver_impulse(&mut self, linear: Vec3, angular: Vec3, magnitude: f32) {
+        if self.state.inverse_mass != 0. {
+            self.state.linear_velocity = self
+                .state
+                .linear_velocity
+                .add(product(linear, self.linear_factor).scale(magnitude));
+            self.state.angular_velocity = self
+                .state
+                .angular_velocity
+                .add(product(angular, self.angular_factor).scale(magnitude));
+        }
     }
 
     pub fn apply_gravity(&mut self) {
@@ -330,5 +371,33 @@ impl RigidBody {
 
     pub fn set_kinematic(&mut self, kinematic: bool) {
         self.state.is_kinematic = kinematic;
+    }
+}
+
+fn product(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3(std::array::from_fn(|i| a.0[i] * b.0[i]))
+}
+
+impl BodySnapshot {
+    pub fn velocity_at(&self, relative: Vec3) -> Vec3 {
+        self.linear_velocity
+            .add(self.angular_velocity.cross(relative))
+    }
+
+    /// pos はワールド座標。
+    pub fn impulse_denominator(&self, pos: Vec3, normal: Vec3) -> f32 {
+        self.relative_impulse_denominator(pos.sub(self.world.origin), normal)
+    }
+
+    pub(crate) fn relative_impulse_denominator(&self, relative: Vec3, normal: Vec3) -> f32 {
+        let rotation = self
+            .inverse_inertia_world
+            .transpose()
+            .apply(relative.cross(normal));
+        self.inverse_mass + normal.dot(rotation.cross(relative))
+    }
+
+    pub fn angular_impulse_denominator(&self, axis: Vec3) -> f32 {
+        axis.dot(self.inverse_inertia_world.transpose().apply(axis))
     }
 }

@@ -16,19 +16,19 @@ use super::solver::Joint;
 use super::world_objects::{BodyDesc, BodyHandle, JointDesc, Pose, WorldObjects};
 use super::InvalidArgument;
 
-pub(crate) type DynamicsParts<'a, P> = (
+pub(crate) type DynamicsParts<'a, P, C = Joint> = (
     &'a mut [RigidBody],
     &'a mut [IslandObject],
-    &'a mut [Joint],
+    &'a mut [C],
     P,
     &'a mut [DispatcherManifold],
 );
 
 pub struct DiscreteCollisionWorld {
-    objects: WorldObjects,
-    broadphase: DbvtBroadphase,
-    proxy_by_body: Vec<ProxyKey>,
-    dispatcher: CollisionDispatcher,
+    pub(crate) objects: WorldObjects,
+    pub(crate) broadphase: DbvtBroadphase,
+    pub(crate) proxy_by_body: Vec<ProxyKey>,
+    pub(crate) dispatcher: CollisionDispatcher,
     force_update_all_aabbs: bool,
 }
 
@@ -139,6 +139,10 @@ impl DiscreteCollisionWorld {
 
     pub fn perform_discrete_collision_detection(&mut self) {
         self.update_aabbs();
+        self.dispatch_pairs();
+    }
+
+    pub(crate) fn dispatch_pairs(&mut self) {
         let Self {
             objects,
             broadphase,
@@ -158,8 +162,9 @@ impl DiscreteCollisionWorld {
         });
     }
 
-    fn unregister_last_proxy(&mut self) {
-        if let Some(key) = self.proxy_by_body.pop() {
+    pub(crate) fn unregister_proxy(&mut self, i: usize) {
+        let key = self.proxy_by_body.swap_remove(i);
+        {
             // Native cleanProxyFromPairs releases in cache order before swap-removal.
             self.broadphase.for_each_algorithm(|keys, algorithm| {
                 if keys.contains(&key) {
@@ -171,6 +176,10 @@ impl DiscreteCollisionWorld {
             });
             self.broadphase
                 .destroy_proxy(key, |live| self.dispatcher.release(live));
+        }
+        if let Some(&moved) = self.proxy_by_body.get(i) {
+            self.broadphase.set_owner(moved, i);
+            self.dispatcher.move_body(self.proxy_by_body.len(), i);
         }
     }
 }
@@ -192,7 +201,7 @@ impl DynamicsCollision for DiscreteCollisionWorld {
 impl Drop for DiscreteCollisionWorld {
     fn drop(&mut self) {
         while !self.proxy_by_body.is_empty() {
-            self.unregister_last_proxy();
+            self.unregister_proxy(self.proxy_by_body.len() - 1);
         }
     }
 }

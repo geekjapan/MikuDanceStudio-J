@@ -18,9 +18,9 @@ def edit(path, old, new, *, count=1):
 
 def instrument(core):
     solver = core / 'solver.rs'
-    group = 'let mut solver = GroupSolver::setup('
+    group = 'let mut solver = GroupSolver::setup_constraints('
     lookup = 'if let Some(id) = self.companion_id(original) {'
-    iteration = 'solver.iterate(bodies, joints, |_, _| {})?;'
+    iteration = 'solver.iterate_constraints(bodies, joints, |_, _| {})?;'
     edit(solver, group, 'crate::observe::group(objects, manifolds, selection);\n    ' + group)
     edit(solver, lookup, '''crate::observe::lookup(self, original, self.objects[original].companion_id);
         ''' + lookup)

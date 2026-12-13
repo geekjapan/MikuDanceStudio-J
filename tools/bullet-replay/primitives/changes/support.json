@@ -16,7 +16,7 @@
   "capsule-margin-removal": [
     [
       "src/core/shape.rs",
-      "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))\n                        .sub(v.scale(CONVEX_MARGIN));\n",
+      "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))\n                        .sub(v.scale(margin));\n",
       "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))\n                        ;\n"
     ]
   ],
@@ -44,7 +44,7 @@
   "capsule-radius-association": [
     [
       "src/core/shape.rs",
-      "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))\n                        .sub(v.scale(CONVEX_MARGIN));\n",
+      "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))\n                        .sub(v.scale(margin));\n",
       "                    direction.scale(1.0 / length2.sqrt())\n                };\n                let mut support = Vec3::ZERO;\n                let mut maximum = -1e18;\n                for cap in [half_height, -half_height] {\n                    let vertex = Vec3([0.0, cap, 0.0])\n                        .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius - CONVEX_MARGIN));\n"
     ]
   ],

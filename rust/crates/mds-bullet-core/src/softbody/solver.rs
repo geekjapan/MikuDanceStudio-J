@@ -1,5 +1,5 @@
 //! Altered Rust translation of btSoftBody.cpp. See mod.rs for the zlib notice.
-use super::SoftBody;
+use super::{Forces, SoftBody};
 use crate::math::Vec3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Solver {
@@ -10,6 +10,7 @@ pub enum Solver {
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub solver: Solver,
+    pub forces: Forces,
     pub damping: f32,
     pub velocity_correction: f32,
     pub time_scale: f32,
@@ -22,6 +23,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             solver: Solver::Positions,
+            forces: Forces::default(),
             damping: 0.,
             velocity_correction: 1.,
             time_scale: 1.,
@@ -41,6 +43,9 @@ impl SoftBody {
         assert!(self.dt > 0.);
         for n in &mut self.nodes {
             n.add_velocity(gravity.scale(self.dt));
+        }
+        self.apply_forces();
+        for n in &mut self.nodes {
             n.previous = n.position;
             n.velocity = n.velocity.add(n.force.scale(n.inverse_mass).scale(self.dt));
             n.position = n.position.add(n.velocity.scale(self.dt));

@@ -133,3 +133,93 @@ impl SoftBody {
         }
     }
 }
+
+use std::collections::HashSet;
+fn add_edges(body: &mut SoftBody, seen: &mut HashSet<[usize; 2]>, edges: &[[usize; 2]]) {
+    for &[a, b] in edges {
+        if seen.insert([a.min(b), a.max(b)]) {
+            body.append_link([a, b], 1.);
+        }
+    }
+}
+impl SoftBody {
+    pub fn from_tri_mesh(vertices: &[Vec3], triangles: &[[usize; 3]]) -> Option<Self> {
+        let last = triangles.iter().flatten().copied().max().unwrap_or(0);
+        let mut body = Self::default();
+        for &x in vertices.get(..=last)? {
+            body.append_node(x, 1.);
+        }
+        let mut seen = HashSet::new();
+        for &[a, b, c] in triangles {
+            add_edges(&mut body, &mut seen, &[[c, a], [a, b], [b, c]]);
+            body.append_face([a, b, c]);
+        }
+        body.randomize_constraints();
+        Some(body)
+    }
+    /// Bullet 2.75 reads zero-based TetGen node and element data. Its face
+    /// import is disabled. Node attributes and boundary flags are skipped.
+    pub fn from_tetgen(nodes: &str, elements: &str, tetra_links: bool) -> Option<Self> {
+        fn rows(data: &str) -> impl Iterator<Item = std::str::SplitWhitespace<'_>> {
+            data.lines().filter_map(|line| {
+                let text = line.split('#').next()?.trim();
+                (!text.is_empty()).then(|| text.split_whitespace())
+            })
+        }
+        let mut lines = rows(nodes);
+        let mut header = lines.next()?;
+        let size = header.next()?.parse::<usize>().ok()?;
+        if header.next()? != "3" || size > nodes.len() {
+            return None;
+        }
+        let mut positions = vec![None; size];
+        for _ in 0..size {
+            let mut row = lines.next()?;
+            let i = row.next()?.parse::<usize>().ok()?;
+            let mut coord = [0f32; 3];
+            for x in &mut coord {
+                *x = row.next()?.parse().ok()?;
+                if !x.is_finite() {
+                    return None;
+                }
+            }
+            if positions.get_mut(i)?.replace(Vec3(coord)).is_some() {
+                return None;
+            }
+        }
+        let mut body = Self::default();
+        for x in positions {
+            body.append_node(x?, 1.);
+        }
+        let mut lines = rows(elements);
+        let Some(mut header) = lines.next() else {
+            return Some(body);
+        };
+        let count = header.next()?.parse::<usize>().ok()?;
+        if header.next()? != "4" {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        for _ in 0..count {
+            let mut row = lines.next()?;
+            row.next()?.parse::<usize>().ok()?;
+            let mut ids = [0; 4];
+            for i in &mut ids {
+                *i = row.next()?.parse().ok()?;
+                if *i >= size {
+                    return None;
+                }
+            }
+            body.append_tetra(ids);
+            if tetra_links {
+                let [a, b, c, d] = ids;
+                add_edges(
+                    &mut body,
+                    &mut seen,
+                    &[[a, b], [b, c], [c, a], [a, d], [b, d], [c, d]],
+                );
+            }
+        }
+        Some(body)
+    }
+}

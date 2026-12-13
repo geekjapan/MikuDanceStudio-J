@@ -73,6 +73,7 @@ pub struct SoftBody {
     pub(super) tetras: Vec<Tetra>,
     pub(super) stale: bool,
     pub(super) dt: f32,
+    pub(super) rest_volume: f32,
 }
 
 fn normal(nodes: &[Node], indices: [usize; 3]) -> Vec3 {
@@ -272,5 +273,29 @@ impl SoftBody {
                 n.normal = n.normal.normalize();
             }
         }
+    }
+}
+
+impl SoftBody {
+    pub fn set_total_density(&mut self, density: f32) {
+        self.set_total_mass(self.volume() * density, true);
+    }
+    pub fn transform(&mut self, transform: crate::math::Transform) {
+        for n in &mut self.nodes {
+            n.position = transform.apply(n.position);
+            n.previous = transform.apply(n.previous);
+        }
+        self.update_normals();
+        self.update_constants();
+    }
+    pub fn scale(&mut self, scale: Vec3) {
+        for n in &mut self.nodes {
+            for i in 0..3 {
+                n.position.0[i] *= scale.0[i];
+                n.previous.0[i] *= scale.0[i];
+            }
+        }
+        self.update_normals();
+        self.update_constants();
     }
 }

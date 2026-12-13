@@ -181,3 +181,82 @@ fn degenerate_constraints_remain_finite() {
         .iter()
         .all(|n| n.position == Vec3::ZERO && n.velocity == Vec3::ZERO));
 }
+
+#[test]
+fn meshes_and_medium_forces() {
+    use mds_bullet_core::{
+        math::Transform,
+        softbody::{AeroModel::*, Forces},
+    };
+    let mut reference = include_str!("fixtures/softbody-force.txt").lines();
+    let models = [
+        Point,
+        VertexTwoSided,
+        VertexOneSided,
+        FaceTwoSided,
+        FaceOneSided,
+    ];
+    for s in 0..=5 {
+        let mut body = if let Some(&model) = models.get(s) {
+            let mut body = SoftBody::from_tri_mesh(
+                &[
+                    Vec3::ZERO,
+                    Vec3([1., 0., 0.]),
+                    Vec3([0., 2., 0.]),
+                    Vec3([0., 0., 3.]),
+                ],
+                &[[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            )
+            .unwrap();
+            body.set_total_density(2.);
+            body.capture_volume();
+            body.config.forces = Forces {
+                model,
+                air_density: 1.2,
+                water_density: 39.,
+                water_offset: -1.,
+                water_normal: Vec3([0., 1., 0.]),
+                drag: 0.22,
+                lift: 0.15,
+                pressure: 0.75,
+                volume_conservation: 5.,
+            };
+            body
+        } else {
+            let mut body = SoftBody::from_tetgen(
+                "5 3 0 0\n1 1 0 0\n0 0 0 0\n2 0 2 0\n3 0 0 3\n4 1 1 1\n",
+                "2 4 0\n0 0 1 2 3\n1 2 1 3 4\n",
+                true,
+            )
+            .unwrap();
+            body.set_volume_density(1.25);
+            body
+        };
+        body.scale(Vec3([1.25, 0.75, 1.]));
+        body.transform(Transform {
+            origin: Vec3([0.1, 0.2, 0.3]),
+            ..Transform::IDENTITY
+        });
+        body.set_velocity(Vec3([2., 1., 1.]));
+        for t in 0..16 {
+            body.step(1. / 60., Vec3([0., -9.81, 0.]));
+            assert_eq!(
+                format!(
+                    "{s} {t} {} {} {} {:016x}",
+                    body.nodes().len(),
+                    body.links().len(),
+                    body.faces().len(),
+                    state_hash(&body)
+                ),
+                reference.next().unwrap()
+            );
+        }
+    }
+    assert!(reference.next().is_none());
+}
+#[test]
+fn bad_mesh_indices_are_rejected() {
+    assert!(SoftBody::from_tri_mesh(&[Vec3::ZERO; 2], &[[0, 1, 2]]).is_none());
+    assert!(SoftBody::from_tetgen("2 3 0 0\n0 1 2 3\n0 1 2 3", "", true).is_none());
+    assert!(SoftBody::from_tetgen("1 3 0 0\n0 1 2 3", "1 4 0\n0 0 1 2 3", true).is_none());
+}

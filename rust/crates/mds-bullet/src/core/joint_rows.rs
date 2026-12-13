@@ -98,13 +98,33 @@ pub struct JointRow {
     pub upper_impulse: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct JointRows {
     rows: [JointRow; 6],
     len: usize,
 }
 
+impl Default for JointRow {
+    fn default() -> Self {
+        Self {
+            axis: JointAxis::LinearX,
+            j1_linear: Vec3::ZERO,
+            j1_angular: Vec3::ZERO,
+            j2_angular: Vec3::ZERO,
+            positional_rhs: 0.0,
+            cfm: 0.0,
+            lower_impulse: -f32::MAX,
+            upper_impulse: f32::MAX,
+        }
+    }
+}
+
 impl JointRows {
+    pub fn push(&mut self, row: JointRow) {
+        self.rows[self.len] = row;
+        self.len += 1;
+    }
+
     pub fn as_slice(&self) -> &[JointRow] {
         &self.rows[..self.len]
     }
@@ -144,7 +164,7 @@ pub(crate) fn normalize_angle(angle: f32) -> f32 {
     }
 }
 
-fn adjust_angle(angle: f32, lower: f32, upper: f32) -> f32 {
+pub(crate) fn adjust_angle(angle: f32, lower: f32, upper: f32) -> f32 {
     if lower >= upper {
         angle
     } else if angle < lower {
@@ -161,7 +181,7 @@ fn adjust_angle(angle: f32, lower: f32, upper: f32) -> f32 {
     }
 }
 
-fn motor_factor(motor: AxisMotor, velocity: f32, time_factor: f32) -> f32 {
+pub(crate) fn motor_factor(motor: AxisMotor, velocity: f32, time_factor: f32) -> f32 {
     if motor.lower > motor.upper {
         return 1.0;
     }
@@ -205,20 +225,7 @@ pub fn generate_rows(
         let angle = adjust_angle(coordinates.angular_diff.0[i], angular.lower, angular.upper);
         angular.test_limit(angle, true);
     }
-    let blank = JointRow {
-        axis: JointAxis::LinearX,
-        j1_linear: Vec3::ZERO,
-        j1_angular: Vec3::ZERO,
-        j2_angular: Vec3::ZERO,
-        positional_rhs: 0.0,
-        cfm: 0.0,
-        lower_impulse: -f32::MAX,
-        upper_impulse: f32::MAX,
-    };
-    let mut result = JointRows {
-        rows: [blank; 6],
-        len: 0,
-    };
+    let mut result = JointRows::default();
     if !state.linear.iter().any(|m| m.needs_row())
         && !state.angular.iter().any(|m| m.motor.needs_row())
     {
@@ -268,7 +275,7 @@ pub fn generate_rows(
         };
         let mut row = JointRow {
             axis: axis_id,
-            ..blank
+            ..JointRow::default()
         };
         if rotational {
             row.j1_angular = axis;

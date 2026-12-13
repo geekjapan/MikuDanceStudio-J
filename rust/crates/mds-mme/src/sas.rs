@@ -806,8 +806,7 @@ impl Sas {
                 ));
             }
             self.logf(format!("Loading texture file: {resolved}\n"));
-            // ponytail: the GIF/PNG decoder of anime_texture.cpp is not ported; an existing
-            // file is taken to decode, which holds for every corpus effect.
+            // SAS checks the path here. mds-mmert decodes GIF and APNG frames at runtime.
             for (key, out) in [("Offset", &mut res.offset), ("Speed", &mut res.speed)] {
                 if let Some(a) = p.annotation(key) {
                     match a.get_float() {

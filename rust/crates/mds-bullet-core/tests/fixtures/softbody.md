@@ -110,3 +110,11 @@ FNV-1a 64ビット値を記録した。続く4条件はそのまま、`cutLink(7
 `softbody-hull.txt` は立方体の頂点と内部点1個を `CreateFromConvexHull` へ、
 中心(2,3,4)、半径(1,2,3)、分解能14を `CreateEllipsoid` へ渡し、
 節点1に力を加えながら各10ステップの基本状態を記録した。
+
+## クラスタ接触
+
+`softbody-cluster-contact.txt` は単一クラスタの立方体2個で初期の移動量を変えた
+2条件と、単一クラスタの立方体と静止球の1条件について各5ステップを記録した。
+`CL_SS` と `CL_RS` を有効とし、予測後の `defaultCollisionHandler` で生成された
+一時ジョイント数と、`solveClusters`、拘束計算後のクラスタ込みハッシュを比較した。
+Rust では既存の GJK/EPA と Collider を使用し、毎ステップ候補1組を与えている。

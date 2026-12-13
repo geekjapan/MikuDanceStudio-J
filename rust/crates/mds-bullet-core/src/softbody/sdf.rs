@@ -106,6 +106,10 @@ impl<const N: usize> SparseSdf<N> {
         self.queries = 1;
     }
 
+    pub(super) fn voxel_size(&self) -> f32 {
+        self.voxel_size
+    }
+
     pub fn set_voxel_size(&mut self, size: f32) {
         assert!(size.is_finite() && size > 0.0);
         self.reset();

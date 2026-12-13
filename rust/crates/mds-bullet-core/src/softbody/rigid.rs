@@ -123,6 +123,18 @@ impl SoftBody {
         cache: &mut SparseSdf,
         candidates: impl IntoIterator<Item = usize>,
     ) {
+        self.collide_samples(body, rigids, candidates, |p, m| {
+            cache.evaluate(p, shape_id, shape, m)
+        });
+    }
+
+    pub(super) fn collide_samples(
+        &mut self,
+        body: usize,
+        rigids: &[RigidBody],
+        candidates: impl IntoIterator<Item = usize>,
+        mut sample_at: impl FnMut(Vec3, f32) -> super::SdfSample,
+    ) {
         if self.collision_disabled(body) {
             return;
         }
@@ -143,8 +155,7 @@ impl SoftBody {
                 continue;
             }
             let margin = self.config.margin + if n.inverse_mass > 0. { extra } else { 0. };
-            let sample =
-                cache.evaluate(transform.inverse_apply(n.position), shape_id, shape, margin);
+            let sample = sample_at(transform.inverse_apply(n.position), margin);
             if sample.distance >= 0. {
                 continue;
             }

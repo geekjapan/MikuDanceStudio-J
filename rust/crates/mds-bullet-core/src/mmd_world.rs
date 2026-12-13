@@ -40,6 +40,21 @@ impl MmdWorld {
         Ray::new(from, to).closest(self.collision.objects(), self.collision.sweep(), filter)
     }
 
+    /// 軸スイープの候補に凸形状の掃引判定を行う。床のグループは i16::MIN。
+    pub fn convex_sweep_test(
+        &self,
+        sweep: crate::continuous::Sweep<'_>,
+        filter: [i16; 2],
+        allowed: f32,
+    ) -> Option<RayHit> {
+        let objects = self.collision.objects();
+        sweep.closest(objects, self.collision.sweep(), filter, allowed, |i| {
+            crate::collision::CollisionShape::Convex(crate::narrowphase::Collider::Primitive(
+                objects.data()[i].shape,
+            ))
+        })
+    }
+
     pub fn create_body(
         &mut self,
         desc: BodyDesc,

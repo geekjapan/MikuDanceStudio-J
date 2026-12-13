@@ -101,9 +101,6 @@ impl PairManifold {
         })
     }
 
-    pub fn kind(&self) -> PairKind {
-        self.kind
-    }
     pub fn shapes(&self) -> &[Shape; 2] {
         &self.shapes
     }
@@ -251,9 +248,12 @@ impl PairManifold {
 impl<T: Copy + Default> PairManifold<(), T> {
     /// 外部の衝突アルゴリズムが生成する接触を、標準と同じ四点制限で管理する。
     pub fn for_contacts(threshold: f32) -> Self {
+        Self::for_kind(threshold, PairKind::ConvexConvex)
+    }
+    pub(crate) fn for_kind(threshold: f32, kind: PairKind) -> Self {
         Self {
             shapes: [(); 2],
-            kind: PairKind::ConvexConvex,
+            kind,
             threshold,
             points: [ContactPoint::EMPTY; 4],
             tags: [T::default(); 4],
@@ -263,6 +263,9 @@ impl<T: Copy + Default> PairManifold<(), T> {
 }
 
 impl<S, T: Copy> PairManifold<S, T> {
+    pub fn kind(&self) -> PairKind {
+        self.kind
+    }
     pub fn contact_breaking_threshold(&self) -> f32 {
         self.threshold
     }
@@ -289,6 +292,18 @@ impl<S, T: Copy> PairManifold<S, T> {
         distance: f32,
         bodies: [ContactBody; 2],
         tag: T,
+    ) {
+        self.add_tagged_with(normal, world_b, distance, bodies, tag, |_, _| {});
+    }
+
+    pub(crate) fn add_tagged_with(
+        &mut self,
+        normal: Vec3,
+        world_b: Vec3,
+        distance: f32,
+        bodies: [ContactBody; 2],
+        tag: T,
+        on_added: impl FnOnce(&mut ContactPoint, T),
     ) {
         if distance > self.threshold {
             return;
@@ -319,6 +334,7 @@ impl<S, T: Copy> PairManifold<S, T> {
             ..ContactPoint::EMPTY
         });
         self.tags[index] = tag;
+        on_added(&mut self.points[index], tag);
     }
 
     fn nearest(&self, point: ContactPoint) -> Option<usize> {
@@ -454,6 +470,16 @@ fn capsule_capsule_contact(
     b: Transform,
     threshold: f32,
 ) -> Option<(Vec3, Vec3, f32)> {
+    capsule_axes_contact([shape_a, shape_b], [a, b], [1, 1], threshold)
+}
+
+/// Y 軸固定の MMD 経路と任意の軸を指定する拡張形状で同じ演算順を使う。
+pub(crate) fn capsule_axes_contact(
+    [shape_a, shape_b]: [Shape; 2],
+    [a, b]: [Transform; 2],
+    axes: [usize; 2],
+    threshold: f32,
+) -> Option<(Vec3, Vec3, f32)> {
     let Shape::CapsuleY {
         radius: ra,
         half_height: ha,
@@ -468,8 +494,8 @@ fn capsule_capsule_contact(
     else {
         unreachable!()
     };
-    let da = Vec3(std::array::from_fn(|i| a.basis.0[i][1]));
-    let db = Vec3(std::array::from_fn(|i| b.basis.0[i][1]));
+    let da = Vec3(std::array::from_fn(|i| a.basis.0[i][axes[0]]));
+    let db = Vec3(std::array::from_fn(|i| b.basis.0[i][axes[1]]));
     let tr = b.origin.sub(a.origin);
     let [x, y, z] = da.0;
     let dot = (db.0[2] * z + db.0[0] * x) + db.0[1] * y;

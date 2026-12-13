@@ -34,5 +34,6 @@ pub mod constraints;
 pub mod continuous;
 pub mod diagnostics;
 pub mod dynamics;
+mod linear;
 pub mod sdk;
 pub mod util;

@@ -290,36 +290,80 @@ impl Convex<'_> {
         Vec3([k * (y + z), k * (x + z), k * (x + y)])
     }
     pub fn hull(&self) -> Option<Hull> {
-        let preferred = match *self {
-            Self::Flat(child) | Self::Uniform(child, _) => child.preferred(),
-            _ => self.preferred(),
-        };
-        sampled_hull(&preferred, |d| Some(self.supporting_vertex(d)))
+        let (directions, count) = crate::narrowphase::Collider::Convex(*self).preferred();
+        sampled_hull(&directions[..count], |d| Some(self.supporting_vertex(d)))
     }
-    fn preferred(&self) -> Vec<Vec3> {
-        match *self {
-            Self::Box2d { .. } => (0..3).flat_map(|i| [along(i, 1.), along(i, -1.)]).collect(),
-            Self::Triangle([a, b, c]) => {
-                let n = b.sub(a).cross(c.sub(a)).normalize();
-                vec![n, n.negate()]
-            }
-            Self::Flat(s) | Self::Uniform(s, _) => s.preferred(),
-            _ => vec![],
+}
+
+/// btBoxShape と btBox2dShape のマージンを除いた多面体。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxFeatures {
+    pub half: Vec3,
+}
+
+impl crate::shape::Shape {
+    pub fn box_features(self) -> Option<BoxFeatures> {
+        match self {
+            Self::Box {
+                half_extents_without_margin: half,
+            } => Some(BoxFeatures { half }),
+            _ => None,
         }
+    }
+}
+
+impl BoxFeatures {
+    fn from_2d(half: Vec3) -> Self {
+        Self {
+            half: half.sub(Vec3([MARGIN; 3])),
+        }
+    }
+
+    pub fn vertex(self, i: usize) -> Option<Vec3> {
+        (i < 8).then(|| {
+            Vec3(std::array::from_fn(|axis| {
+                let h = self.half.0[axis];
+                let bit = ((i >> axis) & 1) as f32;
+                h * (1. - bit) - h * bit
+            }))
+        })
+    }
+
+    pub fn edge(self, i: usize) -> Option<[Vec3; 2]> {
+        let &[a, b] = [
+            [0, 1],
+            [0, 2],
+            [1, 3],
+            [2, 3],
+            [0, 4],
+            [1, 5],
+            [2, 6],
+            [3, 7],
+            [4, 5],
+            [4, 6],
+            [5, 7],
+            [6, 7],
+        ]
+        .get(i)?;
+        Some([self.vertex(a)?, self.vertex(b)?])
+    }
+
+    pub fn plane(self, i: usize) -> Option<crate::geometry::Plane> {
+        (i < 6).then(|| crate::geometry::Plane {
+            normal: along(i / 2, if i.is_multiple_of(2) { 1. } else { -1. }),
+            offset: -self.half.0[i / 2],
+        })
+    }
+
+    pub fn inside(self, p: Vec3, tolerance: f32) -> bool {
+        (0..3).all(|i| p.0[i].abs() <= self.half.0[i] + tolerance)
     }
 }
 
 impl Convex<'_> {
     pub fn vertex(&self, i: usize) -> Option<Vec3> {
         match *self {
-            Self::Box2d { half } if i < 8 => Some(Vec3(std::array::from_fn(|axis| {
-                let h = half.0[axis] - MARGIN;
-                if i & (1 << axis) == 0 {
-                    h
-                } else {
-                    -h
-                }
-            }))),
+            Self::Box2d { half } => BoxFeatures::from_2d(half).vertex(i),
             Self::Triangle(v) => v.get(i).copied(),
             Self::Simplex(v) => v.get(i).copied(),
             Self::Hull { points, scale } | Self::PointCloud { points, scale } => {
@@ -330,21 +374,7 @@ impl Convex<'_> {
     }
     pub fn edge(&self, i: usize) -> Option<[Vec3; 2]> {
         let [a, b] = match *self {
-            Self::Box2d { .. } => *[
-                [0, 1],
-                [0, 2],
-                [1, 3],
-                [2, 3],
-                [0, 4],
-                [1, 5],
-                [2, 6],
-                [3, 7],
-                [4, 5],
-                [4, 6],
-                [5, 7],
-                [6, 7],
-            ]
-            .get(i)?,
+            Self::Box2d { half } => return BoxFeatures::from_2d(half).edge(i),
             Self::Simplex(v) if v.len() <= 4 => {
                 *[[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]].get(i)?
             }
@@ -356,10 +386,7 @@ impl Convex<'_> {
     }
     pub fn plane(&self, i: usize) -> Option<crate::geometry::Plane> {
         let (normal, offset) = match *self {
-            Self::Box2d { half } if i < 6 => (
-                along(i / 2, if i.is_multiple_of(2) { 1. } else { -1. }),
-                MARGIN - half.0[i / 2],
-            ),
+            Self::Box2d { half } => return BoxFeatures::from_2d(half).plane(i),
             Self::Triangle([a, b, c]) if i == 0 => {
                 let normal = b.sub(a).cross(c.sub(a)).normalize();
                 (normal, -normal.dot(a))
@@ -370,7 +397,7 @@ impl Convex<'_> {
     }
     pub fn inside(&self, p: Vec3, tolerance: f32) -> bool {
         match *self {
-            Self::Box2d { half } => (0..3).all(|i| p.0[i].abs() <= half.0[i] - MARGIN + tolerance),
+            Self::Box2d { half } => BoxFeatures::from_2d(half).inside(p, tolerance),
             Self::Triangle(_) => {
                 let plane = self.plane(0).unwrap();
                 plane.distance(p).abs() <= tolerance

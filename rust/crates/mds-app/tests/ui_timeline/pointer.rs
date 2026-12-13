@@ -192,3 +192,31 @@ fn morph_group_selection_is_independent_of_the_active_morph() {
         face as i32
     );
 }
+
+#[test]
+fn sidebar_wheel_steps_three_rows_without_inertia() {
+    let mut rig = Rig::replay("bones", 12);
+    for (dy, rows) in [(0., 0.), (-1., 3.), (0., 3.), (1., 0.), (1., 0.)] {
+        let mut events = vec![Event::PointerMoved(pos2(50., 30.))];
+        if dy != 0. {
+            events.push(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0., dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        let input = RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 64.))),
+            ..Default::default()
+        };
+        let mut out = rig
+            .egui
+            .clone()
+            .run_ui(input, |ui| timeline::sidebar(ui, &mut rig.ctx()));
+        out.textures_delta.clear();
+        assert_eq!(rig.panel().scroll[1], rows * timeline::ROW);
+    }
+}

@@ -12,7 +12,7 @@ CORE = ROOT / "rust/crates/mds-bullet/src/core"
 CRT = ROOT / "rust/crates/mds-crtmath/src"
 DATA = HERE / "data"
 LOCAL = "x86_64-unknown-linux-gnu"
-INDEX_SHA256 = "b0f6e6da7536c01f34d2dcc9428bfa076494542cc4a5e5d213f413a8a1775f92"
+INDEX_SHA256 = "befe8093cb84c6b34bc3a6b17b92509d76851aaa24ad584d6100f7b7db569f3e"
 TARGETS = {
     LOCAL: ("linuxx64", 696),
     "aarch64-unknown-linux-gnu": ("linuxarm", 1948),
@@ -87,4 +87,12 @@ def read_archive():
     for name, digest in index["files"].items():
         require(file_sha(DATA / name) == digest, f"基準の SHA-256 が不一致 {name}")
     with lzma.open(DATA / "cases.json.xz") as raw:
-        return index, json.load(raw)
+        data = json.load(raw)
+    # 旧版の実行記録は不変。移植後に変更した Rust ファイルだけを索引で再固定する。
+    for target, profile in data["mixed"]["profiles"].items():
+        ending = "crlf" if target.endswith("-windows-msvc") else "lf"
+        for path, hashes in index["mixed_source_updates"].items():
+            require(path in profile["rust_sources"] and set(hashes) == {"lf", "crlf"},
+                    f"混合ソルバーのソース更新が不正 {path}")
+            profile["rust_sources"][path] = hashes[ending]
+    return index, data

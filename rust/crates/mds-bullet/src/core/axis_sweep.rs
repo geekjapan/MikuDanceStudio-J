@@ -1,5 +1,4 @@
-//! Altered Rust translation of the locally modified Bullet 2.75 32-bit SAP.
-//! Pair maintenance only. DBVT ray acceleration, queries and World are not ported.
+//! Altered Rust translation of the locally modified Bullet 2.75 16/32-bit SAP.
 //Bullet Continuous Collision Detection and Physics Library
 //Copyright (c) 2003-2006 Erwin Coumans  http://continuousphysics.com/Bullet/
 
@@ -18,10 +17,13 @@
 //
 // 3. This notice may not be removed or altered from any source distribution.
 
+use super::dbvt::{Aabb, Dbvt, DbvtPolicy};
 use super::math::Vec3;
 use super::pair_cache::{AlgorithmKey, HashedPairCache, Pair, ProxyKey, ProxyState};
 
-const SENTINEL: u32 = 0x7fff_ffff;
+pub type AxisSweep16 = AxisSweep<16>;
+pub type AxisSweep32 = AxisSweep<32>;
+
 const MASK: u32 = 0xffff_fffe;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +43,10 @@ pub struct Handle {
 /// Inputs are internal: finite ordered AABBs, live keys and available capacity.
 /// Handle zero is reserved. UIDs are handle indices, including after LIFO reuse.
 #[derive(Debug)]
-pub struct AxisSweep32 {
-    world_min: Vec3,
+pub struct AxisSweep<const BITS: u32> {
+    world: Aabb,
+    requested: Vec<Aabb>,
+    ray_tree: Option<Dbvt>,
     quantize: Vec3,
     capacity: u32,
     handles: Vec<Handle>,
@@ -57,15 +61,38 @@ pub struct AxisSweep32 {
 
 impl AxisSweep32 {
     pub fn new_mmd() -> Self {
-        Self::with_bounds(Vec3([-10000.0; 3]), Vec3([10000.0; 3]), 1_500_000)
+        Self::mmd(Some(DbvtPolicy::MmdWin64Sse))
     }
 
-    fn with_bounds(min: Vec3, max: Vec3, capacity: u32) -> Self {
-        assert!(capacity > 1 && capacity < SENTINEL);
-        let size = max.sub(min);
+    pub(super) fn mmd(ray_policy: Option<DbvtPolicy>) -> Self {
+        Self::new(
+            Aabb {
+                min: Vec3([-10000.0; 3]),
+                max: Vec3([10000.0; 3]),
+            },
+            1_500_000,
+            ray_policy,
+        )
+    }
+}
+
+impl<const BITS: u32> AxisSweep<BITS> {
+    const SENTINEL: u32 = match BITS {
+        16 => 0xffff,
+        32 => 0x7fff_ffff,
+        _ => panic!("unsupported axis sweep width"),
+    };
+
+    /// `None` は旧版の disableRaycastAccelerator。DBVT はペアの作成には使わない。
+    pub fn new(world: Aabb, capacity: u32, ray_policy: Option<DbvtPolicy>) -> Self {
+        let limit = if BITS == 16 { 32767 } else { Self::SENTINEL };
+        assert!(capacity > 1 && capacity < limit);
+        let size = world.max.sub(world.min);
         Self {
-            world_min: min,
-            quantize: Vec3(size.0.map(|v| SENTINEL as f32 / v)),
+            world,
+            requested: vec![world],
+            ray_tree: ray_policy.map(Dbvt::new),
+            quantize: Vec3(size.0.map(|v| Self::SENTINEL as f32 / v)),
             capacity,
             handles: vec![Handle {
                 min_edges: [0; 3],
@@ -83,7 +110,7 @@ impl AxisSweep32 {
                 vec![
                     Edge { pos: 0, handle: 0 },
                     Edge {
-                        pos: SENTINEL,
+                        pos: Self::SENTINEL,
                         handle: 0,
                     },
                 ]
@@ -97,7 +124,54 @@ impl AxisSweep32 {
 
     #[cfg(test)]
     pub fn for_test(min: Vec3, max: Vec3, capacity: u32) -> Self {
-        Self::with_bounds(min, max, capacity)
+        Self::new(Aabb { min, max }, capacity, None)
+    }
+
+    pub fn bounds(&self) -> Aabb {
+        self.world
+    }
+
+    /// 旧版は最初の setAabb まで未初期化。Rust では作成時の座標を返す。
+    pub fn aabb(&self, key: ProxyKey) -> Aabb {
+        self.requested[key.0 as usize]
+    }
+
+    /// Bullet 2.75 の unQuantize は 32 ビット版でも中間値を unsigned short に狭める。
+    /// 実際の座標を使う場合は aabb を参照する。
+    pub fn un_quantize(&self, key: ProxyKey) -> Aabb {
+        let handle = &self.handles[key.0 as usize];
+        let decode = |indices: [u32; 3], offset: u32| {
+            Vec3(std::array::from_fn(|axis| {
+                let pos = self.edges[axis][indices[axis] as usize].pos;
+                (pos + offset) as u16 as f32 / self.quantize.0[axis] + self.world.min.0[axis]
+            }))
+        };
+        Aabb {
+            min: decode(handle.min_edges, 0),
+            max: decode(handle.max_edges, 1),
+        }
+    }
+
+    /// 旧版と同様にコールバックの戻り値にかかわらず候補を列挙する。
+    /// DBVT がない場合は X 軸の上端を順にたどり、交差判定を呼び出し側に任せる。
+    pub fn ray_test(
+        &self,
+        from: Vec3,
+        inverse: Vec3,
+        signs: [usize; 3],
+        lambda_max: f32,
+        aabb: Aabb,
+        mut process: impl FnMut(ProxyKey) -> bool,
+    ) {
+        if let Some(tree) = &self.ray_tree {
+            tree.ray_test(from, inverse, signs, lambda_max, aabb, process);
+        } else {
+            for edge in &self.edges[0][1..self.edges[0].len() - 1] {
+                if edge.pos & 1 != 0 {
+                    process(ProxyKey(edge.handle));
+                }
+            }
+        }
     }
 
     pub fn capacity(&self) -> u32 {
@@ -146,11 +220,11 @@ impl AxisSweep32 {
 
     fn quantize(&self, point: Vec3, is_max: u32) -> [u32; 3] {
         std::array::from_fn(|i| {
-            let v = (point.0[i] - self.world_min.0[i]) * self.quantize.0[i];
+            let v = (point.0[i] - self.world.min.0[i]) * self.quantize.0[i];
             if v <= 0.0 {
                 is_max
-            } else if v >= SENTINEL as f32 {
-                (SENTINEL & MASK) | is_max
+            } else if v >= Self::SENTINEL as f32 {
+                (Self::SENTINEL & MASK) | is_max
             } else {
                 ((v as u32) & MASK) | is_max
             }
@@ -187,11 +261,14 @@ impl AxisSweep32 {
             group,
             mask,
         };
+        let requested = Aabb { min, max };
         if id as usize == self.handles.len() {
+            self.requested.push(requested);
             self.handles.push(handle);
             self.states.push(state);
             self.live.push(true);
         } else {
+            self.requested[id as usize] = requested;
             self.handles[id as usize] = handle;
             self.states[id as usize] = state;
             self.live[id as usize] = true;
@@ -209,7 +286,7 @@ impl AxisSweep32 {
                     handle: id,
                 },
                 Edge {
-                    pos: SENTINEL,
+                    pos: Self::SENTINEL,
                     handle: 0,
                 },
             ]);
@@ -232,7 +309,11 @@ impl AxisSweep32 {
                 &mut |_| {},
             );
         }
-        ProxyKey(id)
+        let key = ProxyKey(id);
+        if let Some(tree) = &mut self.ray_tree {
+            tree.insert(key, requested);
+        }
+        key
     }
 
     pub fn update(
@@ -264,23 +345,32 @@ impl AxisSweep32 {
                 self.sort(axis, emax, true, false, true, &mut release);
             }
         }
+        let old = &mut self.requested[key.0 as usize];
+        let requested = Aabb { min, max };
+        if let Some(tree) = &mut self.ray_tree {
+            tree.update_dynamic(key, *old, requested, 0.0);
+        }
+        *old = requested;
     }
 
     pub fn remove(&mut self, key: ProxyKey, mut release: impl FnMut(AlgorithmKey)) {
+        if let Some(tree) = &mut self.ray_tree {
+            tree.remove(key);
+        }
         self.cache.remove_proxy(key, &self.states, &mut release);
         for axis in 0..3 {
             self.handles[0].max_edges[axis] -= 2;
         }
         for axis in 0..3 {
             let max = self.handles[key.0 as usize].max_edges[axis];
-            self.edges[axis][max as usize].pos = SENTINEL;
+            self.edges[axis][max as usize].pos = Self::SENTINEL;
             self.sort(axis, max, true, true, false, &mut release);
             let min = self.handles[key.0 as usize].min_edges[axis];
-            self.edges[axis][min as usize].pos = SENTINEL;
+            self.edges[axis][min as usize].pos = Self::SENTINEL;
             self.sort(axis, min, false, true, false, &mut release);
             let end = self.active as usize * 2 - 1;
             self.edges[axis][end] = Edge {
-                pos: SENTINEL,
+                pos: Self::SENTINEL,
                 handle: 0,
             };
             self.edges[axis].truncate(end + 1);

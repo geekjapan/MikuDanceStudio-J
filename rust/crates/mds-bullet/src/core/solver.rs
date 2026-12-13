@@ -15,11 +15,13 @@ subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 
-use super::body::RigidBody;
+use super::body::{BodySnapshot, RigidBody};
 use super::contact_solver::{build_rows, ContactManifold, FrictionRow, NormalRow};
 use super::islands::IslandObject;
 use super::joint_coordinates::calculate_coordinates;
-use super::joint_rows::{generate_rows, JointBodySnapshot, JointRow, JointState, JointStep};
+use super::joint_rows::{
+    generate_rows, JointBodySnapshot, JointRow, JointRows, JointState, JointStep,
+};
 use super::math::{Transform, Vec3};
 
 /// Body indices refer to the slice passed to setup. Frames are body-local.
@@ -28,6 +30,31 @@ pub struct Joint {
     pub bodies: [usize; 2],
     pub frames: [Transform; 2],
     pub state: JointState,
+}
+
+/// Row-producing constraints share body slots, iterations and contact writeback.
+pub trait TypedConstraint {
+    fn bodies(&self) -> [usize; 2];
+    fn rows(&mut self, bodies: [BodySnapshot; 2], step: JointStep) -> JointRows;
+}
+
+impl TypedConstraint for Joint {
+    fn bodies(&self) -> [usize; 2] {
+        self.bodies
+    }
+    fn rows(&mut self, [a, b]: [BodySnapshot; 2], step: JointStep) -> JointRows {
+        let coordinates = calculate_coordinates(a.world, b.world, self.frames[0], self.frames[1]);
+        generate_rows(
+            coordinates.coordinates,
+            [a, b].map(|body| JointBodySnapshot {
+                origin: body.world.origin,
+                linear_velocity: body.linear_velocity,
+                angular_velocity: body.angular_velocity,
+            }),
+            step,
+            &mut self.state,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +250,19 @@ pub fn solve_group(
     selection: GroupSelection<'_>,
     dt: f32,
 ) -> Result<(), UninitializedSolverSlot> {
-    let mut solver = GroupSolver::setup(
+    solve_typed_group(workspace, objects, bodies, joints, manifolds, selection, dt)
+}
+
+pub(crate) fn solve_typed_group<C: TypedConstraint>(
+    workspace: &mut SolverWorkspace,
+    objects: &mut [IslandObject],
+    bodies: &mut [RigidBody],
+    joints: &mut [C],
+    manifolds: &mut [ContactManifold<'_>],
+    selection: GroupSelection<'_>,
+    dt: f32,
+) -> Result<(), UninitializedSolverSlot> {
+    let mut solver = GroupSolver::setup_constraints(
         workspace,
         objects,
         bodies,
@@ -233,7 +272,7 @@ pub fn solve_group(
         dt,
         SolverMode::Simd,
     )?;
-    solver.iterate(bodies, joints, |_, _| {})?;
+    solver.iterate_constraints(bodies, joints, |_, _| {})?;
     solver.writeback(bodies, manifolds);
     Ok(())
 }
@@ -256,6 +295,22 @@ impl<'a, 's> GroupSolver<'a, 's> {
         dt: f32,
         mode: SolverMode,
     ) -> Result<Self, UninitializedSolverSlot> {
+        Self::setup_constraints(
+            workspace, objects, bodies, joints, manifolds, selection, dt, mode,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn setup_constraints<C: TypedConstraint>(
+        workspace: &'a mut SolverWorkspace,
+        objects: &'a mut [IslandObject],
+        bodies: &[RigidBody],
+        joints: &mut [C],
+        manifolds: &mut [ContactManifold<'_>],
+        selection: GroupSelection<'s>,
+        dt: f32,
+        mode: SolverMode,
+    ) -> Result<Self, UninitializedSolverSlot> {
         assert_eq!(workspace.live_len, 0, "unfinished solver group");
         if !selection.joints.is_empty() || !selection.manifolds.is_empty() {
             workspace.append(SolverBody::FIXED);
@@ -270,27 +325,19 @@ impl<'a, 's> GroupSolver<'a, 's> {
         };
         for &index in selection.joints {
             let joint = &mut joints[index];
-            let [a, b] = joint.bodies.map(|i| bodies[i].snapshot());
-            let coordinates =
-                calculate_coordinates(a.world, b.world, joint.frames[0], joint.frames[1]);
-            let rows = generate_rows(
-                coordinates.coordinates,
-                [a, b].map(|body| JointBodySnapshot {
-                    origin: body.world.origin,
-                    linear_velocity: body.linear_velocity,
-                    angular_velocity: body.angular_velocity,
-                }),
+            let [a, b] = joint.bodies().map(|i| bodies[i].snapshot());
+            let rows = joint.rows(
+                [a, b],
                 JointStep {
                     fps: 1.0 / dt,
                     erp: 0.2,
                     iterations: 10,
                 },
-                &mut joint.state,
             );
             if rows.as_slice().is_empty() {
                 continue;
             }
-            let [a_id, b_id] = joint.bodies.map(|i| solver.bodies.get_or_init(bodies, i));
+            let [a_id, b_id] = joint.bodies().map(|i| solver.bodies.get_or_init(bodies, i));
             let ids = [a_id?, b_id?];
             for id in ids {
                 let body = solver.bodies.slot_mut(id);
@@ -313,8 +360,8 @@ impl<'a, 's> GroupSolver<'a, 's> {
                     bodies: ids,
                     joint_row: row,
                     angular_components: [
-                        product(ia, bodies[joint.bodies[0]].angular_factor()),
-                        product(ib, bodies[joint.bodies[1]].angular_factor()),
+                        product(ia, bodies[joint.bodies()[0]].angular_factor()),
+                        product(ib, bodies[joint.bodies()[1]].angular_factor()),
                     ],
                     diagonal_inverse,
                     rhs: row.positional_rhs * diagonal_inverse + velocity_error * diagonal_inverse,
@@ -362,6 +409,15 @@ impl<'a, 's> GroupSolver<'a, 's> {
         &mut self,
         bodies: &[RigidBody],
         joints: &[Joint],
+        observe: impl FnMut(&Self, SolveEvent),
+    ) -> Result<(), UninitializedSolverSlot> {
+        self.iterate_constraints(bodies, joints, observe)
+    }
+
+    pub fn iterate_constraints<C: TypedConstraint>(
+        &mut self,
+        bodies: &[RigidBody],
+        joints: &[C],
         mut observe: impl FnMut(&Self, SolveEvent),
     ) -> Result<(), UninitializedSolverSlot> {
         for iteration in 0..10 {
@@ -388,7 +444,7 @@ impl<'a, 's> GroupSolver<'a, 's> {
             }
             for &joint in self.selection.joints {
                 let constraint = &joints[joint];
-                let ids = constraint.bodies.map(|i| {
+                let ids = constraint.bodies().map(|i| {
                     self.bodies
                         .companion_id(i)
                         .or_else(|| (bodies[i].snapshot().inverse_mass == 0.0).then_some(0))
@@ -403,7 +459,7 @@ impl<'a, 's> GroupSolver<'a, 's> {
                     },
                 );
                 let [a_id, b_id] = constraint
-                    .bodies
+                    .bodies()
                     .map(|i| self.bodies.get_or_init(bodies, i));
                 let ids = [Some(a_id?), Some(b_id?)];
                 observe(

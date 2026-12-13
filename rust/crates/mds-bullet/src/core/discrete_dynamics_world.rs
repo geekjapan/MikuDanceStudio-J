@@ -6,7 +6,10 @@ use super::dbvt::DbvtPolicy;
 use super::discrete_collision_world::{DiscreteCollisionWorld, DynamicsParts};
 use super::islands::{IslandConstraint, SimulationIslands, SolverEvent};
 use super::math::{Transform, Vec3};
-use super::solver::{solve_group, GroupSelection, SolverWorkspace, UninitializedSolverSlot};
+use super::solver::{
+    solve_typed_group as solve_group, GroupSelection, SolverWorkspace, TypedConstraint,
+    UninitializedSolverSlot,
+};
 use super::time::{Step, StepClock};
 use super::world_objects::{BodyDesc, BodyHandle, JointDesc, Pose, WorldObjects};
 use super::InvalidArgument;
@@ -137,16 +140,32 @@ impl DynamicsState {
         dt: f32,
         observe: &mut impl FnMut(DynamicsEvent<'_>),
     ) -> Result<(), StepError> {
-        let (bodies, objects, joints, pairs, manifolds) = collision.dynamics_parts();
+        self.solve_registered(collision.dynamics_parts(), std::iter::empty(), dt, observe)
+    }
+
+    pub(crate) fn solve_registered<'a, C: TypedConstraint>(
+        &mut self,
+        parts: DynamicsParts<'a, impl Iterator<Item = [usize; 2]>, C>,
+        additional: impl Iterator<Item = super::contact_solver::ContactManifold<'a>>,
+        dt: f32,
+        observe: &mut impl FnMut(DynamicsEvent<'_>),
+    ) -> Result<(), StepError> {
+        let (bodies, objects, joints, pairs, manifolds) = parts;
         let constraints: Vec<_> = joints
             .iter()
             .map(|joint| IslandConstraint {
-                bodies: joint.bodies,
+                bodies: joint.bodies(),
             })
             .collect();
-        let island_manifolds: Vec<_> = manifolds.iter().map(|m| m.island_view()).collect();
+        let mut island_manifolds: Vec<_> = manifolds.iter().map(|m| m.island_view()).collect();
         self.islands.calculate(objects, pairs, &constraints);
         let mut contacts: Vec<_> = manifolds.iter_mut().map(|m| m.contact_view()).collect();
+        for contact in additional {
+            island_manifolds.push(super::islands::IslandManifold {
+                bodies: contact.bodies,
+            });
+            contacts.push(contact);
+        }
         let workspace = &mut self.solver;
         let mut result = Ok(());
         self.islands.solve_constraints(

@@ -56,6 +56,33 @@ pub struct Aabb {
 }
 
 impl Aabb {
+    pub(crate) fn ray_intersects(
+        self,
+        from: Vec3,
+        inverse: Vec3,
+        signs: [usize; 3],
+        lambda_max: f32,
+        aabb: Self,
+    ) -> bool {
+        let bounds = [self.min.add(aabb.min), self.max.add(aabb.max)];
+        let mut lo = (bounds[signs[0]].0[0] - from.0[0]) * inverse.0[0];
+        let mut hi = (bounds[1 - signs[0]].0[0] - from.0[0]) * inverse.0[0];
+        for i in 1..3 {
+            let l = (bounds[signs[i]].0[i] - from.0[i]) * inverse.0[i];
+            let h = (bounds[1 - signs[i]].0[i] - from.0[i]) * inverse.0[i];
+            if lo > h || l > hi {
+                return false;
+            }
+            if l > lo {
+                lo = l;
+            }
+            if h < hi {
+                hi = h;
+            }
+        }
+        lo < lambda_max && hi > 0.0
+    }
+
     pub fn merge(self, rhs: Self) -> Self {
         Self {
             min: Vec3(std::array::from_fn(|i| {
@@ -314,6 +341,29 @@ impl Dbvt {
         let n = self.find(key);
         self.update_leaf(n, self.node(n).volume, lookahead);
     }
+    /// btDbvtBroadphase::setAabb の動的な葉を処理する。離れた位置への移動では
+    /// 余白を付けず、交差したまま領域をはみ出した場合だけ予測分を加える。
+    pub fn update_dynamic(
+        &mut self,
+        key: ProxyKey,
+        old: Aabb,
+        mut requested: Aabb,
+        prediction: f32,
+    ) -> bool {
+        if !self.policy.intersects(self.volume(key), requested) {
+            self.update(key, requested);
+            return true;
+        }
+        let delta = requested.min.sub(old.min);
+        let mut velocity = old.max.sub(old.min).scale(0.5).scale(prediction);
+        for i in 0..3 {
+            if delta.0[i] < 0.0 {
+                velocity.0[i] = -velocity.0[i];
+            }
+        }
+        self.update_predicted(key, &mut requested, Some(velocity), Some(0.05))
+    }
+
     pub fn update_predicted(
         &mut self,
         key: ProxyKey,
@@ -346,6 +396,33 @@ impl Dbvt {
     }
     pub fn bounds(&self) -> Option<Aabb> {
         self.root.map(|root| self.node(root).volume)
+    }
+    /// Visit the selected depth range in child order, parents last,
+    /// without exposing internal node addresses.
+    pub fn visit_bounds(
+        &self,
+        min_depth: usize,
+        max_depth: usize,
+        mut visit: impl FnMut(Aabb, bool),
+    ) {
+        let Some(root) = self.root else {
+            return;
+        };
+        let mut stack = vec![(root, 0, false)];
+        while let Some((id, depth, expanded)) = stack.pop() {
+            let children = self.children(id);
+            if !expanded && depth < max_depth {
+                if let Some([a, b]) = children {
+                    stack.push((id, depth, true));
+                    stack.push((b, depth + 1, false));
+                    stack.push((a, depth + 1, false));
+                    continue;
+                }
+            }
+            if depth >= min_depth {
+                visit(self.node(id).volume, children.is_none());
+            }
+        }
     }
     pub fn leaf_count(&self) -> usize {
         self.leaves
@@ -696,25 +773,7 @@ impl Dbvt {
         mut process: impl FnMut(ProxyKey) -> bool,
     ) {
         self.query(
-            |v| {
-                let bounds = [v.min.add(aabb.min), v.max.add(aabb.max)];
-                let mut lo = (bounds[signs[0]].0[0] - from.0[0]) * inverse.0[0];
-                let mut hi = (bounds[1 - signs[0]].0[0] - from.0[0]) * inverse.0[0];
-                for i in 1..3 {
-                    let l = (bounds[signs[i]].0[i] - from.0[i]) * inverse.0[i];
-                    let h = (bounds[1 - signs[i]].0[i] - from.0[i]) * inverse.0[i];
-                    if lo > h || l > hi {
-                        return false;
-                    }
-                    if l > lo {
-                        lo = l;
-                    }
-                    if h < hi {
-                        hi = h;
-                    }
-                }
-                lo < lambda_max && hi > 0.0
-            },
+            |v| v.ray_intersects(from, inverse, signs, lambda_max, aabb),
             &mut |key| {
                 process(key);
             },

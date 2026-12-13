@@ -1,9 +1,11 @@
 //! MMD's ground plane, 32-bit axis sweep, and persistent dynamics solver.
 
+use crate::axis_sweep::AxisSweep32;
 use crate::core::discrete_dynamics_world::{DynamicsCollision, DynamicsState, StepError};
 use crate::core::mmd_collision_world::MmdCollisionWorld;
 use crate::math::{Quat, Transform, Vec3};
 use crate::mmd_step_clock::{FIXED_STEP, MAX_SUBSTEPS};
+use crate::raycast::{Ray, RayHit};
 use crate::world_objects::{BodyDesc, BodyHandle, JointDesc};
 use crate::{InvalidArgument, MmdStepClock};
 
@@ -24,6 +26,20 @@ impl Default for MmdWorld {
 }
 
 impl MmdWorld {
+    /// 旧版と同じレイ用 DBVT を有効にする。接触ペアだけが必要な場合は既定で省く。
+    pub fn with_ray_acceleration() -> Self {
+        Self {
+            collision: MmdCollisionWorld::with_sweep(AxisSweep32::new_mmd()),
+            dynamics: DynamicsState::default(),
+            clock: MmdStepClock::default(),
+        }
+    }
+
+    /// filter はレイのグループとマスク。床のグループは i16::MIN。
+    pub fn ray_test(&self, from: Vec3, to: Vec3, filter: [i16; 2]) -> Option<RayHit> {
+        Ray::new(from, to).closest(self.collision.objects(), self.collision.sweep(), filter)
+    }
+
     pub fn create_body(
         &mut self,
         desc: BodyDesc,

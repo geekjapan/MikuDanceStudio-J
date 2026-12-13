@@ -132,7 +132,7 @@ pub struct WorldObjects {
     free_slots: Vec<usize>,
     bodies: Vec<RigidBody>,
     objects: Vec<IslandObject>,
-    data: Vec<BodyData>,
+    pub(crate) data: Vec<BodyData>,
     non_static: Vec<usize>,
     joints: Vec<Joint>,
     joint_data: Vec<JointData>,
@@ -521,6 +521,11 @@ impl WorldObjects {
             public_kinematic: kinematic,
             hashed: kinematic || mass > 0.0,
         });
+        self.body_handle(index)
+    }
+
+    pub(crate) fn body_handle(&self, index: usize) -> BodyHandle {
+        let slot = self.data[index].slot;
         BodyHandle {
             world: self.identity,
             slot,
@@ -610,6 +615,11 @@ impl WorldObjects {
         if !self.mmd || index == 0 || self.joints.iter().any(|j| j.bodies.contains(&index)) {
             return Err(InvalidArgument);
         }
+        self.remove_unconstrained_body(body, index);
+        Ok(index)
+    }
+
+    pub(crate) fn remove_unconstrained_body(&mut self, body: BodyHandle, index: usize) {
         if let Some(pos) = self.non_static.iter().position(|&i| i == index) {
             self.non_static.swap_remove(pos);
         }
@@ -631,7 +641,6 @@ impl WorldObjects {
                 }
             }
         }
-        Ok(index)
     }
 
     pub(crate) fn remove_mmd_joint(&mut self, uid: i32) -> bool {

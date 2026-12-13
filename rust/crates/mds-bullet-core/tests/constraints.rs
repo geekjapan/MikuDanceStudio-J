@@ -47,9 +47,12 @@ fn point() -> Constraint {
         impulse_clamp: 0.375,
     }
 }
-fn compare(name: &str, mut c: Constraint) {
+fn compare(name: &str, c: Constraint) {
+    compare_at(name, c, bodies());
+}
+fn compare_at(name: &str, mut c: Constraint, pair: [RigidBody; 2]) {
     let rows = c.rows(
-        bodies().each_ref().map(RigidBody::snapshot),
+        pair.each_ref().map(RigidBody::snapshot),
         JointStep {
             fps: 60.,
             erp: 0.2,
@@ -155,4 +158,72 @@ fn mixed_constraints_share_solver_slots_and_write_back() {
             .length()
             < 1e-5
     );
+}
+
+fn tilted() -> [RigidBody; 2] {
+    let mut pair = bodies();
+    let mut world = pair[1].snapshot().world;
+    world.basis = Basis::from_rotation(Quat::from_axis_angle(X, 0.375));
+    pair[1].set_center_of_mass_transform(world);
+    pair
+}
+
+#[test]
+fn slider_rows_match_legacy() {
+    use mds_bullet_core::constraints::Slider;
+    let mut s = Slider::new(IDS, frames(), true);
+    compare("slider", Constraint::Slider(s));
+    s.linear.enabled = true;
+    s.linear.max_motor_force = 0.125;
+    s.linear.target_velocity = 0.5;
+    s.angular.enabled = true;
+    s.angular.target_velocity = -0.25;
+    s.angular.max_motor_force = 0.25;
+    s.angular.lower = -1.;
+    s.angular.upper = 1.;
+    compare("slidermotor", Constraint::Slider(s));
+    let mut r = Slider::new(IDS, frames(), false);
+    r.linear.lower = -0.25;
+    r.linear.upper = 0.25;
+    r.angular.lower = -0.1;
+    r.angular.upper = 0.1;
+    r.limit_damping = [0.5, 0.25];
+    compare_at("sliderlimit", Constraint::Slider(r), tilted());
+}
+#[test]
+fn linear_pair_and_single_bilateral_match_legacy() {
+    use mds_bullet_core::constraints::pair::{
+        resolve_single_bilateral, LinearContact, Solve2LinearConstraint,
+    };
+    let bodies = tilted().each_ref().map(RigidBody::snapshot);
+    let [a, b] = frames().map(|t| t.origin);
+    let contacts = [
+        LinearContact {
+            normal: X,
+            depth: 0.4,
+            relative: [a, b],
+        },
+        LinearContact {
+            normal: Z,
+            depth: -0.2,
+            relative: [b, a],
+        },
+    ];
+    let solve = Solve2LinearConstraint {
+        tau: 0.3,
+        damping: 0.8,
+    };
+    let values = solve
+        .unilateral(bodies, contacts)
+        .into_iter()
+        .chain(solve.bilateral(bodies, contacts))
+        .chain([resolve_single_bilateral(bodies, [a, b], Z)]);
+    let line = include_str!("fixtures/constraints.txt")
+        .lines()
+        .find(|line| line.starts_with("solve2 "))
+        .unwrap();
+    assert_eq!(line.split_whitespace().count(), 6);
+    for (value, hex) in values.zip(line.split_whitespace().skip(1)) {
+        assert_eq!(value.to_bits(), u32::from_str_radix(hex, 16).unwrap());
+    }
 }

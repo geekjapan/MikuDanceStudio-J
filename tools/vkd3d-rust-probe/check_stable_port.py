@@ -68,6 +68,13 @@ def build(root, out):
     return driver
 
 
+def verify_compiled_inputs(root, target):
+    verifier = target / "verify-port-inputs"
+    subprocess.run(["rustc", "+1.95.0", "--edition=2024", "-O", HERE / "verify_port_inputs.rs",
+                    "-o", verifier], check=True, timeout=120)
+    subprocess.run([verifier, root, target], check=True, timeout=60)
+
+
 def compare(driver, native, out, reverse):
     result = shader_matrix.compare(driver, native, out, run)
     checks = result["cases"] + result["negative_controls"]
@@ -110,6 +117,7 @@ def main():
         target = out / label
         require(verify(root) == inputs, label)
         driver = build(root, target)
+        verify_compiled_inputs(root, target)
         require(verify(root) == inputs, label)
         compare(driver, native, target, label == "working")
         print(f"{label}: 24 units, 23 exports, 48 matches, 2 expected rejections")

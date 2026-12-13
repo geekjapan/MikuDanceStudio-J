@@ -1,0 +1,54 @@
+name: Exact CMP translation input diagnostic
+
+on:
+  push:
+    branches: [w4-shader-cmp-input-review-fix]
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/vkd3d-cmp-input.yml
+      - tools/vkd3d-rust-probe/*cmp*
+      - tools/vkd3d-rust-probe/verify_port_inputs.rs
+      - rust/ports/vkd3d-shader/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  finite-input-boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      CXX: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and native comparison tools
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends gcc-13 make bison flex libjson-perl xz-utils
+      - name: Validate the input checks and the Rust dependency reader
+        run: |
+          cd tools/vkd3d-rust-probe
+          rustc +1.95.0 --edition=2024 --test verify_port_inputs.rs -o "$RUNNER_TEMP/input-tests"
+          "$RUNNER_TEMP/input-tests"
+          python3 -B -m unittest test_cmp_input test_cmp_sequencing test_stable_port
+          python3 -BO -m unittest test_cmp_input test_cmp_sequencing test_stable_port
+      - name: Compare both operand orders and the original GCC build
+        run: python3 -B tools/vkd3d-rust-probe/check_cmp_orders.py "$RUNNER_TEMP/orders"
+      - name: Retain paired results and controls
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: vkd3d-cmp-input-boundary
+          path: |
+            ${{ runner.temp }}/orders/orders.json
+            ${{ runner.temp }}/orders/*/matrix/
+            ${{ runner.temp }}/orders/*/original/matrix/
+          retention-days: 7
+          if-no-files-found: error

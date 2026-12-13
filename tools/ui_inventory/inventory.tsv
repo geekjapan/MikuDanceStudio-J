@@ -1,10 +1,10 @@
 id	kind	label_ja	label_en	cpp_handler	area	rust
 menu:204	menu	新規(&N)	new(&N)	src/window/command_dispatch.cpp:455	file	ui::file::new_scene
-menu:205	menu	開く(&O)	open(&O)	src/window/command_dispatch.cpp:458	file	
+menu:205	menu	開く(&O)	open(&O)	src/window/command_dispatch.cpp:458	file	ui::file::open
 menu:207	menu	上書き保存(&S)	save(&S)	src/window/command_dispatch.cpp:464	file	ui::file::save
 menu:208	menu	名前を付けて保存(&A)	save as(&A)	src/window/command_dispatch.cpp:478	file	ui::file::save_as
-menu:223	menu	AVIファイルに出力(&V)	render to AVI file(&V)	src/window/command_file_menu.cpp:1183	file	
-menu:276	menu	画像ファイルに出力(&B)	render to picture file(&B)	src/window/command_view_menu.cpp:1243	file	
+menu:223	menu	AVIファイルに出力(&V)	render to AVI file(&V)	src/window/command_file_menu.cpp:1183	file	ui::file::record
+menu:276	menu	画像ファイルに出力(&B)	render to picture file(&B)	src/window/command_view_menu.cpp:1243	file	ui::file::render_picture
 menu:202	menu	ポーズデータ読込(&P)	load pose data(&P)	src/window/command_dispatch.cpp:449	file	ui::file::load_pose
 menu:203	menu	ポーズデータ保存(&Q)	save pose data(&Q)	src/window/command_dispatch.cpp:452	file	ui::file::save_pose
 menu:209	menu	モーションデータ読込(&M)	load motion data(&M)	src/window/command_dispatch.cpp:481	file	ui::file::load_motion
@@ -14,7 +14,7 @@ menu:284	menu	ﾌﾚｰﾑ移動時WAVを鳴らす(&F)	play WAV with frame(&F)	s
 menu:297	menu	WAVファイルを鳴らさない(&D)	not play WAV file(&D)	src/window/command_view_menu.cpp:1679	file	ui::file::toggle_wave_muted
 menu:301	menu	ﾃﾞﾌｫﾙﾄﾌｫﾙﾀﾞを前回位置とする(&E)	set default folder to previous(&E)	src/window/command_view_menu.cpp:1849	file	ui::file::toggle_previous_folder
 menu:200	menu	終了(&X)	Exit(&X)	src/window/command_dispatch.cpp:413	file	ui::file::exit
-menu:300	menu	ボーン・カメラ数値入力(&O)	bone camera numeric input(&O)	src/window/command_view_menu.cpp:1740	edit	
+menu:300	menu	ボーン・カメラ数値入力(&O)	bone camera numeric input(&O)	src/window/command_view_menu.cpp:1740	edit	ui::edit::numeric_input
 menu:302	menu	ボーン・カメラ角度0化(&Z)	bone camera angle initialize(&Z)	src/window/command_view_menu.cpp:1864	edit	ui::edit::reset_rotation
 menu:222	menu	不要ﾌﾚｰﾑ削除(&D)	delete unused frame(&D)	src/window/command_file_menu.cpp:1118	edit	ui::edit::remove_unused
 menu:237	menu	ｶﾒﾗﾌﾚｰﾑすべて選択(&C)	select all camera frame(&C)	src/window/command_file_menu.cpp:1964	edit	ui::edit::select_camera
@@ -35,26 +35,26 @@ menu:251	menu	ﾎﾞｰﾝﾌﾚｰﾑ位置角度補正(Rｷｰ)	multiply of bo
 menu:252	menu	表情大きさ補正(&T)	multiply of facial expression(&T)	src/window/command_view_menu.cpp:814	edit	ui::edit::multiply_morph
 menu:219	menu	ｾﾝﾀｰ位置ﾊﾞｲｱｽ付加(&B)	apply center position bias(&B)	src/window/command_file_menu.cpp:1042	edit	ui::edit::center_bias
 menu:212	menu	出力サイズ(&O)	screen size(&O)	src/window/command_file_menu.cpp:1008	view	ui::view::screen_size
-menu:280	menu	別窓(&W)	separate window(&W)	src/window/command_view_menu.cpp:1367	view	
-menu:281	menu	別窓最前列表示(&F)	to the fore(&F)	src/window/command_view_menu.cpp:1380	view	
+menu:280	menu	別窓(&W)	separate window(&W)	src/window/command_view_menu.cpp:1367	view	ui::view::update
+menu:281	menu	別窓最前列表示(&F)	to the fore(&F)	src/window/command_view_menu.cpp:1380	view	ui::view::update
 menu:247	menu	ﾓﾃﾞﾙ編集時ｶﾒﾗ･照明追従(&C)	camera & lighting tracking(&C)	src/window/command_file_menu.cpp:1769	view	ui::view::toggle_follow_camera
-menu:211	menu	情報表示(&D)	information display(&D)	src/window/command_dispatch.cpp:487	view	
-menu:215	menu	座標軸表示(&G)	display coordinate axis(&G)	src/window/command_dispatch.cpp:528	view	
-menu:221	menu	地面影表示(&S)	display ground shadow(&S)	src/window/command_file_menu.cpp:1095	view	
-menu:248	menu	地面影色設定(&X)	ground shadow color(&X)	src/window/command_file_menu.cpp:2097	view	
-menu:254	menu	地面影色透明化(&T)	transparent ground shadow(&T)	src/window/command_view_menu.cpp:853	view	
-menu:214	menu	半透明化(Vｷｰ)	character transparent mode(V_key)	src/window/command_dispatch.cpp:514	view	
-menu:283	menu	モデル非表示(&A)	character Non-display mode(&A)	src/window/command_view_menu.cpp:1413	view	
+menu:211	menu	情報表示(&D)	information display(&D)	src/window/command_dispatch.cpp:487	view	Command::SetViewOption
+menu:215	menu	座標軸表示(&G)	display coordinate axis(&G)	src/window/command_dispatch.cpp:528	view	Command::SetViewOption
+menu:221	menu	地面影表示(&S)	display ground shadow(&S)	src/window/command_file_menu.cpp:1095	view	Command::SetViewOption
+menu:248	menu	地面影色設定(&X)	ground shadow color(&X)	src/window/command_file_menu.cpp:2097	view	ui::view::open_shadow_color
+menu:254	menu	地面影色透明化(&T)	transparent ground shadow(&T)	src/window/command_view_menu.cpp:853	view	Command::SetViewOption
+menu:214	menu	半透明化(Vｷｰ)	character transparent mode(V_key)	src/window/command_dispatch.cpp:514	view	ui::view::update
+menu:283	menu	モデル非表示(&A)	character Non-display mode(&A)	src/window/command_view_menu.cpp:1413	view	ui::view::update
 menu:253	menu	エッジ太さ(&E)	thickness of edge line(&E)	src/window/command_view_menu.cpp:832	view	ui::view::open_edge_thickness
 menu:286	menu	エッジ色(&B)	edge line color(&B)	src/window/command_view_menu.cpp:1464	view	ui::view::open_outline_color
-menu:277	menu	アンチエイリアス(&H)	anti-aliasing(&H)	src/window/command_view_menu.cpp:1327	view	
-menu:298	menu	ミップマップ(異方性フィルタ)(&M)	mipmap(anisotropic)(&M)	src/window/command_view_menu.cpp:1696	view	
-menu:279	menu	セルフシャドウ表示(&P)	self-shadow(&P)	src/window/command_view_menu.cpp:1352	view	
-menu:287	menu	ワイヤーフレーム表示(&R)	wire frame(&R)	src/window/command_view_menu.cpp:1500	view	
+menu:277	menu	アンチエイリアス(&H)	anti-aliasing(&H)	src/window/command_view_menu.cpp:1327	view	ui::view::update
+menu:298	menu	ミップマップ(異方性フィルタ)(&M)	mipmap(anisotropic)(&M)	src/window/command_view_menu.cpp:1696	view	ui::view::update
+menu:279	menu	セルフシャドウ表示(&P)	self-shadow(&P)	src/window/command_view_menu.cpp:1352	view	Command::SetViewOption
+menu:287	menu	ワイヤーフレーム表示(&R)	wire frame(&R)	src/window/command_view_menu.cpp:1500	view	ui::view::update
 menu:290	menu	フルスクリーン表示(Alt+Enter)	full screen(Alt+Enter)	src/window/command_view_menu.cpp:1540	view	ui::view::toggle_fullscreen
-menu:234	menu	fps無制限	fps no limit	src/window/command_file_menu.cpp:1913	view	
-menu:235	menu	30fps制限	max fps restricted to 30fps	src/window/command_file_menu.cpp:1920	view	
-menu:236	menu	60fps制限	max fps restricted to 60fps	src/window/command_file_menu.cpp:1927	view	
+menu:234	menu	fps無制限	fps no limit	src/window/command_file_menu.cpp:1913	view	Command::SetFpsLimit
+menu:235	menu	30fps制限	max fps restricted to 30fps	src/window/command_file_menu.cpp:1920	view	Command::SetFpsLimit
+menu:236	menu	60fps制限	max fps restricted to 60fps	src/window/command_file_menu.cpp:1927	view	Command::SetFpsLimit
 menu:299	menu	省エネモード	save CPU power	src/window/command_view_menu.cpp:1715	view	ui::view::update
 menu:249	menu	アクセサリ編集(&S)	accessories edit(&A)	src/window/command_file_menu.cpp:2117	background	dlg:IDD_ACCESSORY_ORDER
 menu:288	menu	モデル描画順(&O)	model draw order(&O)	src/window/command_view_menu.cpp:1515	background	dlg:IDD_MODEL_DRAW_ORDER
@@ -64,10 +64,10 @@ menu:213	menu	背景AVIファイル読込(&L)	load background AVI file(&L)	src/w
 menu:232	menu	背景画像ファイル読込(&R)	load background picture file(&R)	src/window/command_file_menu.cpp:1829	background	ui::background::load_picture
 menu:216	menu	背景AVI表示(&A)	show background AVI file(&A)	src/window/command_dispatch.cpp:541	background	ui::background::show_movie
 menu:233	menu	背景画像表示(&P)	show background picture file(&P)	src/window/command_file_menu.cpp:1893	background	ui::background::show_picture
-menu:243	menu	ｽｸﾘｰﾝ用ｷｬﾌﾟﾁｬOFF(&V)	screen capture mode OFF(&V)	src/window/command_file_menu.cpp:2053	background	
-menu:244	menu	ON･モード１(全画面) (&M)	ON.mode01(&M)	src/window/command_file_menu.cpp:2063	background	
-menu:245	menu	ON･モード２(4:3比率) (&N)	ON.mode02(&N)	src/window/command_file_menu.cpp:2072	background	
-menu:246	menu	ON･モード３(背景AVI) (&B)	ON.mode03(&B)	src/window/command_file_menu.cpp:2081	background	
+menu:243	menu	ｽｸﾘｰﾝ用ｷｬﾌﾟﾁｬOFF(&V)	screen capture mode OFF(&V)	src/window/command_file_menu.cpp:2053	background	ui::background::capture
+menu:244	menu	ON･モード１(全画面) (&M)	ON.mode01(&M)	src/window/command_file_menu.cpp:2063	background	ui::background::capture
+menu:245	menu	ON･モード２(4:3比率) (&N)	ON.mode02(&N)	src/window/command_file_menu.cpp:2072	background	ui::background::capture
+menu:246	menu	ON･モード３(背景AVI) (&B)	ON.mode03(&B)	src/window/command_file_menu.cpp:2081	background	ui::background::capture
 menu:226	menu	リップフレーム全て削除	delete all mouse frame	src/window/command_file_menu.cpp:1323	expression	ui::expression::delete_lip
 menu:224	menu	vsqによるリップシンク	lip-sync with .VSQ file	src/window/command_file_menu.cpp:1147	expression	ui::expression::load_vsq
 menu:225	menu	リップフレーム時間シフト	time shifting mouse frame	src/window/command_file_menu.cpp:1242	expression	ui::expression::shift_lip
@@ -89,17 +89,17 @@ menu:273	menu	物理影響ボーン選択(&B)	select physical bone(&B)	src/windo
 menu:274	menu	全ての物理ONフレーム(X印)選択(&X)	select physics ON frame(X mark)(&X)	src/window/command_view_menu.cpp:1208	physics	ui::physics::select_physics_on_frames
 menu:275	menu	物理ON/OFFフレーム変換(&C)	change physics ON/OFF frame(&C)	src/window/command_view_menu.cpp:1222	physics	ui::physics::frame_conversion
 menu:267	menu	物理エンジンについて(&A)	about physical engine(&A)	src/window/command_view_menu.cpp:1135	physics	ui::physics::about
-menu:291	menu	Kinect(&K)	Kinect(&K)	src/window/command_view_menu.cpp:1550	mocap	
+menu:291	menu	Kinect(&K)	Kinect(&K)	src/window/command_view_menu.cpp:1550	mocap	ui::mocap::kinect
 menu:292	menu	ｷｬﾌﾟﾁｬ(&C)	capture(&C)	src/window/command_view_menu.cpp:1565	mocap	ui::mocap::record
 menu:293	menu	左右反転(&R)	L-R reversing(&R)	src/window/command_view_menu.cpp:1594	mocap	ui::mocap::toggle
 menu:294	menu	ﾛｽﾄﾎﾞｰﾝ初期化(&L)	initialize lost bone(&L)	src/window/command_view_menu.cpp:1605	mocap	ui::mocap::toggle
-menu:295	menu	赤人表示(&D)	display red man(&D)	src/window/command_view_menu.cpp:1617	mocap	
-menu:296	menu	oniﾌｧｲﾙ読込(&O)	load oni-file(&O)	src/window/command_view_menu.cpp:1638	mocap	
+menu:295	menu	赤人表示(&D)	display red man(&D)	src/window/command_view_menu.cpp:1617	mocap	ui::mocap::toggle
+menu:296	menu	oniﾌｧｲﾙ読込(&O)	load oni-file(&O)	src/window/command_view_menu.cpp:1638	mocap	ui::mocap::load_oni
 menu:260	menu	English Mode(&E)	Japanese Mode(&J)	src/window/command_view_menu.cpp:923	help	ui::help::toggle_language
 menu:259	menu	英語名編集(&E)	edit English name(&E)	src/window/command_view_menu.cpp:903	help	ui::help::open_dialog
 menu:261	menu	ﾄｩｰﾝﾃｸｽﾁｬ変更(&T)	toon texture(&T)	src/window/command_view_menu.cpp:936	help	ui::help::open_dialog
-menu:262	menu	物理演算編集(&B)	physics model(&B)	src/window/command_view_menu.cpp:963	help	
-menu:263	menu	拡張モデル保存(&P)	save enhanced model(&P)	src/window/command_view_menu.cpp:989	help	
+menu:262	menu	物理演算編集(&B)	physics model(&B)	src/window/command_view_menu.cpp:963	help	dlg:IDD_PHYSICS_MODEL
+menu:263	menu	拡張モデル保存(&P)	save enhanced model(&P)	src/window/command_view_menu.cpp:989	help	ui::help::save_enhanced_model
 menu:278	menu	ﾃｸｽﾁｬ読直し(&R)	restore texture(&R)	src/window/command_view_menu.cpp:1343	help	ui::help::reload_textures
 menu:201	menu	ﾊﾞｰｼﾞｮﾝ情報(&I)	About(&A)	src/window/command_dispatch.cpp:418	help	ui::help::about
 ctl:400	button	元に戻す	undo	src/window/command_frame_edit.cpp:1382	timeline	Command::UndoButton
@@ -144,7 +144,7 @@ ctl:438	button	登　録	register	src/window/command_frame_edit.cpp:1548	model-p
 ctl:439	checkbox	<kModelVisibleCheckbox>	<kModelVisibleCheckbox>	src/window/command_frame_edit.cpp:1566	model-panel	ui::model_panel::flip
 ctl:440	toggle	影	shadow	src/window/command_frame_edit.cpp:1577	model-panel	ui::model_panel::flip
 ctl:441	toggle	加算	Add-syn	src/window/command_frame_edit.cpp:1585	model-panel	ui::model_panel::flip
-ctl:442	button	外	OP	src/window/command_frame_edit.cpp:1655	model-panel	
+ctl:442	button	外	OP	src/window/command_frame_edit.cpp:1655	model-panel	ui::model_panel::open_outside_parent
 ctl:443	combo	<kIkChainCombo>	<kIkChainCombo>	~src/window/command_dispatch.cpp:153	model-panel	ui::model_panel::show
 ctl:444	radio	<kIkOnRadio>	<kIkOnRadio>	src/window/command_frame_edit.cpp:1598	model-panel	ui::model_panel::ik
 ctl:445	radio	<kIkOffRadio>	<kIkOffRadio>	src/window/command_frame_edit.cpp:1608	model-panel	ui::model_panel::ik
@@ -152,11 +152,11 @@ ctl:446	toggle	パース	perspect	src/window/command_frame_edit.cpp:1627	camera-
 ctl:447	slider	<kFovSlider>	<kFovSlider>	~src/window/ui_hscroll.cpp:232	camera-panel	ui::camera_panel::set_fov
 ctl:448	edit	<kFovEdit>	<kFovEdit>	~src/window/ui_edit_commit.cpp:324	camera-panel	ui::camera_panel::commit_fov
 ctl:449	combo	<kMainComboNormal>	<kMainComboNormal>	~src/window/command_dispatch.cpp:210	bone-panel	ui::bone_panel::set_camera_parent_model
-ctl:450	combo	<kBoneRegisterCombo>	<kBoneRegisterCombo>	~src/window/command_dispatch.cpp:213	bone-panel	
+ctl:450	combo	<kBoneRegisterCombo>	<kBoneRegisterCombo>	~src/window/command_dispatch.cpp:213	bone-panel	ui::bone_panel::set_camera_parent_bone
 ctl:451	button	初期化	reset	src/window/command_panel_toggles.cpp:331	camera-panel	ui::camera_panel::reset
 ctl:452	button	登　録	register	src/window/command_panel_toggles.cpp:391	camera-panel	ui::camera_panel::register
-ctl:453	button	－	-	src/window/command_panel_toggles.cpp:357	camera-panel	
-ctl:454	button	＋	+	src/window/command_panel_toggles.cpp:358	camera-panel	
+ctl:453	button	－	-	src/window/command_panel_toggles.cpp:357	camera-panel	Command::SetPanelExpanded
+ctl:454	button	＋	+	src/window/command_panel_toggles.cpp:358	camera-panel	Command::SetPanelExpanded
 ctl:455	slider	<kLightColorSliderR>	<kLightColorSliderR>	~src/window/ui_hscroll.cpp:168	light-panel	ui::light_panel::color_slider
 ctl:456	slider	<kLightColorSliderG>	<kLightColorSliderG>	~src/window/ui_hscroll.cpp:179	light-panel	ui::light_panel::color_slider
 ctl:457	slider	<kLightColorSliderB>	<kLightColorSliderB>	~src/window/ui_hscroll.cpp:190	light-panel	ui::light_panel::color_slider
@@ -171,8 +171,8 @@ ctl:465	edit	<kLightDirEditY>	<kLightDirEditY>	~src/window/ui_edit_commit.cpp:30
 ctl:466	edit	<kLightDirEditZ>	<kLightDirEditZ>	~src/window/ui_edit_commit.cpp:310	light-panel	ui::light_panel::direction_edit
 ctl:467	button	初期化	reset	src/window/command_panel_toggles.cpp:405	light-panel	ui::light_panel::reset
 ctl:468	button	登　 録	register	src/window/command_panel_toggles.cpp:459	light-panel	ui::light_panel::register
-ctl:469	button	－	-	src/window/command_panel_toggles.cpp:359	light-panel	
-ctl:470	button	＋	+	src/window/command_panel_toggles.cpp:360	light-panel	
+ctl:469	button	－	-	src/window/command_panel_toggles.cpp:359	light-panel	Command::SetPanelExpanded
+ctl:470	button	＋	+	src/window/command_panel_toggles.cpp:360	light-panel	Command::SetPanelExpanded
 ctl:471	combo	<kAccessoryCombo>	<kAccessoryCombo>	~src/window/command_dispatch.cpp:170	accessory-panel	ui::accessory_panel::select
 ctl:472	button	読　込	load	src/window/command_panel_toggles.cpp:473	accessory-panel	ui::accessory_panel::load
 ctl:473	button	削　除	delete	src/window/command_panel_toggles.cpp:523	accessory-panel	ui::accessory_panel::delete
@@ -190,8 +190,8 @@ ctl:484	edit	<kAccScaleEdit>	<kAccScaleEdit>	~src/window/ui_edit_commit.cpp:358	
 ctl:485	edit	<kAccOpacityEdit>	<kAccOpacityEdit>	~src/window/ui_edit_commit.cpp:360	accessory-panel	ui::accessory_panel::set_field
 ctl:486	checkbox	<kAccessoryShadowCheckbox>	<kAccessoryShadowCheckbox>	src/window/command_panel_toggles.cpp:568	accessory-panel	ui::accessory_panel::toggle_shadow
 ctl:487	button	登　 録	register	src/window/command_panel_toggles.cpp:590	accessory-panel	ui::accessory_panel::register
-ctl:488	button	－	-	src/window/command_panel_toggles.cpp:361	accessory-panel	
-ctl:489	button	＋	+	src/window/command_panel_toggles.cpp:362	accessory-panel	
+ctl:488	button	－	-	src/window/command_panel_toggles.cpp:361	accessory-panel	Command::SetPanelExpanded
+ctl:489	button	＋	+	src/window/command_panel_toggles.cpp:362	accessory-panel	Command::SetPanelExpanded
 ctl:490	radio	選　択	select	src/window/command_panel_toggles.cpp:612	bone-panel	ui::bone_panel::edit_mode
 ctl:491	radio	BOX選択	BOX-sel	src/window/command_panel_toggles.cpp:622	bone-panel	ui::bone_panel::edit_mode
 ctl:492	radio	移　動	move	src/window/command_panel_toggles.cpp:632	bone-panel	ui::bone_panel::edit_mode
@@ -204,8 +204,8 @@ ctl:498	button	反転ﾍﾟｰｽﾄ	revers	src/window/command_panel_toggles.cpp
 ctl:499	toggle	物 理	physics	~src/model/model_keyframe_edit.cpp:277	physics	ui::physics::toggle_checkbox
 ctl:500	button	登　録	register	src/window/command_frame_register.cpp:375	bone-panel	ui::bone_panel::register
 ctl:501	button	<kSelectUnregisteredBonesButton>	unregisted	src/window/command_frame_register.cpp:399	bone-panel	ui::bone_panel::select_unregistered
-ctl:502	button	－	-	src/window/command_frame_register.cpp:423	bone-panel	
-ctl:503	button	＋	+	src/window/command_frame_register.cpp:427	bone-panel	
+ctl:502	button	－	-	src/window/command_frame_register.cpp:423	bone-panel	Command::SetPanelExpanded
+ctl:503	button	＋	+	src/window/command_frame_register.cpp:427	bone-panel	Command::SetPanelExpanded
 ctl:504	combo	<kMorphCombo0>	<kMorphCombo0>	~src/window/command_dispatch.cpp:356	morph-panel	ui::morph_panel::pick
 ctl:505	slider	<kMorphSlider0>	<kMorphSlider0>	~src/window/ui_hscroll.cpp:158	morph-panel	ui::morph_panel::slide
 ctl:506	edit	<kMorphEdit0>	<kMorphEdit0>	~src/window/ui_edit_commit.cpp:415	morph-panel	ui::morph_panel::commit
@@ -230,13 +230,13 @@ ctl:524	button	登録	register	src/window/command_frame_register.cpp:496	morph-p
 ctl:525	button	登録	register	src/window/command_frame_register.cpp:497	morph-panel	ui::morph_panel::register
 ctl:526	button	登録	register	src/window/command_frame_register.cpp:498	morph-panel	ui::morph_panel::register
 ctl:527	button	登録	register	src/window/command_frame_register.cpp:499	morph-panel	ui::morph_panel::register
-ctl:528	button	－	-	src/window/command_frame_register.cpp:546	morph-panel	
-ctl:529	button	＋	+	src/window/command_frame_register.cpp:550	morph-panel	
+ctl:528	button	－	-	src/window/command_frame_register.cpp:546	morph-panel	Command::SetPanelExpanded
+ctl:529	button	＋	+	src/window/command_frame_register.cpp:550	morph-panel	Command::SetPanelExpanded
 ctl:530	checkbox	<kPhysicsFrameCheckbox>	<kPhysicsFrameCheckbox>	src/window/command_frame_register.cpp:556	physics	ui::physics::toggle_auto_interpolation
 ctl:531	checkbox	<kCameraRefBoneCheckbox>	<kCameraRefBoneCheckbox>	src/window/command_frame_register.cpp:560	camera-panel	ui::camera_panel::toggle_reference
 ctl:532	button	>.	>.	src/window/command_frame_register.cpp:582	timeline	ui::timeline::next_keyframe
 ctl:533	button	.<	.<	src/window/command_frame_register.cpp:585	timeline	ui::timeline::previous_keyframe
-ctl:534	slider	<kFrameVolumeSlider>	<kFrameVolumeSlider>	src/window/command_frame_register.cpp:590	view	
+ctl:534	slider	<kFrameVolumeSlider>	<kFrameVolumeSlider>	src/window/command_frame_register.cpp:590	view	ui::view::set_frame_volume
 ctl:535	toggle	追従	track	src/window/command_frame_register.cpp:594	camera-panel	ui::camera_panel::toggle_follow
 ctl:536	button	モデル編	To model|camera	src/window/command_frame_register.cpp:636	model-panel	ui::model_panel::mode_toggle
 ctl:537	button	X	X	src/window/command_frame_register.cpp:655	camera-panel	ui::camera_panel::reset_x
@@ -253,13 +253,13 @@ ctl:547	edit	<kReadoutRotXEdit>	<kReadoutRotXEdit>	src/window/command_frame_regi
 ctl:548	edit	<kReadoutRotYEdit>	<kReadoutRotYEdit>	src/window/command_frame_register.cpp:691	camera-panel	ui::camera_panel::commit_readout
 ctl:549	edit	<kReadoutRotZEdit>	<kReadoutRotZEdit>	src/window/command_frame_register.cpp:692	camera-panel	ui::camera_panel::commit_readout
 ctl:550	edit	<kReadoutDistEdit>	<kReadoutDistEdit>	src/window/command_frame_register.cpp:693	camera-panel	ui::camera_panel::commit_readout
-ctl:551	toggle	情　報	info	src/window/command_frame_register.cpp:835	view	
+ctl:551	toggle	情　報	info	src/window/command_frame_register.cpp:835	view	Command::SetViewOption
 ctl:552	toggle	省エネ	low pow	src/window/command_frame_register.cpp:849	view	ui::view::update
 ctl:553	button	Go	Go	src/window/command_frame_register.cpp:697	timeline	ui::timeline::go
 ctl:554	edit	<kGotoFrameEdit>	<kGotoFrameEdit>	src/window/command_frame_register.cpp:861	timeline	ui::timeline::toolbar
 ctl:555	button	ｾｯﾄ	set	src/window/command_frame_register.cpp:714	timeline	ui::timeline::set_goto
 ctl:556	toggle	美　影	Fshadow	src/window/command_frame_register.cpp:722	shadow-panel	ui::shadow_panel::fine_shadow
-ctl:557	toggle	座標軸	axis	src/window/command_frame_register.cpp:865	view	
+ctl:557	toggle	座標軸	axis	src/window/command_frame_register.cpp:865	view	Command::SetViewOption
 ctl:558	button	|<	|<	src/window/command_frame_register.cpp:751	timeline	ui::timeline::first_frame
 ctl:559	button	>|	>|	src/window/command_frame_register.cpp:762	timeline	ui::timeline::last_frame
 ctl:560	slider	<kSelfShadowRangeSlider>	<kSelfShadowRangeSlider>	src/window/command_frame_register.cpp:877	shadow-panel	ui::shadow_panel::set_slider
@@ -268,36 +268,36 @@ ctl:562	toggle	q_j0W0	off	src/window/command_frame_register.cpp:773	shadow-panel
 ctl:563	toggle	モード1	mode1	src/window/command_frame_register.cpp:781	shadow-panel	ui::shadow_panel::mode_1
 ctl:564	toggle	モード2	mode2	src/window/command_frame_register.cpp:789	shadow-panel	ui::shadow_panel::mode_2
 ctl:565	button	登　録	register	src/window/command_frame_register.cpp:799	shadow-panel	ui::shadow_panel::register
-ctl:566	button	－	-	src/window/command_frame_register.cpp:882	shadow-panel	
-ctl:567	button	＋	+	src/window/command_frame_register.cpp:886	shadow-panel	
+ctl:566	button	－	-	src/window/command_frame_register.cpp:882	shadow-panel	Command::SetPanelExpanded
+ctl:567	button	＋	+	src/window/command_frame_register.cpp:886	shadow-panel	Command::SetPanelExpanded
 dlg:IDD_CENTER_POSITION_BIAS	dialog	バイアス付加	apply center position bias	src/window/command_file_menu.cpp:1051	dialog	ui::dialog::bias_body
 dlg:IDD_FRAME_SCALE	dialog	時間拡大(縮小)率	expand/shrink	src/window/command_frame_edit.cpp:1696	dialog	ui::dialog::scale_body
 dlg:IDD_SCREEN_SIZE	dialog	出力画面サイズ変更	screen size	src/window/command_file_menu.cpp:1013	dialog	ui::dialog::screen_body
-dlg:IDD_AVI_OUTPUT	dialog	AVI出力設定	AVI-out	src/window/command_file_menu.cpp:1220	dialog	
+dlg:IDD_AVI_OUTPUT	dialog	AVI出力設定	AVI-out	src/window/command_file_menu.cpp:1220	dialog	ui::dialog::avi_body
 dlg:IDD_FRAME_SHIFT	dialog	シフトするﾌﾚｰﾑ数	frame number to shift	src/window/command_file_menu.cpp:1250	dialog	ui::dialog::shift_body
 dlg:IDD_REGISTER_BLINKING	dialog	まばたき登録	register blinking	src/window/command_file_menu.cpp:1383	dialog	ui::dialog::blink_body
 dlg:IDD_CAMERA_FRAME_MULTIPLY	dialog	ｶﾒﾗﾌﾚｰﾑ位置角度補正	multiply of camera frame position-angle	src/window/command_file_menu.cpp:1948	dialog	ui::dialog::camera_multiply_body
-dlg:IDD_GROUND_SHADOW_COLOR	dialog	地面影色設定	ground shadow color	src/window/command_file_menu.cpp:2105	dialog	
+dlg:IDD_GROUND_SHADOW_COLOR	dialog	地面影色設定	ground shadow color	src/window/command_file_menu.cpp:2105	dialog	ui::dialog::shadow_color
 dlg:IDD_ACCESSORY_ORDER	dialog	アクセサリ設定	accessory	src/window/command_file_menu.cpp:2123	dialog	ui::dialog::accessory_body
 dlg:IDD_BONE_FRAME_MULTIPLY	dialog	ﾎﾞｰﾝﾌﾚｰﾑ位置角度補正	multiply of bone position-angle	src/window/command_view_menu.cpp:803	dialog	ui::dialog::bone_multiply_body
 dlg:IDD_MORPH_MULTIPLY	dialog	表情大きさ補正	multiply of facial expression 	src/window/command_view_menu.cpp:821	dialog	ui::dialog::morph_multiply_body
 dlg:IDD_EDGE_THICKNESS	dialog	エッジ太さ設定	thickness of edge line	src/window/command_view_menu.cpp:841	dialog	ui::dialog::edge_body
-dlg:IDD_BONE_NUMERIC_INPUT	dialog	数値入力(ボーン)	numeric input(bone)	src/window/command_view_menu.cpp:1818	dialog	
-dlg:IDD_CAMERA_NUMERIC_INPUT	dialog	数値入力(カメラ)	numeric input(camera)	src/window/command_view_menu.cpp:1760	dialog	
-dlg:IDD_ENGLISH_NAMES	dialog	英語名編集(半角英数字で入力、Enterキーで決定)	If name is writen by Japanese Font,Rename it to English Font.	src/window/command_view_menu.cpp:911	dialog	
+dlg:IDD_BONE_NUMERIC_INPUT	dialog	数値入力(ボーン)	numeric input(bone)	src/window/command_view_menu.cpp:1818	dialog	ui::dialog::ok_bone_numeric
+dlg:IDD_CAMERA_NUMERIC_INPUT	dialog	数値入力(カメラ)	numeric input(camera)	src/window/command_view_menu.cpp:1760	dialog	ui::dialog::ok_camera_numeric
+dlg:IDD_ENGLISH_NAMES	dialog	英語名編集(半角英数字で入力、Enterキーで決定)	If name is writen by Japanese Font,Rename it to English Font.	src/window/command_view_menu.cpp:911	dialog	ui::dialog::names_body
 dlg:IDD_TOON_TEXTURE	dialog	トゥーンテクスチャ	toon texture	src/window/command_view_menu.cpp:942	dialog	ui::dialog::toon_body
-dlg:IDD_PHYSICS_MODEL	dialog	物理演算モデル	physics model	src/window/command_view_menu.cpp:973	dialog	
+dlg:IDD_PHYSICS_MODEL	dialog	物理演算モデル	physics model	src/window/command_view_menu.cpp:973	dialog	ui::dialog::physm_body
 dlg:IDD_GRAVITY	dialog	重力設定	gravity setting	src/window/command_view_menu.cpp:1124	dialog	ui::dialog::gravity_body
 dlg:IDD_MODEL_DRAW_ORDER	dialog	モデル描画順設定	model disply order	src/window/command_view_menu.cpp:1519	dialog	ui::dialog::draw_order_body
-dlg:IDD_OUTSIDE_PARENT	dialog	外部親設定	outside parent(OP) setting	src/window/command_frame_edit.cpp:1351	dialog	
+dlg:IDD_OUTSIDE_PARENT	dialog	外部親設定	outside parent(OP) setting	src/window/command_frame_edit.cpp:1351	dialog	ui::dialog::op_body
 dlg:IDD_MODEL_CALCULATE_ORDER	dialog	モデル計算順設定	model calculate order	src/window/command_view_menu.cpp:1532	dialog	ui::dialog::calc_order_body
 dlg:IDD_PHYSICS_FRAME_CONVERSION	dialog	物理ON/OFFフレーム変換	change physics ON/OFF frame	src/window/command_view_menu.cpp:1227	dialog	ui::dialog::physics_body
-dlg:IDD_PMM_MISSING_MODEL	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1056	dialog	
-dlg:IDD_PMM_MODEL_MISMATCH	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1289	dialog	
+dlg:IDD_PMM_MISSING_MODEL	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1056	dialog	ui::dialog::missing_body
+dlg:IDD_PMM_MODEL_MISMATCH	dialog	pmm ver.2.0 ロード	pmm ver.2.0 load	src/io/pmm_load_v2.cpp:1289	dialog	ui::dialog::mismatch_body
 key:B	key	背景黒化(&D)	Toggle black/white background	src/app/key_ladder.cpp:49	background	ui::background::toggle_black
-key:V	key	半透明化(Vｷｰ)	Toggle transparent models	src/app/key_ladder.cpp:79	view	
+key:V	key	半透明化(Vｷｰ)	Toggle transparent models	src/app/key_ladder.cpp:79	view	ui::view::update
 key:Ctrl+V	key	ﾍﾟｰｽﾄ	Paste frames (not while playing)	src/app/key_ladder.cpp:66	timeline	ui::timeline::paste
-key:Shift+V	key	モデル非表示(&A)	Toggle model non-display	src/app/key_ladder.cpp:68	view	
+key:Shift+V	key	モデル非表示(&A)	Toggle model non-display	src/app/key_ladder.cpp:68	view	ui::view::update
 key:C	key	選　択	Toggle bone-select mode (model mode)	src/app/key_ladder.cpp:99	bone-panel	ui::bone_panel::model_key
 key:Ctrl+C	key	コピー	Copy frames	src/app/key_ladder.cpp:98	timeline	ui::timeline::copy
 key:H	key	全ての表情フレーム登録(Hｷｰ)	Register all facial frames (model mode)	src/app/key_ladder.cpp:122	expression	ui::expression::key_register_all
@@ -347,27 +347,27 @@ key:Numpad8	key		Yaw 180 degrees	src/app/pump_navigation.cpp:448	viewport	ui::vi
 mouse:bone-pick	mouse		Click a bone marker to select it; Shift toggles; repeated clicks cycle overlapping markers	src/app/frame_modes.cpp:289	viewport	ui::viewport::pick
 mouse:bone-box-select	mouse		Drag a box to select bones (BOX select mode); Shift adds	src/app/frame_modes.cpp:298	viewport	ui::viewport::box_select
 mouse:bone-drag	mouse		Left drag on a gizmo handle edits the selected bones; Shift coarse (x5), Ctrl fine (x0.1); all selected root bones follow	src/app/frame_modes_bone.cpp:373	viewport	ui::viewport::drag
-mouse:record-drag	mouse		While an accessory or light record is edited the same gizmo drags edit its fields instead of a bone	src/app/frame_modes_bone.cpp:158	viewport	
+mouse:record-drag	mouse		While an accessory or light record is edited the same gizmo drags edit its fields instead of a bone	src/app/frame_modes_bone.cpp:158	viewport	ui::viewport::record_drag
 mouse:rmb-drag	mouse		Right drag: orbit the camera (yaw/pitch)	src/app/pump_navigation.cpp:339	viewport	ui::viewport::view_drag
 mouse:shift-rmb-drag	mouse		Shift + right drag: pan the view offsets (model mode)	src/app/pump_navigation.cpp:330	viewport	ui::viewport::view_drag
 mouse:ctrl-rmb-drag	mouse		Ctrl + right drag: dolly the camera distance	src/app/pump_navigation.cpp:335	viewport	ui::viewport::view_drag
 mouse:mmb-drag	mouse		Middle drag: pan the view offsets (model mode) or the camera target; Shift fast, Ctrl fine	src/app/pump_navigation.cpp:367	viewport	ui::viewport::view_drag
-mouse:wheel	mouse		Wheel: dolly the camera distance or the camera target; over the timeline strip while playing it scrolls the strip	src/window/ui_scroll_mouse.cpp:154	viewport	
+mouse:wheel	mouse		Wheel: dolly the camera distance or the camera target; over the timeline strip while playing it scrolls the strip	src/window/ui_scroll_mouse.cpp:154	viewport	ui::viewport::input_at
 mouse:timeline-margin-click	mouse		Click the margin column of a row to toggle its display flag	src/window/ui_editor_click.cpp:439	timeline	ui::timeline::click_margin
-mouse:timeline-name-click	mouse		Click a bone/morph row name to select the row and insert a key	src/window/ui_editor_click.cpp:461	timeline	
+mouse:timeline-name-click	mouse		Click a bone/morph row name to select the row and insert a key	src/window/ui_editor_click.cpp:461	timeline	ui::timeline::click_name
 mouse:timeline-cell-click	mouse		Click timeline cells to select keys or ranges	src/window/ui_editor_click.cpp:685	timeline	ui::timeline::click_cell
 mouse:timeline-frame-strip-click	mouse		Click the frame strip to set the current frame	src/window/ui_editor_click.cpp:801	timeline	ui::timeline::click_strip
 mouse:timeline-name-rect-click	mouse		Click the bone/morph name rectangles to insert a key and mark the row	src/window/ui_editor_click.cpp:934	timeline	ui::timeline::click_plus
-mouse:timeline-dblclick	mouse		Double click the frame strip to jump to that frame and reload the models	src/window/ui_mouse_misc.cpp:91	timeline	
+mouse:timeline-dblclick	mouse		Double click the frame strip to jump to that frame and reload the models	src/window/ui_mouse_misc.cpp:91	timeline	ui::timeline::click_strip
 mouse:timeline-key-drag	mouse		Drag selected keys sideways to move them to other frames	src/window/ui_mousemove.cpp:340	timeline	ui::timeline::move_keys
-mouse:timeline-hover	mouse		Hover highlight of timeline rows and cells	src/window/ui_mousemove.cpp:406	timeline	
+mouse:timeline-hover	mouse		Hover highlight of timeline rows and cells	src/window/ui_mousemove.cpp:406	timeline	ui::timeline::grid
 mouse:curve-point-drag	mouse		Drag the interpolation curve control points	src/window/ui_mousemove.cpp:626	timeline	ui::timeline::drag_curve_point
-mouse:sidebar-resize	mouse		Drag the sidebar edge to resize it	src/window/ui_mousemove.cpp:297	view	
-mouse:rmb-dblclick	mouse		Right double click: switch the panel mode and park the cursor on the viewport tools	src/window/ui_mouse_misc.cpp:284	viewport	
+mouse:sidebar-resize	mouse		Drag the sidebar edge to resize it	src/window/ui_mousemove.cpp:297	view	ui::timeline::sidebar
+mouse:rmb-dblclick	mouse		Right double click: switch the panel mode and park the cursor on the viewport tools	src/window/ui_mouse_misc.cpp:284	viewport	ui::viewport::double_click
 mouse:tool-view-dolly	mouse		Top-right view tool 1: left drag dollies the camera distance	src/app/frame_modes.cpp:527	viewport	ui::viewport::input
 mouse:tool-view-pan	mouse		Top-right view tool 2: left drag pans the view offsets (model mode) or the camera target	src/app/frame_modes.cpp:530	viewport	ui::viewport::input
-mouse:tool-rotate-gizmo-x	mouse		Rotate mode, horizontal gizmo handle: rotate the selected bones around the camera X axis	src/app/frame_modes.cpp:688	viewport	
-mouse:tool-rotate-gizmo-y	mouse		Rotate mode, vertical gizmo handle: rotate the selected bones around the camera Y axis	src/app/frame_modes.cpp:688	viewport	
+mouse:tool-rotate-gizmo-x	mouse		Rotate mode, horizontal gizmo handle: rotate the selected bones around the camera X axis	src/app/frame_modes.cpp:688	viewport	ui::viewport::rotate
+mouse:tool-rotate-gizmo-y	mouse		Rotate mode, vertical gizmo handle: rotate the selected bones around the camera Y axis	src/app/frame_modes.cpp:688	viewport	ui::viewport::rotate
 mouse:tool-rotate-gizmo-ring	mouse		Rotate mode, gizmo ring: rotate the selected bones in the view plane	src/app/frame_modes.cpp:688	viewport	ui::viewport::rotate
 mouse:tool-move-gizmo-horizontal	mouse		Move mode, right gizmo handle: move the selected root bones horizontally	src/app/frame_modes.cpp:700	viewport	ui::viewport::move_screen
 mouse:tool-move-gizmo-vertical	mouse		Move mode, upper gizmo handle: move the selected bones vertically	src/app/frame_modes.cpp:706	viewport	ui::viewport::move_screen
@@ -385,7 +385,7 @@ mouse:tool-camera-rotate-x	mouse		Camera mode, upper tool row X: rotate the came
 mouse:tool-camera-rotate-y	mouse		Camera mode, upper tool row Y: rotate the camera (or the selected accessory) around Y	src/app/frame_modes.cpp:651	viewport	ui::viewport::drag
 mouse:tool-camera-rotate-z	mouse		Camera mode, upper tool row Z: rotate the camera (or the selected accessory) around Z	src/app/frame_modes.cpp:651	viewport	ui::viewport::drag
 mouse:tool-coordinate-cycle	mouse		Click the coordinate-system tool to cycle the transform target (camera, light, accessory)	src/app/frame_modes.cpp:363	viewport	ui::viewport::cycle_coordinate
-drop:pmm	drop		Drop a .pmm file on the window to load it	src/window/ui_dropfiles.cpp:144	file	
+drop:pmm	drop		Drop a .pmm file on the window to load it	src/window/ui_dropfiles.cpp:144	file	ui::file::drop_files
 drop:pmd	drop		Drop a .pmd file on the window to load it	src/window/ui_dropfiles.cpp:166	file	ui::file::drop_files
 drop:pmx	drop		Drop a .pmx file on the window to load it	src/window/ui_dropfiles.cpp:167	file	ui::file::drop_files
 drop:vpd	drop		Drop a .vpd file on the window to load it	src/window/ui_dropfiles.cpp:176	file	ui::file::drop_files
@@ -397,17 +397,17 @@ drop:bmp	drop		Drop a .bmp file on the window to load it	src/window/ui_dropfiles
 drop:jpg	drop		Drop a .jpg file on the window to load it	src/window/ui_dropfiles.cpp:238	file	ui::file::drop_files
 drop:wav	drop		Drop a .wav file on the window to load it	src/window/ui_dropfiles.cpp:240	file	ui::file::drop_files
 drop:vsq	drop		Drop a .vsq file on the window to load it	src/window/ui_dropfiles.cpp:251	file	ui::file::drop_files
-drop:oni	drop		Drop a .oni file on the window to load it	src/window/ui_dropfiles.cpp:265	file	
+drop:oni	drop		Drop a .oni file on the window to load it	src/window/ui_dropfiles.cpp:265	file	ui::mocap::load_oni_path
 menu:mme-40005	menu	特效配置(&M)	Effect Mapping(&M)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:364	mme	ui::mme::open_mapping
 menu:mme-40006	menu	使用特效(&E) Ctrl+Shift+E	Enable Effect(&E) Ctrl+Shift+E	third_party/mmeffect/src/mmeffect/mme_ui.cpp:367	mme	ui::mme::toggle_effects
 menu:mme-40001	menu	自动更新(&O)	Auto Reload(&O)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:331	mme	ui::mme::toggle_auto_reload
-menu:mme-40022	menu	自动保存配置文件(&S)	Auto Save Mapping File(&S)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:383	mme	
+menu:mme-40022	menu	自动保存配置文件(&S)	Auto Save Mapping File(&S)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:383	mme	ui::mme::toggle_auto_save
 menu:mme-40004	menu	全部更新(&R)	Reload All(&R)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:361	mme	ui::mme::reload_all
 menu:mme-40002	menu	日志窗口(&L)	Log Window(&L)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:339	mme	ui::mme::open_log
 menu:mme-40003	menu	MMEffect版本信息(&A)	About MMEffect(&A)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:342	mme	ui::mme::open_about
 key:Ctrl+Shift+E	key	使用特效(&E) Ctrl+Shift+E	Toggle the effects (posts menu 40006)	third_party/mmeffect/src/mmeffect/mme_ui.cpp:237	mme	ui::mme::toggle_effects
 dlg:IDD_MME_LOG	dialog	MMEffect Log	MMEffect Log	third_party/mmeffect/src/mmeffect/mme_ui.cpp:593	mme	ui::mme::pass
-dlg:IDD_MME_MAPPING	dialog	エフェクトファイル割り当て	Map Effect File	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:2089	mme-dialog	
+dlg:IDD_MME_MAPPING	dialog	エフェクトファイル割り当て	Map Effect File	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:2089	mme-dialog	ui::mme::open_mapping
 menu:mme-dialog-40009	menu	导入设定(&O)	Open(&O)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1877	mme-dialog	ui::mme::dialog::open_emm
 menu:mme-dialog-40010	menu	保存设定(&S)	Save(&S)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1891	mme-dialog	ui::mme::dialog::save_emm
 menu:mme-dialog-40016	menu	模型为单位导入设定(&M)	Open by Model(&M)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1903	mme-dialog	ui::mme::dialog::open_emd
@@ -419,7 +419,7 @@ menu:mme-dialog-40013	menu	不显示/显示(&H)	Hide/Show(&H)	third_party/mmeffe
 menu:mme-dialog-40008	menu	重置为默认设定(&R)	Reset with default(&R)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1874	mme-dialog	ui::mme::dialog::reset_default
 menu:mme-dialog-40006	menu	子集展开(&E)	Subset-Extract(&E)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1861	mme-dialog	ui::mme::dialog::subset_extract
 menu:mme-dialog-40014	menu	反编译特效文件(&D)	Disassemble Effect(&D)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1989	mme-dialog	ui::mme::dialog::disassemble
-menu:mme-dialog-40028	menu	跳过设备验证(&S)	Skip Device Validation(&S)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1992	mme-dialog	
+menu:mme-dialog-40028	menu	跳过设备验证(&S)	Skip Device Validation(&S)	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1992	mme-dialog	ui::mme::toggle_skip_validation
 ctl:mme-dialog-1	button	确定	OK	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1983	mme-dialog	ui::mme::dialog::close
 ctl:mme-dialog-2	button	取消	Cancel	third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1975	mme-dialog	ui::mme::dialog::cancel
 ctl:mme-dialog-1002	tab	<tab 1002>	<tab 1002>	~third_party/mmeffect/src/mmeffect/mme_dlg.cpp:1746	mme-dialog	ui::mme::dialog::show

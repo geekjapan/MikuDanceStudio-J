@@ -161,6 +161,8 @@ pub fn sphere_box(
     })
 }
 
+mod perturb;
+pub use perturb::{ConvexContacts, SeparatingDistance};
 mod plane;
 pub use plane::PlaneContacts;
 mod dispatch;

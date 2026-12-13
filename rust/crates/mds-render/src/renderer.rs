@@ -559,7 +559,11 @@ impl Renderer {
                     m.diffuse_mirror[0],
                     m.diffuse_mirror[1],
                     m.diffuse_mirror[2],
-                    m.diffuse[3],
+                    if stage.transparent_models {
+                        0.5
+                    } else {
+                        m.diffuse[3]
+                    },
                 ]
             };
             let p = self.models.get_mut(key).expect("inserted above");
@@ -1343,7 +1347,10 @@ impl Renderer {
                 note(None, Kind::Other, 0, vertices / 6, &|| world);
             }
             // The ground shadow first: the models then cover it where they stand in front of it.
-            if stage.ground_shadow.is_some() && casts_ground_shadow(frame) {
+            if !stage.transparent_models
+                && stage.ground_shadow.is_some()
+                && casts_ground_shadow(frame)
+            {
                 pass.set_stencil_reference(0);
                 for (index, (&(mesh, _), key)) in
                     frame.models.iter().zip(Self::keys(frame)).enumerate()
@@ -1370,7 +1377,9 @@ impl Renderer {
             // Native draw order: all bodies precede the edge pass, including
             // when two different models overlap in the same frame.
             for kind in [Kind::Body, Kind::Edge] {
-                if kind == Kind::Edge && stage.suppress_outlines {
+                if stage.hide_models
+                    || (kind == Kind::Edge && (stage.suppress_outlines || stage.transparent_models))
+                {
                     continue;
                 }
                 for (index, (&(mesh, _), key)) in

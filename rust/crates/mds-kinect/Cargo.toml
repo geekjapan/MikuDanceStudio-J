@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 # Loads Data\DxOpenNI.dll at run time. Windows only; off by default.
-dxopenni = ["dep:libloading"]
+dxopenni = ["dep:libloading", "dep:windows"]
 
 [dependencies]
 mds-math = { path = "../mds-math" }
@@ -17,6 +17,7 @@ libm = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 libloading = { version = "0.9", optional = true }
+windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D9"] }
 
 [dev-dependencies]
 encoding_rs = "0.8"

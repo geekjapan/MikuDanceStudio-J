@@ -44,7 +44,10 @@ cpal = { version = "0.18.2", optional = true }
 default = ["audio"]
 audio = ["dep:cpal"]
 # Loads Data\DxOpenNI.dll for the Kinect capture (Windows only).
-dxopenni = ["mds-kinect/dxopenni"]
+dxopenni = ["mds-kinect/dxopenni", "dep:raw-window-handle"]
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }
 
 [dev-dependencies]
 png = "0.18"

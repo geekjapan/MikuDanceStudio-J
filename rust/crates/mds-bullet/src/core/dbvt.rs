@@ -397,6 +397,33 @@ impl Dbvt {
     pub fn bounds(&self) -> Option<Aabb> {
         self.root.map(|root| self.node(root).volume)
     }
+    /// Visit the selected depth range in child order, parents last,
+    /// without exposing internal node addresses.
+    pub fn visit_bounds(
+        &self,
+        min_depth: usize,
+        max_depth: usize,
+        mut visit: impl FnMut(Aabb, bool),
+    ) {
+        let Some(root) = self.root else {
+            return;
+        };
+        let mut stack = vec![(root, 0, false)];
+        while let Some((id, depth, expanded)) = stack.pop() {
+            let children = self.children(id);
+            if !expanded && depth < max_depth {
+                if let Some([a, b]) = children {
+                    stack.push((id, depth, true));
+                    stack.push((b, depth + 1, false));
+                    stack.push((a, depth + 1, false));
+                    continue;
+                }
+            }
+            if depth >= min_depth {
+                visit(self.node(id).volume, children.is_none());
+            }
+        }
+    }
     pub fn leaf_count(&self) -> usize {
         self.leaves
     }

@@ -439,6 +439,20 @@ class ClosedFormatFactsTests(unittest.TestCase):
                 (self.root / name).write_bytes(raw)
             (self.root / 'seal.json').write_text(json.dumps(F.manifest(self.root)))
 
+    def test_parameter_owner_order_follows_declaration_census(self):
+        facts = F.loads((self.root / 'on/0/blob.closed-format.json').read_bytes())
+        graph = facts['graph']
+        declarations = {d['id']: d for d in graph['declarations']}
+        other = dict(declarations[2], id=880, symbol={'linker': 'other'})
+        graph['declarations'].append(other)
+        graph['declaration_order'].insert(0, other['id'])
+        parameter = declarations[501]
+        parameter['parameter_owners'] = [880, 2]
+        F.ReportGraph(facts)
+        parameter['parameter_owners'].reverse()
+        with self.assertRaisesRegex(F.FactsError, 'complete raw parameter ownership differs'):
+            F.ReportGraph(facts)
+
     def test_recursive_type_reference_closure_is_structural(self):
         self.reject_coordinated(self.native_record_positive, None)
 

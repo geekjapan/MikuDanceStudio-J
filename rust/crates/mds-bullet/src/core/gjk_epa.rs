@@ -778,7 +778,10 @@ fn distance_and_ray<S: SupportMap>(
 
 /// Signed distance between a convex shape and a point with a spherical margin.
 pub fn signed_distance_to_point(shape: Shape, pose: Transform, point: Vec3, margin: f32) -> f32 {
-    let shapes = [shape, Shape::Sphere { radius: margin }];
+    signed_distance_with([shape, Shape::Sphere { radius: margin }], pose, point)
+}
+
+pub fn signed_distance_with<S: SupportMap>(shapes: [S; 2], pose: Transform, point: Vec3) -> f32 {
     let transforms = [
         pose,
         Transform {
@@ -789,7 +792,7 @@ pub fn signed_distance_to_point(shape: Shape, pose: Transform, point: Vec3, marg
     let (result, ray) = distance_and_ray(shapes, transforms, Vec3([1.0; 3]));
     match result {
         QueryResult::Success(s) => {
-            s.witnesses[1].sub(s.witnesses[0]).length() - (shape.margin() + margin)
+            s.witnesses[1].sub(s.witnesses[0]).length() - (shapes[0].margin() + shapes[1].margin())
         }
         QueryResult::Failure(Status::Penetrating) => {
             match penetration(shapes, transforms, ray, true) {

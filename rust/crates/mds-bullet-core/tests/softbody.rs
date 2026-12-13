@@ -871,3 +871,76 @@ fn debug_draw() {
     }
     assert_eq!(output, include_str!("fixtures/softbody-draw.txt"));
 }
+
+#[test]
+fn triangle_contacts() {
+    use mds_bullet_core::{
+        body::{BodyInit, RigidBody},
+        math::Transform,
+    };
+    let mut reference = include_str!("fixtures/softbody-concave.txt").lines();
+
+    for s in 0..3 {
+        let mut body = SoftBody::rope(Vec3([0.1, 0.17, 0.03]), Vec3([3., 2., -1.]), 2, 2);
+        body.config.position_iterations = 3;
+        let mut rigids = [RigidBody::new(BodyInit {
+            mass: if s == 2 { 0. } else { 2. },
+            local_inertia: if s == 2 {
+                Vec3::ZERO
+            } else {
+                Vec3([1., 2., 3.])
+            },
+            center_of_mass: Transform::IDENTITY,
+            linear_damping: 0.,
+            angular_damping: 0.,
+        })];
+        if s == 0 {
+            body.append_anchor(0, 0, &rigids, true);
+        }
+        body.set_velocity(Vec3([0.2, -1., 0.1]));
+        let mut world = SoftWorld::new(DbvtPolicy::GenericReference);
+        world.add(body, Default::default());
+        use mds_bullet_core::{
+            collision::Surface,
+            mesh::{Mesh, MeshPart},
+            softbody::SurfaceProxy,
+        };
+        let mut part = MeshPart::default();
+        part.add_triangle(
+            [
+                Vec3([-5., 0., -5.]),
+                Vec3([0., 0., 5.]),
+                Vec3([5., 0., -5.]),
+            ],
+            None,
+        );
+        let mesh = Mesh {
+            parts: vec![part],
+            ..Default::default()
+        };
+        let proxy = SurfaceProxy {
+            body: 0,
+            surface: Surface::Mesh(&mesh, 0.),
+            filter: Default::default(),
+        };
+        for t in 0..12 {
+            world.predict(1. / 60., Vec3([0., -9.81, 0.]));
+            world.solve_with_surfaces(&mut rigids, &[], &[proxy], &[]);
+            let body = &world.bodies()[0];
+            assert_eq!(
+                format!(
+                    "{s} {t} {} {} {} {:016x}",
+                    body.nodes().len(),
+                    body.links().len(),
+                    body.faces().len(),
+                    rigid_state_hash(body, Some(&rigids[0]))
+                ),
+                reference.next().unwrap()
+            );
+        }
+        assert_eq!(world.clear_surface_cache(1), 0);
+        assert_eq!(world.clear_surface_cache(0), usize::from(s != 0));
+        assert_eq!(world.clear_surface_cache(0), 0);
+    }
+    assert!(reference.next().is_none());
+}

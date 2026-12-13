@@ -161,8 +161,14 @@ pub fn sphere_box(
     })
 }
 
+mod perturb;
+pub use perturb::{ConvexContacts, SeparatingDistance};
+mod plane;
+pub use plane::PlaneContacts;
 mod dispatch;
 pub use dispatch::{
     surface_time_of_impact, time_of_impact, CollisionMotion, CollisionPair, CollisionShape,
     Contacts, Surface,
 };
+
+pub(crate) use dispatch::{sweep_hit, sweep_hits};

@@ -220,15 +220,32 @@ pub fn convex_contact(
     solver: Solver,
     simplex: &mut VoronoiSimplexSolver,
 ) -> Option<Contact> {
-    let limit2 = if shapes
+    convex_query(shapes, world, Some(threshold), solver, simplex).contact
+}
+
+pub(crate) fn both_2d(shapes: [Collider<'_>; 2]) -> bool {
+    shapes
         .iter()
         .all(|s| matches!(s, Collider::Convex(Convex::Box2d { .. } | Convex::Flat(_))))
-    {
-        let limit = shapes[0].margin() + shapes[1].margin() + threshold;
-        limit * limit
+}
+
+pub(crate) fn convex_query(
+    shapes: [Collider<'_>; 2],
+    world: [Transform; 2],
+    threshold: Option<f32>,
+    solver: Solver,
+    simplex: &mut VoronoiSimplexSolver,
+) -> crate::gjk_pair::Query {
+    let limit2 = if let Some(threshold) = threshold {
+        if both_2d(shapes) {
+            let limit = shapes[0].margin() + shapes[1].margin() + threshold;
+            limit * limit
+        } else {
+            let limit = shapes[1].margin() as f64 + (threshold as f64 + shapes[0].margin() as f64);
+            (limit * limit) as f32
+        }
     } else {
-        let limit = shapes[1].margin() as f64 + (threshold as f64 + shapes[0].margin() as f64);
-        (limit * limit) as f32
+        1e18
     };
     match solver {
         Solver::Epa => closest_points(shapes, world, limit2, simplex),
@@ -236,7 +253,6 @@ pub fn convex_contact(
             closest_points_with(shapes, world, limit2, simplex, minkowski_penetration)
         }
     }
-    .contact
 }
 
 #[derive(Clone, Copy, Debug)]

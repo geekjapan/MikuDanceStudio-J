@@ -2,9 +2,9 @@
 //! See mds-bullet/src/core/mod.rs for the retained Bullet zlib notice.
 use super::*;
 use crate::{
+    collision::{sweep_hit, time_of_impact, CollisionMotion},
     dispatcher::needs_collision,
     math::Transform,
-    narrowphase::{convex_time_of_impact, CcdMotion, Collider},
     shape::Shape,
 };
 
@@ -18,11 +18,15 @@ pub(super) fn calculate_time_of_impacts(
     world: &mut DiscreteCollisionWorld,
     dt: f32,
     ccd: &[Ccd],
+    extensions: &extended::Extensions<'_>,
 ) -> f32 {
+    let shapes: Vec<_> = (0..world.objects.data().len())
+        .map(|i| extensions.shape(world, i))
+        .collect();
     let broad = &mut world.broadphase;
-    for (i, data) in world.objects.data().iter().enumerate() {
+    for (i, shape) in shapes.iter().enumerate() {
         let state = world.objects.bodies()[i].snapshot();
-        let (mut min, mut max) = data.shape.aabb(state.world);
+        let Aabb { mut min, mut max } = shape.bounds(state.world);
         // The 2.75 continuous world expands by translation only.
         let motion = state.linear_velocity.scale(dt);
         for (axis, v) in motion.0.into_iter().enumerate() {
@@ -43,19 +47,8 @@ pub(super) fn calculate_time_of_impacts(
         if !needs_collision(ids, &views) {
             continue;
         }
-        let shapes = ids.map(|i| views[i].shape);
-        // Dedicated sphere/sphere, box/box and plane algorithms return 1.
-        if matches!(
-            shapes,
-            [Shape::Sphere { .. }, Shape::Sphere { .. }]
-                | [Shape::Box { .. }, Shape::Box { .. }]
-                | [Shape::StaticPlane { .. }, _]
-                | [_, Shape::StaticPlane { .. }]
-        ) {
-            continue;
-        }
-        let motions = ids.map(|i| CcdMotion {
-            shape: Collider::Primitive(views[i].shape),
+        let motions = ids.map(|i| CollisionMotion {
+            shape: shapes[i],
             from: views[i].contact.world,
             to: world.objects.bodies()[i]
                 .snapshot()
@@ -65,7 +58,7 @@ pub(super) fn calculate_time_of_impacts(
             squared_threshold: ccd[i].motion_threshold * ccd[i].motion_threshold,
         });
         let mut pair_fractions = ids.map(|i| fractions[i]);
-        earliest = earliest.min(convex_time_of_impact(motions, &mut pair_fractions));
+        earliest = earliest.min(time_of_impact(motions, &mut pair_fractions));
         for (i, value) in ids.into_iter().zip(pair_fractions) {
             fractions[i] = value;
         }
@@ -77,7 +70,12 @@ pub(super) fn calculate_time_of_impacts(
 }
 
 /// Apply the per-body swept-sphere clamp after the optional global TOI pass.
-pub(super) fn integrate(world: &mut DiscreteCollisionWorld, dt: f32, ccd: &[Ccd]) {
+pub(super) fn integrate(
+    world: &mut DiscreteCollisionWorld,
+    dt: f32,
+    ccd: &[Ccd],
+    extensions: &extended::Extensions<'_>,
+) {
     if ccd.iter().all(|c| c.motion_threshold == 0.) {
         world.objects.integrate_transforms(dt);
         return;
@@ -95,7 +93,14 @@ pub(super) fn integrate(world: &mut DiscreteCollisionWorld, dt: f32, ccd: &[Ccd]
         let delta = predicted.origin.sub(from.origin);
         let threshold = ccd[i].motion_threshold;
         if threshold > 0. && delta.length2() > threshold * threshold {
-            let fraction = sweep_sphere(world, i, ccd[i].swept_sphere_radius, from, predicted);
+            let fraction = sweep_sphere(
+                world,
+                extensions,
+                i,
+                ccd[i].swept_sphere_radius,
+                from,
+                predicted,
+            );
             if fraction < 1. {
                 predicted = world.objects.bodies()[i].predict_transform(dt * fraction);
                 world.objects.solver_parts().1[i].hit_fraction = 0.;
@@ -107,12 +112,13 @@ pub(super) fn integrate(world: &mut DiscreteCollisionWorld, dt: f32, ccd: &[Ccd]
 
 fn sweep_sphere(
     world: &DiscreteCollisionWorld,
+    extensions: &extended::Extensions<'_>,
     i: usize,
     radius: f32,
     from: Transform,
     to: Transform,
 ) -> f32 {
-    use crate::continuous::{ConvexShape, Sweep, Target};
+    use crate::continuous::{ConvexShape, Sweep};
     let sweep = Sweep {
         shape: ConvexShape::Primitive(Shape::Sphere { radius }),
         from,
@@ -130,15 +136,15 @@ fn sweep_sphere(
             continue;
         }
         if world.objects.objects()[i].contact_response
-            && world.manifolds().iter().any(|m| {
-                (m.bodies == [i, j] || m.bodies == [j, i]) && !m.manifold.contacts().is_empty()
-            })
+            && (extensions.touching(i, j)
+                || world.manifolds().iter().any(|m| {
+                    (m.bodies == [i, j] || m.bodies == [j, i]) && !m.manifold.contacts().is_empty()
+                }))
         {
             continue;
         }
         let t = world.objects.bodies()[j].snapshot().world;
-        if let Some(hit) = sweep.object_query_single(Target::Primitive(data.shape), t, 0., fraction)
-        {
+        if let Some(hit) = sweep_hit(sweep, extensions.shape(world, j), t, 0., fraction) {
             if hit.normal.dot(delta) < 0. {
                 fraction = hit.fraction;
             }

@@ -29,7 +29,7 @@ pub struct Skeleton {
 impl Skeleton {
     /// The bone types and rigid-body links the loaders leave
     /// (`mds_pose::model`). `None` for a missing file or one whose bone count
-    /// differs from the PMM's (the C++ remaps by name; this port does not).
+    /// differs from the PMM's before [`crate::ProjectModel::install`].
     pub fn new(file: &ModelFile, pmm_model: &pmm::Model) -> Option<Skeleton> {
         let m: PoseModel = match file {
             ModelFile::Pmx(p) => PoseModel::from_pmx(pmm_model.slot, p).ok()?,

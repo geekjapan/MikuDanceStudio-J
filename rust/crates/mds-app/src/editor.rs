@@ -225,7 +225,14 @@ impl Editor {
     }
 
     fn read(path: &Path, running: bool) -> Result<Editor, String> {
-        let mut doc = file::read(path)?;
+        Self::open_document(path, file::read(path)?, running)
+    }
+
+    pub(crate) fn open_document(
+        path: &Path,
+        mut doc: Document,
+        running: bool,
+    ) -> Result<Editor, String> {
         let startup = Document::startup().edit;
         doc.edit.auto_interpolation = startup.auto_interpolation;
         doc.edit.physics_checkbox = startup.physics_checkbox;

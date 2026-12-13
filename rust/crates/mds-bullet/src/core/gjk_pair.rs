@@ -32,9 +32,26 @@ fn length_zyx(v: Vec3) -> f32 {
 /// Uses the configuration-owned simplex, including witnesses retained by reset.
 pub fn closest_points<S: SupportMap>(
     shapes: [S; 2],
+    transforms: [Transform; 2],
+    maximum_distance_squared: f32,
+    simplex: &mut VoronoiSimplexSolver,
+) -> Query {
+    closest_points_with(
+        shapes,
+        transforms,
+        maximum_distance_squared,
+        simplex,
+        calc_pen_depth,
+    )
+}
+
+/// 指定した貫通深度ソルバーを使う。凸キャストのように GJK だけを使う場合は Failed を返す。
+pub fn closest_points_with<S: SupportMap>(
+    shapes: [S; 2],
     mut transforms: [Transform; 2],
     maximum_distance_squared: f32,
     simplex: &mut VoronoiSimplexSolver,
+    penetration: impl FnOnce([S; 2], [Transform; 2]) -> PenDepth,
 ) -> Query {
     let offset = transforms[0].origin.add(transforms[1].origin).scale(0.5);
     for transform in &mut transforms {
@@ -160,7 +177,7 @@ pub fn closest_points<S: SupportMap>(
     }
     if contact.is_none() || (query.degeneracy != 0 && f64::from(distance + margin) < 0.01) {
         query.cached_axis = Vec3::ZERO;
-        match calc_pen_depth(shapes, transforms) {
+        match penetration(shapes, transforms) {
             PenDepth::Penetrating(solution) => {
                 query.cached_axis = solution.normal;
                 let [p, q] = solution.witnesses;

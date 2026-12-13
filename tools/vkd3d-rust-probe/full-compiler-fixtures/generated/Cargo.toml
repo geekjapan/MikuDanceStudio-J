@@ -16,5 +16,5 @@ path = "lib.rs"
 crate-type = ["staticlib", "rlib"]
 [dependencies]
 c2rust-bitfields = "0.22.1"
-memoffset = "0.5"
+memoffset = "0.9.1"
 libc = "0.2"

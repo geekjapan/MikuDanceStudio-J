@@ -1,0 +1,66 @@
+name: Shader compiler format facts
+
+on:
+  push:
+    branches: [w4-shader-format-report-graph, w4-shader-common-plan, w4-shader-cmp-input-review-fix]
+    paths:
+      - .github/workflows/shader-format-facts.yml
+      - rust/ports/vkd3d-shader/**
+      - tools/vkd3d-rust-probe/**
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/shader-format-facts.yml
+      - rust/ports/vkd3d-shader/**
+      - tools/vkd3d-rust-probe/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CXX: 'false'
+
+jobs:
+  compiled-inputs:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the shipped Rust compiler and match the inputs recorded by rustc
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/compiled"
+          rustc +1.95.0 --edition=2024 -O tools/vkd3d-rust-probe/verify_port_inputs.rs -o "$RUNNER_TEMP/verify"
+          cd rust/ports/vkd3d-shader
+          cargo +1.95.0 build --locked --release
+          "$RUNNER_TEMP/verify" "$PWD" "$CARGO_TARGET_DIR"
+      - name: 配布版の書式とホストの可変長引数カーソルを検査
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/port-format"
+          cargo +1.95.0 test --offline --locked \
+            --manifest-path tools/vkd3d-rust-probe/port-format-tests/Cargo.toml -- --show-output
+
+  format-graph:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['-B', '-BO']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check format ownership, operand types and the closed plan
+        working-directory: tools/vkd3d-rust-probe
+        run: |
+          python3 ${{ matrix.python }} -m unittest test_closed_format_facts test_closed_variadic_plan \
+            test_inventory_route test_common_plan test_apply_c2rust_patch test_check_variable_offsetof

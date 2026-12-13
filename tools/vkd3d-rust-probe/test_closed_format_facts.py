@@ -180,7 +180,7 @@ def synthetic_packet_fixture(root):
     next_ids = [1000 for _ in UNITS]
     n = 0
     for target in range(40):
-        count = (4798 if target == 0 else 1) if target < 33 else (29 if target == 33 else 1)
+        count = (4799 if target == 0 else 1) if target < 33 else (29 if target == 33 else 1)
         for _ in range(count):
             index = n % 24
             call_id = next_ids[index]
@@ -347,7 +347,7 @@ class ClosedFormatFactsTests(unittest.TestCase):
 
     def test_complete_transport_is_distinct_from_lowerability(self):
         result = F.replay(self.root)
-        self.assertEqual(result['incoming_calls'], 4865)
+        self.assertEqual(result['incoming_calls'], 4866)
         self.assertEqual(result['lowerability'], 'blocked')
         self.assertEqual(result['public_callback'], 'unproved')
 
@@ -361,6 +361,7 @@ class ClosedFormatFactsTests(unittest.TestCase):
             ('inventory-plan.json', lambda d: d['symbols'].append(d['symbols'][0])),
             ('inventory-plan.json', lambda d: d['unclassified_definitions'].pop()),
             ('inventory-plan.json', lambda d: d['symbols'][0]['calls'][1].update(d['symbols'][0]['calls'][0])),
+            ('inventory-plan.json', lambda d: d['symbols'][0]['calls'][1].update(expression=-1)),
             ('tool/source-receipt.json', lambda d: d.__setitem__('patch_sha256', '0' * 64)),
             ('native-syntax.json', lambda d: d.pop()),
             ('executions.json', lambda d: d['on'].__setitem__('timed_out', True)),

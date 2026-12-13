@@ -6,14 +6,39 @@
 use crate::editor::Editor;
 use eframe::egui_wgpu;
 use mds_mmert::Gpu;
-use mds_render::Renderer;
+use mds_render::{Renderer, COLOR_FORMAT, DEPTH_FORMAT};
+use wgpu::TextureFormatFeatureFlags as Flags;
 
-/// Hardware multisampling of the window. WebGPU guarantees 4 for `Rgba8Unorm` and
-/// `Depth32Float`; the frame dump keeps the C++ 8x pattern.
-pub const WINDOW_SAMPLES: u32 = 4;
+/// d3d_init.cpp の優先順。wgpu には NONMASKABLE がないので最後は単一サンプル。
+pub fn window_samples(color: Flags, depth: Flags) -> u32 {
+    [8, 4, 2]
+        .into_iter()
+        .find(|&n| {
+            color.contains(Flags::MULTISAMPLE_RESOLVE)
+                && color.sample_count_supported(n)
+                && depth.sample_count_supported(n)
+        })
+        .unwrap_or(1)
+}
 
-/// The format [`Renderer::render_into`] draws and egui samples as gamma-encoded RGBA.
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// RefreshMainWindowViewport と同じく、収める側の辺を中心から左右または上下に等分する。
+pub fn fit_viewport([l, t, r, b]: [i32; 4], [width, height]: [u32; 2]) -> [i32; 4] {
+    if width == 0 || height == 0 || l >= r || t >= b {
+        return [l, t, l, t];
+    }
+    let (w, h) = (i64::from(r - l), i64::from(b - t));
+    let (rw, rh) = (i64::from(width), i64::from(height));
+    let fitted = h * rw / rh;
+    if w >= fitted {
+        let center = l + (w / 2) as i32;
+        let half = (fitted / 2) as i32;
+        [center - half, t, center + half, b]
+    } else {
+        let center = t + (h / 2) as i32;
+        let half = (w * rh / rw / 2) as i32;
+        [l, center - half, r, center + half]
+    }
+}
 
 pub struct Viewport {
     gpu: Gpu,
@@ -45,6 +70,11 @@ impl Viewport {
         size: [u32; 2],
         sample_count: u32,
     ) -> Result<(&wgpu::Texture, &wgpu::TextureView, bool), String> {
+        let limit = self.gpu.device.limits().max_texture_dimension_2d;
+        if size.iter().any(|&v| v == 0 || v > limit) {
+            return Err(format!("invalid viewport size {size:?} (limit {limit})"));
+        }
+        let resolution = editor.window_projection(size);
         let resized = self
             .target
             .as_ref()
@@ -60,7 +90,7 @@ impl Viewport {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
+                format: COLOR_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC
@@ -84,15 +114,30 @@ impl Viewport {
                 } else {
                     crate::mme::edit_stage(doc, *stage)
                 };
-                editor
-                    .mme
-                    .render_into_with_stage(&self.gpu, doc, physics, &shot, texture, stage)
+                editor.mme.render_into_with_stage(
+                    &self.gpu,
+                    doc,
+                    physics,
+                    &shot,
+                    crate::mme::WindowTarget {
+                        texture,
+                        resolution,
+                        samples: Some(sample_count),
+                    },
+                    stage,
+                )
             })??;
             return Ok((texture, view, resized));
         }
         let renderer = &mut self.renderer;
         editor.with_stage(size, &[[0.0, 0.0]], |f, s| {
-            renderer.render_into_with(view, f, s, sample_count)
+            let frame = mds_render::Frame {
+                view: editor
+                    .camera_view(resolution)
+                    .with_edge_origin(crate::scene::state_camera(&editor.doc).target),
+                ..*f
+            };
+            renderer.render_into_with(view, &frame, s, sample_count)
         })??;
         Ok((texture, view, resized))
     }
@@ -117,15 +162,20 @@ pub fn media_viewport([left, top, right, bottom]: [i32; 4]) -> mds_media::backgr
 pub struct WindowViewport {
     viewport: Viewport,
     egui: egui_wgpu::RenderState,
+    samples: u32,
     texture: Option<egui::TextureId>,
 }
 
 impl WindowViewport {
     pub fn new(egui: &egui_wgpu::RenderState) -> Result<WindowViewport, String> {
+        let gpu = Gpu::from_device(&egui.device, &egui.queue, "window").with_adapter(&egui.adapter);
+        let flags = |format| gpu.format_features(format).flags;
         Ok(WindowViewport {
-            viewport: Viewport::on_gpu(
-                Gpu::from_device(&egui.device, &egui.queue, "window").with_adapter(&egui.adapter),
-            )?,
+            samples: window_samples(
+                flags(COLOR_FORMAT) & flags(mds_mmert::MAIN_COLOR),
+                flags(DEPTH_FORMAT),
+            ),
+            viewport: Viewport::on_gpu(gpu)?,
             egui: egui.clone(),
             texture: None,
         })
@@ -140,7 +190,21 @@ impl WindowViewport {
 
     /// Draws the editor's frame at `size` pixels and returns the egui texture that shows it.
     pub fn show(&mut self, editor: &Editor, size: [u32; 2]) -> Result<egui::TextureId, String> {
-        let (_, view, resized) = self.viewport.draw(editor, size, WINDOW_SAMPLES)?;
+        self.show_with_antialias(editor, size, true)
+    }
+
+    pub fn supports_antialias(&self) -> bool {
+        self.samples > 1
+    }
+
+    pub fn show_with_antialias(
+        &mut self,
+        editor: &Editor,
+        size: [u32; 2],
+        antialias: bool,
+    ) -> Result<egui::TextureId, String> {
+        let samples = if antialias { self.samples } else { 1 };
+        let (_, view, resized) = self.viewport.draw(editor, size, samples)?;
         let mut egui = self.egui.renderer.write();
         let filter = wgpu::FilterMode::Nearest;
         let id = match self.texture {

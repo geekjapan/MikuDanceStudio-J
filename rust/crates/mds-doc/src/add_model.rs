@@ -42,9 +42,8 @@ pub(crate) fn record(
     let format = |e: &str| Error::Format(format!("{path}: {e}"));
     let (name, name_en, bone_names, morphs) = match file {
         ModelFile::Pmx(p) => {
-            // The counter runs over the model names, then (skipping the
-            // texture and material names, which this port does not count)
-            // the bone and morph names in file order.
+            // LoadPMX の nullIdx はモデル名・ボーン名・モーフ名の日英で共有する。
+            // コメント、テクスチャ名、材質名は空でも番号を消費しない。
             let mut nulls = 0;
             let name = sjis(&pmx_text(&p.name.text, &mut nulls), 50);
             let name_en = sjis(&pmx_text(&p.name_en.text, &mut nulls), 50);
@@ -75,9 +74,6 @@ pub(crate) fn record(
         ModelFile::Missing => unreachable!(),
     };
     let bones = bone_names.len();
-    if bones == 0 {
-        return Err(format("a model without bones (not ported)"));
-    }
     let group_count = crate::model::group_count(file).unwrap_or(0);
     // `PostLoadInit`: each morph lane selects its first morph (panels 1..4).
     let mut selected_morphs = [-1; 4];
@@ -116,7 +112,9 @@ pub(crate) fn record(
         bones
     ];
     // The loader selects bone 0 (`boneSelection[0] = 1`).
-    bone_pose[0].flags[2] = 1;
+    if let Some(first) = bone_pose.first_mut() {
+        first.flags[2] = 1;
+    }
     Ok(pmm::Model {
         slot,
         name,

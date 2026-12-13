@@ -216,3 +216,54 @@ fn standalone_dump_ignores_model_pan_while_the_editor_draws_it() {
         .unwrap();
     std::fs::remove_dir_all(&scratch).unwrap();
 }
+
+#[test]
+fn samples_require_both_formats_and_a_color_resolve() {
+    use mds_app::viewport::window_samples;
+    use wgpu::TextureFormatFeatureFlags as F;
+    let all = F::MULTISAMPLE_X2 | F::MULTISAMPLE_X4 | F::MULTISAMPLE_X8;
+    let resolve = F::MULTISAMPLE_RESOLVE;
+    assert_eq!(window_samples(all | resolve, all), 8);
+    assert_eq!(window_samples(all | resolve, F::MULTISAMPLE_X4), 4);
+    assert_eq!(window_samples(resolve | F::MULTISAMPLE_X2, all), 2);
+    assert_eq!(
+        window_samples(resolve | F::MULTISAMPLE_X2, F::MULTISAMPLE_X4),
+        1
+    );
+    assert_eq!(window_samples(all, all), 1);
+}
+
+#[test]
+fn window_rect_uses_the_output_ratio_and_integer_center() {
+    use mds_app::viewport::fit_viewport;
+    assert_eq!(fit_viewport([0, 0, 640, 360], SIZE), [0, 0, 640, 360]);
+    assert_eq!(fit_viewport([9, 25, 820, 644], SIZE), [9, 106, 820, 562]);
+    assert_eq!(
+        fit_viewport([9, 25, 712, 536], [333, 400]),
+        [148, 25, 572, 536]
+    );
+    assert_eq!(fit_viewport([0, 0, 700, 500], [0, 400]), [0; 4]);
+}
+
+#[test]
+fn switching_window_samples_changes_the_edges_and_keeps_the_texture() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut viewport = Viewport::new(gpu.device(), gpu.queue()).unwrap();
+    let editor = Editor::open(&dir().join("swing600-nophys.pmm")).unwrap();
+    let mut draw = |samples| {
+        let (target, _, changed) = viewport.draw(&editor, SIZE, samples).unwrap();
+        (read(&gpu, target), changed)
+    };
+    let (one, new) = draw(1);
+    assert!(new);
+    let (four, new) = draw(4);
+    assert!(!new);
+    let differences = one
+        .chunks_exact(4)
+        .zip(four.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(differences > 0 && differences < (SIZE[0] * SIZE[1]) as usize / 10);
+    let (again, new) = draw(1);
+    assert!(!new && again == one);
+}

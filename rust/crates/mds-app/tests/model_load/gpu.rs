@@ -240,3 +240,19 @@ fn dropping_a_model_or_opening_a_project_checks_the_gpu_before_replacing_work() 
     assert_eq!(ctx.editor.physics.scene.models.len(), 2);
     viewport.show(&editor, SIZE).unwrap();
 }
+
+#[test]
+fn an_empty_model_can_share_the_viewport_with_a_mesh() {
+    let Some(mut viewport) = viewport() else {
+        return;
+    };
+    let mut editor = Editor::empty();
+    editor
+        .apply(load("empty.pmx", super::empty_model(true)))
+        .unwrap();
+    viewport.show(&editor, SIZE).unwrap();
+    editor
+        .apply(load("chain8.pmd", fixture("chain8.pmd")))
+        .unwrap();
+    viewport.show(&editor, SIZE).unwrap();
+}

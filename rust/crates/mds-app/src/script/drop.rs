@@ -1,6 +1,7 @@
 //! 非表示のウィンドウでのドロップ。情報通知は記録し、選択を求める確認はその行で止める。
 use super::{resolve, Host, Session};
 use crate::file::Prompt;
+use crate::scene::PmxIssue;
 use crate::ui::{background, file, Ctx};
 use mds_doc::Command;
 use mds_formats::{pmd::Pmd, pmx::Pmx, vmd::Vmd};
@@ -12,6 +13,7 @@ type Notice = (&'static str, &'static str);
 /// RunScriptMode の answerInfo に従い、応答不可なら後続の保存を実行しない。
 pub(super) enum InputIssue {
     Model,
+    Pmx(PmxIssue),
     Project,
     AccessoryPath,
     Accessory,
@@ -19,14 +21,21 @@ pub(super) enum InputIssue {
 }
 
 impl InputIssue {
+    fn model(data: &[u8]) -> Option<Self> {
+        if data.starts_with(b"Pmd") {
+            return None;
+        }
+        let Some(header) = data.strip_prefix(b"PMX ") else {
+            return Some(Self::Model);
+        };
+        let version = f32::from_le_bytes(*header.first_chunk()?);
+        PmxIssue::check(version, *header.get(5)?).map(Self::Pmx)
+    }
+
     pub(super) fn from_command(command: &Command) -> Option<Self> {
         use mds_media::wav::{Reject, Wave};
         match command {
-            Command::LoadModel { data, .. }
-                if !data.starts_with(b"Pmd") && !data.starts_with(b"PMX ") =>
-            {
-                Some(Self::Model)
-            }
+            Command::LoadModel { data, .. } => Self::model(data),
             // LoadAccessoryObject は最後のバックスラッシュからファイル名を得る。
             Command::LoadAccessory { path, .. } if !path.contains('\\') => {
                 Some(Self::AccessoryPath)
@@ -47,6 +56,7 @@ impl InputIssue {
 
     fn notice(self, english: bool) -> Notice {
         match (self, english) {
+            (Self::Pmx(issue), _) => (if english { "open file" } else { "ファイル読込" }, issue.message(english)),
             (Self::Model, false) => ("ファイル読込", "このファイルはPloygon Movie Maker用モデルファイルではありません"),
             (Self::Model, true) => ("open file", "This file is not for Ploygon Movie Maker !!"),
             (Self::Project, false) => ("ファイル読込", "このファイルはPolygon Movie Maker用ファイルではありません"),
@@ -114,6 +124,9 @@ impl Session {
     }
 
     fn drop_model(&mut self, path: &Path, data: &[u8]) -> Result<(), String> {
+        if let Some(issue) = InputIssue::model(data) {
+            return self.input_issue(issue);
+        }
         if data.starts_with(b"PMX ") {
             let pmx = Pmx::read(data).map_err(|e| e.to_string())?;
             let (title, comment, empty) = if self.english {
@@ -124,20 +137,17 @@ impl Session {
             let text = if comment.is_empty() { empty } else { &comment };
             return Err(format!("message box: {title}: {text}"));
         }
-        if data.starts_with(b"Pmd") {
-            let pmd = Pmd::read(data).map_err(|e| e.to_string())?;
-            if !self.english {
-                return Err(format!("message box: モデル情報: {}", pmd.comment.text));
-            }
-            if let Some(en) = pmd.extension.and_then(|e| e.english) {
-                return Err(format!(
-                    "message box: model infomation: {}",
-                    en.comment.text
-                ));
-            }
-            return self.editor.load_model(path);
+        let pmd = Pmd::read(data).map_err(|e| e.to_string())?;
+        if !self.english {
+            return Err(format!("message box: モデル情報: {}", pmd.comment.text));
         }
-        self.input_issue(InputIssue::Model)
+        if let Some(en) = pmd.extension.and_then(|e| e.english) {
+            return Err(format!(
+                "message box: model infomation: {}",
+                en.comment.text
+            ));
+        }
+        self.editor.load_model(path)
     }
 
     pub(super) fn load_motion(&mut self, data: Vec<u8>, dropped: bool) -> Result<(), String> {

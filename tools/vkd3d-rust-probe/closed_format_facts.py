@@ -1265,12 +1265,15 @@ def replay(root):
     expected_calls = {(c['unit'], c['expression']): symbol for symbol, row in expected.items() for c in row['calls']}
     need(len(expected_calls) == sum(len(row['calls']) for row in expected.values()), 'duplicate independent inventory call identity')
     selected = {k: key(v['callee']) for k, v in incoming.items() if key(v['callee']) in expected}
-    need(selected == expected_calls and len(selected) == 4865, 'incoming call coverage differs from independent inventory')
+    need(selected == expected_calls, 'incoming call coverage differs from independent inventory')
+    # 0002-fold-zero-pow.patch の hlsl_error を含む。va_list を受け取る呼び出しは 35 件。
+    need(len(selected) == 4866, f'incoming call census differs: {len(selected)}')
     expected_extras = {(r['unit'], r['id']) for r in plan['unclassified_definitions']}
     need(extras.keys() == expected_extras and len(extras) == 5, 'five attributed blob signatures missing or extra')
     need(sum(bool(row[1]['variadic']) for row in symbols.values()) == 33, 'variadic definition census differs')
     need(sum(not row[1]['variadic'] for row in symbols.values()) == 7, 'cursor consumer census differs')
-    need(sum(symbols[v][1]['variadic'] for v in selected.values()) == 4830, 'variadic call census differs')
+    variadic_calls = sum(symbols[v][1]['variadic'] for v in selected.values())
+    need(variadic_calls == 4831, f'variadic call census differs: {variadic_calls}')
     actual_manifests = {mode: {p.relative_to(root / mode).as_posix(): sha(p.read_bytes())
                               for p in (root / mode).rglob('*.rs')} for mode in ('off', 'on')}
     need(actual_manifests == packet['paired_rust'] and actual_manifests['off'] == actual_manifests['on']
@@ -1285,7 +1288,7 @@ def replay(root):
          and [a for a in on if a != '--emit-closed-format-facts'] == off, 'paired command changes more than facts flag')
     need(manifest(root) == before, 'replay changed packet')
     return {'schema': 1, 'status': 'complete_coverage', 'authorization': 'analysis_only',
-            'units': 24, 'symbols': 40, 'incoming_calls': 4865, 'unclassified': 5,
+            'units': 24, 'symbols': 40, 'incoming_calls': len(selected), 'unclassified': 5,
             'lowerability': 'blocked', 'whole_library_stable': 'unaccepted', 'four_host_ABI': 'unrun',
             'public_callback': 'unproved', 'corpus_48_positive_2_negative': 'unaccepted',
             'CMP': 'unresolved', 'scan': 'unaccepted', 'reflection': 'unaccepted',

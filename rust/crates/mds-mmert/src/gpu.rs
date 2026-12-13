@@ -84,10 +84,7 @@ impl Gpu {
         self
     }
 
-    pub(crate) fn format_features(
-        &self,
-        format: wgpu::TextureFormat,
-    ) -> wgpu::TextureFormatFeatures {
+    pub fn format_features(&self, format: wgpu::TextureFormat) -> wgpu::TextureFormatFeatures {
         if let Some(adapter) = &self.capabilities {
             if self
                 .features

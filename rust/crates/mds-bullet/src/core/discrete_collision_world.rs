@@ -16,10 +16,10 @@ use super::solver::Joint;
 use super::world_objects::{BodyDesc, BodyHandle, JointDesc, Pose, WorldObjects};
 use super::InvalidArgument;
 
-pub(crate) type DynamicsParts<'a, P> = (
+pub(crate) type DynamicsParts<'a, P, C = Joint> = (
     &'a mut [RigidBody],
     &'a mut [IslandObject],
-    &'a mut [Joint],
+    &'a mut [C],
     P,
     &'a mut [DispatcherManifold],
 );

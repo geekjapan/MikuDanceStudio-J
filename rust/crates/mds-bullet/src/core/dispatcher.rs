@@ -213,7 +213,7 @@ impl CollisionDispatcher {
     }
 }
 
-fn needs_collision([a, b]: [usize; 2], objects: &[DispatchObject<'_>]) -> bool {
+pub(crate) fn needs_collision([a, b]: [usize; 2], objects: &[DispatchObject<'_>]) -> bool {
     (objects[a].activation.is_active() || objects[b].activation.is_active())
         && !objects[a]
             .constraints

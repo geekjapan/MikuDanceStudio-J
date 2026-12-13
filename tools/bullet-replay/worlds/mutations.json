@@ -443,7 +443,7 @@
       "file": "discrete_dynamics_world.rs",
       "first": 78,
       "hits": 11,
-      "new": "if island.manifolds.iter().all(|&index| island_manifolds[index].bodies.iter().all(|&body| !bodies[body].snapshot().is_kinematic)) && constraints.iter().all(|&index| joints[index].bodies.iter().all(|&body| !bodies[body].snapshot().is_kinematic)) { *workspace = SolverWorkspace::default(); }\n                        result = solve_group(",
+      "new": "if island.manifolds.iter().all(|&index| island_manifolds[index].bodies.iter().all(|&body| !bodies[body].snapshot().is_kinematic)) && constraints.iter().all(|&index| joints[index].bodies().iter().all(|&body| !bodies[body].snapshot().is_kinematic)) { *workspace = SolverWorkspace::default(); }\n                        result = solve_group(",
       "old": "result = solve_group(",
       "sha256": "85f4a1a1814b141e6b4eb2bc582fb633903decfbd2ac39ca021041c78d352a19",
       "watched": [

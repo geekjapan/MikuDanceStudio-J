@@ -26,15 +26,22 @@ struct MmdCollisionState {
 
 impl MmdCollisionWorld {
     pub(crate) fn new() -> Self {
+        Self::with_sweep(AxisSweep32::mmd(None))
+    }
+
+    pub(crate) fn with_sweep(sweep: AxisSweep32) -> Self {
         let objects = WorldObjects::mmd();
         let mut collision = MmdCollisionState {
-            // この経路は接触ペアだけを使うためレイ用の木を更新しない。
-            sweep: AxisSweep32::mmd(None),
+            sweep,
             proxy_by_body: Vec::new(),
             dispatcher: CollisionDispatcher::new(),
         };
         collision.register(&objects, 0);
         Self { objects, collision }
+    }
+
+    pub(crate) fn sweep(&self) -> &AxisSweep32 {
+        &self.collision.sweep
     }
 
     pub(crate) fn objects(&self) -> &WorldObjects {

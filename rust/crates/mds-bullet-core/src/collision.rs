@@ -161,6 +161,8 @@ pub fn sphere_box(
     })
 }
 
+mod plane;
+pub use plane::PlaneContacts;
 mod dispatch;
 pub use dispatch::{
     surface_time_of_impact, time_of_impact, CollisionMotion, CollisionPair, CollisionShape,

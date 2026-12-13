@@ -197,8 +197,11 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     var color = clamp(mat.ambient.rgb + mat.diffuse.rgb * lc, vec3<f32>(0.0), vec3<f32>(1.0));
     // The texture, sphere and toon tints of the material morphs do not reach the picture (golden2
     // `skin-*.png`: `matmul` and `matadd` change no texture color).
+    var alpha = mat.diffuse.a;
     if mat.params.x == 1.0 {
-        color = color * textureSample(tex, samp, uv).rgb;
+        let texel = textureSample(tex, samp, uv);
+        color *= texel.rgb;
+        alpha *= texel.a;
     }
 
     let view_n = (scene.view * vec4<f32>(normalize(n), 0.0)).xy;
@@ -245,7 +248,11 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), mat.diffuse.a);
+    // Transparent decals must not occlude surfaces drawn later.
+    if alpha == 0.0 {
+        discard;
+    }
+    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
 }
 
 // Accessories: Direct3D 9's fixed-function lighting, `emissive + ambient * La + diffuse * Ld * N.L`

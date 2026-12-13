@@ -1,0 +1,158 @@
+//! 旧版 56cc6c79 の getInfo1/getInfo2 を GCC 13、det_math.h、-ffp-contract=off で実行。
+//! 各行に名前、行番号、J1 線形・J1 回転・J2 回転、誤差、CFM、上下限のビット列を保存。
+use mds_bullet_core::{
+    activation::{BodyActivation, CollisionClassification},
+    body::{BodyInit, RigidBody},
+    constraints::{hinge2, universal, Constraint, Hinge},
+    islands::IslandObject,
+    joint_rows::JointStep,
+    math::{Basis, Quat, Transform, Vec3},
+    solver::{GroupSelection, GroupSolver, SolverMode, SolverWorkspace, TypedConstraint},
+};
+const X: Vec3 = Vec3([1., 0., 0.]);
+const Y: Vec3 = Vec3([0., 1., 0.]);
+const Z: Vec3 = Vec3([0., 0., 1.]);
+const IDS: [usize; 2] = [0, 1];
+fn pos(x: f32, y: f32, z: f32) -> Transform {
+    Transform {
+        origin: Vec3([x, y, z]),
+        ..Transform::IDENTITY
+    }
+}
+fn frames() -> [Transform; 2] {
+    [pos(0.25, -0.5, 0.125), pos(-0.25, 0.125, 0.5)]
+}
+fn bodies() -> [RigidBody; 2] {
+    let mut tb = pos(-0.125, 0.5, 0.25);
+    tb.basis = Basis::from_rotation(Quat::from_axis_angle(Z, 0.5));
+    let mut bodies = [(1., pos(0.5, 1., 0.)), (2., tb)].map(|(mass, center_of_mass)| {
+        RigidBody::new(BodyInit {
+            mass,
+            center_of_mass,
+            local_inertia: Vec3([1., 2., 4.]).scale(mass),
+            linear_damping: 0.,
+            angular_damping: 0.,
+        })
+    });
+    bodies[0].set_linear_velocity(Vec3([-1., 2., 3.]));
+    bodies[1].set_linear_velocity(Vec3([1., 0., -1.]));
+    bodies[0].set_angular_velocity(Vec3([2., -1., -4.]));
+    bodies[1].set_angular_velocity(Vec3([1., 1., 3.]));
+    bodies
+}
+fn point() -> Constraint {
+    Constraint::Point2Point {
+        bodies: IDS,
+        pivots: frames().map(|t| t.origin),
+        impulse_clamp: 0.375,
+    }
+}
+fn compare(name: &str, mut c: Constraint) {
+    let rows = c.rows(
+        bodies().each_ref().map(RigidBody::snapshot),
+        JointStep {
+            fps: 60.,
+            erp: 0.2,
+            iterations: 10,
+        },
+    );
+    let expected: Vec<_> = include_str!("fixtures/constraints.txt")
+        .lines()
+        .filter(|line| line.split_whitespace().next() == Some(name))
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(rows.as_slice().len(), expected.len(), "{name}");
+    for (i, (row, line)) in rows.as_slice().iter().zip(expected).enumerate() {
+        let fields = row
+            .j1_linear
+            .0
+            .into_iter()
+            .chain(row.j1_angular.0)
+            .chain(row.j2_angular.0)
+            .chain([
+                row.positional_rhs,
+                row.cfm,
+                row.lower_impulse,
+                row.upper_impulse,
+            ]);
+        for (j, (value, bits)) in fields.zip(line.split_whitespace().skip(2)).enumerate() {
+            let expected = f32::from_bits(u32::from_str_radix(bits, 16).unwrap());
+            assert_eq!(value, expected, "{name} row={i} field={j}");
+        }
+    }
+}
+#[test]
+fn point_and_hinge_rows_match_legacy() {
+    compare("point", point());
+    let mut h = Hinge::new(IDS, frames());
+    compare("hinge", Constraint::Hinge(h));
+    h.motor.enabled = true;
+    h.motor.target_velocity = 0.75;
+    h.motor.max_motor_force = 0.5;
+    compare("motor", Constraint::Hinge(h));
+    h.set_limit(-0.25, 0.25);
+    compare("limit", Constraint::Hinge(h));
+}
+#[test]
+fn universal_and_suspension_rows_match_legacy() {
+    let anchor = Vec3([0.25, 0.5, -0.5]);
+    let world = [Transform::IDENTITY; 2];
+    compare(
+        "universal",
+        Constraint::SixDof(Box::new(universal(IDS, world, anchor, Z, Y))),
+    );
+    compare(
+        "hinge2",
+        Constraint::SixDof(Box::new(hinge2(IDS, world, anchor, Z, X))),
+    );
+}
+#[test]
+fn mixed_constraints_share_solver_slots_and_write_back() {
+    let mut objects = IDS.map(|_| IslandObject {
+        activation: BodyActivation::default(),
+        classification: CollisionClassification::Dynamic,
+        contact_response: true,
+        island_tag: 0,
+        companion_id: -1,
+        hit_fraction: 1.,
+    });
+    let mut bodies = bodies();
+    let mut joints = [
+        point(),
+        Constraint::Hinge(Hinge::new(IDS, [Transform::IDENTITY; 2])),
+    ];
+    let mut workspace = SolverWorkspace::default();
+    let mut solver = GroupSolver::setup_constraints(
+        &mut workspace,
+        &mut objects,
+        &bodies,
+        &mut joints,
+        &mut [],
+        GroupSelection {
+            bodies: &IDS,
+            joints: &IDS,
+            manifolds: &[],
+        },
+        1. / 60.,
+        SolverMode::Simd,
+    )
+    .unwrap();
+    assert_eq!(solver.joint_rows.len(), 8);
+    assert_eq!(solver.bodies.live_len(), 3);
+    solver
+        .iterate_constraints(&bodies, &joints, |_, _| {})
+        .unwrap();
+    assert!(solver.joint_rows[..3]
+        .iter()
+        .all(|row| row.applied_impulse.abs() <= 0.375));
+    solver.writeback(&mut bodies, &mut []);
+    let [a, b] = bodies.each_ref().map(RigidBody::snapshot);
+    assert_ne!(a.linear_velocity, Vec3([-1., 2., 3.]));
+    assert!(
+        a.linear_velocity
+            .add(b.linear_velocity.scale(2.))
+            .sub(Vec3([1., 2., 1.]))
+            .length()
+            < 1e-5
+    );
+}

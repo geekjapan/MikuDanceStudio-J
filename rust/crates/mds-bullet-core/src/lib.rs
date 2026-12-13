@@ -24,3 +24,4 @@ pub use mmd_world::MmdWorld;
 pub mod character;
 pub mod constraints;
 pub mod continuous;
+pub mod dynamics;

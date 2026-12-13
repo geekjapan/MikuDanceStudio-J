@@ -88,7 +88,10 @@ C++ の生 SHA-256 の双方を要求する。Linux x64 では加えて旧版と
 
 過去の比較は旧コミット `83aa3e15` の `tools/bullet-rust-mixed-solver-check/profiles/*-run40426173732-current219.json` の測定
 `345f647d6d0693b1a6caf176394d5af43537a441` を使う。Rust の計算元 21 ファイルは当時の
-ハッシュ、新規ランナーと補助モジュールは今回のハッシュに固定した。ターゲット、`rustc -vV`、
+ハッシュ、新規ランナーと補助モジュールは今回のハッシュに固定した。
+移植で計算元を変更した場合は、変更ファイルの SHA-256 を LF と CRLF の両方で
+`data/index.json` の `mixed_source_updates` に記録し、`common.py` の `INDEX_SHA256` も更新する。
+旧版の入力と期待値を含む圧縮記録はそのまま使う。ターゲット、`rustc -vV`、
 入力、計算元のいずれかが異なれば失敗する。他の 4 系統は Linux x64 の固定記録を各ホストにも
 そのまま要求する。
 

@@ -11,6 +11,8 @@ pub enum Solver {
 pub struct Config {
     pub solver: Solver,
     pub forces: Forces,
+    pub pose_matching: f32,
+    pub max_volume: f32,
     pub damping: f32,
     pub velocity_correction: f32,
     pub time_scale: f32,
@@ -24,6 +26,8 @@ impl Default for Config {
         Self {
             solver: Solver::Positions,
             forces: Forces::default(),
+            pose_matching: 0.,
+            max_volume: 1.,
             damping: 0.,
             velocity_correction: 1.,
             time_scale: 1.,
@@ -51,6 +55,7 @@ impl SoftBody {
             n.position = n.position.add(n.velocity.scale(self.dt));
             n.force = Vec3::ZERO;
         }
+        self.update_pose();
     }
     fn solve_positions(&mut self, iterations: usize) {
         for _ in 0..iterations {

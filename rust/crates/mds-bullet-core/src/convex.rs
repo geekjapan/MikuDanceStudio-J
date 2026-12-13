@@ -140,7 +140,7 @@ impl Convex<'_> {
     pub fn batch_support(&self, directions: &[Vec3]) -> Vec<Vec3> {
         directions.iter().map(|&d| self.support(d, true)).collect()
     }
-    fn support(&self, dir: Vec3, batch: bool) -> Vec3 {
+    pub(crate) fn support(&self, dir: Vec3, batch: bool) -> Vec3 {
         let direction = |limit| if batch { dir } else { unit(dir, limit) };
         match *self {
             Self::Box2d { half } => signs(half.sub(Vec3([MARGIN; 3])), dir),

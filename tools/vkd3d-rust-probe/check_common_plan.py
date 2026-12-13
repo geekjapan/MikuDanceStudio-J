@@ -24,11 +24,50 @@ def generated(root):
             if p.is_file() and p.suffix in ('.rs', '.toml')}
 
 
+def read_plan(stream):
+    """Read the compiler's line-framed schema-1 JSON without buffering its type trees."""
+    def line():
+        row = stream.readline()
+        require(row.endswith(b'\n'), 'truncated common plan')
+        return row[:-1]
+
+    def rows(end):
+        first = True
+        while (row := line()) != end:
+            require(row.startswith(b'{') if first else row.startswith(b',{'), 'invalid record separator')
+            yield json.loads(row if first else row[1:])
+            first = False
+
+    def units():
+        first = True
+        while (row := line()) != b']}':
+            if not first:
+                require(row == b',', 'invalid unit separator')
+                row = line()
+            first = False
+            require(row.startswith(b'{') and row.endswith(b','), 'invalid unit header')
+            unit = json.loads(row[:-1] + b'}')
+            require('declarations' not in unit and 'calls' not in unit, 'unexpected unit records')
+            require(line() == b'"declarations":[', 'missing declaration array')
+            unit['declarations'] = rows(b'],"calls":[')
+            unit['calls'] = rows(b']}')
+            yield unit
+        require(not stream.read(1), 'trailing common-plan data')
+
+    require(line() == b'{"schema":1,"status":"ClosedDiagnosticPlan","lowering":"not_authorized","units":[',
+            'invalid common-plan header')
+    return units()
+
+
 def validate_plan(plan, entries):
     require(plan.get('status') == 'ClosedDiagnosticPlan' and plan.get('lowering') == 'not_authorized',
             'compiler plan must remain diagnostic')
     units = plan['units']
     require(len(units) == len(entries), 'incomplete common-plan command universe')
+    return validate_units(units, entries)
+
+
+def validate_units(units, entries):
     expected = {}
     for row in entries:
         source = str((Path(row['directory']) / row['file']).resolve())
@@ -38,6 +77,8 @@ def validate_plan(plan, entries):
         expected[command] = source
     require(len(expected) == len(entries), 'duplicate effective command')
     observed = set()
+    declarations_total = calls_total = 0
+    unknown = []
     for unit in units:
         identity = unit['identity']
         command = identity['command']
@@ -54,27 +95,33 @@ def validate_plan(plan, entries):
         expected_key = sha(canonical(dict(command=command, domain=identity['domain'], target=identity['target'],
                                          widths=identity['widths'], sources=unit['source_sha256'])))
         require(identity['key'] == expected_key, 'semantic UnitKey differs')
-        declarations = {d['id']: d for d in unit['declarations']}
-        require(len(declarations) == len(unit['declarations']), 'duplicate authentic declaration ID')
-        calls = {c['id']: c for c in unit['calls']}
-        require(len(calls) == len(unit['calls']), 'duplicate authentic enclosing Call ID')
-        for declaration in declarations.values():
+        declarations = set()
+        calls = set()
+        for declaration in unit['declarations']:
+            require(declaration['id'] not in declarations, 'duplicate authentic declaration ID')
+            declarations.add(declaration['id'])
             require(declaration['key'] == dict(unit=identity['key'], declaration=declaration['id']), 'declaration semantic scope differs')
             require(set(declaration['blockers']).isdisjoint({'Lower', 'Permitted', 'Authorized'}), 'unexpected lowering authorization')
             shape = declaration['signature']['shape']
             if isinstance(shape, dict) and 'Unknown' in shape:
                 require('UnknownSignature' in declaration['blockers'], 'unknown signature lost its blocker')
-        for call in calls.values():
+            if declaration['definition'] and 'UnknownSignature' in declaration['blockers']:
+                unknown.append(dict(unit=identity['source'], id=declaration['id'], name=declaration['name'],
+                                    blockers=declaration['blockers']))
+        for call in unit['calls']:
+            require(call['id'] not in calls, 'duplicate authentic enclosing Call ID')
+            calls.add(call['id'])
             require(call['key'] == dict(unit=identity['key'], expression=call['id']), 'Call semantic scope differs')
             require(call['owner'] is None or call['owner']['unit'] == identity['key']
                     and call['owner']['declaration'] in declarations, 'Call owner scope differs')
             require(call['direct'] is None or call['direct'] in declarations, 'Call references an unknown declaration')
             require(call['disposition'] == 'Existing' or isinstance(call['disposition'], dict)
                     and set(call['disposition']) == {'Deferred'}, 'unsupported call disposition')
-    return dict(units=len(units), declarations=sum(len(u['declarations']) for u in units),
-                calls=sum(len(u['calls']) for u in units),
-                unknown_definitions=[dict(unit=u['identity']['source'], id=d['id'], name=d['name'], blockers=d['blockers'])
-                    for u in units for d in u['declarations'] if d['definition'] and 'UnknownSignature' in d['blockers']])
+        declarations_total += len(declarations)
+        calls_total += len(calls)
+    require(observed == set(expected), 'incomplete common-plan command universe')
+    return dict(units=len(observed), declarations=declarations_total, calls=calls_total,
+                unknown_definitions=unknown)
 
 
 def unclassified_names(facts):
@@ -116,8 +163,8 @@ def collect(tool, database, output, timeout):
         emitted.rename(output / mode)
     manifests = {mode: generated(output / mode) for mode in ('off', 'on')}
     require(manifests['off'] and manifests['off'] == manifests['on'], 'common-plan Rust or build bytes differ')
-    plan = json.loads((output / 'on/closed-variadic-plan.json').read_text())
-    counts = validate_plan(plan, entries)
+    with (output / 'on/closed-variadic-plan.json').open('rb') as stream:
+        counts = validate_units(read_plan(stream), entries)
     log = (output / 'on.log').read_text()
     require(log.count('COMMON_PLAN_NATIVE_EXPORT ') == len(entries), 'actual native export trace count differs')
     require(log.count('COMMON_PLAN_TYPED_IMPORT ') == len(entries), 'actual typed import trace count differs')

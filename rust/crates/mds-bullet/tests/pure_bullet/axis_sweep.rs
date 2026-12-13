@@ -1,4 +1,5 @@
-use super::core::axis_sweep::AxisSweep32;
+use super::core::axis_sweep::{AxisSweep, AxisSweep16, AxisSweep32};
+use super::core::dbvt::{Aabb, DbvtPolicy};
 use super::core::math::Vec3;
 use super::core::pair_cache::{AlgorithmKey, ProxyKey};
 use std::fmt::Write;
@@ -138,4 +139,174 @@ fn tied_edges_preserve_native_pair_history() {
         .map(|p| p.proxies.map(|k| k.0))
         .collect();
     assert_eq!(pairs, [[1, 2], [2, 3], [1, 3]]);
+}
+
+const WORLD: Aabb = Aabb {
+    min: Vec3([-10.0; 3]),
+    max: Vec3([10.0; 3]),
+};
+
+// 56cc6c79 の btAxisSweep3 と bt32BitAxisSweep3 で同じ操作を実行した値。
+// 32 ビット版でも unQuantize の中で端点を 16 ビットに切り詰める。
+#[test]
+fn native_bounds_and_unquantized_edges() {
+    fn edges<const BITS: u32>(mut sweep: AxisSweep<BITS>) -> [u32; 6] {
+        let requested = Aabb {
+            min: Vec3([2.0, -1.0, -1.0]),
+            max: Vec3([3.0, 1.0, 1.0]),
+        };
+        let key = sweep.add(requested.min, requested.max, 10, 1, -1, 0);
+        assert_eq!(sweep.bounds(), WORLD);
+        assert_eq!(sweep.aabb(key), requested);
+        let a = sweep.un_quantize(key);
+        [
+            a.min.0[0], a.min.0[1], a.min.0[2], a.max.0[0], a.max.0[1], a.max.0[2],
+        ]
+        .map(f32::to_bits)
+    }
+    assert_eq!(
+        edges(AxisSweep16::new(WORLD, 64, None)),
+        [0x3ffff600, 0xbf800780, 0xbf800780, 0x40400140, 0x3f801180, 0x3f801180]
+    );
+    assert_eq!(
+        edges(AxisSweep32::new(WORLD, 64, None)),
+        [0xc11ffe00, 0xc11ffe80, 0xc11ffe80, 0xc11fff7f, 0xc11fff00, 0xc11fff00]
+    );
+}
+
+fn cast<const BITS: u32>(
+    sweep: &AxisSweep<BITS>,
+    origin: Vec3,
+    inverse: Vec3,
+    limit: f32,
+    lower_y: f32,
+) -> Vec<usize> {
+    let mut owners = Vec::new();
+    sweep.ray_test(
+        origin,
+        inverse,
+        inverse.0.map(|x| usize::from(x < 0.0)),
+        limit,
+        Aabb {
+            min: Vec3([0.0, lower_y, 0.0]),
+            max: Vec3::ZERO,
+        },
+        |key| {
+            owners.push(sweep.handle(key).unwrap().owner);
+            false
+        },
+    );
+    owners
+}
+
+fn native_ray_queries<const BITS: u32>(mut sweep: AxisSweep<BITS>, accelerated: bool) {
+    let forward = Vec3([1.0, 1e30, 1e30]);
+    let across = |sweep: &AxisSweep<BITS>, y| cast(sweep, Vec3([-8.0, y, 0.0]), forward, 16.0, 0.0);
+    let origin = Vec3([-8.0, 0.0, 0.0]);
+    assert!(across(&sweep, 0.0).is_empty());
+    let mut add =
+        |id, x, y, xx, yy| sweep.add(Vec3([x, y, -1.0]), Vec3([xx, yy, 1.0]), id, 1, -1, 0);
+    let a = add(10, 2.0, -1.0, 3.0, 1.0);
+    let b = add(20, -3.0, -1.0, -2.0, 1.0);
+    let c = add(30, -0.5, 3.0, 0.5, 4.0);
+    let d = add(40, 2.5, -1.0, 3.0, 1.0);
+    sweep.calculate_overlapping_pairs();
+    assert_eq!(sweep.pairs().len(), 1);
+    let expect = |hits: &[usize]| {
+        if accelerated {
+            hits.to_vec()
+        } else {
+            vec![20, 30, 10, 40]
+        }
+    };
+    assert_eq!(across(&sweep, 0.0), expect(&[20, 40, 10]));
+    assert_eq!(
+        cast(
+            &sweep,
+            Vec3([8.0, 0.0, 0.0]),
+            Vec3([-1.0, 1e30, 1e30]),
+            6.0,
+            0.0
+        ),
+        expect(&[40, 10])
+    );
+    assert_eq!(cast(&sweep, origin, forward, 5.0, 0.0), expect(&[]));
+    assert_eq!(
+        cast(&sweep, origin, forward, 16.0, -3.0),
+        expect(&[30, 20, 40, 10])
+    );
+
+    // 余白 0.05 は包含される更新では残り、離れた場所への移動で消える。
+    for (lo, hi, y, hits) in [
+        (2.0, 4.0, 1.98, &[30][..]),
+        (3.0, 4.0, 1.98, &[30]),
+        (-4.0, -2.0, -1.98, &[]),
+    ] {
+        let bounds = Aabb {
+            min: Vec3([-0.5, lo, -1.0]),
+            max: Vec3([0.5, hi, 1.0]),
+        };
+        sweep.update(c, bounds.min, bounds.max, |_| panic!());
+        assert_eq!(sweep.aabb(c), bounds);
+        assert_eq!(across(&sweep, y), expect(hits));
+    }
+
+    sweep.remove(a, |_| panic!());
+    let e = sweep.add(
+        Vec3([-12.0, -1.0, -1.0]),
+        Vec3([12.0, 1.0, 1.0]),
+        50,
+        1,
+        -1,
+        0,
+    );
+    assert_eq!(e, a);
+    sweep.calculate_overlapping_pairs();
+    assert_eq!(sweep.pairs().len(), 2);
+    assert_eq!(
+        across(&sweep, 0.0),
+        if accelerated {
+            vec![50, 20, 40]
+        } else {
+            vec![20, 30, 40, 50]
+        }
+    );
+    for key in [b, c, d, e] {
+        sweep.remove(key, |_| panic!());
+    }
+    sweep.reset_pool();
+    assert!(across(&sweep, 0.0).is_empty());
+    assert_eq!(
+        sweep.add(
+            Vec3([0.125, 0.25, 0.5]),
+            Vec3([0.5, 0.75, 1.0]),
+            60,
+            1,
+            -1,
+            0
+        ),
+        ProxyKey(1)
+    );
+    assert_eq!(
+        cast(
+            &sweep,
+            Vec3([0.25, 4.0, 0.75]),
+            Vec3([1e30, -1.0, 1e30]),
+            8.0,
+            0.
+        ),
+        [60]
+    );
+}
+
+#[test]
+fn native_ray_candidates_follow_tree_or_x_maxima() {
+    for policy in [
+        None,
+        Some(DbvtPolicy::GenericReference),
+        Some(DbvtPolicy::MmdWin64Sse),
+    ] {
+        native_ray_queries(AxisSweep16::new(WORLD, 64, policy), policy.is_some());
+        native_ray_queries(AxisSweep32::new(WORLD, 64, policy), policy.is_some());
+    }
 }

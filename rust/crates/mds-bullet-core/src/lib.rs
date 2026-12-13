@@ -33,3 +33,4 @@ pub mod character;
 pub mod constraints;
 pub mod continuous;
 pub mod sdk;
+pub mod diagnostics;

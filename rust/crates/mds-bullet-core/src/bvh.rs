@@ -150,11 +150,16 @@ impl Entry {
 // 分散最大の軸を選び、平均値より大きい中心を先頭へ寄せる。
 // 片寄りが大きい場合も入れ替えた順序を維持して中央で分割する。
 pub(crate) fn split<T>(entries: &mut [T], center: impl Fn(&T) -> Vec3) -> usize {
+    split_by::<false, _>(entries, center)
+}
+
+pub(crate) fn split_by<const GIM: bool, T>(
+    entries: &mut [T],
+    center: impl Fn(&T) -> Vec3,
+) -> usize {
     let n = entries.len();
-    let mean = entries
-        .iter()
-        .fold(Vec3::ZERO, |sum, e| sum.add(center(e)))
-        .scale(1.0 / n as f32);
+    let sum = entries.iter().fold(Vec3::ZERO, |sum, e| sum.add(center(e)));
+    let mean = sum.scale(1.0 / n as f32);
     let variance = entries
         .iter()
         .fold(Vec3::ZERO, |sum, e| {
@@ -162,9 +167,15 @@ pub(crate) fn split<T>(entries: &mut [T], center: impl Fn(&T) -> Vec3) -> usize 
         })
         .scale(1.0 / (n as f32 - 1.0));
     let axis = (1..3).fold(0, |a, b| if variance.0[a] < variance.0[b] { b } else { a });
+    // gim_box_set.cpp の分割点だけは逆数の乗算ではなく除算を使う。
+    let pivot = if GIM {
+        sum.0[axis] / n as f32
+    } else {
+        mean.0[axis]
+    };
     let mut mid = 0;
     for i in 0..n {
-        if center(&entries[i]).0[axis] > mean.0[axis] {
+        if center(&entries[i]).0[axis] > pivot {
             entries.swap(i, mid);
             mid += 1;
         }

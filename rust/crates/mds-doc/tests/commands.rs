@@ -950,3 +950,37 @@ fn range_scale_keeps_the_pose_after_deletion_if_only_the_second_slot_survives() 
     assert!(!d.doc.edit.models[0].history.undo_dirty);
     validate(&d.doc);
 }
+
+#[test]
+fn self_shadow_holds_the_last_key_on_seek_and_reload() {
+    let mut d = doc();
+    run(
+        &mut d,
+        [
+            Command::SelectCameraMode,
+            Command::SetFrame(350),
+            Command::SetSelfShadow {
+                mode: 1,
+                distance: 0.02,
+            },
+            Command::RegisterGlobalKeys(vec![GlobalTrack::SelfShadow]),
+        ],
+    );
+    let previous = d.pmm.self_shadow.get(1).unwrap();
+    let before = (previous.mode, previous.distance);
+    for frame in [349, 350, 351, 349, 360] {
+        d.apply(Command::SetFrame(frame)).unwrap();
+        let expected = if frame < 350 { before } else { (1, 0.02) };
+        assert_eq!(
+            (d.edit.self_shadow_mode, d.pmm.physics_interval),
+            expected,
+            "frame {frame}"
+        );
+    }
+    let saved = d.save().unwrap();
+    let loaded = Document::load(&saved, |p| std::fs::read(dir().join(p)).ok()).unwrap();
+    assert_eq!(
+        (loaded.edit.self_shadow_mode, loaded.pmm.physics_interval),
+        (1, 0.02)
+    );
+}

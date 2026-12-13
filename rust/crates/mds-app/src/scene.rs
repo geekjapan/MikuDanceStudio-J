@@ -27,6 +27,18 @@ use std::sync::Arc;
 /// show it).
 pub const BACKGROUND: [u8; 4] = [255; 4];
 
+/// PNG は背景の RGB を保ったまま透明にクリアし、描画と MSAA で被覆率を得る。
+pub(crate) fn output_frame<'a>(frame: &Frame<'a>, transparent: bool) -> Frame<'a> {
+    let mut background = frame.background;
+    if transparent {
+        background[3] = 0;
+    }
+    Frame {
+        background,
+        ..*frame
+    }
+}
+
 /// The bytes of a model path as the PMM stores it.
 pub fn read_model(dir: &Path, stored: &str) -> Result<Vec<u8>, String> {
     std::fs::read(resolve(dir, stored)).map_err(|e| format!("{stored}: {e}"))

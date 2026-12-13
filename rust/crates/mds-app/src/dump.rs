@@ -301,7 +301,7 @@ fn render_dump(
                 };
                 mds_render::render_frame_with(
                     gpu,
-                    f,
+                    &scene::output_frame(f, matches!(mode, Mode::Continuous)),
                     &Stage {
                         shadow_map,
                         self_shadow,
@@ -580,7 +580,8 @@ mod tests {
         for camera_mode in [0, 1] {
             pmm.settings.options[0] = camera_mode;
             pmm.appearance.follow_camera = 0;
-            for (cursor, expected) in [(29, 1), (30, 2), (31, 1)] {
+            // 本家 9.32 で確認した距離の保持に合わせ、末尾のキーを参照する (#370)。
+            for (cursor, expected) in [(29, 1), (30, 2), (31, 2), (60, 2)] {
                 pmm.timeline.current_frame = cursor;
                 let mut doc = mds_doc::Document::startup();
                 doc.load_scene(&pmm.write().unwrap(), |_| None).unwrap();

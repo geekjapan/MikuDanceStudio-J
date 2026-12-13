@@ -149,3 +149,35 @@ fn merge_normals_and_refit() {
     tree.query(moved, |i| ids.push(i));
     assert_eq!(ids, [1]);
 }
+
+#[test]
+fn indexed_parts_and_plane() {
+    use mds_bullet_core::mesh::{Mesh, MeshPart};
+    let mut p = MeshPart::default();
+    p.add_triangle([[0., -1., 0.], [1., 1., 0.], [-1., 1., 0.]].map(Vec3), None);
+    let m = Mesh {
+        parts: vec![p.clone(), p],
+        scale: Vec3([2., 1., 1.]),
+    };
+    let shape = MeshShape::new(&m, 0.04, true).unwrap();
+    assert_eq!(shape.inertia(6.), Vec3([6., 16., 22.]));
+    let mut parts = vec![];
+    shape.process(
+        Aabb {
+            min: Vec3([-5.; 3]),
+            max: Vec3([5.; 3]),
+        },
+        |t| parts.push(t.part),
+    );
+    assert_eq!(parts, [1, 0]);
+    let plane = Plane {
+        normal: Vec3([0., 1., 0.]),
+        constant: 0.,
+        margin: 0.,
+    };
+    let mut hits = vec![];
+    shape.plane_contacts(Transform::IDENTITY, &plane, true, |c| hits.push(c));
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].depth, -1.04);
+    assert_eq!(hits[1].normal, plane.normal.negate());
+}

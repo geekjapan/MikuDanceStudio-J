@@ -446,3 +446,146 @@ impl ImpactMesh {
         });
     }
 }
+
+fn squares(v: Vec3) -> Vec3 {
+    let [x, y, z] = v.0.map(|x| x * x);
+    Vec3([y + z, x + z, x + y])
+}
+
+/// GImpact uses the diagonal of the rotated tensor as weights for the squared offsets.
+pub fn compound_inertia(shape: &crate::mesh::Compound<'_>, mass: f32) -> Vec3 {
+    let children = shape.children();
+    children.iter().rev().fold(Vec3::ZERO, |acc, (t, s)| {
+        let inertia = s.inertia(mass / children.len() as f32);
+        let r = t.basis;
+        let scaled = Basis(r.0.map(|row| std::array::from_fn(|i| row[i] * inertia.0[i])));
+        let diag = scaled.multiply(r.transpose()).0;
+        let offset = squares(t.origin);
+        acc.add(Vec3(std::array::from_fn(|i| diag[i][i] * offset.0[i])))
+    })
+}
+
+pub struct Plane {
+    pub normal: Vec3,
+    pub constant: f32,
+    pub margin: f32,
+}
+impl Plane {
+    pub fn transformed(&self, t: Transform) -> Self {
+        Self {
+            normal: t.basis.apply(self.normal),
+            constant: t.origin.dot(self.normal) + self.constant,
+            margin: self.margin,
+        }
+    }
+    fn intersects(&self, b: Aabb) -> bool {
+        let c = center(b).dot(self.normal);
+        let r = extent(b).dot(Vec3(self.normal.0.map(f32::abs)));
+        self.constant <= c + r + 1e-6 && self.constant + 1e-6 >= c - r
+    }
+}
+
+struct Part {
+    vertices: Vec<Vec3>,
+    mesh: ImpactMesh,
+}
+
+/// GImpact keeps an independent hierarchy and a separate mass share per subpart.
+pub struct MeshShape {
+    parts: Vec<Part>,
+}
+impl MeshShape {
+    pub fn new(mesh: &crate::mesh::Mesh, margin: f32, quantized: bool) -> Option<Self> {
+        let mut parts = Vec::new();
+        for (part, p) in mesh.parts.iter().enumerate() {
+            let triangles = (0..p.indices.len())
+                .map(|i| mesh.triangle(part, i))
+                .collect::<Option<Vec<_>>>()?;
+            let vertices = p
+                .vertices
+                .iter()
+                .map(|v| Vec3(std::array::from_fn(|i| mesh.scale.0[i] * v.0[i])))
+                .collect();
+            parts.push(Part {
+                vertices,
+                mesh: ImpactMesh::new(triangles, margin, quantized),
+            });
+        }
+        Some(Self { parts })
+    }
+    pub fn inertia(&self, mass: f32) -> Vec3 {
+        self.parts.iter().rev().fold(Vec3::ZERO, |acc, part| {
+            let m = mass / self.parts.len() as f32 / part.vertices.len() as f32;
+            acc.add(
+                part.vertices
+                    .iter()
+                    .rev()
+                    .fold(Vec3::ZERO, |sum, &point| sum.add(squares(point).scale(m))),
+            )
+        })
+    }
+    pub fn process(&self, local_bounds: Aabb, mut visit: impl FnMut(Triangle)) {
+        let mut ids = Vec::new();
+        for part in self.parts.iter().rev() {
+            part.mesh.boxes.query(local_bounds, |i| ids.push(i));
+            for i in ids.drain(..).rev() {
+                visit(part.mesh.triangles[i]);
+            }
+        }
+    }
+    pub fn contacts(
+        &self,
+        t: Transform,
+        other: &Self,
+        u: Transform,
+        mut visit: impl FnMut(Triangle, Triangle, Patch),
+    ) {
+        for a in self.parts.iter().rev() {
+            for b in other.parts.iter().rev() {
+                a.mesh.contacts(t, &b.mesh, u, &mut visit);
+            }
+        }
+    }
+    pub fn plane_contacts(
+        &self,
+        t: Transform,
+        plane: &Plane,
+        swapped: bool,
+        mut visit: impl FnMut(Contact),
+    ) {
+        for (part, p) in self.parts.iter().enumerate().rev() {
+            let Some(b) = p.mesh.boxes.bounds() else {
+                continue;
+            };
+            let c = t.apply(center(b));
+            let e = Vec3(t.basis.0.map(|row| Vec3(row.map(f32::abs)).dot(extent(b))));
+            if !plane.intersects(expand(
+                Aabb {
+                    min: c.sub(e),
+                    max: c.add(e),
+                },
+                plane.margin,
+            )) {
+                continue;
+            }
+            for (index, &v) in p.vertices.iter().enumerate().rev() {
+                let point = t.apply(v);
+                let distance =
+                    point.dot(plane.normal) - plane.constant - (p.mesh.margin + plane.margin);
+                if distance < 0. {
+                    let normal = if swapped {
+                        plane.normal.negate()
+                    } else {
+                        plane.normal
+                    };
+                    visit(Contact {
+                        point,
+                        normal,
+                        depth: distance,
+                        features: [part, index],
+                    });
+                }
+            }
+        }
+    }
+}

@@ -56,6 +56,8 @@ vkd3d-shader library that MME needs. [Packages](docs/PACKAGING.md) include it.
 The Windows package also enables `dxopenni`. Kinect capture requires a separate
 `Data/DxOpenNI.dll`.
 
+Use `--virtual-kinect` to try [synthetic motion capture](docs/VIRTUAL_KINECT.md) without a sensor or DLL.
+
 ### Acknowledgments
 
 * [jstzwj/MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio) — the
@@ -126,6 +128,8 @@ cargo build --release --locked -p mds-app
 vkd3d-shader 库。[软件包](docs/PACKAGING.md)已包含此库。Windows 软件包还启用了
 `dxopenni`，使用 Kinect 需另备 `Data/DxOpenNI.dll`。
 
+使用 `--virtual-kinect` 可在没有传感器和 DLL 的环境中体验[虚拟动作捕捉](docs/VIRTUAL_KINECT.md)。
+
 ### 致谢
 
 * [jstzwj/MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio) ——
@@ -188,6 +192,8 @@ Windows は `.\target\release\mds-app.exe`、Linux と macOS は `./target/relea
 このビルドと [CI](.github/workflows/ci.yml) の単体実行ファイルで MME を使う場合は、ネイティブ版
 vkd3d-shader が別途必要です。[配布物](docs/PACKAGING.md)には同梱します。Windows の配布物は
 `dxopenni` も有効にします。Kinect での収録には `Data/DxOpenNI.dll` を別途用意してください。
+
+実機や DLL がない場合は `--virtual-kinect` で[仮想センサーによる録画](docs/VIRTUAL_KINECT.md)を試せます。
 
 ### 謝辞
 

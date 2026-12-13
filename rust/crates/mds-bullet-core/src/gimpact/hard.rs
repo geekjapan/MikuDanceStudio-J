@@ -27,7 +27,7 @@ fn normalized(v: Vec3) -> Vec3 {
 }
 
 /// GIM_SWAP_NUMBERS の途中の丸めを含む。
-fn swapped(x: f32, y: f32) -> (f32, f32) {
+pub(super) fn swapped(x: f32, y: f32) -> (f32, f32) {
     let sum = x + y;
     let first = sum - y;
     (sum - first, first)

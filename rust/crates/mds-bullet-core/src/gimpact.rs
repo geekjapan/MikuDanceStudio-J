@@ -18,7 +18,9 @@ subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 //! Altered Rust translation of GImpact as bundled in Bullet 2.75.
+pub mod containers;
 pub mod hard;
+pub mod tree;
 use crate::{
     math::{Transform, Vec3},
     mesh::Triangle,
@@ -154,9 +156,17 @@ impl Contact {
 }
 
 pub fn merge_contacts(contacts: &[Contact], average: bool) -> Vec<Contact> {
-    const EPS: f32 = 0.00001;
     let mut sorted = contacts.to_vec();
     crate::islands::quick_sort(&mut sorted, |a, b| a.key() < b.key());
+    merge_ordered(sorted, average, Vec3::normalize)
+}
+
+fn merge_ordered(
+    sorted: impl IntoIterator<Item = Contact>,
+    average: bool,
+    normalize: impl Fn(Vec3) -> Vec3,
+) -> Vec<Contact> {
+    const EPS: f32 = 0.00001;
     let mut out: Vec<Contact> = Vec::new();
     let mut normals = Vec::with_capacity(8);
     for c in sorted {
@@ -174,7 +184,7 @@ pub fn merge_contacts(contacts: &[Contact], average: bool) -> Vec<Contact> {
             if !normals.is_empty() {
                 let sum = normals.drain(..).fold(last.normal, Vec3::add);
                 if sum.length2() >= EPS {
-                    last.normal = sum.normalize();
+                    last.normal = normalize(sum);
                 }
             }
         }
@@ -235,7 +245,11 @@ struct Node {
     index: usize,
 }
 impl Node {
-    fn build(nodes: &mut Vec<Self>, items: &mut [(Aabb, usize)], grid: Option<Grid>) {
+    fn build<const GIM: bool>(
+        nodes: &mut Vec<Self>,
+        items: &mut [(Aabb, usize)],
+        grid: Option<Grid>,
+    ) {
         let b = items.iter().map(|e| e.0).reduce(Aabb::merge).unwrap();
         nodes.push(Self {
             bounds: grid.map_or(b, |g| g.round(b)),
@@ -243,26 +257,41 @@ impl Node {
             index: items[0].1,
         });
         if items.len() > 1 {
-            let mid = crate::bvh::split(items, |e| center(e.0));
+            let mid = crate::bvh::split_by::<GIM, _>(items, |e| center(e.0));
             let (left, right) = items.split_at_mut(mid);
-            Self::build(nodes, left, grid);
-            Self::build(nodes, right, grid);
+            Self::build::<GIM>(nodes, left, grid);
+            Self::build::<GIM>(nodes, right, grid);
         }
     }
 }
-struct Relative {
+pub struct Relative {
     t: Transform,
     abs: Basis,
 }
 impl Relative {
-    fn new(a: Transform, b: Transform) -> Self {
-        let t = a.inverse().multiply(b);
+    /// 直交基底の二つの座標系で、b から a への変換を保持する。
+    pub fn new(a: Transform, b: Transform) -> Self {
+        Self::from_transform(a.inverse().multiply(b))
+    }
+    /// 拡大縮小を含む場合。a の基底は正則とする。
+    pub fn full_inverse(a: Transform, b: Transform) -> Self {
+        let basis = a.basis.inverse();
+        let inverse = Transform {
+            basis,
+            origin: basis.apply(a.origin.negate()),
+        };
+        Self::from_transform(inverse.multiply(b))
+    }
+    pub fn transform(&self) -> Transform {
+        self.t
+    }
+    fn from_transform(t: Transform) -> Self {
         Self {
             abs: Basis(t.basis.0.map(|row| row.map(|x| x.abs() + 1e-6))),
             t,
         }
     }
-    fn overlaps(&self, a: Aabb, b: Aabb, full: bool) -> bool {
+    pub fn overlaps(&self, a: Aabb, b: Aabb, full: bool) -> bool {
         let ea = extent(a);
         let eb = extent(b);
         let d = self.t.apply(center(b)).sub(center(a));
@@ -304,6 +333,9 @@ pub struct BoxSet {
 }
 impl BoxSet {
     pub fn build(boxes: &[Aabb], quantized: bool) -> Self {
+        Self::build_tree::<false>(boxes, quantized)
+    }
+    fn build_tree<const GIM: bool>(boxes: &[Aabb], quantized: bool) -> Self {
         let mut items: Vec<_> = boxes.iter().copied().zip(0..).collect();
         let mut nodes = Vec::new();
         let grid = boxes
@@ -313,7 +345,7 @@ impl BoxSet {
             .filter(|_| quantized)
             .map(Grid::new);
         if !items.is_empty() {
-            Node::build(&mut nodes, &mut items, grid);
+            Node::build::<GIM>(&mut nodes, &mut items, grid);
         }
         Self { nodes, grid }
     }
@@ -480,9 +512,7 @@ impl Plane {
         }
     }
     fn intersects(&self, b: Aabb) -> bool {
-        let c = center(b).dot(self.normal);
-        let r = extent(b).dot(Vec3(self.normal.0.map(f32::abs)));
-        self.constant <= c + r + 1e-6 && self.constant + 1e-6 >= c - r
+        self.classify(b) == hard::Side::Crossing
     }
 }
 
@@ -558,15 +588,7 @@ impl MeshShape {
             let Some(b) = p.mesh.boxes.bounds() else {
                 continue;
             };
-            let c = t.apply(center(b));
-            let e = Vec3(t.basis.0.map(|row| Vec3(row.map(f32::abs)).dot(extent(b))));
-            if !plane.intersects(expand(
-                Aabb {
-                    min: c.sub(e),
-                    max: c.add(e),
-                },
-                plane.margin,
-            )) {
+            if !plane.intersects(expand(tree::transform_bounds(b, t), plane.margin)) {
                 continue;
             }
             for (index, &v) in p.vertices.iter().enumerate().rev() {

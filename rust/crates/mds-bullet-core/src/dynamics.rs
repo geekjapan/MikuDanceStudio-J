@@ -118,5 +118,6 @@ impl SimpleDynamicsWorld {
 
 mod actions;
 mod ccd;
-pub use actions::{ActionWorld, ContinuousDynamicsWorld, DynamicsWorld};
+mod extended;
+pub use actions::{ActionContext, ActionId, ActionWorld, ContinuousDynamicsWorld, DynamicsWorld};
 pub use ccd::Ccd;

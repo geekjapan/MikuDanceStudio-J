@@ -250,13 +250,6 @@ class ReportGraph:
             else:
                 need(set(row) == {'source', 'path', 'normalized'} and self.qkey(row['normalized']) == (current, *qualifiers),
                      'normalized terminal disconnected from source qualified type')
-        for ident, row in self.declarations.items():
-            expected_owners = [owner for owner in self.order if self.declarations[owner]['kind'] == 'function'
-                               and ident in self.declarations[owner]['parameters']]
-            need(row['parameter_owners'] == expected_owners, 'complete raw parameter ownership differs')
-            if row['kind'] == 'function':
-                need(row['va_parameters'] == [p for p in row['parameters'] if self.declarations[p]['va_list']],
-                     'compiler va parameter classification projection differs')
         for row in self.declarations.values():
             q = row.get('qualified_type')
             if q is not None:
@@ -477,9 +470,6 @@ class ReportGraph:
                         extra += [self.ref('type', q['type_id'])]
             elif kind == 'field':
                 need(isinstance(row['owners'], list), 'invalid field owners')
-                owners = [self.declarations[i]['identity'] for i in self.order if self.declarations[i]['kind'] in ('struct', 'union')
-                          for field in self.declarations[i]['fields'] or [] if field == row['id']]
-                need(same(row['owners'], owners), 'raw field owner identity copies differ')
                 for identity in row['owners']: self.identity(identity)
                 for field in ('bit_width', 'alignment'): self.integer(row[field], True)
                 for field in ('bit_offset', 'type_bit_width'): self.integer(row[field])
@@ -520,8 +510,17 @@ class ReportGraph:
 
     def check_raw_owners(self):
         owners = {i: set() for i in self.declarations}
+        parameter_owners, field_owners = {}, {}
         for ident in self.order:
             row = self.declarations[ident]
+            if row['kind'] == 'function':
+                for parameter in row['parameters']:
+                    parameter_owners.setdefault(parameter, []).append(ident)
+                need(row['va_parameters'] == [p for p in row['parameters'] if self.declarations[p]['va_list']],
+                     'compiler va parameter classification projection differs')
+            if row['kind'] in ('struct', 'union'):
+                for field in row['fields'] or []:
+                    field_owners.setdefault(field, []).append(row['identity'])
             if row['kind'] == 'enum':
                 for variant in row['variants']: owners[variant].add(ident)
             if row['kind'] != 'function' or row['body'] is None: continue
@@ -541,7 +540,10 @@ class ReportGraph:
                             if decl['kind'] == 'variable' and decl['local']: owners[decl['id']].add(ident)
                 pending += self.relations[key].structural
         for ident, row in self.declarations.items():
-            if row['kind'] == 'variable' and row['local']:
+            need(row['parameter_owners'] == parameter_owners.get(ident, []), 'complete raw parameter ownership differs')
+            if row['kind'] == 'field':
+                need(same(row['owners'], field_owners.get(ident, [])), 'raw field owner identity copies differ')
+            elif row['kind'] == 'variable' and row['local']:
                 expected = next(iter(owners[ident])) if len(owners[ident]) == 1 else {'unproved': 'missing or ambiguous lexical function owner'}
                 need(row['owning_function'] == expected, 'complete raw lexical function owner differs')
             elif row['kind'] == 'enum_constant':

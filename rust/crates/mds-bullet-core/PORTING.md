@@ -1,7 +1,7 @@
 # Bullet 2.75 のヘッダー実装と移植先
 
-旧版 `56cc6c79` の `recipes/bullet275/bullet-src/src/` から、下記の 3 領域にある
-ヘッダー 89 本と C++ ファイル 60 本を同名の組で整理した。表の左列は拡張子と
+旧版 `56cc6c79` の `recipes/bullet275/bullet-src/src/` から、直下と各ディレクトリの
+ヘッダー 180 本と C++ ファイル 121 本を同名の組で整理した。表の左列は拡張子と
 先頭の `bt` を省略している。右列のパスは `mds-bullet-core/src` か、同クレートが
 取り込む `mds-bullet/src/core` からの相対パス。対応は機能単位で、各オーバーロードや
 コンパイル時オプションの互換性まで確認したものではない。
@@ -48,6 +48,63 @@
 | HeightfieldTerrainShape, TriangleMeshShape, ConvexTriangleMeshShape, TriangleMesh | `mesh.rs` の `Terrain`、`Mesh`、`MeshPart`。 |
 | Material, MultimaterialTriangleMeshShape, TriangleIndexVertexMaterialArray, TriangleIndexVertexArray, StridingMeshInterface | `mesh.rs`。インデックスや頂点を読み込んで所有し、外部ポインタのロックは行わない。 |
 | TriangleBuffer, TriangleCallback | `mesh.rs` の `Triangle` と `process` のコールバック。保存する場合は `Vec<Triangle>` を利用。 |
+
+## BulletCollision/BroadphaseCollision（ヘッダー 12 本、C++ 10 本）
+
+| 旧版 | Rust 側の主な対応と制限 |
+| --- | --- |
+| AxisSweep3, SimpleBroadphase, MultiSapBroadphase | `axis_sweep.rs`、`broadphase.rs`。16・32 ビットの掃引を扱う。 |
+| Dbvt, DbvtBroadphase, QuantizedBvh | `dbvt.rs`、`dbvt_broadphase.rs`、`bvh.rs`。 |
+| BroadphaseInterface, BroadphaseProxy, OverlappingPairCache, OverlappingPairCallback | `pair_cache.rs`、`broadphase.rs` と各探索器。 |
+| CollisionAlgorithm, Dispatcher | `dispatcher.rs`、`collision/dispatch.rs`。 |
+
+## BulletCollision/CollisionDispatch（ヘッダー 24 本、C++ 22 本）
+
+| 旧版 | Rust 側の主な対応と制限 |
+| --- | --- |
+| CollisionObject, CollisionWorld, GhostObject, ActivatingCollisionAlgorithm | `world_objects.rs`、`discrete_collision_world.rs`、`character.rs`、`activation.rs`。 |
+| CollisionConfiguration, DefaultCollisionConfiguration, CollisionCreateFunc, CollisionDispatcher, EmptyCollisionAlgorithm | `dispatcher.rs`、`collision/dispatch.rs`。形状の組ごとに列挙型を照合する。 |
+| Box2dBox2dCollisionAlgorithm, Convex2dConvex2dAlgorithm, BoxBoxCollisionAlgorithm, BoxBoxDetector | `collision/box2d.rs`、`narrowphase.rs`、`box_box.rs`。 |
+| SphereTriangleDetector, SphereTriangleCollisionAlgorithm, SphereSphereCollisionAlgorithm, SphereBoxCollisionAlgorithm | `collision.rs`、`contact.rs`。 |
+| CompoundCollisionAlgorithm, ConvexConcaveCollisionAlgorithm, ConvexConvexAlgorithm, ConvexPlaneCollisionAlgorithm | `collision/dispatch.rs`、`narrowphase.rs`、`contact.rs`。 |
+| ManifoldResult, SimulationIslandManager, UnionFind | `contact.rs`、`islands.rs`。 |
+
+## BulletCollision/NarrowPhaseCollision（ヘッダー 16 本、C++ 11 本）
+
+| 旧版 | Rust 側の主な対応と制限 |
+| --- | --- |
+| ContinuousConvexCollision, ConvexCast, GjkConvexCast, SubSimplexConvexCast, RaycastCallback | `continuous.rs`、`narrowphase.rs`、`raycast.rs`。 |
+| ConvexPenetrationDepthSolver, GjkEpa2, GjkEpaPenetrationDepthSolver, MinkowskiPenetrationDepthSolver | `gjk_epa.rs`、`narrowphase.rs`。 |
+| DiscreteCollisionDetectorInterface, GjkPairDetector, PointCollector, SimplexSolverInterface, VoronoiSimplexSolver | `gjk_pair.rs`、`simplex.rs`。 |
+| ManifoldPoint, PersistentManifold | `contact.rs` と `contact_solver.rs`。 |
+
+## BulletCollision/Gimpact（ヘッダー 27 本、C++ 11 本）
+
+| 旧版 | Rust 側の主な対応と制限 |
+| --- | --- |
+| GImpactBvh, GImpactQuantizedBvh, Quantization, gim_box_set | `gimpact.rs`、`gimpact/tree.rs`、`bvh.rs`。 |
+| GImpactShape, GImpactCollisionAlgorithm, GImpactMassUtil, TriangleShapeEx, ContactProcessing, gim_contact, gim_tri_collision | `gimpact.rs`、`gimpact/hard.rs`。 |
+| BoxCollision, ClipPolygon, GeometryOperations, gim_basic_geometry_operations, gim_box_collision, gim_clip_polygon, gim_geom_types, gim_geometry, gim_linear_math, gim_math | `gimpact/hard.rs`、`geometry.rs`、`math.rs`。 |
+| GenericPoolAllocator, gim_array, gim_bitset, gim_hash_table, gim_memory, gim_radixsort | `gimpact/containers.rs`、`util.rs`、標準の `Vec`。グローバルなメモリフックは提供しない。旧版のビット配列拡大時の無限ループと基数ソート後の二重解放を避け、旧版との比較には配列確保とソートの内部関数を使った。 |
+
+## BulletSoftBody（ヘッダー 9 本、C++ 7 本）
+
+| 旧版 | Rust 側の主な対応と制限 |
+| --- | --- |
+| SoftBody, SoftBodyInternals, SoftBodyHelpers | `softbody/` の body、topology、forces、pose、solver、cluster、joints、helpers、draw。 |
+| SoftRigidDynamicsWorld, SoftBodyRigidBodyCollisionConfiguration, SoftSoftCollisionAlgorithm, SoftRigidCollisionAlgorithm | `softbody/world.rs`、`surface.rs`、`rigid.rs`。呼び出し側が剛体の状態を渡す。 |
+| SparseSDF, SoftBodyConcaveCollisionAlgorithm | `softbody/sdf.rs` と `world.rs`。三角形の表裏に 0.06 ずつ厚みを加え、剛体・部品・面ごとに距離場を保存する。剛体の削除時には `clear_surface_cache` を呼ぶ。 |
+
+`tests/fixtures/softbody-concave.txt` は旧版の三角形コールバックに対するロープの状態。
+三角形の頂点は (-5,0,-5)、(0,0,5)、(5,0,-5)。アンカーによる衝突無効、質量 2、静止剛体の
+順で各 12 フレームを 1/60 秒ずつ進める。`tests/softbody.rs` の `triangle_contacts` が
+節点・リンク・面の数、位置・速度・接触数・剛体速度などのハッシュを比較する。
+
+## 直下のヘッダー 3 本
+
+`btBulletCollisionCommon.h` と `btBulletDynamicsCommon.h` は各モジュールの公開項目に対応。
+`Bullet-C-Api.h` は `sdk.rs` と `mds-bullet-sys/src/pl.rs` に分けて実装した。
+C 呼び出し用の境界では旧版と同じく、ハンドルと参照先の寿命を呼び出し側が管理する。
 
 ## インライン関数の比較
 

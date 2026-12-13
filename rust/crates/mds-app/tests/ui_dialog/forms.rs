@@ -307,3 +307,31 @@ fn avi_prefill_uses_the_panel_text_and_only_includes_a_loaded_wave() {
         assert_eq!((request.start_frame, request.end_frame), (3, 3));
     }
 }
+
+#[test]
+fn numeric_overflow_keeps_the_pose_and_the_dialog_open() {
+    for (mut rig, id) in [
+        (bone_rig(), "IDD_BONE_NUMERIC_INPUT"),
+        (camera_rig(), "IDD_CAMERA_NUMERIC_INPUT"),
+    ] {
+        let before = rig.saved();
+        rig.fill(&format!("dlg:{id}"), &["10", "20", "1e50"]);
+        assert!(rig.ok().is_err());
+        assert_eq!(rig.shown(), Some(id));
+        assert_eq!(rig.saved(), before);
+    }
+}
+
+#[test]
+fn parented_numeric_camera_uses_the_panel_z_sign_and_preserves_a_zero_roll() {
+    let mut rig = camera_rig();
+    rig.editor.doc.pmm.appearance.camera_parent_model = 0;
+    rig.editor.doc.pmm.camera_state[2] = 12.5;
+    rig.run("dlg:IDD_CAMERA_NUMERIC_INPUT").unwrap();
+    assert_eq!(rig.field(2).trim(), "-12.500");
+    rig.type_into(2, "-2.75");
+    rig.type_into(5, "0");
+    rig.ok().unwrap();
+    assert_eq!(rig.editor.doc.pmm.camera_state[2], 2.75);
+    assert_eq!(rig.editor.doc.pmm.camera_state[8], 0.0);
+}

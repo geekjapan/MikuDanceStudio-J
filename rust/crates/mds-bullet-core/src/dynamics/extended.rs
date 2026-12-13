@@ -36,6 +36,15 @@ impl<'a> Extensions<'a> {
         shape: CollisionShape<'a>,
     ) -> Result<BodyHandle, InvalidArgument> {
         use CollisionShape::*;
+        if let Plane {
+            normal: Vec3([x, y, z]),
+            constant,
+        } = shape
+        {
+            desc.shape_kind = 3;
+            desc.shape_params = [x, y, z, constant];
+            return world.create_body(desc);
+        }
         if let Convex(Collider::Primitive(s)) = shape {
             (desc.shape_kind, desc.shape_params) = match s {
                 Shape::Sphere { radius } => (0, [radius, 0., 0., 0.]),
@@ -252,6 +261,10 @@ impl<'a> Extensions<'a> {
 
 pub(super) fn cast_ray(ray: Ray, shape: CollisionShape<'_>, world: Transform) -> Option<ShapeHit> {
     match shape {
+        CollisionShape::Plane { normal, constant } => ray.ray_test_single(
+            RayShape::Primitive(Shape::StaticPlane { normal, constant }),
+            world,
+        ),
         CollisionShape::Convex(Collider::Primitive(s)) => {
             ray.ray_test_single(RayShape::Primitive(s), world)
         }

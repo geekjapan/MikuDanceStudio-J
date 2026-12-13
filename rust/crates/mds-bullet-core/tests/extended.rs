@@ -105,7 +105,8 @@ fn compare(mode: usize) {
             base,
             CollisionShape::Concave(Surface::Bvh(&mesh, Vec3([1.; 3]))),
         ),
-        2 | 4 => world.create_body(BodyDesc {
+        2 => world.create_shaped_body(base, CollisionShape::plane(Vec3([0., 1., 0.]), 0.)),
+        4 => world.create_body(BodyDesc {
             shape_kind: 3,
             shape_params: [0., 1., 0., 0.],
             ..base

@@ -742,9 +742,17 @@ pub fn distance<S: SupportMap>(
     transforms: [Transform; 2],
     guess: Vec3,
 ) -> QueryResult {
+    distance_and_ray(shapes, transforms, guess).0
+}
+
+fn distance_and_ray<S: SupportMap>(
+    shapes: [S; 2],
+    transforms: [Transform; 2],
+    guess: Vec3,
+) -> (QueryResult, Vec3) {
     let shape = Minkowski::new(shapes, transforms, false);
     let mut gjk = Gjk::new(shape);
-    match gjk.evaluate(guess) {
+    let result = match gjk.evaluate(guess) {
         GjkStatus::Valid => {
             let s = gjk.simplex();
             let mut w0 = Vec3::ZERO;
@@ -764,6 +772,32 @@ pub fn distance<S: SupportMap>(
         }
         GjkStatus::Inside => QueryResult::Failure(Status::Penetrating),
         GjkStatus::Failed => QueryResult::Failure(Status::GjkFailed),
+    };
+    (result, gjk.ray)
+}
+
+/// Signed distance between a convex shape and a point with a spherical margin.
+pub fn signed_distance_to_point(shape: Shape, pose: Transform, point: Vec3, margin: f32) -> f32 {
+    let shapes = [shape, Shape::Sphere { radius: margin }];
+    let transforms = [
+        pose,
+        Transform {
+            origin: point,
+            ..Transform::IDENTITY
+        },
+    ];
+    let (result, ray) = distance_and_ray(shapes, transforms, Vec3([1.0; 3]));
+    match result {
+        QueryResult::Success(s) => {
+            s.witnesses[1].sub(s.witnesses[0]).length() - (shape.margin() + margin)
+        }
+        QueryResult::Failure(Status::Penetrating) => {
+            match penetration(shapes, transforms, ray, true) {
+                QueryResult::Success(s) => -s.witnesses[0].sub(s.witnesses[1]).length(),
+                QueryResult::Failure(_) => f32::MAX,
+            }
+        }
+        QueryResult::Failure(_) => f32::MAX,
     }
 }
 

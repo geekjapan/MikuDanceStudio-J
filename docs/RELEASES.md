@@ -21,7 +21,7 @@ python3 -I scripts/release.py --tag v10.06 --verify-ref
 [Windows release](../.github/workflows/release.yml) は従来どおり `v*` のタグイベントまたは既存タグを指定した手動実行を受け付けます。対象は Windows x64 だけです。
 
 1. `refs/tags/` 以下のタグを明示して取得し、`VERSION` と `v<版番号>` の完全一致を確認します。軽量タグと注釈付きタグはどちらもコミットまで解決します。
-2. 検証したコミットを固定して Rust 版を梱包し、実際に展開して起動します。C++ の CMake ビルドとテストは別の CI で管理します。
+2. 検証したコミットを固定して Rust 版を梱包し、実際に展開して起動します。旧版との比較に使う D3DX9 の検証は [Windows build](../.github/workflows/windows-build.yml) で別に行います。
 3. 公開ジョブだけが `contents: write` を持ちます。タグを再取得してコミットが変わっていないことと、ZIP の SHA-256 が一致することを確認します。扱うファイルは `MikuDanceStudio-v<版番号>-windows-x64.zip` と同名の `.zip.sha256` だけです。既存リリースの再実行では対応する 2 ファイルを置き換えます。
 
 ## Windows 版を開く

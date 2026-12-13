@@ -53,6 +53,10 @@ pub(crate) fn seek_model(m: &mut pmm::Model, file: &ModelFile, frame: u32, physi
         return;
     };
     mds_pose::keys::seek_model_frame(&mut pose, frame, i32::from(physics_mode));
+    store_pose(m, &pose);
+}
+
+fn store_pose(m: &mut pmm::Model, pose: &PoseModel) {
     m.selection.load_complete = pose.visible;
     for (p, b) in m.bone_pose.iter_mut().zip(&pose.bones) {
         p.translation = b.trans;
@@ -236,6 +240,24 @@ pub(crate) fn accessory(a: &mut pmm::Accessory, frame: u32) {
 }
 
 impl crate::Document {
+    /// DisableKinect はカメラモードでも選択スロットだけを現在フレームに戻す。
+    /// 表示・モーフ・IK・外部親と物理フラグも通常の SeekModelFrame と同じ扱い。
+    pub fn seek_after_kinect(&mut self, models: &mut [PoseModel]) {
+        let Some(index) = self.active() else {
+            return;
+        };
+        let frame = self.frame();
+        let source = &mut self.pmm.models[index];
+        if let Some(live) = models.iter_mut().find(|m| m.slot == source.slot) {
+            mds_pose::keys::seek_model_frame(
+                live,
+                frame,
+                i32::from(self.pmm.physics.playback_mode),
+            );
+            store_pose(source, live);
+        }
+    }
+
     pub(crate) fn refresh_global_tracks(&mut self) {
         let p = &mut self.pmm;
         camera(p);

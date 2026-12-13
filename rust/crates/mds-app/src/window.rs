@@ -32,6 +32,8 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             install_cjk_font(&cc.egui_ctx);
+            #[cfg(all(windows, feature = "dxopenni"))]
+            ui::mocap::attach_window(cc);
             let root = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(PathBuf::from));
@@ -47,11 +49,14 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
             let max = state.device.limits().max_texture_dimension_2d as i32;
             let mut viewport = WindowViewport::new(state)?;
             let screenshot = Screenshot::from_env();
-            let (editor, status) = ui::file::prepare_startup(
+            let (mut editor, status) = ui::file::prepare_startup(
                 editor,
                 screenshot.is_none().then_some(&cc.egui_ctx),
                 &mut viewport,
             );
+            if let Some(dir) = &root {
+                ui::mme::load_settings(dir, &mut editor);
+            }
             if screenshot.is_some() && pmm.is_some() && editor.path.is_none() {
                 return Err(status.into());
             }
@@ -60,6 +65,8 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
                 .filter(|_| screenshot.is_none())
                 .map(|dir| WindowConfig::load(&dir, &cc.egui_ctx, &editor));
             Ok(Box::new(App {
+                #[cfg(all(windows, feature = "dxopenni"))]
+                kinect_ctx: cc.egui_ctx.clone(),
                 config,
                 max_texture_size: [max; 2],
                 viewport,
@@ -126,6 +133,8 @@ fn install_cjk_font(ctx: &egui::Context) {
 }
 
 struct App {
+    #[cfg(all(windows, feature = "dxopenni"))]
+    kinect_ctx: egui::Context,
     config: Option<WindowConfig>,
     editor: Editor,
     /// The device's largest texture, which bounds the render size (menu 212).
@@ -193,6 +202,8 @@ impl Screenshot {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        #[cfg(all(windows, feature = "dxopenni"))]
+        ui::mocap::detach_window(&self.kinect_ctx);
         if let Some(config) = &self.config {
             if let Err(e) = config.save(&self.editor) {
                 eprintln!("mds-app: mmconfig.ini: {e}");
@@ -278,9 +289,7 @@ impl eframe::App for App {
             egui::Panel::right("side").show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for area in side {
-                        egui::CollapsingHeader::new(area.name)
-                            .default_open(true)
-                            .show(ui, |ui| (area.show)(ui, &mut ctx));
+                        area.show_side(ui, &mut ctx);
                     }
                 });
             });

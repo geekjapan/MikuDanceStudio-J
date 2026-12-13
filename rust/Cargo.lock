@@ -1353,6 +1353,7 @@ dependencies = [
  "mds-vsq",
  "png",
  "pollster 1.0.1",
+ "raw-window-handle",
  "rfd",
  "sha2",
  "wgpu",
@@ -1450,6 +1451,7 @@ dependencies = [
  "libm",
  "mds-crtmath",
  "mds-math",
+ "windows",
 ]
 
 [[package]]

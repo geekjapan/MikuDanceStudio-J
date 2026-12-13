@@ -8,7 +8,9 @@
 mod core;
 
 pub use core::*;
+pub mod convex;
 pub mod geometry;
+pub mod mesh;
 
 mod mmd_step_clock;
 pub use mmd_step_clock::MmdStepClock;

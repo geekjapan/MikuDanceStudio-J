@@ -25,6 +25,7 @@ pub struct Config {
     pub position_iterations: usize,
     pub velocity_iterations: usize,
     pub drift_iterations: usize,
+    pub cluster_iterations: usize,
 }
 
 impl Default for Config {
@@ -46,6 +47,7 @@ impl Default for Config {
             position_iterations: 1,
             velocity_iterations: 0,
             drift_iterations: 0,
+            cluster_iterations: 4,
         }
     }
 }

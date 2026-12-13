@@ -569,3 +569,91 @@ fn cloth_uv_and_cutting() {
     }
     assert!(reference.next().is_none());
 }
+
+#[test]
+fn cluster_joints() {
+    use mds_bullet_core::{
+        math::Transform,
+        softbody::{ClusterJoint, JointBody, JointSettings, JointType},
+    };
+    let mut reference = include_str!("fixtures/softbody-joints.txt").lines();
+    for s in 0..3 {
+        let mut bodies = [0, 1].map(|i| {
+            let mut b = SoftBody::patch(
+                [
+                    Vec3([-2., 4., 1.]),
+                    Vec3([3., 2., -1.]),
+                    Vec3([-3., 3., 5.]),
+                    Vec3([1., 5., 5.]),
+                ],
+                [5, 4],
+                0,
+                true,
+            )
+            .unwrap();
+            b.transform(Transform {
+                origin: Vec3([i as f32 * 3., 0., 0.]),
+                ..Transform::IDENTITY
+            });
+            b.generate_clusters(1, 100);
+            b
+        });
+        let endpoints = [JointBody::Cluster(0, 0), JointBody::Cluster(1, 0)];
+        let mut joints = Vec::new();
+        if s != 1 {
+            let mut j = ClusterJoint::new(
+                &bodies,
+                &[],
+                endpoints,
+                JointType::Linear {
+                    position: Vec3([1., 4., 2.]),
+                },
+            );
+            j.settings = JointSettings {
+                erp: 0.6,
+                cfm: 0.8,
+                split: 0.25,
+            };
+            joints.push(j);
+        }
+        if s != 0 {
+            let mut j = ClusterJoint::new(
+                &bodies,
+                &[],
+                endpoints,
+                JointType::Angular {
+                    axis: Vec3([1., 0., 0.]),
+                },
+            );
+            j.settings = JointSettings {
+                erp: 0.5,
+                cfm: 0.7,
+                split: 0.4,
+            };
+            joints.push(j);
+        }
+        bodies[0].set_velocity(Vec3([0.1, 1.2, 0.3]));
+        for t in 0..12 {
+            bodies[0].add_force(10, Vec3([-20., 40., 50.]));
+            for b in &mut bodies {
+                b.predict_motion(1. / 60., Vec3([0., -9.81, 0.]));
+            }
+            ClusterJoint::solve(&joints, &mut bodies, &mut []);
+            for b in &mut bodies {
+                b.solve_constraints();
+                b.update_normals();
+                assert_eq!(
+                    format!(
+                        "{s} {t} {} {} {} {:016x}",
+                        b.nodes().len(),
+                        b.links().len(),
+                        b.faces().len(),
+                        state_hash(b)
+                    ),
+                    reference.next().unwrap()
+                );
+            }
+        }
+    }
+    assert!(reference.next().is_none());
+}

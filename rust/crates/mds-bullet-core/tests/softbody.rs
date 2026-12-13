@@ -111,6 +111,16 @@ fn state_hash(b: &SoftBody) -> u64 {
     }
     word(b.total_mass().to_bits());
     word(b.volume().to_bits());
+    if let Some(p) = b.pose() {
+        for x in p.center.0 {
+            word(x.to_bits());
+        }
+        for i in 0..3 {
+            for x in p.rotation.0[i].into_iter().chain(p.stretch.0[i]) {
+                word(x.to_bits());
+            }
+        }
+    }
     h
 }
 
@@ -259,4 +269,42 @@ fn bad_mesh_indices_are_rejected() {
     assert!(SoftBody::from_tri_mesh(&[Vec3::ZERO; 2], &[[0, 1, 2]]).is_none());
     assert!(SoftBody::from_tetgen("2 3 0 0\n0 1 2 3\n0 1 2 3", "", true).is_none());
     assert!(SoftBody::from_tetgen("1 3 0 0\n0 1 2 3", "1 4 0\n0 0 1 2 3", true).is_none());
+}
+
+#[test]
+fn pose_matching() {
+    let mut reference = include_str!("fixtures/softbody-pose.txt").lines();
+    for s in 0..2 {
+        let mut body = SoftBody::patch(
+            [
+                Vec3([-2., 4., 1.]),
+                Vec3([3., 2., -1.]),
+                Vec3([-3., 3., 5.]),
+                Vec3([1., 5., 5.]),
+            ],
+            [5, 4],
+            s * 3,
+            true,
+        )
+        .unwrap();
+        body.set_pose(true, true);
+        body.config.pose_matching = 0.2;
+        body.config.max_volume = 1.25;
+        body.scale(Vec3([0.8, 0.8, 0.9]));
+        for t in 0..16 {
+            body.add_force(10, Vec3([-20., 40., 50.]));
+            body.step(1. / 60., Vec3([0., -9.81, 0.]));
+            assert_eq!(
+                format!(
+                    "{s} {t} {} {} {} {:016x}",
+                    body.nodes().len(),
+                    body.links().len(),
+                    body.faces().len(),
+                    state_hash(&body)
+                ),
+                reference.next().unwrap()
+            );
+        }
+    }
+    assert!(reference.next().is_none());
 }

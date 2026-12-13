@@ -74,6 +74,7 @@ pub struct SoftBody {
     pub(super) stale: bool,
     pub(super) dt: f32,
     pub(super) rest_volume: f32,
+    pub(super) pose: Option<super::Pose>,
 }
 
 fn normal(nodes: &[Node], indices: [usize; 3]) -> Vec3 {
@@ -95,6 +96,7 @@ impl SoftBody {
         &self.tetras
     }
     pub fn append_node(&mut self, position: Vec3, mass: f32) -> usize {
+        self.pose = None;
         let index = self.nodes.len();
         self.stale = true;
         self.nodes.push(Node {

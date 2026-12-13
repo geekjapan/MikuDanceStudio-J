@@ -25,3 +25,5 @@ pub use body::{Face, Link, Node, SoftBody, Tetra};
 pub use solver::{Config, Solver};
 mod forces;
 pub use forces::{AeroModel, Forces};
+mod pose;
+pub use pose::Pose;

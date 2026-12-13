@@ -133,6 +133,18 @@ impl Capture {
         bones: &mut [Bone],
         ik: &[IkChain],
     ) -> Pump {
+        self.pump_with_pose(input, get_joint, bones, ik, |_, _, _| {})
+    }
+
+    /// モデルのボーン番号、書き換える移動量と回転を標準姿勢の計算順に通知する。
+    pub fn pump_with_pose(
+        &mut self,
+        input: PumpInput,
+        get_joint: impl FnMut(i32, &mut [f32; 3]),
+        bones: &mut [Bone],
+        ik: &[IkChain],
+        write: impl FnMut(usize, Option<[f32; 3]>, Option<[f32; 4]>),
+    ) -> Pump {
         let mut pump = Pump {
             stage: input.stage,
             ..Pump::default()
@@ -150,7 +162,7 @@ impl Capture {
             mirror: input.mirror,
             lost_bone: input.lost_bone,
         };
-        if self.standard_pose_setup(options, bones, ik) {
+        if self.setup_with_pose(options, bones, ik, write) {
             pump.finished = Some(register(self.trace(), self.version, input.frame, bones, ik));
             self.clear_trace();
         }

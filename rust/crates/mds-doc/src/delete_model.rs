@@ -18,6 +18,24 @@ fn each_key<K: Key>(pool: &mut KeyPool<K>, mut f: impl FnMut(&mut K)) {
 impl Document {
     /// [`Command::DeleteModel`], after the confirmation box.
     pub(crate) fn delete_model(&mut self, slot: u8) -> Result<(), Error> {
+        self.detach_model(slot)?;
+        // The combo is set to its camera entry, then ApplyModelComboSelection.
+        self.apply(Command::SelectCameraMode)
+    }
+
+    /// PMM 読込のスキップでは、残るモデルの選択状態を維持する。
+    pub fn skip_pmm_model(&mut self, slot: u8) -> Result<(), Error> {
+        self.detach_model(slot)?;
+        if let mds_formats::pmm::Tail::Registrations(regs) = &mut self.pmm.tail {
+            regs.retain(|r| r.slot != slot);
+        }
+        if self.active().is_none() {
+            self.pmm.settings.options[0] = 1;
+        }
+        Ok(())
+    }
+
+    fn detach_model(&mut self, slot: u8) -> Result<(), Error> {
         let i = self
             .pmm
             .models
@@ -72,8 +90,6 @@ impl Document {
                 }
             });
         }
-        // The combo is set to its camera entry, then
-        // `ApplyModelComboSelection`.
-        self.apply(Command::SelectCameraMode)
+        Ok(())
     }
 }

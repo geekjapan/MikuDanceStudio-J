@@ -106,6 +106,43 @@ fn the_fps_radio_stores_its_limit() {
     ] {
         rig.run(id).unwrap();
         assert_eq!(rig.options().fps_limit, limit, "{id}");
+        let saved = rig.editor.doc.save().unwrap();
+        let pmm = mds_formats::pmm::Pmm::read(&saved).unwrap();
+        assert_eq!(pmm.view.fps_limit, limit, "{id}");
+        assert!(!rig.editor.modified);
+    }
+}
+
+#[test]
+fn display_wait_uses_the_remaining_frame_time_even_during_playback() {
+    for (id, waits) in [
+        ("menu:234", [1, 0, 0, 0, 0]),
+        ("menu:235", [33, 28, 17, 13, 0]),
+        ("menu:236", [16, 11, 0, 0, 0]),
+    ] {
+        let mut rig = Rig::new();
+        rig.editor.options.stop_frame = 120;
+        rig.editor.pump(100).unwrap();
+        rig.editor.toggle_play(100).unwrap();
+        rig.run(id).unwrap();
+        for (elapsed, wait) in [0, 5, 16, 20, 34].into_iter().zip(waits) {
+            assert_eq!(rig.editor.display_wait_ms(100 + elapsed), wait, "{id}");
+        }
+        rig.editor.pump(1100).unwrap();
+        assert_eq!(rig.editor.shown_frame(), 30);
+        rig.editor.toggle_play(1100).unwrap();
+        assert_eq!(rig.editor.display_wait_ms(1100), waits[0]);
+    }
+}
+
+#[test]
+fn an_invalid_pmm_limit_uses_the_startup_display_rate() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.editor.display_wait_ms(0), 0);
+    rig.editor.pump(100).unwrap();
+    for limit in [0.0, -1.0, f32::NAN, f32::MIN_POSITIVE] {
+        rig.editor.apply(Command::SetFpsLimit(limit)).unwrap();
+        assert_eq!(rig.editor.display_wait_ms(100), 16);
     }
 }
 
@@ -401,9 +438,165 @@ fn every_row_of_the_area_has_an_action() {
 }
 
 #[test]
+fn view_switches_survive_save_and_reach_the_stage() {
+    let path = std::env::temp_dir().join(format!("mds-view-{}.pmm", std::process::id()));
+    for (ids, field, _) in SWITCHES {
+        for id in *ids {
+            if !matches!(
+                *id,
+                "menu:211"
+                    | "ctl:551"
+                    | "menu:215"
+                    | "ctl:557"
+                    | "menu:221"
+                    | "menu:254"
+                    | "menu:279"
+            ) {
+                continue;
+            }
+            let mut rig = Rig::new();
+            for _ in 0..2 {
+                let before = field(&rig.options());
+                rig.run(id).unwrap();
+                let after = rig.options();
+                assert_eq!(field(&after), !before, "{id}");
+                rig.editor.mme.switches.auto_save = false;
+                rig.editor.save_as(&path).unwrap();
+                rig.editor = mds_app::editor::Editor::open(&path).unwrap();
+                let p = &rig.editor.doc.pmm;
+                let values = [
+                    p.view.fps_overlay,
+                    p.view.ground_grid,
+                    p.view.ground_shadow,
+                    p.physics.projected_shadow_blend,
+                    p.self_shadow_mode,
+                ];
+                assert_eq!(
+                    values,
+                    [
+                        after.info,
+                        after.axes,
+                        after.ground_shadow,
+                        after.ground_shadow_transparent,
+                        after.self_shadow
+                    ]
+                    .map(u8::from),
+                    "{id}"
+                );
+                rig.editor
+                    .with_stage([640, 360], &[[0.0, 0.0]], |_, stage| {
+                        assert_eq!(stage.grid, after.axes, "{id}");
+                        assert_eq!(stage.ground_shadow.is_some(), after.ground_shadow, "{id}");
+                        if let Some(shadow) = stage.ground_shadow {
+                            assert_eq!(shadow.translucent, after.ground_shadow_transparent, "{id}");
+                        }
+                        if !after.self_shadow {
+                            assert!(stage.self_shadow.is_none());
+                        }
+                    })
+                    .unwrap();
+            }
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn antialias_is_enabled_at_startup() {
     let mut rig = Rig::new();
     assert!(rig.options().antialias);
     rig.run("menu:277").unwrap();
     assert!(!rig.options().antialias);
+}
+
+/// command_view_menu.cpp:1367, mic_window.cpp:144。実際のメニュー操作から
+/// egui がウィンドウごとに受け取る描画先と最前面指定までを確認する。
+#[test]
+fn topmost_only_changes_the_separate_viewport() {
+    use egui::{ViewportCommand, ViewportEvent, ViewportId, WindowLevel};
+    use std::{cell::Cell, rc::Rc};
+    let mut rig = Rig::new();
+    let egui = rig.egui.clone().unwrap();
+    egui.set_embed_viewports(false);
+    let close = Rc::new(Cell::new(false));
+    let closing = close.clone();
+    let level = Rc::new(Cell::new(None));
+    let child = level.clone();
+    let child_size = Rc::new(Cell::new(None));
+    let size = child_size.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut window| {
+        assert_ne!(window.ids.this, ViewportId::ROOT);
+        assert_eq!(window.ids.parent, ViewportId::ROOT);
+        child.set(window.builder.window_level);
+        size.set(window.builder.inner_size);
+        let mut input = egui::RawInput {
+            viewport_id: window.ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(
+                Default::default(),
+                egui::vec2(640., 480.),
+            )),
+            ..Default::default()
+        };
+        let info = input.viewports.entry(window.ids.this).or_default();
+        info.inner_rect = input.screen_rect;
+        if closing.get() {
+            info.events.push(ViewportEvent::Close);
+        }
+        let mut output = ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
+    });
+
+    let normal = Some(WindowLevel::Normal);
+    let top = Some(WindowLevel::AlwaysOnTop);
+    for (i, (action, separate, checked, expected)) in [
+        ("", false, false, None),
+        ("menu:281", false, true, None),
+        ("menu:281", false, false, None),
+        ("menu:280", true, false, normal),
+        ("menu:281", true, true, top),
+        ("menu:281", true, false, normal),
+        ("menu:280", false, false, None),
+        ("menu:281", false, true, None),
+        ("menu:280", true, true, top),
+        ("menu:290", true, true, None),
+        ("key:Esc@fullscreen", true, true, top),
+        ("close", false, true, top),
+        ("", false, true, None),
+        ("menu:280", true, true, top),
+        ("menu:280", false, true, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        level.set(None);
+        close.set(action == "close");
+        if action.starts_with("menu:") || action.starts_with("key:") {
+            rig.run(action).unwrap();
+        }
+        let mut output = egui.run_ui(Default::default(), |ui| {
+            rig.with_ctx(|ctx| mds_app::ui::viewport::show(ui, ctx));
+        });
+        output.textures_delta.clear();
+        let root = &output.viewport_output[&ViewportId::ROOT];
+        assert!(
+            !root
+                .commands
+                .iter()
+                .any(|c| matches!(c, ViewportCommand::WindowLevel(_))),
+            "{i}: {action}"
+        );
+        assert_eq!(level.get(), expected, "{i}: {action}");
+        if action == "menu:280" && separate {
+            let width = if i == 3 { 770. } else { 640. };
+            assert_eq!(child_size.get(), Some(egui::vec2(width, 480.)));
+        }
+        let o = rig.options();
+        assert_eq!(
+            (o.separate_window, o.on_top),
+            (separate, checked),
+            "{i}: {action}"
+        );
+        assert!(!rig.editor.modified);
+    }
 }

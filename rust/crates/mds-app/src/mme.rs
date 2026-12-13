@@ -35,6 +35,8 @@ pub struct Switches {
     pub auto_reload: bool,
     /// Auto Save Mapping File, 40022: saving the PMM writes the `.emm` beside it.
     pub auto_save: bool,
+    /// 起動時に読んだ [System] SkipValidation。材質のテクニック選択に渡す。
+    pub skip_validation: bool,
 }
 
 impl Default for Switches {
@@ -44,6 +46,7 @@ impl Default for Switches {
             enabled: true,
             auto_reload: true,
             auto_save: true,
+            skip_validation: false,
         }
     }
 }
@@ -650,6 +653,7 @@ impl Mme {
         };
         let Runtime { gpu, vk, host, .. } = rt;
         host.playing = physics.playing();
+        host.skip_validation = self.switches.skip_validation;
         let (report, errors) = gpu.scoped(|| host.render_in_viewport(gpu, vk, &f, stage, viewport));
         let mut l = self.log.borrow_mut();
         l.extend(report.log);

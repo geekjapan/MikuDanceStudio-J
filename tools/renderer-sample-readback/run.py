@@ -6,7 +6,6 @@ import difflib
 import hashlib
 import json
 import math
-import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -14,7 +13,6 @@ import struct
 import subprocess
 import sys
 import tarfile
-import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -415,21 +413,6 @@ def checked_file(record):
     return path
 
 
-def command(out,label,argv,cwd,env):
-    start = time.time_ns()
-    stdout,stderr = out/(label+'.stdout'),out/(label+'.stderr')
-    record = {'argv':list(map(str,argv)),'cwd':str(cwd),'env':env,'start_ns':start,
-              'end_ns':None,'status':None,'stdout_path':str(stdout),'stderr_path':str(stderr)}
-    receipt = out/(label+'.json')
-    receipt.write_text(json.dumps(record,indent=2)+'\n')
-    with stdout.open('xb') as out_stream, stderr.open('xb') as err_stream:
-        result = subprocess.run(list(map(str,argv)),cwd=cwd,env=env,stdout=out_stream,stderr=err_stream)
-    record |= {'end_ns':time.time_ns(),'status':result.returncode,
-               'stdout':file_id(stdout),'stderr':file_id(stderr)}
-    receipt.write_text(json.dumps(record,indent=2)+'\n')
-    return record
-
-
 def output(record):
     return checked_file(record['stdout']).read_text()+'\n'+checked_file(record['stderr']).read_text()
 
@@ -663,145 +646,6 @@ def point_text():
     return ''.join(f'{name} {x} {y}\n' for name,points in POINTS.items() for x,y in points)
 
 
-def run(out,build_root):
-    require(sys.platform == 'linux' and os.environ.get('GITHUB_ACTIONS') == 'true', 'execution is hosted Linux only')
-    require(not out.exists() and not build_root.exists() and not out.is_relative_to(ROOT) and not build_root.is_relative_to(ROOT) and
-            not out.is_relative_to(build_root) and not build_root.is_relative_to(out), 'fresh separate external evidence/build roots required')
-    out.mkdir(parents=True)
-    build_root.mkdir(parents=True)
-    manifest = {'schema':1,'base':BASE,'artifact_root':str(out),'variants':[]}
-    def checkpoint():
-        (out/'partial.json').write_text(json.dumps(manifest,indent=2)+'\n')
-    checkpoint()
-    head = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
-    require(not subprocess.check_output(['git','status','--porcelain','--untracked-files=no'],cwd=ROOT),'checkout has tracked changes')
-    changed = subprocess.check_output(['git','diff','--name-only',BASE,head],cwd=ROOT,text=True).splitlines()
-    require(set(changed) == ALLOWLIST,'HEAD delta must be exactly five approved additions')
-    for revision,label in [(BASE,'base'),(head,'head')]:
-        (out/(label+'.commit')).write_bytes(subprocess.check_output(['git','cat-file','commit',revision],cwd=ROOT))
-    tooling = out/'tooling'
-    for name in ALLOWLIST:
-        dest = tooling/name
-        dest.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copy2(ROOT/name,dest)
-    archive = out/'base-source.tar'
-    with archive.open('xb') as stream:
-        subprocess.run(['git','archive',BASE],cwd=ROOT,stdout=stream,check=True)
-    base = out/'sources/base'
-    base.mkdir(parents=True)
-    archive_extract(archive,base)
-    manifest |= {'head':head,'base_sources':snapshot(base),'points_text':point_text()}
-    commit_proof(out/'base.commit',BASE,git_inventory(base))
-    (out/'points.tsv').write_text(point_text())
-    env = {k:os.environ[k] for k in ('PATH','HOME','CARGO_HOME','RUSTUP_HOME','TMPDIR','LD_LIBRARY_PATH') if k in os.environ}
-    icds = list(Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json'))
-    require(len(icds) == 1,'exactly one llvmpipe ICD required')
-    runtime = out/'xdg-runtime'
-    runtime.mkdir(mode=0o700)
-    env |= {'WGPU_BACKEND':'vulkan','VK_ICD_FILENAMES':str(icds[0]),'XDG_RUNTIME_DIR':str(runtime),
-            'CARGO_TERM_COLOR':'never','CARGO_INCREMENTAL':'0','CXX':'clang++'}
-    manifest['env'] = env
-    host_commands = []
-    manifest['host'] = {'commands':host_commands,'libraries':[]}
-    for label,argv in [('rust-version',['rustc','+1.95.0','-vV']),('vulkan-summary',['vulkaninfo','--summary']),
-                       ('mesa-packages',['dpkg-query','-W','mesa-vulkan-drivers','libvulkan1']),('loader-libraries',['ldconfig','-p'])]:
-        record = command(out,label,argv,base/'rust',env)
-        host_commands.append(record)
-        checkpoint()
-        require(record['status'] == 0,'host receipt failed')
-    library = Path(load_json(icds[0].read_text())['ICD']['library_path'])
-    if not library.is_absolute():
-        library = Path('/usr/lib/x86_64-linux-gnu')/library
-    libraries = {library} | {Path(p) for p in re.findall(r'=> (/\S+)',output(host_commands[3])) if 'libvulkan' in p}
-    for i,path in enumerate(sorted(libraries)):
-        record = command(out,'library-deps-'+str(i),['ldd',str(path)],base/'rust',env)
-        host_commands.append(record)
-        require(record['status'] == 0,'library dependency receipt failed')
-        libraries |= {Path(p) for p in re.findall(r'=> (/\S+)',output(record))}
-    host_files = out/'host-files'
-    host_files.mkdir()
-    for i,path in enumerate(sorted(libraries)):
-        dest = host_files/(str(i)+'-'+path.name)
-        shutil.copy2(path,dest)
-        manifest['host']['libraries'].append(file_id(dest) | {'original_path':str(path)})
-    dest = host_files/icds[0].name
-    shutil.copy2(icds[0],dest)
-    manifest['host']['icd'] = file_id(dest) | {'original_path':str(icds[0])}
-    capture_dir = out/'captures'
-    capture_dir.mkdir()
-    manifest['capture_dir'] = str(capture_dir)
-    observer = (tooling/(PREFIX+'observer.rs')).read_bytes()
-    c = contract(base)
-    for name in ('control','observed'):
-        directory = out/name
-        directory.mkdir()
-        source = out/'sources'/name
-        spans = generate(base,source,name == 'observed',observer)
-        for path in spans:
-            diff = ''.join(difflib.unified_diff((base/path).read_text().splitlines(True),(source/path).read_text().splitlines(True),fromfile=path,tofile=path))
-            (directory/(Path(path).name+'.diff')).write_text(diff)
-        images = directory/'images'
-        images.mkdir()
-        v = {'name':name,'source':str(source),'before':snapshot(source),'spans':spans,
-             'fixture_before':{p:h for p,h in manifest['base_sources'].items() if p.startswith('tests/fixtures/')},
-             'target':str(build_root/name),'images':str(images),'before_ns':time.time_ns()}
-        manifest['variants'].append(v)
-        checkpoint()
-        variant_env = env | {'CARGO_TARGET_DIR':v['target']}
-        v['build'] = command(directory,'build',BUILD,source/'rust',variant_env)
-        checkpoint()
-        require(v['build']['status'] == 0,'Cargo build failed')
-        original = Path(cargo_binary(checked_file(v['build']['stdout']).read_bytes(),source,v['target']))
-        v['original_binary'] = file_id(original)
-        binary = directory/'golden2'
-        shutil.copy2(original,binary)
-        v['binary'] = file_id(binary)
-        require(v['original_binary']['sha256'] == v['binary']['sha256'],'copy binary hash mismatch')
-        v['list'] = command(directory,'list',[binary,'--list'],source/'rust',variant_env)
-        test_env = variant_env | {'MDS_RENDER_PNG_DIR':str(images)}
-        if name == 'observed':
-            test_env |= {'MDS_SAMPLE_READBACK_DIR':str(capture_dir),'MDS_SAMPLE_POINTS':str(out/'points.tsv')}
-        v['test'] = command(directory,'test',[binary]+FLAGS,source/'rust',test_env)
-        v['after'] = snapshot(source)
-        v['after_ns'] = time.time_ns()
-        v['fixture_after'] = {p:h for p,h in v['after'].items() if p.startswith('tests/fixtures/')}
-        v['image_inventory'] = snapshot(images)
-        checkpoint()
-        golden_log(output(v['test']),v['test']['status'],c)
-    manifest['captures'] = captures(capture_dir,c)
-    manifest['capture_inventory_before_cleanup'] = snapshot(capture_dir)
-    source = out/'replay.rs'
-    shutil.copy2(tooling/(PREFIX+'replay.rs'),source)
-    original = build_root/'sample-replay'
-    replay = {'runs':{}}
-    manifest['replay'] = replay
-    replay['compile'] = command(out,'replay-compile',['rustc','+1.95.0','--edition=2021','-C','opt-level=0',source,'-o',original],out,env)
-    checkpoint()
-    require(replay['compile']['status'] == 0,'independent replay compile failed')
-    replay['original_binary'] = file_id(original)
-    binary = out/'replay'
-    shutil.copy2(original,binary)
-    replay['binary'] = file_id(binary)
-    replay['self_check'] = command(out,'replay-self-check',[binary,'--self-check'],out,env)
-    replays = out/'replays'
-    replays.mkdir()
-    for test,image in sorted(c['gates'].items()):
-        record = command(out,'replay-'+test,[binary,capture_dir/(test+'-0'),replays/(image+'.rgba')],out,env)
-        replay['runs'][test] = record
-        checkpoint()
-        require(record['status'] == 0,'independent f32 replay discrepancy: '+test)
-    verify(manifest, temporary=True)
-    for call,row in manifest['captures'].items():
-        if row['test'] not in c['gates']:
-            for sample in row['samples']:
-                path = capture_dir/call/f"sample-{sample['index']}.rgba"
-                require(digest(path.read_bytes()) == sample['sha256'],'temporary owned payload drift before deletion')
-                path.unlink()
-    manifest['capture_inventory_after_cleanup'] = snapshot(capture_dir)
-    (out/'experiment.json').write_text(json.dumps(manifest,indent=2)+'\n')
-    return manifest
-
-
 def verify_cleanup(manifest):
     root = relocate(manifest['capture_dir'])
     before,after = manifest['capture_inventory_before_cleanup'],manifest['capture_inventory_after_cleanup']
@@ -816,30 +660,19 @@ def verify_cleanup(manifest):
 def main():
     global RELOCATION
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--run',action='store_true')
     parser.add_argument('--out',type=Path,required=True)
-    parser.add_argument('--build-root',type=Path)
     args = parser.parse_args()
     out = args.out.resolve()
     try:
-        if args.run:
-            require(args.build_root is not None,'--build-root required')
-            manifest = run(out,args.build_root.resolve())
-        else:
-            manifest = load_json((out/'experiment.json').read_text())
-            RELOCATION = (Path(manifest['artifact_root']),out)
-            seal = load_json((out/'seal.json').read_text())
-            require({p:h for p,h in snapshot(out).items() if p != 'seal.json'} == seal,'full evidence seal/inventory mismatch')
+        manifest = load_json((out/'experiment.json').read_text())
+        RELOCATION = (Path(manifest['artifact_root']),out)
+        seal = load_json((out/'seal.json').read_text())
+        require({p:h for p,h in snapshot(out).items() if p != 'seal.json'} == seal,'full evidence seal/inventory mismatch')
         verify_cleanup(manifest)
         result = verify(manifest)
-        if args.run:
-            (out/'analysis.json').write_text(json.dumps(result,indent=2)+'\n')
-            (out/'seal.json').write_text(json.dumps(snapshot(out),indent=2)+'\n')
         print(json.dumps(result,indent=2))
         return 0
     except (ValueError,KeyError,IndexError,TypeError,OSError,subprocess.SubprocessError,tarfile.TarError,zlib.error,struct.error) as error:
-        if args.run and out.exists():
-            (out/'failure.json').write_text(json.dumps({'diagnostic_valid':False,'error':str(error)},indent=2)+'\n')
         print(str(error),file=sys.stderr)
         return 2
 

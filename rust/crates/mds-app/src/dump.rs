@@ -301,7 +301,7 @@ fn render_dump(
                 };
                 mds_render::render_frame_with(
                     gpu,
-                    f,
+                    &scene::output_frame(f, matches!(mode, Mode::Continuous)),
                     &Stage {
                         shadow_map,
                         self_shadow,

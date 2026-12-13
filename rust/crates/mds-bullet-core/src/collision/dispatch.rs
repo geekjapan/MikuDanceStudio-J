@@ -565,11 +565,27 @@ pub(crate) fn sweep_hit(
     allowed: f32,
     limit: f32,
 ) -> Option<crate::continuous::Hit> {
+    let mut result = None;
+    sweep_hits(sweep, shape, t, allowed, limit, &mut |hit| {
+        result = Some(hit);
+        hit.fraction
+    });
+    result
+}
+
+pub(crate) fn sweep_hits(
+    sweep: crate::continuous::Sweep<'_>,
+    shape: CollisionShape<'_>,
+    t: Transform,
+    allowed: f32,
+    mut limit: f32,
+    report: &mut dyn FnMut(crate::continuous::Hit) -> f32,
+) -> f32 {
     use crate::{
         continuous::{ConvexShape, Target},
         gjk_epa::SupportMap,
     };
-    match shape {
+    let hit = match shape {
         CollisionShape::Plane { normal, constant } => sweep.object_query_single(
             Target::Primitive(Shape::StaticPlane { normal, constant }),
             t,
@@ -589,21 +605,23 @@ pub(crate) fn sweep_hit(
             allowed,
             limit,
         ),
-        CollisionShape::Compound(c) => c
-            .children()
-            .iter()
-            .filter_map(|&(local, s)| {
-                sweep_hit(
+        CollisionShape::Compound(c) => {
+            for &(local, child) in c.children() {
+                if limit == 0. {
+                    break;
+                }
+                limit = sweep_hits(
                     sweep,
-                    CollisionShape::Convex(Collider::Convex(s)),
+                    CollisionShape::Convex(Collider::Convex(child)),
                     t.multiply(local),
                     allowed,
                     limit,
-                )
-            })
-            .min_by(|a, b| a.fraction.total_cmp(&b.fraction)),
+                    report,
+                );
+            }
+            return limit;
+        }
         CollisionShape::Concave(s) => {
-            let mut triangles = Vec::new();
             let local = crate::continuous::Sweep {
                 from: t.inverse().multiply(sweep.from),
                 to: t.inverse().multiply(sweep.to),
@@ -613,17 +631,24 @@ pub(crate) fn sweep_hit(
             let min = min.add(local.from.origin);
             let max = max.add(local.from.origin);
             s.process(Aabb { min, max }, |tri| {
-                triangles.push((tri.points, [tri.part as i32, tri.index as i32]))
+                if limit == 0. {
+                    return;
+                }
+                let vertices = [(tri.points, [tri.part as i32, tri.index as i32])];
+                if let Some(hit) = sweep.object_query_single(
+                    Target::Triangles {
+                        triangles: &vertices,
+                        margin: s.margin(),
+                    },
+                    t,
+                    allowed,
+                    limit,
+                ) {
+                    limit = report(hit);
+                }
             });
-            sweep.object_query_single(
-                Target::Triangles {
-                    triangles: &triangles,
-                    margin: s.margin(),
-                },
-                t,
-                allowed,
-                limit,
-            )
+            return limit;
         }
-    }
+    };
+    hit.map_or(limit, report)
 }

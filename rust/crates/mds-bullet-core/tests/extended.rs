@@ -394,3 +394,57 @@ fn sweep_queries_use_registered_shapes_in_actions_and_world() {
     w.step_simulation(1. / 60., 0, 1. / 60., |_| {}).unwrap();
     assert_eq!(observed.get(), Some(hit));
 }
+
+#[test]
+fn sweep_reports_both_layers_and_obeys_the_returned_limit() {
+    use mds_bullet_core::{
+        continuous::{ConvexShape, Sweep},
+        shape::Shape,
+    };
+    let mut part = MeshPart::default();
+    for y in [1., 0.] {
+        part.add_triangle(
+            [Vec3([-3., y, -3.]), Vec3([0., y, 3.]), Vec3([3., y, -3.])],
+            None,
+        );
+    }
+    let mesh = Mesh {
+        parts: vec![part],
+        ..Mesh::default()
+    };
+    let mut w = DynamicsWorld::new(DbvtPolicy::GenericReference);
+    let floor = w
+        .create_shaped_body(
+            BodyDesc {
+                mass: 0.,
+                ..ball(0.)
+            },
+            CollisionShape::Concave(Surface::Mesh(&mesh, 0.)),
+        )
+        .unwrap();
+    let sweep = Sweep {
+        from: ball(3.).pose.transform(),
+        to: ball(-1.).pose.transform(),
+        shape: ConvexShape::Primitive(Shape::Sphere { radius: 0.5 }),
+    };
+    let mut hits = vec![];
+    w.convex_sweep_test_with(sweep, [1, -1], 0., |hit| {
+        hits.push(hit);
+        1.
+    });
+    assert_eq!(hits.len(), 2);
+    for (i, h) in hits.iter().enumerate() {
+        assert_eq!(h.body, floor);
+        assert_eq!(h.triangle, Some([0, i as i32]));
+        assert!((h.fraction - [0.375, 0.625][i]).abs() < 1e-5);
+    }
+    assert_eq!(w.convex_sweep_test(sweep, [1, -1], 0.), Some(hits[0]));
+    for limit in [0., 0.5] {
+        let mut calls = 0;
+        w.convex_sweep_test_with(sweep, [1, -1], 0., |_| {
+            calls += 1;
+            limit
+        });
+        assert_eq!(calls, 1);
+    }
+}

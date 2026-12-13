@@ -2,7 +2,7 @@
 //! btTriangleConvexcastCallback and btCollisionWorld::objectQuerySingle.
 //! See mds-bullet/src/core/mod.rs for the retained Bullet zlib notice.
 use crate::{
-    collision::{sweep_hit, CollisionShape},
+    collision::{sweep_hits, CollisionShape},
     contact::plane_space,
     dbvt::Aabb,
     discrete_collision_world::DiscreteCollisionWorld,
@@ -339,15 +339,15 @@ impl Sweep<'_> {
             let [group, mask] = objects.data()[i].filter;
             if filter[0] & mask != 0 && filter[1] & group != 0 {
                 let world = objects.bodies()[i].snapshot().world;
-                if let Some(hit) = sweep_hit(self, shape(i), world, allowed, limit) {
-                    limit = report(RayHit {
+                limit = sweep_hits(self, shape(i), world, allowed, limit, &mut |hit| {
+                    report(RayHit {
                         body: objects.body_handle(i),
                         normal: hit.normal,
                         point: hit.point,
                         triangle: hit.triangle,
                         fraction: hit.fraction,
-                    });
-                }
+                    })
+                });
             }
             limit != 0.
         });

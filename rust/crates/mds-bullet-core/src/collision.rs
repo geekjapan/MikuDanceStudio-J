@@ -171,4 +171,4 @@ pub use dispatch::{
     Contacts, Surface,
 };
 
-pub(crate) use dispatch::sweep_hit;
+pub(crate) use dispatch::{sweep_hit, sweep_hits};

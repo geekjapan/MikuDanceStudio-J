@@ -59,10 +59,6 @@ impl LinearContact {
     }
 }
 
-fn velocity(body: BodySnapshot, relative: Vec3) -> Vec3 {
-    body.linear_velocity
-        .add(body.angular_velocity.cross(relative))
-}
 pub fn resolve_single_bilateral(bodies: [BodySnapshot; 2], points: [Vec3; 2], normal: Vec3) -> f32 {
     if normal.length2() > 1.1 {
         return 0.;
@@ -75,7 +71,7 @@ pub fn resolve_single_bilateral(bodies: [BodySnapshot; 2], points: [Vec3; 2], no
         depth: 0.,
     }
     .jacobian(bodies);
-    let v = velocity(a, relative[0]).sub(velocity(b, relative[1]));
+    let v = a.velocity_at(relative[0]).sub(b.velocity_at(relative[1]));
     -0.2 * normal.dot(v) * (1. / jac.diagonal)
 }
 
@@ -110,7 +106,7 @@ impl Solve2LinearConstraint {
         let [x, y] = contacts.map(|c| {
             // The old solver samples both velocities using the first arm.
             let arm = c.relative[0];
-            let speed = c.normal.dot(velocity(a, arm).sub(velocity(b, arm)));
+            let speed = c.normal.dot(a.velocity_at(arm).sub(b.velocity_at(arm)));
             c.depth * self.tau * mass - speed * self.damping
         });
         let linear = product(contacts[0].normal, contacts[1].normal);

@@ -18,6 +18,7 @@ subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 //! Altered Rust translation of GImpact as bundled in Bullet 2.75.
+pub mod hard;
 use crate::{
     math::{Transform, Vec3},
     mesh::Triangle,

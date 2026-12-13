@@ -121,7 +121,7 @@ fn render_into(gpu: &Gpu, renderer: &mut Renderer, f: &Frame, samples: u32) -> V
     read(gpu, &texture)
 }
 
-fn coincident_triangles(flags: u8, alpha: f32) -> Mesh {
+fn triangle_pmx(flags: u8, alpha: f32) -> Pmx {
     let mut pmx = morph4_pmx();
     pmx.indices = vec![0, 1, 2, 2, 1, 0];
     pmx.morphs.clear();
@@ -137,7 +137,34 @@ fn coincident_triangles(flags: u8, alpha: f32) -> Mesh {
     pmx.vertices[0].position = [-0.5, 0.0, 0.0];
     pmx.vertices[1].position = [0.5, 0.0, 0.0];
     pmx.vertices[2].position = [0.0, 1.0, 0.0];
-    Mesh::from_pmx(&pmx).unwrap()
+    pmx
+}
+
+fn coincident_triangles(flags: u8, alpha: f32) -> Mesh {
+    Mesh::from_pmx(&triangle_pmx(flags, alpha)).unwrap()
+}
+
+#[test]
+fn transparent_model_texels_leave_the_background_visible() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut pmx = triangle_pmx(0, 1.0);
+    pmx.textures = vec![pmx.name.clone()];
+    pmx.textures[0].text = "decal.png".into();
+    pmx.materials[0].texture = 0;
+    let mut mesh = Mesh::from_pmx(&pmx).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(1, 1)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    assert!(mesh
+        .load_textures(|name| (name == "decal.png").then(|| png.get_ref().clone()))
+        .is_empty());
+    let models = [(&mesh, None)];
+    let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
+    let px = renderer
+        .render_frame_with(&frame(&models), &Stage::default())
+        .unwrap();
+    assert!(px.chunks_exact(4).all(|pixel| pixel == BACKGROUND));
 }
 
 /// 同じ位置に表裏の三角形を置く。幅 0 の輪郭と本体は深度が一致する。

@@ -11,6 +11,11 @@ pub enum Solver {
 pub struct Config {
     pub solver: Solver,
     pub forces: Forces,
+    pub margin: f32,
+    pub dynamic_friction: f32,
+    pub rigid_hardness: f32,
+    pub kinetic_hardness: f32,
+    pub anchor_hardness: f32,
     pub pose_matching: f32,
     pub max_volume: f32,
     pub damping: f32,
@@ -26,6 +31,11 @@ impl Default for Config {
         Self {
             solver: Solver::Positions,
             forces: Forces::default(),
+            margin: 0.25,
+            dynamic_friction: 0.2,
+            rigid_hardness: 1.,
+            kinetic_hardness: 0.1,
+            anchor_hardness: 0.7,
             pose_matching: 0.,
             max_volume: 1.,
             damping: 0.,
@@ -57,6 +67,7 @@ impl SoftBody {
         }
         self.update_clusters();
         self.update_pose();
+        self.contacts.clear();
     }
     fn solve_positions(&mut self, iterations: usize) {
         for _ in 0..iterations {
@@ -106,6 +117,11 @@ impl SoftBody {
         }
     }
     pub fn solve_constraints(&mut self) {
+        self.solve_with_rigids(&mut []);
+    }
+    /// Supply the same body indices as append_anchor and collide_rigid.
+    pub fn solve_with_rigids(&mut self, rigids: &mut [crate::body::RigidBody]) {
+        self.prepare_anchors(rigids);
         self.apply_clusters(super::ImpulseKind::Velocity);
         let cfg = self.config;
         let inv_dt = 1. / self.dt;
@@ -118,7 +134,10 @@ impl SoftBody {
             }
         }
         if cfg.position_iterations > 0 {
-            self.static_solve(cfg.position_iterations);
+            for _ in 0..cfg.position_iterations {
+                self.solve_rigid_constraints(rigids);
+                self.static_solve(1);
+            }
             let k = inv_dt * (1. - cfg.damping);
             for n in &mut self.nodes {
                 n.velocity = n.position.sub(n.previous).scale(k);

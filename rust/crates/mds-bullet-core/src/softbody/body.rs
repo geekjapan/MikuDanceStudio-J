@@ -76,6 +76,8 @@ pub struct SoftBody {
     pub(super) rest_volume: f32,
     pub(super) pose: Option<super::Pose>,
     pub(super) clusters: Vec<super::Cluster>,
+    pub(super) anchors: Vec<super::rigid::Anchor>,
+    pub(super) contacts: Vec<super::rigid::Contact>,
 }
 
 fn normal(nodes: &[Node], indices: [usize; 3]) -> Vec3 {

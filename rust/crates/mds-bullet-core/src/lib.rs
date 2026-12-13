@@ -32,5 +32,5 @@ pub use mmd_world::MmdWorld;
 pub mod character;
 pub mod constraints;
 pub mod continuous;
-pub mod sdk;
 pub mod diagnostics;
+pub mod sdk;

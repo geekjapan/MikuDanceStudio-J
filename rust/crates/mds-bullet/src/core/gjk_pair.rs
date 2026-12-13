@@ -1,7 +1,6 @@
 //! Altered Rust translation of btGjkPairDetector.cpp. See mod.rs for license.
-use super::gjk_epa::{calc_pen_depth, PenDepth};
+use super::gjk_epa::{calc_pen_depth, PenDepth, SupportMap};
 use super::math::{Basis, Transform, Vec3};
-use super::shape::Shape;
 use super::simplex::VoronoiSimplexSolver;
 
 #[derive(Clone, Copy, Debug)]
@@ -31,8 +30,8 @@ fn length_zyx(v: Vec3) -> f32 {
 }
 
 /// Uses the configuration-owned simplex, including witnesses retained by reset.
-pub fn closest_points(
-    shapes: [Shape; 2],
+pub fn closest_points<S: SupportMap>(
+    shapes: [S; 2],
     mut transforms: [Transform; 2],
     maximum_distance_squared: f32,
     simplex: &mut VoronoiSimplexSolver,
@@ -41,7 +40,7 @@ pub fn closest_points(
     for transform in &mut transforms {
         transform.origin = transform.origin.sub(offset);
     }
-    let [margin_a, margin_b] = shapes.map(Shape::margin);
+    let [margin_a, margin_b] = shapes.map(S::margin);
     let margin = margin_a + margin_b;
     let mut query = Query {
         contact: None,
@@ -70,16 +69,12 @@ pub fn closest_points(
         ]);
         let p = support_world(
             transforms[0].basis,
-            shapes[0]
-                .supporting_vertex_without_margin_nonvirtual(da)
-                .expect("convex shape"),
+            shapes[0].support(da, false),
             transforms[0].origin,
         );
         let q = support_world(
             transforms[1].basis,
-            shapes[1]
-                .supporting_vertex_without_margin_nonvirtual(db)
-                .expect("convex shape"),
+            shapes[1].support(db, false),
             transforms[1].origin,
         );
         let w = p.sub(q);

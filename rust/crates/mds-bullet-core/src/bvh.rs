@@ -431,3 +431,6 @@ fn update(grid: Grid, nodes: &mut [QuantizedNode], get: &mut impl FnMut(i32, i32
         };
     }
 }
+
+mod binary;
+pub use binary::BvhLayout;

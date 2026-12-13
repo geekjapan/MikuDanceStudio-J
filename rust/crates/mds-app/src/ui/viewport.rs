@@ -146,6 +146,8 @@ pub struct State {
     pub coordinate: u8,
     /// `ViewToolDragOperation`: 1 dolly, 2 pan, or the corner tool being dragged.
     pub view_tool: u8,
+    /// 物理レコードのドラッグ開始時、中央への移動通知を待っている間だけ保持。
+    pub warp_center: Option<egui::Pos2>,
     /// `InteractionDragMode` (`kDragMode` of `frame_modes.cpp:338`).
     pub drag: u8,
     /// `ViewportToolDragOrigin`: the gizmo centre when the ring drag began.
@@ -1032,6 +1034,18 @@ fn accessory_step(ctx: &mut Ctx, field: u8, delta: f32) {
 /// (`frame_driver.cpp:390..432`): the tool under the pointer, the left press and release, the box
 /// and the view tools, the right and middle drags and the wheel, then the drag mode.
 pub fn input(ctx: &mut Ctx, i: &Input) {
+    input_at(ctx, i, egui::Pos2::ZERO);
+}
+
+fn select_camera_row(ctx: &Ctx) {
+    super::timeline::update(ctx, |p| {
+        if !p.global_rows[0] {
+            p.select_only(mds_doc::GlobalTrack::Camera);
+        }
+    });
+}
+
+fn input_at(ctx: &mut Ctx, i: &Input, origin: egui::Pos2) {
     let mut s = state(ctx);
     let size = [i.size[0] as i32, i.size[1] as i32];
     let cur = i
@@ -1060,14 +1074,36 @@ pub fn input(ctx: &mut Ctx, i: &Input) {
         ctrl: i.ctrl,
     };
 
+    // カーソル移動を許さない環境では通常の相対移動を続ける。
+    if let (Some(center), Some(e)) = (s.warp_center, &ctx.egui) {
+        if e.input(|input| {
+            input.events.iter().any(
+                |event| matches!(event,Event::PointerMoved(pos) if pos.distance(center) <= 1.0),
+            )
+        }) {
+            let delta = center - origin;
+            s.prev = [delta.x as i32, delta.y as i32];
+            s.warp_center = None;
+        }
+    }
     // BeginOrEndViewportToolDrag (frame_modes.cpp:331).
     match i.left {
         KeyState::Pressed if i.pos.is_some() => match op {
             1 | 2 => s.view_tool = op,
             3..=20 => {
                 s.drag = drag_mode(op);
-                if op >= 9 {
+                if op <= 8 {
+                    apply_or_report(ctx, Command::SetEditMode(5));
+                } else {
                     s.view_tool = op;
+                    if op <= 14 && ctx.editor.doc.edit.physics_scratch.is_some() {
+                        if let Some(e) = &ctx.egui {
+                            let center =
+                                origin + egui::vec2((size[0] / 2) as f32, (size[1] / 2) as f32);
+                            s.warp_center = Some(center);
+                            e.send_viewport_cmd(egui::ViewportCommand::CursorPosition(center));
+                        }
+                    }
                 }
                 if op == 5 {
                     s.origin = hit.center.unwrap_or(cur);
@@ -1089,6 +1125,25 @@ pub fn input(ctx: &mut Ctx, i: &Input) {
             _ => {}
         },
         KeyState::Released => {
+            match s.drag {
+                1..=3 => {
+                    apply_or_report(ctx, Command::SetEditMode(3));
+                }
+                7..=9 => {
+                    apply_or_report(ctx, Command::SetEditMode(4));
+                }
+                _ => {}
+            }
+            if (9..=14).contains(&s.view_tool) && ctx.editor.doc.edit.physics_scratch.is_some() {
+                if let Some(e) = &ctx.egui {
+                    let dx = [110, 70, 30][usize::from((s.view_tool - 9) % 3)];
+                    let dy = if s.view_tool <= 11 { 65 } else { 25 };
+                    e.send_viewport_cmd(egui::ViewportCommand::CursorPosition(
+                        origin + egui::vec2((size[0] - dx) as f32, (size[1] - dy) as f32),
+                    ));
+                }
+            }
+            s.warp_center = None;
             s.view_tool = 0;
             s.drag = 0;
             s.box_start = None;
@@ -1096,6 +1151,11 @@ pub fn input(ctx: &mut Ctx, i: &Input) {
         _ => {}
     }
 
+    if (9..=14).contains(&s.view_tool) && ctx.editor.doc.edit.physics_scratch.is_some() {
+        if let Some(e) = &ctx.egui {
+            e.set_cursor_icon(egui::CursorIcon::None);
+        }
+    }
     let held = i.left == KeyState::Held;
     let (dx, dy) = (cur[0] - s.prev[0], cur[1] - s.prev[1]);
     if held {
@@ -1116,25 +1176,31 @@ pub fn input(ctx: &mut Ctx, i: &Input) {
     if i.right == KeyState::Held {
         view_drag(ctx, DragButton::Right, px, py, m);
         if camera_mode && s.coordinate != 2 {
-            super::timeline::update(ctx, |p| {
-                if !p.global_rows[0] {
-                    p.select_only(mds_doc::GlobalTrack::Camera);
-                }
-            });
+            select_camera_row(ctx);
         }
     }
     if i.middle == KeyState::Held {
         view_drag(ctx, DragButton::Middle, px, py, m);
     }
     if i.wheel != 0.0 {
-        if camera_mode && ctx.editor.doc.pmm.appearance.camera_parent_model >= 0 {
+        let wheel = i.wheel.round() as i16;
+        let separate = ctx
+            .egui
+            .as_ref()
+            .is_some_and(|e| e.viewport_id() == super::view::window::viewport_id());
+        if separate {
+            // mic_window.cpp:128 は親設定によらず距離だけを倍精度で更新する。
             edit_camera(ctx, |camera| {
-                camera.target[2] += f32::from(i.wheel.round() as i16) * 0.05
+                camera.distance =
+                    (f64::from(camera.distance) + f64::from(wheel) * f64::from(0.05_f32)) as f32;
             });
         } else if camera_mode || !ctx.editor.doc.camera_follows_selected_model(playing) {
-            edit_camera(ctx, |camera| {
-                navigation::wheel(camera, i.wheel.round() as i16)
-            });
+            if camera_mode && ctx.editor.doc.pmm.appearance.camera_parent_model >= 0 {
+                edit_camera(ctx, |camera| camera.target[2] += f32::from(wheel) * 0.05);
+            } else {
+                edit_camera(ctx, |camera| navigation::wheel(camera, wheel));
+            }
+            select_camera_row(ctx);
         }
     }
 
@@ -1150,7 +1216,7 @@ pub fn input(ctx: &mut Ctx, i: &Input) {
     }
 
     if i.right_double_click && !playing {
-        double_click(ctx);
+        double_click(ctx, origin, size, cur);
     }
     s.prev = cur;
     put(ctx, s);
@@ -1234,8 +1300,9 @@ fn record_drag(ctx: &mut Ctx, mode: u8, p: &Pointer) {
 
 /// The right double click over the viewport (`HandleMouseActivate`, `ui_mouse_misc.cpp:284`):
 /// camera mode goes to the model of the model combo; model mode switches the edit mode to bone
-/// select, or from bone select to none. The cursor warps of the C++ are left out.
-fn double_click(ctx: &mut Ctx) {
+/// select, or from bone select to none.
+fn double_click(ctx: &mut Ctx, origin: egui::Pos2, [w, h]: [i32; 2], [x, y]: [i32; 2]) {
+    use egui::{ViewportCommand, ViewportId};
     let pmm = &ctx.editor.doc.pmm;
     let cmd = if camera_mode(ctx.editor) {
         let slot = pmm.selected_model_slot;
@@ -1248,8 +1315,23 @@ fn double_click(ctx: &mut Ctx) {
     } else {
         Command::SetEditMode(2)
     };
+    let park = matches!(cmd, Command::SetEditMode(2));
+    let back =
+        matches!(cmd, Command::SetEditMode(0)) && x > w - 127 && x < w && y > h - 80 && y < h;
     if let Err(e) = ctx.editor.apply(cmd) {
         *ctx.status = e;
+    } else if let Some(e) = &ctx.egui {
+        if park {
+            e.send_viewport_cmd(ViewportCommand::CursorPosition(
+                origin + egui::vec2((w - 110) as f32, (h - 65) as f32),
+            ));
+        } else if back {
+            e.send_viewport_cmd_to(
+                ViewportId::ROOT,
+                ViewportCommand::CursorPosition(egui::pos2(40., 150.)),
+            );
+            e.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+        }
     }
 }
 
@@ -1399,7 +1481,7 @@ fn picture(ui: &mut egui::Ui, ctx: &mut Ctx) {
         shift,
         ctrl,
     };
-    input(ctx, &i);
+    input_at(ctx, &i, rect.min);
 
     let size = [(r - l) as u32, (b - t) as u32];
     if let Some(viewport) = ctx.viewport.as_deref_mut() {

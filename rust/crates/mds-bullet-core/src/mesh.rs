@@ -403,7 +403,32 @@ impl<'a> Terrain<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum CompoundChild<'a> {
+    Convex(Convex<'a>),
+    Compound(&'a Compound<'a>),
+}
+impl CompoundChild<'_> {
+    fn bounds(self, t: Transform) -> Aabb {
+        match self {
+            Self::Convex(c) => {
+                let (min, max) = c.aabb(t);
+                Aabb { min, max }
+            }
+            Self::Compound(c) => c.bounds(t),
+        }
+    }
+    pub(crate) fn inertia(self, mass: f32) -> Vec3 {
+        match self {
+            Self::Convex(c) => c.inertia(mass),
+            Self::Compound(c) => c.inertia(mass),
+        }
+    }
+}
+
 pub struct Compound<'a> {
+    members: Vec<(Transform, CompoundChild<'a>)>,
+    first_leaf: Vec<usize>,
     tree: Option<Dbvt>,
     revision: u64,
     children: Vec<(Transform, Convex<'a>)>,
@@ -419,6 +444,8 @@ impl<'a> Compound<'a> {
     pub fn new(policy: Option<DbvtPolicy>) -> Self {
         Self {
             tree: policy.map(Dbvt::new),
+            members: Vec::new(),
+            first_leaf: Vec::new(),
             revision: 0,
             children: Vec::new(),
             margin: 0.,
@@ -428,9 +455,20 @@ impl<'a> Compound<'a> {
         self.revision
     }
 
+    /// 末端形状の通し番号を返す。DBVT のキーは直下の子の番号。
     pub fn process(&self, bounds: Aabb, mut visit: impl FnMut(usize)) {
         if let Some(tree) = &self.tree {
-            tree.collide_volume(bounds, |key| visit(key.0 as usize));
+            tree.collide_volume(bounds, |key| {
+                let i = key.0 as usize;
+                let end = self
+                    .first_leaf
+                    .get(i + 1)
+                    .copied()
+                    .unwrap_or(self.children.len());
+                for leaf in self.first_leaf[i]..end {
+                    visit(leaf);
+                }
+            });
         } else {
             for i in 0..self.children.len() {
                 visit(i);
@@ -438,50 +476,80 @@ impl<'a> Compound<'a> {
         }
     }
 
+    /// 衝突判定用にルート座標に展開した末端形状。
     pub fn children(&self) -> &[(Transform, Convex<'a>)] {
         &self.children
     }
+
+    /// 直下の子。更新・削除・主慣性軸計算にはこの順序を使う。
+    pub fn members(&self) -> &[(Transform, CompoundChild<'a>)] {
+        &self.members
+    }
+
     pub fn add_child(&mut self, t: Transform, shape: Convex<'a>) -> usize {
-        let i = self.children.len();
+        self.add_member(t, CompoundChild::Convex(shape))
+    }
+    pub fn add_compound(&mut self, t: Transform, child: &'a Compound<'a>) -> usize {
+        self.add_member(t, CompoundChild::Compound(child))
+    }
+
+    fn append_leaves(&mut self, t: Transform, child: CompoundChild<'a>) {
+        self.first_leaf.push(self.children.len());
+        match child {
+            CompoundChild::Convex(c) => self.children.push((t, c)),
+            CompoundChild::Compound(c) => self.children.extend(
+                c.children()
+                    .iter()
+                    .map(|&(local, s)| (t.multiply(local), s)),
+            ),
+        }
+    }
+    fn rebuild_leaves(&mut self) {
+        self.children.clear();
+        self.first_leaf.clear();
+        for i in 0..self.members.len() {
+            let (t, s) = self.members[i];
+            self.append_leaves(t, s);
+        }
+    }
+    fn add_member(&mut self, t: Transform, child: CompoundChild<'a>) -> usize {
+        let i = self.members.len();
         if let Some(tree) = &mut self.tree {
-            let (min, max) = shape.aabb(t);
-            tree.insert(ProxyKey(i as u32), Aabb { min, max });
+            tree.insert(ProxyKey(i as u32), child.bounds(t));
         }
         self.revision += 1;
-        self.children.push((t, shape));
+        self.members.push((t, child));
+        self.append_leaves(t, child);
         i
     }
     pub fn update_child(&mut self, i: usize, t: Transform) -> Option<()> {
-        let child = self.children.get_mut(i)?;
+        let child = self.members.get_mut(i)?;
         child.0 = t;
         if let Some(tree) = &mut self.tree {
-            let (min, max) = child.1.aabb(t);
-            tree.update(ProxyKey(i as u32), Aabb { min, max });
+            tree.update(ProxyKey(i as u32), child.1.bounds(t));
         }
+        self.rebuild_leaves();
         Some(())
     }
-    pub fn remove_child(&mut self, i: usize) -> Option<(Transform, Convex<'a>)> {
-        self.children.get(i)?;
-        let old = self.children.swap_remove(i);
+    pub fn remove_child(&mut self, i: usize) -> Option<(Transform, CompoundChild<'a>)> {
+        self.members.get(i)?;
+        let old = self.members.swap_remove(i);
         if let Some(tree) = &mut self.tree {
             tree.remove(ProxyKey(i as u32));
-            if let Some((t, shape)) = self.children.get(i) {
-                let (min, max) = shape.aabb(*t);
-                tree.remove(ProxyKey(self.children.len() as u32));
-                tree.insert(ProxyKey(i as u32), Aabb { min, max });
+            if let Some(&(t, shape)) = self.members.get(i) {
+                tree.remove(ProxyKey(self.members.len() as u32));
+                tree.insert(ProxyKey(i as u32), shape.bounds(t));
             }
         }
+        self.rebuild_leaves();
         self.revision += 1;
         Some(old)
     }
     pub fn bounds(&self, t: Transform) -> Aabb {
         let local = self
-            .children
+            .members
             .iter()
-            .map(|(t, s)| {
-                let (min, max) = s.aabb(*t);
-                Aabb { min, max }
-            })
+            .map(|(t, s)| s.bounds(*t))
             .reduce(Aabb::merge);
         let Some(Aabb { min, max }) = local else {
             return transform_bounds(Vec3::ZERO, Vec3::ZERO, t, self.margin);
@@ -500,10 +568,10 @@ impl<'a> Compound<'a> {
     }
     pub fn principal_axes(&self, masses: &[f32]) -> Option<(Transform, Vec3)> {
         let total = masses.iter().sum::<f32>();
-        if masses.len() != self.children.len() || total <= 0. || !total.is_finite() {
+        if masses.len() != self.members.len() || total <= 0. || !total.is_finite() {
             return None;
         }
-        let pairs = self.children.iter().zip(masses);
+        let pairs = self.members.iter().zip(masses);
         let origin = pairs
             .clone()
             .fold(Vec3::ZERO, |sum, ((t, _), &m)| sum.add(t.origin.scale(m)))

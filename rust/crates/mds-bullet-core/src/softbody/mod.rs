@@ -32,4 +32,6 @@ pub use cluster::{Cluster, ImpulseKind};
 mod rigid;
 mod surface;
 pub use surface::{RayHit, VertexFacePair};
+mod joints;
 mod topology;
+pub use joints::{ClusterJoint, JointBody, JointSettings, JointType};

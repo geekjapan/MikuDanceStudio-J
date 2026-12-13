@@ -12,6 +12,9 @@ use crate::{
     solver::{Joint, TypedConstraint},
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+mod slider;
+pub use slider::Slider;
+pub mod pair;
 
 /// A mixed group can be passed directly to GroupSolver::setup_constraints
 /// and GroupSolver::iterate_constraints, alongside contact manifolds.
@@ -24,6 +27,7 @@ pub enum Constraint {
         impulse_clamp: f32,
     },
     Hinge(Hinge),
+    Slider(Slider),
 }
 
 impl TypedConstraint for Constraint {
@@ -32,6 +36,7 @@ impl TypedConstraint for Constraint {
             Self::SixDof(j) => j.bodies,
             Self::Point2Point { bodies, .. } => *bodies,
             Self::Hinge(h) => h.bodies,
+            Self::Slider(s) => s.bodies,
         }
     }
 
@@ -50,6 +55,7 @@ impl TypedConstraint for Constraint {
                 pivot_rows(ra, rb, error, step.fps * step.erp, *impulse_clamp)
             }
             Self::Hinge(h) => h.rows(bodies, step),
+            Self::Slider(s) => s.rows(bodies, step),
         }
     }
 }

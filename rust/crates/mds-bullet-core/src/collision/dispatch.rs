@@ -24,7 +24,7 @@ pub enum Surface<'a> {
     Terrain(&'a Terrain<'a>),
 }
 impl Surface<'_> {
-    fn margin(self) -> f32 {
+    pub fn margin(self) -> f32 {
         match self {
             Self::Empty { margin, .. } | Self::Mesh(_, margin) => margin,
             Self::Bvh(b, _) => b.margin,

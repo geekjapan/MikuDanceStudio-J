@@ -17,3 +17,9 @@ subject to the following restrictions:
 
 mod sdf;
 pub use sdf::{SdfSample, SparseSdf};
+
+mod body;
+mod helpers;
+mod solver;
+pub use body::{Face, Link, Node, SoftBody, Tetra};
+pub use solver::{Config, Solver};

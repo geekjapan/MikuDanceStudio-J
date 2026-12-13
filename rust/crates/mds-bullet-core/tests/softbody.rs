@@ -73,3 +73,111 @@ fn sdf_cached_custom_shape_and_negative_cell_boundaries() {
     assert_eq!(first.normal, second.normal);
     assert_eq!(field.remove_references(11), 1);
 }
+
+use mds_bullet_core::softbody::{SoftBody, Solver};
+fn state_hash(b: &SoftBody) -> u64 {
+    let mut h = 14695981039346656037u64;
+    let mut word = |w: u32| {
+        for byte in w.to_le_bytes() {
+            h = (h ^ u64::from(byte)).wrapping_mul(1099511628211);
+        }
+    };
+    for n in b.nodes() {
+        for vector in [n.position, n.previous, n.velocity, n.normal] {
+            for x in vector.0 {
+                word(x.to_bits());
+            }
+        }
+        word(n.area.to_bits());
+        word(n.inverse_mass.to_bits());
+    }
+    for l in b.links() {
+        for i in l.nodes {
+            word(i as u32);
+        }
+        word(u32::from(l.bending));
+        word(l.rest_length.to_bits());
+        word(l.mass_factor.to_bits());
+        word(l.rest_length_squared.to_bits());
+    }
+    for f in b.faces() {
+        for i in f.nodes {
+            word(i as u32);
+        }
+        for x in f.normal.0 {
+            word(x.to_bits());
+        }
+        word(f.rest_area.to_bits());
+    }
+    word(b.total_mass().to_bits());
+    word(b.volume().to_bits());
+    h
+}
+
+#[test]
+fn ropes_and_patches() {
+    let mut reference = include_str!("fixtures/softbody-solver.txt").lines();
+    let a = Vec3([-2., 4., 1.]);
+    let b = Vec3([3., 2., -1.]);
+    for s in 0..4 {
+        let mut body = if s < 2 {
+            SoftBody::rope(a, b, 7, s + 1)
+        } else {
+            SoftBody::patch(
+                [a, b, Vec3([-3., 3., 5.]), Vec3([1., 5., 5.])],
+                [5, 4],
+                3,
+                s == 2,
+            )
+            .unwrap()
+        };
+        body.config.position_iterations = 3;
+        body.config.damping = 0.04;
+        if s == 1 {
+            body.config.solver = Solver::Velocities;
+            body.config.velocity_iterations = 4;
+            body.config.drift_iterations = 2;
+            body.config.velocity_correction = 0.8;
+        }
+        if s == 2 {
+            body.generate_bending_constraints(2, 1.);
+            body.randomize_constraints();
+        }
+        if s == 3 {
+            body.generate_bending_constraints(3, 1.);
+            body.set_total_mass(5., true);
+        }
+        body.set_stiffness(0.85);
+        body.set_velocity(Vec3([0.3, 0.4, 1.]));
+        for t in 0..20 {
+            body.add_force(4, Vec3([1., 2., 3.]));
+            body.step(1. / 60., Vec3([0., -9.81, 0.]));
+            assert_eq!(
+                format!(
+                    "{s} {t} {} {} {} {:016x}",
+                    body.nodes().len(),
+                    body.links().len(),
+                    body.faces().len(),
+                    state_hash(&body)
+                ),
+                reference.next().unwrap()
+            );
+        }
+    }
+    assert_eq!(reference.next(), None);
+}
+
+#[test]
+fn degenerate_constraints_remain_finite() {
+    assert!(SoftBody::patch([Vec3::ZERO; 4], [1, 3], 0, false).is_none());
+    let mut b = SoftBody::rope(Vec3::ZERO, Vec3::ZERO, 1, 3);
+    b.append_link([0, 2], 1.);
+    b.config.solver = Solver::Velocities;
+    b.config.velocity_iterations = 1;
+    b.config.drift_iterations = 1;
+    b.step(0.1, Vec3::ZERO);
+    assert!(b
+        .nodes()
+        .iter()
+        .all(|n| n.position == Vec3::ZERO && n.velocity == Vec3::ZERO));
+}

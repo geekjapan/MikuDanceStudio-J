@@ -24,8 +24,8 @@
 | 旧版 | Rust 側の主な対応と制限 |
 | --- | --- |
 | RigidBody | `body.rs`。力・トルク・力積、指定点の速度、分母を含む。車両も同じ剛体計算を使う。 |
-| DynamicsWorld, SimpleDynamicsWorld, DiscreteDynamicsWorld, ContinuousDynamicsWorld | `discrete_dynamics_world.rs`、`dynamics.rs`、`dynamics/`。ワールドの剛体登録は `Shape` の基本形状に限る。 |
-| ActionInterface, CharacterControllerInterface, KinematicCharacterController | `dynamics/actions.rs`、`character.rs`。任意の利用者定義アクション登録は未提供。 |
+| DynamicsWorld, SimpleDynamicsWorld, DiscreteDynamicsWorld, ContinuousDynamicsWorld | `discrete_dynamics_world.rs`、`dynamics.rs`、`dynamics/`。`DynamicsWorld` と `ContinuousDynamicsWorld` は `create_shaped_body` で拡張形状を受け付ける。 |
+| ActionInterface, CharacterControllerInterface, KinematicCharacterController | `dynamics/actions.rs`、`character.rs`。`add_action` で独自の処理を登録し、`remove_custom_action` で解除する。 |
 | RaycastVehicle, VehicleRaycaster, WheelInfo | `vehicle.rs` と `dynamics/actions.rs`。コールバックとワールドのレイ判定。 |
 | ConstraintSolver, SequentialImpulseConstraintSolver, SolverBody, SolverConstraint, ContactSolverInfo, TypedConstraint | `solver.rs`、`contact_solver.rs`、`joint_rows.rs`。ソルバー設定の一部は固定値。 |
 | Generic6DofConstraint, Generic6DofSpringConstraint | `joint_coordinates.rs`、`joint_rows.rs`。 |
@@ -43,7 +43,7 @@
 | Convex2dShape, CylinderShape, ConeShape, MultiSphereShape, MinkowskiSumShape, UniformScalingShape | `convex.rs` の `Convex`。 |
 | ConvexHullShape, ConvexPointCloudShape, ShapeHull, TetrahedronShape, TriangleShape | `convex.rs` と `geometry.rs`。優先貫通方向は `Collider::preferred`。 |
 | EmptyShape | `collision/dispatch.rs` の `Surface::Empty`。座標とマージンで境界を決め、三角形は返さない。 |
-| CompoundShape | `mesh.rs` の `Compound`。子要素は `Convex` に限り、複合形状の入れ子は未対応。 |
+| CompoundShape | `mesh.rs` の `Compound`。`add_child` で凸形状、`add_compound` で別の複合形状を登録できる。凹形状は単独で登録する。 |
 | OptimizedBvh, BvhTriangleMeshShape, ScaledBvhTriangleMeshShape | `bvh.rs` と `mesh.rs` の `BvhMesh`。負のスケールも扱う。 |
 | HeightfieldTerrainShape, TriangleMeshShape, ConvexTriangleMeshShape, TriangleMesh | `mesh.rs` の `Terrain`、`Mesh`、`MeshPart`。 |
 | Material, MultimaterialTriangleMeshShape, TriangleIndexVertexMaterialArray, TriangleIndexVertexArray, StridingMeshInterface | `mesh.rs`。インデックスや頂点を読み込んで所有し、外部ポインタのロックは行わない。 |
@@ -126,3 +126,28 @@ cargo test --locked -p mds-bullet-core --test inline
 cargo test --locked -p mds-bullet-core --test inline --release
 cargo test --locked -p mds-bullet --test pure_bullet body_kernel
 ```
+
+## ダイナミクスへの形状とアクションの登録
+
+`create_shaped_body(desc, shape)` は `desc` の質量、初期姿勢、摩擦、衝突フィルターを使い、
+形状だけを `shape` から受け取る。拡張形状のデータはワールドが借用する。
+`Surface` と三角形単体は静的またはキネマティックな剛体として扱う。
+`Compound::members()` は直下の子を返し、`children()` は入れ子を展開した末端の凸形状を返す。
+子の更新・削除には `add_child` と `add_compound` の戻り値を使う。
+削除した位置には末尾の子が移る。
+
+拡張形状を照会するときはワールドの `shape`、`ray_test`、`extended_manifolds` を使う。
+`collision()` は基本形状用の内部ワールドで、拡張形状の `BodyData.shape` には
+局所包囲箱が入る。拡張形状が参加する衝突では実形状から接触点を作り、接触キャッシュを
+同じソルバーに渡す。既存の MMD 用ワールドと C インターフェースの登録方法は変わらない。
+
+`add_action` には `ActionContext` と時間刻みを受け取るクロージャーを渡す。
+車両とキャラクターと同じ配列に格納し、各サブステップの姿勢積分後に実行する。
+コールバック内では `body_mut` で剛体を更新し、`ray_test` でワールドを検索できる。
+登録解除すると末尾のアクションがその位置へ移る。
+
+`tests/fixtures/extended.txt` は上記と同じ旧版の実行環境で、入れ子の静的床、
+BVH メッシュ、円柱と平面、独自アクション 2 件の登録と解除、動く複合形状、メッシュに
+対する CCD の順で記録した。21 フレームの位置、速度、角速度、描画座標とアクションの
+記録を合わせて 268 値。`rust/` から `cargo test --locked -p mds-bullet-core --test extended`
+を実行して照合する。

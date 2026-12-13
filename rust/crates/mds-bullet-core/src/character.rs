@@ -14,11 +14,16 @@ subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 */
 use crate::{
-    continuous::{ConvexShape, Hit, Sweep, Target},
+    collision::{sweep_hit, CollisionPair, CollisionShape},
+    continuous::{ConvexShape, Hit, Sweep},
     dispatcher::{CollisionDispatcher, DispatchObject},
+    gjk_epa::SupportMap,
     math::{Transform, Vec3},
+    narrowphase::Collider,
     pair_cache::{HashedPairCache, ProxyKey, ProxyState},
 };
+
+type ShapeMap<'a> = std::collections::BTreeMap<usize, CollisionShape<'a>>;
 
 /// Parallel arrays indexed by proxy. Persistent pair algorithms belong to
 /// this dispatcher until the broadphase reports removal of the overlap.
@@ -122,13 +127,28 @@ impl GhostObject {
         sweep: Sweep<'_>,
         allowed: f32,
     ) -> Option<(ProxyKey, Hit)> {
+        self.sweep_shapes(world, filter, sweep, allowed, &ShapeMap::new())
+    }
+    fn sweep_shapes(
+        &self,
+        world: &CharacterWorld<'_, '_>,
+        filter: [i16; 2],
+        sweep: Sweep<'_>,
+        allowed: f32,
+        shapes: &ShapeMap<'_>,
+    ) -> Option<(ProxyKey, Hit)> {
         let (min, max) = sweep.temporal_aabb();
         let candidates = self.overlaps.iter().copied().filter(|key| {
             let object = &world.objects[key.0 as usize];
-            let (lo, hi) = object.shape.aabb(object.contact.world);
+            let (lo, hi) = if let Some(s) = shapes.get(&(key.0 as usize)) {
+                let b = s.bounds(object.contact.world);
+                (b.min, b.max)
+            } else {
+                object.shape.aabb(object.contact.world)
+            };
             ray_aabb(sweep.from.origin, sweep.to.origin, lo.add(min), hi.add(max))
         });
-        world.closest(candidates, filter, sweep, allowed)
+        world.closest(candidates, filter, sweep, allowed, shapes)
     }
 }
 
@@ -168,6 +188,7 @@ impl CharacterWorld<'_, '_> {
         filter: [i16; 2],
         sweep: Sweep<'_>,
         allowed: f32,
+        shapes: &ShapeMap<'_>,
     ) -> Option<(ProxyKey, Hit)> {
         let mut result = None;
         let mut limit = 1.;
@@ -177,12 +198,11 @@ impl CharacterWorld<'_, '_> {
                 continue;
             }
             let obj = &self.objects[i];
-            if let Some(hit) = sweep.object_query_single(
-                Target::Primitive(obj.shape),
-                obj.contact.world,
-                allowed,
-                limit,
-            ) {
+            let target = shapes
+                .get(&i)
+                .copied()
+                .unwrap_or(CollisionShape::Convex(Collider::Primitive(obj.shape)));
+            if let Some(hit) = sweep_hit(sweep, target, obj.contact.world, allowed, limit) {
                 limit = hit.fraction;
                 result = Some((key, hit));
             }
@@ -271,34 +291,52 @@ impl KinematicCharacterController {
     pub fn debug_draw(&self) {}
 
     pub fn update_action(&mut self, world: &mut CharacterWorld<'_, '_>, dt: f32) {
-        self.pre_step(world);
-        self.player_step(world, dt);
+        self.update_with_shapes(world, dt, &ShapeMap::new());
+    }
+    pub(crate) fn update_with_shapes(
+        &mut self,
+        world: &mut CharacterWorld<'_, '_>,
+        dt: f32,
+        shapes: &ShapeMap<'_>,
+    ) {
+        self.recover(world, shapes);
+        self.move_character(world, dt, shapes)
     }
 
     pub fn pre_step(&mut self, world: &mut CharacterWorld<'_, '_>) {
+        self.recover(world, &ShapeMap::new());
+    }
+    fn recover(&mut self, world: &mut CharacterWorld<'_, '_>, shapes: &ShapeMap<'_>) {
         let i = self.index();
         self.touching = None;
         self.current = world.objects[i].contact.world.origin;
         let cache = self.ghost.cache.as_mut().expect("pair caching ghost");
+        let mut extra = std::collections::BTreeMap::new();
         for _ in 0..5 {
             cache.for_each_algorithm(|keys, algorithm| {
-                world
-                    .dispatcher
-                    .near_pair(algorithm, keys.map(|k| k.0 as usize), world.objects);
+                let ids = keys.map(|k| k.0 as usize);
+                if ids.iter().any(|id| shapes.contains_key(id)) {
+                    if crate::dispatcher::needs_collision(ids, world.objects) {
+                        let geometry = ids.map(|j| {
+                            shapes.get(&j).copied().unwrap_or(CollisionShape::Convex(
+                                Collider::Primitive(world.objects[j].shape),
+                            ))
+                        });
+                        let pair = extra.entry(ids).or_insert_with(|| {
+                            let [a, b] = geometry.map(CollisionShape::contact_threshold);
+                            CollisionPair::new(a.min(b))
+                        });
+                        pair.process(geometry, ids.map(|j| world.objects[j].contact));
+                    }
+                } else {
+                    world.dispatcher.near_pair(algorithm, ids, world.objects);
+                }
             });
             let mut deepest = 0.;
             for pair in cache.pairs() {
-                let Some(owner) = pair.algorithm else {
-                    continue;
-                };
-                for manifold in world
-                    .dispatcher
-                    .manifolds()
-                    .iter()
-                    .filter(|m| m.owner() == owner)
-                {
-                    let sign = if manifold.bodies[0] == i { -1. } else { 1. };
-                    for p in manifold.manifold.contacts() {
+                let mut recover = |bodies: [usize; 2], points: &[crate::contact::ContactPoint]| {
+                    let sign = if bodies[0] == i { -1. } else { 1. };
+                    for p in points {
                         if p.distance < 0. {
                             let n = p.normal_on_b.scale(sign);
                             if p.distance < deepest {
@@ -306,6 +344,23 @@ impl KinematicCharacterController {
                                 self.touching = Some(n);
                             }
                             self.current = self.current.add(n.scale(p.distance).scale(0.2));
+                        }
+                    }
+                };
+                if let Some(owner) = pair.algorithm {
+                    for m in world
+                        .dispatcher
+                        .manifolds()
+                        .iter()
+                        .filter(|m| m.owner() == owner)
+                    {
+                        recover(m.bodies, m.manifold.contacts());
+                    }
+                } else {
+                    let ids = pair.proxies.map(|k| k.0 as usize);
+                    if let Some(p) = extra.get(&ids) {
+                        for m in p.manifolds() {
+                            recover(ids, m.contacts());
                         }
                     }
                 }
@@ -324,12 +379,25 @@ impl KinematicCharacterController {
         start: Vec3,
         forward: bool,
         step_up: bool,
+        shapes: &ShapeMap<'_>,
     ) -> Option<Hit> {
         let i = self.index();
         let state = world.states[i];
         let filter = [state.group, state.mask];
         let shape = world.objects[i].shape;
-        let shape = if forward {
+        let custom = match shapes.get(&i) {
+            Some(CollisionShape::Convex(c)) => Some(*c),
+            _ => None,
+        };
+        let support = |d, m| custom.unwrap().support(d, m);
+        let bounds = |t| custom.unwrap().aabb(t);
+        let shape = if let Some(c) = custom {
+            ConvexShape::Custom {
+                support: &support,
+                margin: c.margin() + if forward { ADDED_MARGIN } else { 0. },
+                aabb: &bounds,
+            }
+        } else if forward {
             ConvexShape::WithMargin(shape, shape.margin() + ADDED_MARGIN)
         } else {
             ConvexShape::Primitive(shape)
@@ -347,7 +415,8 @@ impl KinematicCharacterController {
         };
         let allowed = world.allowed_penetration;
         let result = if self.use_ghost_sweep {
-            self.ghost.convex_sweep_test(world, filter, sweep, allowed)
+            self.ghost
+                .sweep_shapes(world, filter, sweep, allowed, shapes)
         } else {
             let candidates = (0..world.objects.len())
                 .filter(|&j| j != i)
@@ -357,6 +426,7 @@ impl KinematicCharacterController {
                 filter,
                 sweep,
                 if step_up { 0. } else { allowed },
+                shapes,
             )
         };
         result.map(|(_, hit)| hit)
@@ -379,7 +449,12 @@ impl KinematicCharacterController {
         }
     }
 
-    fn step_forward(&mut self, world: &CharacterWorld<'_, '_>, movement: Vec3) {
+    fn step_forward(
+        &mut self,
+        world: &CharacterWorld<'_, '_>,
+        movement: Vec3,
+        shapes: &ShapeMap<'_>,
+    ) {
         self.target = self.current.add(movement);
         if let Some(n) = self.touching {
             if self.direction.dot(n) > 0. {
@@ -391,7 +466,7 @@ impl KinematicCharacterController {
             if fraction <= 0.01 {
                 break;
             }
-            let Some(hit) = self.cast(world, self.current, true, false) else {
+            let Some(hit) = self.cast(world, self.current, true, false, shapes) else {
                 self.current = self.target;
                 break;
             };
@@ -408,6 +483,14 @@ impl KinematicCharacterController {
     }
 
     pub fn player_step(&mut self, world: &mut CharacterWorld<'_, '_>, dt: f32) {
+        self.move_character(world, dt, &ShapeMap::new());
+    }
+    fn move_character(
+        &mut self,
+        world: &mut CharacterWorld<'_, '_>,
+        dt: f32,
+        shapes: &ShapeMap<'_>,
+    ) {
         let movement = match &mut self.interval {
             Some(interval) if *interval <= 0. => return,
             Some(interval) => {
@@ -419,19 +502,23 @@ impl KinematicCharacterController {
         };
         let step = self.up.scale(self.step_height);
         self.target = self.current.add(step);
-        let offset = if let Some(hit) =
-            self.cast(world, self.current.add(self.up.scale(0.1)), false, true)
-        {
+        let offset = if let Some(hit) = self.cast(
+            world,
+            self.current.add(self.up.scale(0.1)),
+            false,
+            true,
+            shapes,
+        ) {
             self.advance(hit.fraction);
             self.step_height * hit.fraction
         } else {
             self.current = self.target;
             self.step_height
         };
-        self.step_forward(world, movement);
+        self.step_forward(world, movement, shapes);
         // 2.75 drops from the attempted target, even after an interrupted slide.
         self.target = self.target.sub(self.up.scale(offset).add(step));
-        if let Some(hit) = self.cast(world, self.current, false, false) {
+        if let Some(hit) = self.cast(world, self.current, false, false, shapes) {
             self.advance(hit.fraction);
         } else {
             self.current = self.target;

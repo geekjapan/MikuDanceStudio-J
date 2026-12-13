@@ -221,7 +221,7 @@ impl WheelInfo {
             self.clipped_inv_contact_dot = 10.0;
         } else {
             let state = chassis.snapshot();
-            let velocity = velocity_at(&state, self.raycast.contact_point.sub(state.world.origin));
+            let velocity = state.velocity_at(self.raycast.contact_point.sub(state.world.origin));
             self.clipped_inv_contact_dot = -1.0 / projection;
             self.suspension_relative_velocity = normal.dot(velocity) * self.clipped_inv_contact_dot;
         }
@@ -245,29 +245,8 @@ impl WheelInfo {
     }
 }
 
-fn velocity_at(state: &BodySnapshot, relative: Vec3) -> Vec3 {
-    state
-        .linear_velocity
-        .add(state.angular_velocity.cross(relative))
-}
-
 fn product(a: Vec3, b: Vec3) -> Vec3 {
     Vec3(std::array::from_fn(|i| a.0[i] * b.0[i]))
-}
-
-fn apply_impulse(body: &mut RigidBody, impulse: Vec3, relative: Vec3) {
-    let state = body.snapshot();
-    if state.inverse_mass == 0.0 {
-        return;
-    }
-    let linear = product(impulse, body.linear_factor());
-    body.set_linear_velocity(state.linear_velocity.add(linear.scale(state.inverse_mass)));
-    let torque = state.inverse_inertia_world.apply(relative.cross(linear));
-    body.set_angular_velocity(
-        state
-            .angular_velocity
-            .add(product(torque, body.angular_factor())),
-    );
 }
 
 // resolveSingleBilateral against the fixed, zero-inertia ground body.
@@ -277,14 +256,12 @@ fn side_impulse(state: &BodySnapshot, relative: Vec3, axle: Vec3) -> f32 {
     }
     let angular = state.world.basis.transpose().apply(relative.cross(axle));
     let diagonal = state.inverse_mass + product(state.inverse_inertia_local, angular).dot(angular);
-    -0.2 * axle.dot(velocity_at(state, relative)) * (1.0 / diagonal)
+    -0.2 * axle.dot(state.velocity_at(relative)) * (1.0 / diagonal)
 }
 
 fn rolling_friction(state: &BodySnapshot, relative: Vec3, forward: Vec3, brake: f32) -> f32 {
-    let torque = relative.cross(forward);
-    let rotation = state.inverse_inertia_world.transpose().apply(torque);
-    let denominator = state.inverse_mass + forward.dot(rotation.cross(relative));
-    let relative_speed = forward.dot(velocity_at(state, relative));
+    let denominator = state.relative_impulse_denominator(relative, forward);
+    let relative_speed = forward.dot(state.velocity_at(relative));
     (-relative_speed * (1.0 / denominator))
         .min(brake)
         .max(-brake)
@@ -387,12 +364,12 @@ impl RaycastVehicle {
                 }
             }
             if drive != 0.0 {
-                apply_impulse(chassis, forward.scale(drive), relative);
+                chassis.apply_impulse(forward.scale(drive), relative);
             }
             if side != 0.0 {
                 let mut arm = relative;
                 arm.0[self.axes[1]] *= wheel.roll_influence;
-                apply_impulse(chassis, axle.scale(side), arm);
+                chassis.apply_impulse(axle.scale(side), arm);
             }
         }
     }
@@ -422,11 +399,7 @@ impl RaycastVehicle {
                 .contact_normal
                 .scale(wheel.suspension_force.min(6000.0))
                 .scale(step);
-            apply_impulse(
-                chassis,
-                impulse,
-                wheel.raycast.contact_point.sub(state.world.origin),
-            );
+            chassis.apply_impulse(impulse, wheel.raycast.contact_point.sub(state.world.origin));
         }
         self.update_friction(chassis, step);
         let result = chassis.snapshot();
@@ -434,8 +407,7 @@ impl RaycastVehicle {
             if wheel.raycast.in_contact {
                 let normal = wheel.raycast.contact_normal;
                 let tangent = forward.sub(normal.scale(forward.dot(normal)));
-                let velocity =
-                    velocity_at(&result, wheel.raycast.hard_point.sub(state.world.origin));
+                let velocity = result.velocity_at(wheel.raycast.hard_point.sub(state.world.origin));
                 wheel.delta_rotation = tangent.dot(velocity) * step / wheel.config.radius;
             }
             wheel.rotation += wheel.delta_rotation;

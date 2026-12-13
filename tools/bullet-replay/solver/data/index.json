@@ -44,8 +44,8 @@
   },
   "mixed_source_updates": {
     "rust/crates/mds-bullet/src/core/body.rs": {
-      "lf": "11672c15fec197035a02678280f4e496313000957f601ea0a85348f20350194c",
-      "crlf": "d4c50ded15863199c16fa8d029b6d4281af0e6d670822d464b2a6d7c81e47dec"
+      "lf": "14aea9b3cc7aab6b1bf6d7043a0e82da52766ea5ed9954ff42f903d5be2b7e5d",
+      "crlf": "7ace8a157a1a36cfa54ce6ef33dd0ee4192da7319fd5a2af008e65755a6c20d1"
     },
     "rust/crates/mds-bullet/src/core/contact.rs": {
       "lf": "fd20c2accf91761dfd458090e7999d7dee83ad686716bbef35543f8e8fda90f7",

@@ -356,3 +356,28 @@ fn nonunit_factors_affect_existing_body_operations_like_native() {
     }
     assert_eq!(cases, 64);
 }
+
+#[test]
+fn off_center_force_and_solver_impulse_respect_axis_factors() {
+    let mut body = RigidBody::new(BodyInit {
+        mass: 2.,
+        local_inertia: Vec3([1., 2., 4.]),
+        center_of_mass: Transform::IDENTITY,
+        linear_damping: 0.,
+        angular_damping: 0.,
+    });
+    body.set_linear_factor(Vec3([1., 0., 0.25]));
+    body.set_angular_factor(Vec3([0.5, 1., 0.]));
+    let force = Vec3([3., 1., -2.]);
+    let relative = Vec3([-1., 0.5, 2.]);
+    body.apply_force(force, relative);
+    body.apply_solver_impulse(force, relative, -0.25);
+    let s = body.snapshot();
+    assert_eq!(s.total_force, Vec3([3., 0., -0.5]));
+    assert_eq!(s.total_torque, Vec3([-0.125, 5.5, 0.]));
+    assert_eq!(s.linear_velocity, Vec3([-0.75, 0., 0.125]));
+    assert_eq!(s.angular_velocity, Vec3([0.125, -0.125, 0.]));
+    let x = Vec3([1., 0., 0.]);
+    assert_eq!(s.impulse_denominator(relative, x), 2.5625);
+    assert_eq!(s.angular_impulse_denominator(x), 1.);
+}

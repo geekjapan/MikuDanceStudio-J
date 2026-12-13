@@ -76,6 +76,9 @@ fn sdf_cached_custom_shape_and_negative_cell_boundaries() {
 
 use mds_bullet_core::softbody::{SoftBody, Solver};
 fn state_hash(b: &SoftBody) -> u64 {
+    rigid_state_hash(b, None)
+}
+fn rigid_state_hash(b: &SoftBody, rigid: Option<&mds_bullet_core::body::RigidBody>) -> u64 {
     let mut h = 14695981039346656037u64;
     let mut word = |w: u32| {
         for byte in w.to_le_bytes() {
@@ -111,6 +114,14 @@ fn state_hash(b: &SoftBody) -> u64 {
     }
     word(b.total_mass().to_bits());
     word(b.volume().to_bits());
+    if let Some(r) = rigid {
+        word(b.rigid_contacts() as u32);
+        for v in [r.snapshot().linear_velocity, r.snapshot().angular_velocity] {
+            for x in v.0 {
+                word(x.to_bits());
+            }
+        }
+    }
     for c in b.clusters() {
         word(c.collide as u32);
         word(c.indices().len() as u32);
@@ -366,6 +377,59 @@ fn cluster_dynamics() {
                     body.links().len(),
                     body.faces().len(),
                     state_hash(&body)
+                ),
+                reference.next().unwrap()
+            );
+        }
+    }
+    assert!(reference.next().is_none());
+}
+
+#[test]
+fn anchors_and_rigid_contacts() {
+    use mds_bullet_core::{
+        body::{BodyInit, RigidBody},
+        math::Transform,
+    };
+    let mut reference = include_str!("fixtures/softbody-rigid.txt").lines();
+    let mut cache = SparseSdf::new(32);
+    for s in 0..3 {
+        let mut body = SoftBody::rope(Vec3([0.1, 0.8, 0.03]), Vec3([3., 2., -1.]), 2, 2);
+        body.config.position_iterations = 3;
+        let mut rigids = [RigidBody::new(BodyInit {
+            mass: if s == 2 { 0. } else { 2. },
+            local_inertia: if s == 2 {
+                Vec3::ZERO
+            } else {
+                Vec3([1., 2., 3.])
+            },
+            center_of_mass: Transform::IDENTITY,
+            linear_damping: 0.,
+            angular_damping: 0.,
+        })];
+        if s == 0 {
+            body.append_anchor(0, 0, &rigids, true);
+        }
+        body.set_velocity(Vec3([0.2, -1., 0.1]));
+        for t in 0..12 {
+            body.predict_motion(1. / 60., Vec3([0., -9.81, 0.]));
+            body.collide_rigid(
+                0,
+                &rigids,
+                1,
+                Shape::Sphere { radius: 0.625 },
+                &mut cache,
+                0..4,
+            );
+            body.solve_with_rigids(&mut rigids);
+            body.update_normals();
+            assert_eq!(
+                format!(
+                    "{s} {t} {} {} {} {:016x}",
+                    body.nodes().len(),
+                    body.links().len(),
+                    body.faces().len(),
+                    rigid_state_hash(&body, Some(&rigids[0]))
                 ),
                 reference.next().unwrap()
             );

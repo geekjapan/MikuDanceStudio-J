@@ -12,7 +12,7 @@ CORE = ROOT / "rust/crates/mds-bullet/src/core"
 CRT = ROOT / "rust/crates/mds-crtmath/src"
 DATA = HERE / "data"
 LOCAL = "x86_64-unknown-linux-gnu"
-INDEX_SHA256 = "6731b4f9193ed1c27a7ad0492298fd28fd0a0c7df22cdae6c5c02ae2d11c7e15"
+INDEX_SHA256 = "dc2a3e2ba24587bbbb09ed7475b6949af0384c43c3d2946e4da7b7a0c60aff41"
 TARGETS = {
     LOCAL: ("linuxx64", 696),
     "aarch64-unknown-linux-gnu": ("linuxarm", 1948),

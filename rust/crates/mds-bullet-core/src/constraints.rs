@@ -12,6 +12,8 @@ use crate::{
     solver::{Joint, TypedConstraint},
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+mod cone;
+pub use cone::ConeTwist;
 mod slider;
 pub use slider::Slider;
 pub mod pair;
@@ -28,6 +30,7 @@ pub enum Constraint {
     },
     Hinge(Hinge),
     Slider(Slider),
+    ConeTwist(ConeTwist),
 }
 
 impl TypedConstraint for Constraint {
@@ -37,6 +40,7 @@ impl TypedConstraint for Constraint {
             Self::Point2Point { bodies, .. } => *bodies,
             Self::Hinge(h) => h.bodies,
             Self::Slider(s) => s.bodies,
+            Self::ConeTwist(c) => c.bodies,
         }
     }
 
@@ -56,6 +60,7 @@ impl TypedConstraint for Constraint {
             }
             Self::Hinge(h) => h.rows(bodies, step),
             Self::Slider(s) => s.rows(bodies, step),
+            Self::ConeTwist(c) => c.rows(bodies, step),
         }
     }
 }

@@ -657,3 +657,35 @@ fn cluster_joints() {
     }
     assert!(reference.next().is_none());
 }
+
+#[test]
+fn hulls_and_ellipsoids() {
+    let mut reference = include_str!("fixtures/softbody-hull.txt").lines();
+    let mut points: Vec<_> = (0..8)
+        .map(|i| Vec3([(i >> 2) as f32, ((i >> 1) & 1) as f32, (i & 1) as f32]))
+        .collect();
+    points.push(Vec3([0.3, 0.4, 0.5]));
+    for (s, mut b) in [
+        SoftBody::from_convex_hull(&points).unwrap(),
+        SoftBody::ellipsoid(Vec3([2., 3., 4.]), Vec3([1., 2., 3.]), 14).unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for t in 0..10 {
+            b.add_force(1, Vec3([1., 2., 3.]));
+            b.step(1. / 60., Vec3([0., -9.81, 0.]));
+            assert_eq!(
+                format!(
+                    "{s} {t} {} {} {} {:016x}",
+                    b.nodes().len(),
+                    b.links().len(),
+                    b.faces().len(),
+                    state_hash(&b)
+                ),
+                reference.next().unwrap()
+            );
+        }
+    }
+    assert!(reference.next().is_none());
+}

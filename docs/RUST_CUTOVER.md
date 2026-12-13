@@ -1,9 +1,23 @@
 # Rust 版の実装と旧版との比較
 
 現在のエントリーポイントは [mds-app](../rust/crates/mds-app/src/main.rs)。
-旧版の参照先は `71cb2391e22196c7fa140c9230370c2a2ccca512`。
-この時点では 349 本の .cpp、269 本の .h と .hpp、5 本の .inc があった。
-下表は機能ごとの移行先を示す。旧版との一致度は各比較記録を参照する。
+移植前の比較元は `56cc6c796272808e8809561d6136970d29e25cea`。
+以前の集計に使った `71cb2391` の時点で既に移行していた試験や補助ツールも含めた。
+拡張子別の集計には C 呼び出し用の宣言や試験専用のスタブも含まれる。
+
+| ディレクトリ | .cpp | .h | .hpp | .inc |
+| --- | ---: | ---: | ---: | ---: |
+| src | 151 | 0 | 22 | 5 |
+| include | 0 | 2 | 33 | 0 |
+| recipes/bullet275 | 121 | 180 | 0 | 0 |
+| third_party/mmeffect | 23 | 27 | 0 | 0 |
+| tools | 48 | 19 | 17 | 0 |
+| tests | 54 | 0 | 3 | 0 |
+| rust/crates | 6 | 8 | 3 | 0 |
+| docs/prototypes | 1 | 1 | 0 | 0 |
+| 合計 | 404 | 237 | 78 | 5 |
+
+各領域の移行先と検証方法を以下に示す。各試験の比較元は採取時のコミットに固定している。
 
 | 旧ディレクトリ | Rust の実装（rust/crates 以下） | 主な確認方法 |
 | --- | --- | --- |
@@ -15,6 +29,16 @@
 | src/exports、third_party/mmeffect | mds-fx、mds-mme、mds-mmert、mds-shader、mds-vkd3d | [MME の試験対応表](RUST_MME_TEST_PARITY.md)、エフェクトの計画と描画 |
 | src/media、mmdxshow | mds-media、mds-app | [背景画像](RUST_BACKGROUND_PICTURES.md)、[WAV](RUST_WAV_PLAYBACK.md)、AVI のストリーム選択と出力の読み戻し |
 | src/tools、tests | mds-trace、mds-app、各クレートの tests、tools/oracle | [スクリプト](RUST_SCRIPT_PARITY.md)、[試験対応表](RUST_TEST_PARITY.md)、Windows の DLL 検査 |
+| rust/crates 内の旧 C++ 試験とラッパー | mds-bullet-sys、mds-kinect、mds-scene | handles、pose_oracle、l1_parity |
+| docs/prototypes/p1-bullet | docs/prototypes/p1-bullet/rs | [スカラー再生](prototypes/p1-bullet/rs/tests/trace.rs) |
+| tools の比較プログラム | tools/bullet-replay、tools/renderer-replay、tools/oracle、各形式の検査 | 旧版の記録との照合、[当時の比較ツール](../tools/legacy-tools.md) |
+
+旧版の一覧は履歴を含むクローンで再集計できる。
+
+```sh
+git ls-tree -r --name-only 56cc6c796272808e8809561d6136970d29e25cea |
+  awk -F '[/.]' '$NF ~ /^(cpp|h|hpp|inc)$/ {print $1, $NF}' | sort | uniq -c
+```
 
 ## 検査
 
@@ -40,8 +64,8 @@ vkd3d-shader は C の共有ライブラリで、検証用の C2Rust の実験�
 
 ## 旧版を調べる場合
 
-旧 Windows ビルド、Conan レシピ、レイアウト生成器、リソース生成用の補助スクリプト、
-旧 C++ 試験を参照する場合は、履歴を含むクローンで次を実行する。
+描画検証を移した時点の `71cb2391` には旧 Windows ビルド、Conan レシピ、レイアウト生成器、リソース生成用の補助スクリプト、
+旧 C++ 試験が残っている。履歴を含むクローンで次を実行する。
 
 ```sh
 base=71cb2391e22196c7fa140c9230370c2a2ccca512

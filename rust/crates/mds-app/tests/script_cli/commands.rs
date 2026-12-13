@@ -641,6 +641,72 @@ fn outside_parent_apply_recognizes_the_control_id_on_select() {
 }
 
 #[test]
+fn outside_parent_bakes_the_physics_pose_before_saving() {
+    let root = std::env::temp_dir().join(format!("mds-parent-pose-{}", std::process::id()));
+    let exe = stage(&root, "script3");
+    let script = root.join("cmd.txt");
+    let out = root.join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(
+        &script,
+        "settle 0
+load pmm swing600.pmm
+load model lips.pmd
+physics mode 2
+frame 30
+trace pose.trace
+pump 5 33
+camera reference 2
+outside parent open
+dialog select 669 1
+dialog select 673 2
+dialog select 677 6
+dialog click 630
+dialog click 632
+dialog cancel
+pump 2 33
+save pmm first.pmm
+load pmm out/first.pmm
+frame 31
+save pmm after.pmm
+",
+    )
+    .unwrap();
+    let result = invoke(&exe, &script, &out);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for (file, frame) in [("first.pmm", 30), ("after.pmm", 31)] {
+        let pmm = mds_formats::pmm::Pmm::read(&fs::read(out.join(file)).unwrap()).unwrap();
+        assert_eq!(pmm.timeline.current_frame, frame);
+        let model = pmm.models.last().unwrap();
+        assert_eq!(model.selector_pose[1], [30, 0, 0, 6]);
+        let bone = &model.bone_pose[0];
+        // 旧 Win64 版で物理更新後の髪に取り付けた位置と回転。
+        let expected = [
+            -0.9898505,
+            -4.5013604,
+            3.5104027,
+            -0.33513668,
+            0.010177701,
+            -0.04953037,
+            0.9408117,
+        ];
+        for (actual, old) in bone
+            .translation
+            .into_iter()
+            .chain(bone.rotation)
+            .zip(expected)
+        {
+            assert!((actual - old).abs() < 1e-5, "{file}: {bone:?}");
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn shadow_range_input_is_refreshed_by_a_frame_command_even_without_moving() {
     check_script_files(
         "shadow-frame",

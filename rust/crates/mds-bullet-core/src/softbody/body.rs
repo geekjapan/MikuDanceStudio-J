@@ -77,6 +77,7 @@ pub struct SoftBody {
     pub(super) pose: Option<super::Pose>,
     pub(super) clusters: Vec<super::Cluster>,
     pub(super) anchors: Vec<super::rigid::Anchor>,
+    pub(super) notes: Vec<super::Note>,
     pub(super) contacts: Vec<super::rigid::Contact>,
 }
 

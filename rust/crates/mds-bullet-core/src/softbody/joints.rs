@@ -442,3 +442,37 @@ impl ClusterJoint {
         })
     }
 }
+
+impl ClusterJoint {
+    pub fn draw(
+        &self,
+        out: &mut impl crate::diagnostics::DebugDraw,
+        bodies: &[SoftBody],
+        rigids: &[RigidBody],
+    ) {
+        if self.contact.is_some() {
+            return;
+        }
+        let frames = self.endpoints.map(|id| id.state(bodies, rigids).frame);
+        let colors = [Vec3([1., 1., 0.]), Vec3([0., 1., 1.])];
+        if self.angular {
+            for (frame, color) in frames.into_iter().zip(colors) {
+                for (f, r) in frames.into_iter().zip(self.references) {
+                    out.line(
+                        frame.origin,
+                        frame.origin.add(f.basis.apply(r).scale(10.)),
+                        color,
+                    );
+                }
+            }
+        } else {
+            let points: [Vec3; 2] = std::array::from_fn(|i| frames[i].apply(self.references[i]));
+            for i in 0..2 {
+                out.line(frames[i].origin, points[i], colors[i]);
+            }
+            for i in 0..2 {
+                super::draw::vertex(out, points[i], 0.25, colors[i]);
+            }
+        }
+    }
+}

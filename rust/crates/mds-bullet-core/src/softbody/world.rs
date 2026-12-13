@@ -333,3 +333,92 @@ impl SoftWorld {
         active.len() - joints.len()
     }
 }
+
+impl SoftWorld {
+    pub fn draw(
+        &self,
+        out: &mut impl crate::diagnostics::DebugDraw,
+        rigids: &[RigidBody],
+        joints: &[ClusterJoint],
+        flags: u32,
+    ) {
+        for (index, b) in self.bodies.iter().enumerate() {
+            b.draw(out, rigids, flags);
+            if flags
+                & (super::DrawFlags::NODE_TREE
+                    | super::DrawFlags::FACE_TREE
+                    | super::DrawFlags::CLUSTER_TREE)
+                != 0
+            {
+                self.draw_trees(index, out, flags, 0, usize::MAX);
+            }
+        }
+        if flags & super::DrawFlags::JOINTS != 0 {
+            for j in joints {
+                j.draw(out, &self.bodies, rigids);
+            }
+        }
+    }
+}
+
+impl SoftWorld {
+    pub fn draw_trees(
+        &self,
+        index: usize,
+        out: &mut impl crate::diagnostics::DebugDraw,
+        flags: u32,
+        min_depth: usize,
+        max_depth: usize,
+    ) {
+        use super::DrawFlags;
+        let trees = self.trees(index);
+        for (mask, tree, branch, leaf) in [
+            (
+                DrawFlags::NODE_TREE,
+                &trees.nodes,
+                Vec3([1., 0., 1.]),
+                Vec3([1.; 3]),
+            ),
+            (
+                DrawFlags::FACE_TREE,
+                &trees.faces,
+                Vec3([0., 1., 0.]),
+                Vec3([1., 0., 0.]),
+            ),
+            (
+                DrawFlags::CLUSTER_TREE,
+                &trees.clusters,
+                Vec3([0., 1., 1.]),
+                Vec3([1., 0., 0.]),
+            ),
+        ] {
+            if flags & mask == 0 {
+                continue;
+            }
+            tree.visit_bounds(min_depth, max_depth, |aabb, is_leaf| {
+                let center = aabb.min.add(aabb.max).scale(0.5);
+                let extent = aabb.max.sub(aabb.min).scale(0.5);
+                let min = center.sub(extent);
+                let max = center.add(extent);
+                let points = [0usize, 1, 3, 2, 4, 5, 7, 6].map(|bits| {
+                    Vec3(std::array::from_fn(|i| {
+                        if bits & (1 << i) == 0 {
+                            min.0[i]
+                        } else {
+                            max.0[i]
+                        }
+                    }))
+                });
+                let color = if is_leaf { leaf } else { branch };
+                for base in [0, 4] {
+                    for i in 0..4 {
+                        out.line(points[base + i], points[base + (i + 1) % 4], color);
+                    }
+                }
+                for i in 0..4 {
+                    out.line(points[i], points[i + 4], color);
+                }
+            });
+        }
+    }
+}

@@ -37,3 +37,5 @@ mod topology;
 pub use joints::{ClusterJoint, ContactTarget, JointBody, JointSettings, JointType};
 mod world;
 pub use world::{CollisionFilter, RigidMode, RigidProxy, SoftMode, SoftWorld};
+mod draw;
+pub use draw::{DrawFlags, Note};

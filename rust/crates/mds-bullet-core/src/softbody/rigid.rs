@@ -8,21 +8,21 @@ use crate::{
 
 #[derive(Clone, Debug)]
 pub(super) struct Anchor {
-    node: usize,
-    body: usize,
-    local: Vec3,
+    pub(super) node: usize,
+    pub(super) body: usize,
+    pub(super) local: Vec3,
     disable_collision: bool,
     offset: Vec3,
     matrix: Basis,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Contact {
-    node: usize,
-    body: usize,
+    pub(super) node: usize,
+    pub(super) body: usize,
     offset: Vec3,
     matrix: Basis,
-    normal: Vec3,
-    plane: f32,
+    pub(super) normal: Vec3,
+    pub(super) plane: f32,
     friction: f32,
     hardness: f32,
 }

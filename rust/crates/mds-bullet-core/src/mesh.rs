@@ -2,8 +2,9 @@
 //! See mds-bullet/src/core/mod.rs for the Bullet zlib notice.
 use crate::{
     convex::{Axis, Convex},
-    dbvt::Aabb,
+    dbvt::{Aabb, Dbvt, DbvtPolicy},
     math::{Basis, Transform, Vec3},
+    pair_cache::ProxyKey,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -402,26 +403,76 @@ impl<'a> Terrain<'a> {
     }
 }
 
-#[derive(Default)]
 pub struct Compound<'a> {
+    tree: Option<Dbvt>,
+    revision: u64,
     children: Vec<(Transform, Convex<'a>)>,
     pub margin: f32,
 }
+impl Default for Compound<'_> {
+    fn default() -> Self {
+        Self::new(Some(DbvtPolicy::GenericReference))
+    }
+}
+
 impl<'a> Compound<'a> {
+    pub fn new(policy: Option<DbvtPolicy>) -> Self {
+        Self {
+            tree: policy.map(Dbvt::new),
+            revision: 0,
+            children: Vec::new(),
+            margin: 0.,
+        }
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn process(&self, bounds: Aabb, mut visit: impl FnMut(usize)) {
+        if let Some(tree) = &self.tree {
+            tree.collide_volume(bounds, |key| visit(key.0 as usize));
+        } else {
+            for i in 0..self.children.len() {
+                visit(i);
+            }
+        }
+    }
+
     pub fn children(&self) -> &[(Transform, Convex<'a>)] {
         &self.children
     }
     pub fn add_child(&mut self, t: Transform, shape: Convex<'a>) -> usize {
         let i = self.children.len();
+        if let Some(tree) = &mut self.tree {
+            let (min, max) = shape.aabb(t);
+            tree.insert(ProxyKey(i as u32), Aabb { min, max });
+        }
+        self.revision += 1;
         self.children.push((t, shape));
         i
     }
     pub fn update_child(&mut self, i: usize, t: Transform) -> Option<()> {
-        self.children.get_mut(i)?.0 = t;
+        let child = self.children.get_mut(i)?;
+        child.0 = t;
+        if let Some(tree) = &mut self.tree {
+            let (min, max) = child.1.aabb(t);
+            tree.update(ProxyKey(i as u32), Aabb { min, max });
+        }
         Some(())
     }
     pub fn remove_child(&mut self, i: usize) -> Option<(Transform, Convex<'a>)> {
-        (i < self.children.len()).then(|| self.children.swap_remove(i))
+        self.children.get(i)?;
+        let old = self.children.swap_remove(i);
+        if let Some(tree) = &mut self.tree {
+            tree.remove(ProxyKey(i as u32));
+            if let Some((t, shape)) = self.children.get(i) {
+                let (min, max) = shape.aabb(*t);
+                tree.remove(ProxyKey(self.children.len() as u32));
+                tree.insert(ProxyKey(i as u32), Aabb { min, max });
+            }
+        }
+        self.revision += 1;
+        Some(old)
     }
     pub fn bounds(&self, t: Transform) -> Aabb {
         let local = self

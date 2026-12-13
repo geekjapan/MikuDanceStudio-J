@@ -262,3 +262,63 @@ impl SoftBody {
         Some(body)
     }
 }
+
+impl SoftBody {
+    pub fn from_convex_hull(vertices: &[Vec3]) -> Option<Self> {
+        use crate::geometry::{convex_hull, HullOptions};
+        let hull = convex_hull(
+            vertices,
+            HullOptions {
+                max_vertices: vertices.len(),
+                ..HullOptions::default()
+            },
+        )?;
+        let mut body = Self::default();
+        for x in hull.vertices {
+            body.append_node(x, 1.);
+        }
+        for face in hull.indices.chunks_exact(3) {
+            let [a, b, c] = [face[0], face[1], face[2]];
+            for [u, v] in [[a, b], [b, c], [c, a]] {
+                if u < v {
+                    body.append_link([u, v], 1.);
+                }
+            }
+            body.append_face([a, b, c]);
+        }
+        body.randomize_constraints();
+        Some(body)
+    }
+    /// Sample a Hammersley sequence, then triangulate the convex hull.
+    pub fn ellipsoid(center: Vec3, radius: Vec3, resolution: usize) -> Option<Self> {
+        let count = resolution.checked_add(3)?;
+        let mut points = Vec::new();
+        points.try_reserve_exact(count).ok()?;
+        let pi = std::f32::consts::PI;
+        for i in 0..count {
+            let mut bits = i;
+            let mut weight = 0.5f32;
+            let mut t = 0.;
+            while bits > 0 {
+                if bits & 1 != 0 {
+                    t += weight;
+                }
+                weight *= 0.5;
+                bits >>= 1;
+            }
+            let w = 2. * t - 1.;
+            let angle = (pi + 2. * i as f32 * pi) / count as f32;
+            let s = (1. - w * w).sqrt();
+            let [x, y, z] = radius.0;
+            points.push(
+                Vec3([
+                    s * mds_crtmath::cosf(angle) * x,
+                    s * mds_crtmath::sinf(angle) * y,
+                    w * z,
+                ])
+                .add(center),
+            );
+        }
+        Self::from_convex_hull(&points)
+    }
+}

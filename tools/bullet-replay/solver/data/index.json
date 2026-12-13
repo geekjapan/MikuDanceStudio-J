@@ -9,7 +9,7 @@
     "world-objects": "7abf2bb5fdb1de7aa12dd029c8c4e492f443790807914fed0310f9c45c17d7c7",
     "world-motion": "ab037737858535781ade9807fd3ab632e5c35bc7d59c4d94e3c2c83a75b14845"
   },
-  "mutations_sha256": "e45841ea5cb2b9ac4655edf86343b299695048bd045732bf558aebc9bc145ba0",
+  "mutations_sha256": "200337ae18c4c41a997964c1be12af646e661408648ff8de9bd48969f56ed07c",
   "rustc": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: x86_64-unknown-linux-gnu\nrelease: 1.95.0\nLLVM version: 22.1.2\n",
   "macros": "BT_USE_SSE=\nBT_USE_DOUBLE_PRECISION=<undefined>\nBT_NO_PROFILE=1\nWIN32=<undefined>\n_WIN64=<undefined>\n_M_X64=<undefined>\n__x86_64__=1\n__aarch64__=<undefined>\n_M_ARM64=<undefined>\npointer_bits=64\n",
   "files": {
@@ -41,5 +41,27 @@
   "persistent": {
     "cases": 84,
     "groups": 288
+  },
+  "mixed_source_updates": {
+    "rust/crates/mds-bullet/src/core/gjk_epa.rs": {
+      "lf": "6cc3299c559bef5ad5e0abbe9a2a6fe206366c160b6013c30b609608db4b11f0",
+      "crlf": "48295826fb72ddb8f0e542e598aa014fdbe34513a86d01afa1e38737390a0b38"
+    },
+    "rust/crates/mds-bullet/src/core/gjk_pair.rs": {
+      "lf": "524aeacf8917c4258f946c190f8c6a3f5c2afa4996a3e53b858c1814f11b3a3d",
+      "crlf": "58af1f9593a6b55cff283a9370b364a237dabe695b1064ece284c6ea9db4f741"
+    },
+    "rust/crates/mds-bullet/src/core/joint_rows.rs": {
+      "lf": "45c311aa8e040de951053d37169b4c10d6c59af1129d9815f198aa34e52bd9bc",
+      "crlf": "bbb374b4c8739d1e4f278ca9905e7f17ac70a9f62b2d94fcff0edd37802f5291"
+    },
+    "rust/crates/mds-bullet/src/core/shape.rs": {
+      "lf": "6d2fbf03dbcf4f43486ed2512e8dd3dbe5eca443244922403cd4cc925eee3d88",
+      "crlf": "157f457681381173f29e5dc9dbd651a356a03e2b9dcdba09934612bf0f706874"
+    },
+    "rust/crates/mds-bullet/src/core/solver.rs": {
+      "lf": "7cce257118928b9d6ed26c6e05b006283ab89fc3bf2c38f76e8dc5273990a3c5",
+      "crlf": "5e5a61c1fcd04e83f95593a8b03305c90ca0e24340e1090d04caa94ff4f3c51f"
+    }
   }
 }

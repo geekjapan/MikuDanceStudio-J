@@ -26,26 +26,37 @@ const ACTIONS: &[Action] = &[
     Action::run("menu:201", about, false),
     // No gate in the handler (`command_view_menu.cpp:1343`), and playback greys nothing of it.
     Action::run("menu:278", reload_textures, false),
-    Action::run("menu:263", save_enhanced_model, false),
+    Action::run("menu:263", save_enhanced_model, false).when(can_enhance),
     Action::run(
         "menu:259",
         |c| open_dialog(c, "dlg:IDD_ENGLISH_NAMES"),
         false,
     )
-    .in_mode(Mode::Model),
+    .in_mode(Mode::Model)
+    .when(can_enhance),
     Action::run(
         "menu:261",
         |c| open_dialog(c, "dlg:IDD_TOON_TEXTURE"),
         false,
     )
-    .in_mode(Mode::Model),
+    .in_mode(Mode::Model)
+    .when(can_enhance),
     Action::run(
         "menu:262",
         |c| open_dialog(c, "dlg:IDD_PHYSICS_MODEL"),
         false,
     )
-    .in_mode(Mode::Model),
+    .in_mode(Mode::Model)
+    .when(can_enhance),
 ];
+
+/// SetPhysicsMenuState は「モデル拡張」サブメニュー全体を無効化する。
+/// 直接起動した PMX 編集ダイアログの操作とは区別する。
+fn can_enhance(ctx: &Ctx) -> bool {
+    let doc = &ctx.editor.doc;
+    super::model_panel::selected_index(doc)
+        .is_some_and(|i| matches!(doc.models.get(i), Some(mds_doc::ModelFile::Pmd(_))))
+}
 
 pub fn actions() -> &'static [Action] {
     ACTIONS
@@ -150,7 +161,9 @@ fn save_enhanced_model(ctx: &mut Ctx) -> Result<(), String> {
     window(ctx)?;
     let Some(mut path) = FileDialog::new()
         .set_title(pick(&window(ctx)?, "拡張モデル保存", "save enhanced model"))
+        .set_directory(super::file::model_folder())
         .add_filter("Polygon Model files(*.pmd)", &["pmd"])
+        .add_filter("All Files(*.*)", &["*"])
         .save_file()
     else {
         return Ok(());
@@ -164,17 +177,18 @@ fn save_enhanced_model(ctx: &mut Ctx) -> Result<(), String> {
 
 /// `SaveEnhancedModel` (`src/window/enhance_model_io.cpp:133`) of the selected model to `path`,
 /// by the PMD writer of `mds-doc`, whose output the script oracle pins (`save pmd`). The file
-/// becomes the model's path. The C++ writer reads PMD-only data and ends the process on a PMX
-/// model, so a PMX model is refused with a message instead. The scene's modified flag stays, as
+/// becomes the model's path. The PMD writer refuses PMX before opening a file. The scene's modified flag stays, as
 /// in the C++.
 pub fn save_enhanced(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let bytes = ctx
-        .editor
+    super::file::remember_model(path);
+    ctx.editor
         .doc
-        .save_pmd(&path.display().to_string())
+        .save_pmd_with(&path.display().to_string(), |bytes| {
+            std::fs::write(path, bytes).map_err(|e| {
+                mds_doc::Error::Format(format!("Cannot save file: {}: {e}", path.display()))
+            })
+        })
         .map_err(|e| e.to_string())?;
-    std::fs::write(path, bytes)
-        .map_err(|e| format!("Cannot save file: {}: {e}", path.display()))?;
     *ctx.status = format!("saved {}", path.display());
     Ok(())
 }

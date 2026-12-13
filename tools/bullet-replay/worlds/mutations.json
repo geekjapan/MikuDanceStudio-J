@@ -69,7 +69,7 @@
       ]
     },
     "margin": {
-      "file": "dbvt_broadphase.rs",
+      "file": "dbvt.rs",
       "first": 16,
       "hits": 24,
       "new": "Some(0.0)",
@@ -138,7 +138,7 @@
       ]
     },
     "sign": {
-      "file": "dbvt_broadphase.rs",
+      "file": "dbvt.rs",
       "first": 50,
       "hits": 9,
       "new": "if delta.0[i] > 0.0",
@@ -160,11 +160,11 @@
       ]
     },
     "teleport": {
-      "file": "dbvt_broadphase.rs",
+      "file": "dbvt.rs",
       "first": 19,
       "hits": 23,
-      "new": "let mut padded = requested; padded.min = padded.min.sub(Vec3([0.05; 3])); self.sets[0].update(key, padded);",
-      "old": "self.sets[0].update(key, requested);",
+      "new": "let mut padded = requested; padded.min = padded.min.sub(Vec3([0.05; 3])); self.update(key, padded);",
+      "old": "self.update(key, requested);",
       "sha256": "69e4ea5f34b750d056cc3ed273befbca57ee1af5f8bb992d08fac49132d7af5e",
       "watched": [
         6

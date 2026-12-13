@@ -6,7 +6,11 @@ use super::Ctx;
 use crate::actions::Action;
 
 const ACTIONS: &[Action] = &[
-    Action::run("ctl:408", toggle_play, false),
+    Action::run("ctl:408", toggle_play, false).when(|ctx| {
+        !ctx.egui
+            .as_ref()
+            .is_some_and(|e| super::dialog::is_open(e, "IDD_PHYSICS_MODEL"))
+    }),
     Action::run("key:P", toggle_play, false),
     Action::inline("ctl:409"),
     Action::inline("ctl:410"),

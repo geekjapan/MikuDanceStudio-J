@@ -37,6 +37,14 @@ impl ActionContext<'_, '_> {
     pub fn ray_test(&self, from: Vec3, to: Vec3, filter: [i16; 2]) -> Option<WorldHit> {
         self.shapes.ray(self.world, from, to, filter)
     }
+    pub fn convex_sweep_test(
+        &self,
+        sweep: crate::continuous::Sweep<'_>,
+        filter: [i16; 2],
+        allowed: f32,
+    ) -> Option<WorldHit> {
+        self.shapes.sweep(self.world, sweep, filter, allowed)
+    }
     pub fn objects(&self) -> &crate::world_objects::WorldObjects {
         &self.world.objects
     }
@@ -105,7 +113,7 @@ impl<'a, const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<'a, CONTINUOUS,
             toi: 1.,
         }
     }
-    /// 基本形状のワールド。拡張形状の照会には shape、ray_test、extended_manifolds を使う。
+    /// 基本形状のワールド。拡張形状の照会には shape、ray_test、convex_sweep_test、extended_manifolds を使う。
     pub fn collision(&self) -> &DiscreteCollisionWorld {
         &self.collision
     }
@@ -149,6 +157,33 @@ impl<'a, const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<'a, CONTINUOUS,
     }
     pub fn ray_test(&self, from: Vec3, to: Vec3, filter: [i16; 2]) -> Option<WorldHit> {
         self.extensions.ray(&self.collision, from, to, filter)
+    }
+    /// 拡張形状を含む全剛体から最初の交点を検索する。
+    pub fn convex_sweep_test(
+        &self,
+        sweep: crate::continuous::Sweep<'_>,
+        filter: [i16; 2],
+        allowed: f32,
+    ) -> Option<WorldHit> {
+        self.extensions
+            .sweep(&self.collision, sweep, filter, allowed)
+    }
+    /// 各剛体の最近接ヒットを報告し、返り値を以降の上限にする。
+    pub fn convex_sweep_test_with(
+        &self,
+        sweep: crate::continuous::Sweep<'_>,
+        filter: [i16; 2],
+        allowed: f32,
+        report: impl FnMut(WorldHit) -> f32,
+    ) {
+        sweep.trace(
+            self.collision.objects(),
+            self.collision.broadphase(),
+            filter,
+            allowed,
+            |i| self.extensions.shape(&self.collision, i),
+            report,
+        )
     }
     pub fn body_mut(&mut self, body: BodyHandle) -> Result<&mut RigidBody, InvalidArgument> {
         let i = self.collision.objects.index(body)?;

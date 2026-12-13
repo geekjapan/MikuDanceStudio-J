@@ -199,3 +199,105 @@ fn mmd_swap_remove_and_generation() {
         assert_eq!(nearest(&w), replacement);
     }
 }
+
+// 56cc6c79 の btCollisionWorld::convexSweepTest。acosf, sinf, cosf は
+// mds-crtmath の UCRT 互換実装を使用。入力 | DBVT | SAP 高速化あり | SAP 高速化なし。
+#[test]
+fn native_sweep_worlds() {
+    use mds_bullet_core::{
+        continuous::{ConvexShape, Sweep},
+        shape::Shape,
+    };
+    let w = world();
+    let mut sap = [MmdWorld::with_ray_acceleration(), MmdWorld::default()];
+    let ids = sap
+        .each_mut()
+        .map(|s| [0, 1, 2].map(|i| s.create_body(desc(i), 0).unwrap()));
+    for line in include_str!("fixtures/world-sweep.txt").lines() {
+        let mut sections = line.split(" | ");
+        let mut it = sections.next().unwrap().split_whitespace();
+        let k: usize = it.next().unwrap().parse().unwrap();
+        let flags: i16 = it.next().unwrap().parse().unwrap();
+        let mut v = || Vec3(std::array::from_fn(|_| it.next().unwrap().parse().unwrap()));
+        let from = Transform {
+            origin: v(),
+            ..Transform::IDENTITY
+        };
+        let to = Transform {
+            origin: v(),
+            basis: if k >= 3 {
+                Basis([[0.8, -0.6, 0.], [0.6, 0.8, 0.], [0., 0., 1.]])
+            } else {
+                Basis::IDENTITY
+            },
+        };
+        let shape = match k % 3 {
+            0 => Shape::Sphere { radius: 0.5 },
+            1 => Shape::Box {
+                half_extents_without_margin: Vec3([0.6, 0.3, 0.5]).sub(Vec3([0.04; 3])),
+            },
+            _ => Shape::CapsuleY {
+                radius: 0.25,
+                half_height: 0.375,
+            },
+        };
+        let sweep = Sweep {
+            from,
+            to,
+            shape: ConvexShape::Primitive(shape),
+        };
+        let mut check_hit = |hit: Option<RayHit>, id: &dyn Fn(RayHit) -> i32| {
+            let expected = sections.next().unwrap();
+            assert_eq!(hit.is_none(), expected == "miss", "{line}");
+            if let Some(hit) = hit {
+                check(hit, id(hit), expected);
+            }
+        };
+        check_hit(w.convex_sweep_test(sweep, [1, flags], 0.01), &|hit| {
+            w.objects().index(hit.body).unwrap() as i32 + 1
+        });
+        let mask = (flags & 7) | if flags & 8 != 0 { i16::MIN } else { 0 };
+        for (s, handles) in sap.iter().zip(ids) {
+            check_hit(s.convex_sweep_test(sweep, [1, mask], 0.01), &|hit| {
+                handles.iter().position(|&id| id == hit.body).unwrap_or(3) as i32 + 1
+            });
+        }
+    }
+}
+
+#[test]
+fn sweep_bounds_filters_and_early_stop() {
+    use mds_bullet_core::{
+        continuous::{ConvexShape, Sweep},
+        shape::Shape,
+    };
+    let w = world();
+    let sweep = Sweep {
+        from: tr(0., 10., 0.),
+        to: tr(0., -10., 0.),
+        shape: ConvexShape::Primitive(Shape::Sphere { radius: 0.5 }),
+    };
+    let mut bodies = Vec::new();
+    w.convex_sweep_test_with(sweep, [1, -1], 0., |h| {
+        bodies.push(w.objects().index(h.body).unwrap());
+        1.
+    });
+    bodies.sort();
+    assert_eq!(bodies, [0, 1, 2, 3]);
+    let mut calls = 0;
+    w.convex_sweep_test_with(sweep, [1, -1], 0., |_| {
+        calls += 1;
+        0.
+    });
+    assert_eq!(calls, 1);
+    assert!(w.convex_sweep_test(sweep, [0, -1], 0.).is_none());
+    let grazing = Sweep {
+        from: tr(1.6, 10., 0.),
+        to: tr(1.6, -10., 0.),
+        ..sweep
+    };
+    assert!(w
+        .ray_test(grazing.from.origin, grazing.to.origin, [1, 1])
+        .is_none());
+    assert!(w.convex_sweep_test(grazing, [1, 1], 0.).is_some());
+}

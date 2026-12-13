@@ -326,3 +326,71 @@ fn failed_registration_does_not_insert_body_and_contacts_expire() {
     w.detect();
     assert!(w.extended_manifolds().all(|(_, m)| m.contacts().is_empty()));
 }
+
+#[test]
+fn plane_first_manifold_and_solver_use_convex_body_first() {
+    let mut w = DynamicsWorld::new(DbvtPolicy::GenericReference);
+    let plane = w
+        .create_shaped_body(
+            BodyDesc {
+                mass: 0.,
+                ..ball(0.)
+            },
+            CollisionShape::plane(Vec3([0., 1., 0.]), 0.),
+        )
+        .unwrap();
+    let cylinder = w
+        .create_shaped_body(
+            ball(0.375),
+            CollisionShape::Convex(Collider::Convex(Convex::Cylinder {
+                half: Vec3([0.5; 3]),
+                axis: Axis::Y,
+            })),
+        )
+        .unwrap();
+    w.detect();
+    let (ids, m) = w.extended_manifolds().next().unwrap();
+    assert_eq!(ids, [cylinder, plane]);
+    assert_eq!(m.contacts()[0].normal_on_b, Vec3([0., 1., 0.]));
+    w.step_simulation(1. / 60., 0, 1. / 60., |_| {}).unwrap();
+    assert!(w.body_mut(cylinder).unwrap().snapshot().linear_velocity.0[1] > 0.);
+}
+
+#[test]
+fn sweep_queries_use_registered_shapes_in_actions_and_world() {
+    use mds_bullet_core::{
+        continuous::{ConvexShape, Sweep},
+        shape::Shape,
+    };
+    let mesh = ground();
+    let observed = Cell::new(None);
+    let mut w = DynamicsWorld::new(DbvtPolicy::GenericReference);
+    let floor = w
+        .create_shaped_body(
+            BodyDesc {
+                mass: 0.,
+                ..ball(0.)
+            },
+            CollisionShape::Concave(Surface::Bvh(&mesh, Vec3([1.; 3]))),
+        )
+        .unwrap();
+    let sweep = Sweep {
+        from: ball(3.).pose.transform(),
+        to: ball(-1.).pose.transform(),
+        shape: ConvexShape::Primitive(Shape::Sphere { radius: 0.5 }),
+    };
+    let hit = w.convex_sweep_test(sweep, [1, -1], 0.).unwrap();
+    assert_eq!(hit.body, floor);
+    assert_eq!(hit.triangle, Some([0, 0]));
+    let mut calls = 0;
+    w.convex_sweep_test_with(sweep, [1, -1], 0., |other| {
+        calls += 1;
+        assert_eq!(other, hit);
+        0.
+    });
+    assert_eq!(calls, 1);
+    let output = &observed;
+    w.add_action(move |ctx, _| output.set(ctx.convex_sweep_test(sweep, [1, -1], 0.)));
+    w.step_simulation(1. / 60., 0, 1. / 60., |_| {}).unwrap();
+    assert_eq!(observed.get(), Some(hit));
+}

@@ -2629,10 +2629,13 @@ fn ok_toon(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
     for (i, typed) in f.t.iter().enumerate() {
         let name = window_text(typed, 256).to_string();
         let default = format!("toon{:02}.bmp", i + 1);
+        let exists = |file: &str| {
+            !file.is_empty()
+                && mds_formats::path::resolve_path_ci(&folder.join(file.replace('\\', "/")))
+                    .is_some()
+        };
         if name == default
-            || (!name.is_empty()
-                && mds_formats::path::resolve_path_ci(&folder.join(name.replace('\\', "/")))
-                    .is_some())
+            || crate::scene::texture_lookup(&name, true, |n| exists(n).then_some(())).is_some()
         {
             names.push(name);
         } else {

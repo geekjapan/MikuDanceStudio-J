@@ -106,8 +106,7 @@ fn restore_textures_reads_the_files_again() {
 }
 
 /// Menus 259, 261 and 262 open their dialogs through the action of the dialog area, in model mode
-/// only (`command_view_menu.cpp:911`, `:938`, `:968`). Until the dialog area registers an action
-/// for a dialog the menu reports that, and the test says SKIP.
+/// only (`command_view_menu.cpp:911`, `:938`, `:968`).
 #[test]
 fn the_model_dialogs_open_through_the_dialog_area() {
     for (menu, dialog) in [
@@ -121,11 +120,7 @@ fn the_model_dialogs_open_through_the_dialog_area() {
             actions::find(menu).map(|a| a.handler),
             Some(Handler::Run(_))
         ));
-        if actions::find(&action).is_none() {
-            println!("SKIP: {menu} opens {action}, which the dialog area does not register yet");
-            assert_eq!(rig.run(menu), Err(format!("{action}: not implemented")));
-            continue;
-        }
+        assert!(actions::find(&action).is_some(), "{menu}: {action}");
         rig.run(menu).unwrap();
         assert_eq!(dialog::current(rig.egui.as_ref().unwrap()), Some(dialog));
     }
@@ -179,11 +174,8 @@ fn save_enhanced_model_writes_the_pmd_of_the_oracle() {
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     let want = fixtures().join("script/expected/bones/chain8-saved.pmd");
-    if !want.exists() {
-        println!("SKIP: {} is missing", want.display());
-        return;
-    }
-    assert!(bytes == std::fs::read(want).unwrap());
+    let expected = std::fs::read(&want).unwrap_or_else(|e| panic!("{}: {e}", want.display()));
+    assert!(bytes == expected);
     assert_eq!(
         rig.editor.doc.pmm.models[0].path.text,
         path.display().to_string()

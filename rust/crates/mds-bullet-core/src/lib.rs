@@ -9,6 +9,8 @@ mod core;
 
 pub use core::*;
 
+pub mod raycast;
+
 mod mmd_step_clock;
 pub use mmd_step_clock::MmdStepClock;
 

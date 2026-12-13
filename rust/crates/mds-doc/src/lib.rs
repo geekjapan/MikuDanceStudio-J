@@ -110,7 +110,7 @@ pub use camera::{
     camera_anchors, CameraAnchors, CameraBone, CameraControls, CameraFrame, CameraPoseProvider,
     CameraPoseRequest, CameraViewPreset,
 };
-pub use charset::fixed_path;
+pub use charset::{ansi_to_wide, fixed_path, legacy_toon_name};
 mod delete_model;
 mod fit_model;
 pub mod frame;

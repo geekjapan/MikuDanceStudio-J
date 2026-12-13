@@ -60,8 +60,10 @@ impl ContactPoint {
     };
 }
 
-pub struct PairManifold {
-    shapes: [Shape; 2],
+/// 通常の形状対ではタグはゼロサイズ。メッシュでは接触点に三角形番号などを対応付ける。
+pub struct PairManifold<S = Shape, T = ()> {
+    shapes: [S; 2],
+    tags: [T; 4],
     kind: PairKind,
     threshold: f32,
     points: [ContactPoint; 4],
@@ -91,6 +93,7 @@ impl PairManifold {
         let b = shape1.angular_motion_disc() * 0.02;
         Some(Self {
             shapes: [shape0, shape1],
+            tags: [(); 4],
             kind,
             threshold: if a < b { a } else { b },
             points: [ContactPoint::EMPTY; 4],
@@ -104,21 +107,6 @@ impl PairManifold {
     pub fn shapes(&self) -> &[Shape; 2] {
         &self.shapes
     }
-    pub fn contact_breaking_threshold(&self) -> f32 {
-        self.threshold
-    }
-    pub fn contacts(&self) -> &[ContactPoint] {
-        &self.points[..self.count]
-    }
-
-    pub(crate) fn clear_contacts(&mut self) {
-        self.count = 0;
-    }
-
-    pub fn contacts_mut(&mut self) -> &mut [ContactPoint] {
-        &mut self.points[..self.count]
-    }
-
     pub fn process(
         &mut self,
         body0: ContactBody,
@@ -256,6 +244,52 @@ impl PairManifold {
         distance: f32,
         bodies: [ContactBody; 2],
     ) {
+        self.add_tagged(normal, world_b, distance, bodies, ());
+    }
+}
+
+impl<T: Copy + Default> PairManifold<(), T> {
+    /// 外部の衝突アルゴリズムが生成する接触を、標準と同じ四点制限で管理する。
+    pub fn for_contacts(threshold: f32) -> Self {
+        Self {
+            shapes: [(); 2],
+            kind: PairKind::ConvexConvex,
+            threshold,
+            points: [ContactPoint::EMPTY; 4],
+            tags: [T::default(); 4],
+            count: 0,
+        }
+    }
+}
+
+impl<S, T: Copy> PairManifold<S, T> {
+    pub fn contact_breaking_threshold(&self) -> f32 {
+        self.threshold
+    }
+    pub fn contacts(&self) -> &[ContactPoint] {
+        &self.points[..self.count]
+    }
+
+    pub fn clear_contacts(&mut self) {
+        self.count = 0;
+    }
+
+    pub fn contacts_mut(&mut self) -> &mut [ContactPoint] {
+        &mut self.points[..self.count]
+    }
+
+    pub fn tags(&self) -> &[T] {
+        &self.tags[..self.count]
+    }
+
+    pub fn add_tagged(
+        &mut self,
+        normal: Vec3,
+        world_b: Vec3,
+        distance: f32,
+        bodies: [ContactBody; 2],
+        tag: T,
+    ) {
         if distance > self.threshold {
             return;
         }
@@ -273,7 +307,7 @@ impl PairManifold {
             )
         };
         let friction = (bodies[0].friction * bodies[1].friction).clamp(-10.0, 10.0);
-        self.insert(ContactPoint {
+        let index = self.insert(ContactPoint {
             local_a,
             local_b,
             world_a,
@@ -284,6 +318,7 @@ impl PairManifold {
             combined_restitution: bodies[0].restitution * bodies[1].restitution,
             ..ContactPoint::EMPTY
         });
+        self.tags[index] = tag;
     }
 
     fn nearest(&self, point: ContactPoint) -> Option<usize> {
@@ -332,7 +367,7 @@ impl PairManifold {
         index
     }
 
-    fn insert(&mut self, mut point: ContactPoint) {
+    fn insert(&mut self, mut point: ContactPoint) -> usize {
         let index = if let Some(index) = self.nearest(point) {
             let old = self.points[index];
             point.lifetime = old.lifetime;
@@ -346,16 +381,18 @@ impl PairManifold {
             self.count - 1
         };
         self.points[index] = point;
+        index
     }
 
     fn remove(&mut self, index: usize) {
         self.count -= 1;
         if index != self.count {
             self.points[index] = self.points[self.count];
+            self.tags[index] = self.tags[self.count];
         }
     }
 
-    fn refresh(&mut self, a: Transform, b: Transform) {
+    pub fn refresh(&mut self, a: Transform, b: Transform) {
         for point in self.points[..self.count].iter_mut().rev() {
             point.world_a = a.apply(point.local_a);
             point.world_b = b.apply(point.local_b);

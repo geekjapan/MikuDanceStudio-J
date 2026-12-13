@@ -8,7 +8,15 @@
 mod core;
 
 pub use core::*;
+pub mod convex;
+pub mod geometry;
+pub mod gimpact;
+pub mod mesh;
+pub mod narrowphase;
 
+pub mod broadphase;
+pub mod bvh;
+pub mod collision;
 pub mod raycast;
 
 mod mmd_step_clock;
@@ -24,4 +32,6 @@ pub use mmd_world::MmdWorld;
 pub mod character;
 pub mod constraints;
 pub mod continuous;
+pub mod diagnostics;
 pub mod dynamics;
+pub mod sdk;

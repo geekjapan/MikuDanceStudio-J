@@ -1,77 +1,17 @@
-//! Altered Rust translation of btContinuousDynamicsWorld and btGjkConvexCast.
+//! Altered Rust translation of btContinuousDynamicsWorld.
 //! See mds-bullet/src/core/mod.rs for the retained Bullet zlib notice.
 use super::*;
 use crate::{
-    continuous::Hit, dispatcher::needs_collision, gjk_pair::query_points, math::Transform,
-    shape::Shape, simplex::VoronoiSimplexSolver,
+    dispatcher::needs_collision,
+    math::Transform,
+    narrowphase::{convex_time_of_impact, CcdMotion, Collider},
+    shape::Shape,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Ccd {
     pub motion_threshold: f32,
     pub swept_sphere_radius: f32,
-}
-
-/// Linear CCD leaves rotations unchanged. Unlike btContinuousConvexCollision
-/// it uses the GJK pair detector without a penetration depth solver.
-pub fn gjk_convex_cast(
-    shapes: [Shape; 2],
-    from: [Transform; 2],
-    to: [Transform; 2],
-    allowed: f32,
-) -> Option<Hit> {
-    if shapes
-        .iter()
-        .any(|s| matches!(s, Shape::StaticPlane { .. }))
-    {
-        return None;
-    }
-    let mut simplex = VoronoiSimplexSolver::default();
-    let mut query =
-        |transforms| query_points(shapes, transforms, 1e18, &mut simplex, false).contact;
-    let mut point = query(from)?;
-    let rel = to[0]
-        .origin
-        .sub(from[0].origin)
-        .sub(to[1].origin.sub(from[1].origin));
-    let mut fraction = 0.;
-    let mut iterations = 0;
-    while point.distance > 0.001 {
-        if iterations >= 32 {
-            return None;
-        }
-        iterations += 1;
-        let next = fraction - point.distance / rel.dot(point.normal_on_b);
-        if next > 1. || next <= fraction || !next.is_finite() {
-            return None;
-        }
-        fraction = next;
-        let transforms = std::array::from_fn(|i| Transform {
-            origin: from[i]
-                .origin
-                .scale(1. - fraction)
-                .add(to[i].origin.scale(fraction)),
-            ..from[i]
-        });
-        // btPointCollector retains the closest witness over all iterations.
-        if let Some(p) = query(transforms) {
-            if p.distance < point.distance {
-                point = p;
-            }
-        }
-        if point.distance < 0. {
-            break;
-        }
-    }
-    if !(fraction > 0. && point.distance < 0.) && point.normal_on_b.dot(rel) >= -allowed {
-        return None;
-    }
-    Some(Hit {
-        point: point.point_on_b,
-        normal: point.normal_on_b,
-        fraction,
-        triangle: None,
-    })
 }
 
 pub(super) fn calculate_time_of_impacts(
@@ -114,25 +54,20 @@ pub(super) fn calculate_time_of_impacts(
         ) {
             continue;
         }
-        let from = ids.map(|i| views[i].contact.world);
-        let to = ids.map(|i| world.objects.bodies()[i].snapshot().interpolation_world);
-        if (0..2).all(|j| {
-            let threshold = ccd[ids[j]].motion_threshold;
-            to[j].origin.sub(from[j].origin).length2() < threshold * threshold
-        }) {
-            continue;
-        }
-        for j in [1, 0] {
-            let mut cast = shapes;
-            cast[j] = Shape::Sphere {
-                radius: ccd[ids[j]].swept_sphere_radius,
-            };
-            if let Some(hit) = gjk_convex_cast(cast, from, to, 0.) {
-                earliest = earliest.min(hit.fraction);
-                for i in ids {
-                    fractions[i] = fractions[i].min(hit.fraction);
-                }
-            }
+        let motions = ids.map(|i| CcdMotion {
+            shape: Collider::Primitive(views[i].shape),
+            from: views[i].contact.world,
+            to: world.objects.bodies()[i]
+                .snapshot()
+                .interpolation_world
+                .origin,
+            radius: ccd[i].swept_sphere_radius,
+            squared_threshold: ccd[i].motion_threshold * ccd[i].motion_threshold,
+        });
+        let mut pair_fractions = ids.map(|i| fractions[i]);
+        earliest = earliest.min(convex_time_of_impact(motions, &mut pair_fractions));
+        for (i, value) in ids.into_iter().zip(pair_fractions) {
+            fractions[i] = value;
         }
     }
     for (o, f) in world.objects.solver_parts().1.iter_mut().zip(fractions) {

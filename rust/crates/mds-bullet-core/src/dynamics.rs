@@ -119,4 +119,4 @@ impl SimpleDynamicsWorld {
 mod actions;
 mod ccd;
 pub use actions::{ActionWorld, ContinuousDynamicsWorld, DynamicsWorld};
-pub use ccd::{gjk_convex_cast, Ccd};
+pub use ccd::Ccd;

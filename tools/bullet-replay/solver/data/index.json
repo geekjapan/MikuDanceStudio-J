@@ -43,13 +43,21 @@
     "groups": 288
   },
   "mixed_source_updates": {
+    "rust/crates/mds-bullet/src/core/body.rs": {
+      "lf": "11672c15fec197035a02678280f4e496313000957f601ea0a85348f20350194c",
+      "crlf": "d4c50ded15863199c16fa8d029b6d4281af0e6d670822d464b2a6d7c81e47dec"
+    },
+    "rust/crates/mds-bullet/src/core/contact.rs": {
+      "lf": "fd20c2accf91761dfd458090e7999d7dee83ad686716bbef35543f8e8fda90f7",
+      "crlf": "6d4defddffde9aef38bb57579317f2f54a006216cbcaca62e22c8f20a0e1d163"
+    },
     "rust/crates/mds-bullet/src/core/gjk_epa.rs": {
       "lf": "6cc3299c559bef5ad5e0abbe9a2a6fe206366c160b6013c30b609608db4b11f0",
       "crlf": "48295826fb72ddb8f0e542e598aa014fdbe34513a86d01afa1e38737390a0b38"
     },
     "rust/crates/mds-bullet/src/core/gjk_pair.rs": {
-      "lf": "be3f146119f81b150b9b08ae60655071ce1c2f1f10157a6458964d718e837099",
-      "crlf": "144a3877d91f641c58ab15c2914113567ad4c8361e4a2729fa77dfb08b4ae7c9"
+      "lf": "b772b186ae47e3aad782c94873ddd568c82b9ae402ffd31b130dd327ed9af1e4",
+      "crlf": "bfda3167ea4979a13755a90b8ada874eff70278d0b33fce69f6c5f7c76ab1cec"
     },
     "rust/crates/mds-bullet/src/core/joint_rows.rs": {
       "lf": "45c311aa8e040de951053d37169b4c10d6c59af1129d9815f198aa34e52bd9bc",

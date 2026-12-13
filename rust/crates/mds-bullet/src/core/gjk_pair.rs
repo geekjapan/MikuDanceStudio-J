@@ -32,9 +32,19 @@ fn length_zyx(v: Vec3) -> f32 {
 /// Uses the configuration-owned simplex, including witnesses retained by reset.
 pub fn closest_points<S: SupportMap>(
     shapes: [S; 2],
+    transforms: [Transform; 2],
+    maximum_distance_squared: f32,
+    simplex: &mut VoronoiSimplexSolver,
+) -> Query {
+    query_points(shapes, transforms, maximum_distance_squared, simplex, true)
+}
+
+pub(crate) fn query_points<S: SupportMap>(
+    shapes: [S; 2],
     mut transforms: [Transform; 2],
     maximum_distance_squared: f32,
     simplex: &mut VoronoiSimplexSolver,
+    penetration_solver: bool,
 ) -> Query {
     let offset = transforms[0].origin.add(transforms[1].origin).scale(0.5);
     for transform in &mut transforms {
@@ -158,7 +168,9 @@ pub fn closest_points<S: SupportMap>(
             query.method = 2;
         }
     }
-    if contact.is_none() || (query.degeneracy != 0 && f64::from(distance + margin) < 0.01) {
+    if penetration_solver
+        && (contact.is_none() || (query.degeneracy != 0 && f64::from(distance + margin) < 0.01))
+    {
         query.cached_axis = Vec3::ZERO;
         match calc_pen_depth(shapes, transforms) {
             PenDepth::Penetrating(solution) => {

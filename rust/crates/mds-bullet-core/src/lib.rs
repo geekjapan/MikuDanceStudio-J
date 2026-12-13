@@ -8,6 +8,9 @@
 mod core;
 
 pub use core::*;
+pub mod convex;
+pub mod geometry;
+pub mod mesh;
 
 pub mod broadphase;
 pub mod bvh;

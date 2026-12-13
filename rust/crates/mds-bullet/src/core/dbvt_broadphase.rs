@@ -166,21 +166,7 @@ impl DbvtBroadphase {
             collide = true;
         } else {
             self.counters.updates_call += 1;
-            if self.policy.intersects(self.sets[0].volume(key), requested) {
-                let delta = requested.min.sub(old.min);
-                let mut velocity = old.max.sub(old.min).scale(0.5).scale(self.prediction);
-                for i in 0..3 {
-                    if delta.0[i] < 0.0 {
-                        velocity.0[i] = -velocity.0[i];
-                    }
-                }
-                let mut volume = requested;
-                if self.sets[0].update_predicted(key, &mut volume, Some(velocity), Some(0.05)) {
-                    self.counters.updates_done += 1;
-                    collide = true;
-                }
-            } else {
-                self.sets[0].update(key, requested);
+            if self.sets[0].update_dynamic(key, old, requested, self.prediction) {
                 self.counters.updates_done += 1;
                 collide = true;
             }
@@ -282,8 +268,27 @@ impl DbvtBroadphase {
         self.proxy(key).requested
     }
 
+    pub(crate) fn set_owner(&mut self, key: ProxyKey, owner: usize) {
+        self.proxy_mut(key).owner = owner;
+    }
+
     pub fn owner(&self, key: ProxyKey) -> usize {
         self.proxy(key).owner
+    }
+
+    /// 動的な木と固定された木の順に旧版の候補を返す。
+    pub fn ray_test(
+        &self,
+        from: Vec3,
+        inverse: Vec3,
+        signs: [usize; 3],
+        lambda_max: f32,
+        aabb: Aabb,
+        mut process: impl FnMut(ProxyKey) -> bool,
+    ) {
+        for tree in &self.sets {
+            tree.ray_test(from, inverse, signs, lambda_max, aabb, &mut process);
+        }
     }
 
     pub fn bounds(&self) -> Aabb {

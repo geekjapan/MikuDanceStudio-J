@@ -44,7 +44,7 @@ pub mod core {
     pub mod solver {
         pub(crate) use super::rows::product;
         pub use super::rows::{
-            GroupSelection, ImpulseRow, Joint, SolverBodies, SolverWorkspace,
+            GroupSelection, ImpulseRow, Joint, SolverBodies, SolverWorkspace, TypedConstraint,
             UninitializedSolverSlot,
         };
         use super::rows::{GroupSolver, SolverMode};
@@ -59,7 +59,19 @@ pub mod core {
             selection: GroupSelection<'_>,
             dt: f32,
         ) -> Result<(), UninitializedSolverSlot> {
-            let mut solver = GroupSolver::setup(
+            solve_typed_group(workspace, objects, bodies, joints, manifolds, selection, dt)
+        }
+
+        pub fn solve_typed_group<C: TypedConstraint>(
+            workspace: &mut SolverWorkspace,
+            objects: &mut [IslandObject],
+            bodies: &mut [RigidBody],
+            joints: &mut [C],
+            manifolds: &mut [ContactManifold<'_>],
+            selection: GroupSelection<'_>,
+            dt: f32,
+        ) -> Result<(), UninitializedSolverSlot> {
+            let mut solver = GroupSolver::setup_constraints(
                 workspace,
                 objects,
                 bodies,
@@ -69,7 +81,7 @@ pub mod core {
                 dt,
                 SolverMode::Scalar,
             )?;
-            solver.iterate(bodies, joints, |_, _| {})?;
+            solver.iterate_constraints(bodies, joints, |_, _| {})?;
             solver.writeback(bodies, manifolds);
             Ok(())
         }

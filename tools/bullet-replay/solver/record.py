@@ -190,6 +190,7 @@ def record(captures, old_root, output):
         "commit": BASE, "host": LOCAL, "compiler": read(folder / "compiler.txt"),
         "source_manifests": CAPTURE_SOURCES,
         "mutations_sha256": file_sha(HERE / "recipes.json"),
+        "mixed_source_updates": {},
         "rustc": read(folder / "rust-target.txt"), "macros": read(folder / "effective-profile.txt"),
         "files": {path.name: file_sha(path) for path in (records, trace)},
         "traces": {key: {"sha256": sha(value["stdout"].encode()), "lines": len(value["stdout"].splitlines())}

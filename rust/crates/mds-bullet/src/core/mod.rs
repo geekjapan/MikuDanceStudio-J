@@ -51,6 +51,8 @@ pub mod shape;
 pub mod simplex;
 pub mod solver;
 pub mod time;
+#[cfg_attr(test, allow(dead_code))]
+pub mod vehicle;
 pub mod world_objects;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

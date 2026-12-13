@@ -57,6 +57,7 @@ mod png;
 pub mod probe;
 mod renderer;
 pub mod scene;
+pub mod still;
 mod texture;
 mod view;
 
@@ -171,6 +172,12 @@ pub struct Stage<'a> {
     pub transparent_models: bool,
     /// エフェクト描画の本体と輪郭を省略する。影の深度は残す。
     pub hide_models: bool,
+    /// モデルとアクセサリの通常テクスチャを基底レベルの線形補間で描く。
+    pub disable_mipmaps: bool,
+    /// モデル本体を三角形の辺だけで描き、輪郭を省く。
+    pub wireframe: bool,
+    /// screen.bmp の更新方法。0 は停止、1 は全画面、2 は中央 4:3、3 は背景 AVI。
+    pub capture_mode: i32,
     /// The projected ground shadow (the PMM view flag `ground_shadow`), or `None`.
     pub ground_shadow: Option<GroundShadow>,
     /// 非再生でビューポートの操作対象がボーンのとき、輪郭の描画を省く。
@@ -235,6 +242,9 @@ impl Stage<'_> {
             suppress_outlines: false,
             transparent_models: false,
             hide_models: false,
+            disable_mipmaps: false,
+            wireframe: false,
+            capture_mode: 0,
             self_shadow: frame.toon.then_some(SelfShadow {
                 mode: 2,
                 distance: 0.0,

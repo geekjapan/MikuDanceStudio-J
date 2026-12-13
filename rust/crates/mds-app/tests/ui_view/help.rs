@@ -106,8 +106,7 @@ fn restore_textures_reads_the_files_again() {
 }
 
 /// Menus 259, 261 and 262 open their dialogs through the action of the dialog area, in model mode
-/// only (`command_view_menu.cpp:911`, `:938`, `:968`). Until the dialog area registers an action
-/// for a dialog the menu reports that, and the test says SKIP.
+/// only (`command_view_menu.cpp:911`, `:938`, `:968`).
 #[test]
 fn the_model_dialogs_open_through_the_dialog_area() {
     for (menu, dialog) in [
@@ -121,11 +120,7 @@ fn the_model_dialogs_open_through_the_dialog_area() {
             actions::find(menu).map(|a| a.handler),
             Some(Handler::Run(_))
         ));
-        if actions::find(&action).is_none() {
-            println!("SKIP: {menu} opens {action}, which the dialog area does not register yet");
-            assert_eq!(rig.run(menu), Err(format!("{action}: not implemented")));
-            continue;
-        }
+        assert!(actions::find(&action).is_some(), "{menu}: {action}");
         rig.run(menu).unwrap();
         assert_eq!(dialog::current(rig.egui.as_ref().unwrap()), Some(dialog));
     }
@@ -179,11 +174,8 @@ fn save_enhanced_model_writes_the_pmd_of_the_oracle() {
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     let want = fixtures().join("script/expected/bones/chain8-saved.pmd");
-    if !want.exists() {
-        println!("SKIP: {} is missing", want.display());
-        return;
-    }
-    assert!(bytes == std::fs::read(want).unwrap());
+    let expected = std::fs::read(&want).unwrap_or_else(|e| panic!("{}: {e}", want.display()));
+    assert!(bytes == expected);
     assert_eq!(
         rig.editor.doc.pmm.models[0].path.text,
         path.display().to_string()
@@ -218,4 +210,55 @@ fn save_enhanced_model_needs_a_window_for_its_dialog() {
     let mut rig = pmd_rig();
     rig.egui = None;
     assert_eq!(rig.run("menu:263"), Err("no window".into()));
+}
+
+#[test]
+fn failed_enhanced_save_keeps_the_old_model_path() {
+    let mut rig = pmd_rig();
+    let path = rig.editor.doc.pmm.models[0].path.text.clone();
+    assert!(rig
+        .with_ctx(|c| help::save_enhanced(c, &std::env::temp_dir()))
+        .is_err());
+    assert_eq!(rig.editor.doc.pmm.models[0].path.text, path);
+}
+
+#[test]
+fn enhanced_model_dialog_remembers_the_model_directory_only_when_checked() {
+    use mds_app::ui::file;
+    let mut rig = pmd_rig();
+    let default = file::model_folder();
+    assert!(default.ends_with("UserFile/Model"));
+    let target = temp("folder.pmd");
+    rig.with_ctx(|c| help::save_enhanced(c, &target)).unwrap();
+    assert_eq!(file::model_folder(), default);
+    rig.run("menu:301").unwrap();
+    rig.with_ctx(|c| help::save_enhanced(c, &target)).unwrap();
+    assert_eq!(file::model_folder(), target.parent().unwrap());
+    rig.run("menu:301").unwrap();
+    assert_eq!(file::model_folder(), default);
+    std::fs::remove_file(target).unwrap();
+}
+
+#[test]
+fn enhance_submenu_is_only_enabled_for_a_selected_pmd() {
+    let check = |rig: &mut Rig, expected: bool| {
+        for menu in ["menu:259", "menu:261", "menu:262", "menu:263"] {
+            assert_eq!(rig.with_ctx(|ctx| ctx.enabled(menu)), expected, "{menu}");
+        }
+    };
+    let mut rig = Rig::new();
+    check(&mut rig, false);
+    rig.editor
+        .apply(mds_doc::Command::LoadModel {
+            path: "chain8.pmx".into(),
+            data: std::fs::read(fixtures().join("chain8.pmx")).unwrap(),
+        })
+        .unwrap();
+    check(&mut rig, false);
+    let mut rig = pmd_rig();
+    check(&mut rig, true);
+    rig.editor
+        .apply(mds_doc::Command::SelectCameraMode)
+        .unwrap();
+    check(&mut rig, false);
 }

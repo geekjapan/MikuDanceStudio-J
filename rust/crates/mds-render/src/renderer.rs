@@ -1,6 +1,7 @@
 //! [`Renderer`]: the pipelines, the default textures and the per-model buffers, kept between frames
 //! on a device the caller owns.
 
+mod capture;
 use crate::mesh::{
     EdgeView, FLAG_DOUBLE_SIDED, FLAG_EDGE, FLAG_GROUND_SHADOW, FLAG_SHADOW_CAST,
     FLAG_SHADOW_RECEIVE,
@@ -109,11 +110,13 @@ fn depth_state(write: bool, stencil: wgpu::StencilState) -> wgpu::DepthStencilSt
 /// The GPU side of one model. The index buffer is written once; the vertex buffers and material
 /// uniforms are rewritten for every frame, because the pose and the material morphs change them.
 struct Prepared {
+    screen: Option<wgpu::TextureView>,
+    wire_vertices: Option<wgpu::Buffer>,
     vertices: wgpu::Buffer,
     edge_vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     /// Per material: its uniform buffer and the bind group over it.
-    materials: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    materials: Vec<(wgpu::Buffer, [wgpu::BindGroup; 2])>,
     /// Whether each material draws its edge: the flag, and for PMX a visible edge color.
     edge_drawn: Vec<bool>,
     /// The diffuse alpha of each material after the material morphs.
@@ -163,6 +166,7 @@ pub struct Renderer {
     /// image, 2 does not) passes that image. The background picture keeps `picture_sampler`, the
     /// same without anisotropy: `fs_picture` filters anisotropically itself.
     repeat: wgpu::Sampler,
+    base_level: wgpu::Sampler,
     picture_sampler: wgpu::Sampler,
     sampler: wgpu::Sampler,
     /// The segments of the ground grid and the axes ([`grid_vertices`]).
@@ -173,6 +177,7 @@ pub struct Renderer {
     /// The last background picture: the image it was made from, its uniform and bind group.
     picture: Option<(Arc<Image>, wgpu::Buffer, wgpu::BindGroup)>,
     movie: Option<MovieLayer>,
+    capture: Option<capture::Capture>,
     targets: Option<Targets>,
 }
 
@@ -273,6 +278,10 @@ impl Renderer {
                 anisotropy_clamp: 16,
                 ..repeat.clone()
             }),
+            base_level: device.create_sampler(&wgpu::SamplerDescriptor {
+                lod_max_clamp: 0.0,
+                ..repeat.clone()
+            }),
             picture_sampler: device.create_sampler(&repeat),
             grid: {
                 let data = bytes(&grid_vertices());
@@ -297,6 +306,7 @@ impl Renderer {
             models: HashMap::new(),
             picture: None,
             movie: None,
+            capture: None,
             targets: None,
         };
         match pollster::block_on(error_scope.pop()) {
@@ -354,7 +364,20 @@ impl Renderer {
         }
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         self.upload(frame, stage).map_err(|e| e.to_string())?;
-        let encoder = self.encode(target, frame, stage, (None, sample_count), draw, None);
+        let intermediate = self.capture_target(target, stage.capture_mode);
+        let output = intermediate.as_ref().unwrap_or(target);
+        let mut encoder = self.encode(output, frame, stage, (None, sample_count), draw, None);
+        if matches!(stage.capture_mode, 1 | 2) {
+            self.capture(stage.capture_mode, output, &mut encoder);
+            if intermediate.is_some() {
+                wgpu::util::TextureBlitter::new(&self.device, COLOR_FORMAT).copy(
+                    &self.device,
+                    &mut encoder,
+                    output,
+                    target,
+                );
+            }
+        }
         self.queue.submit([encoder.finish()]);
         finish(error_scope)
     }
@@ -387,7 +410,9 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let row_bytes = width * 4;
@@ -459,9 +484,8 @@ impl Renderer {
             }
             read_buf.unmap();
         }
-        finish(error_scope)?;
         let n = frame.samples.len() as f32;
-        Ok(sum
+        let pixels: Vec<u8> = sum
             .iter()
             .enumerate()
             .map(|(k, &s)| {
@@ -469,7 +493,26 @@ impl Renderer {
                 let v = if k % 4 == 3 { v } else { linear_to_srgb(v) };
                 (v * 255.0).round().clamp(0.0, 255.0) as u8
             })
-            .collect())
+            .collect();
+        if matches!(stage.capture_mode, 1 | 2) {
+            if frame.samples.len() > 1 {
+                self.queue.write_texture(
+                    target.as_image_copy(),
+                    &pixels,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row_bytes),
+                        rows_per_image: Some(height),
+                    },
+                    size,
+                );
+            }
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.capture(stage.capture_mode, &target_view, &mut encoder);
+            self.queue.submit([encoder.finish()]);
+        }
+        finish(error_scope)?;
+        Ok(pixels)
     }
 
     pub(crate) fn observe(&mut self, frame: &Frame, stage: &Stage) -> Result<Vec<Draw>, String> {
@@ -566,7 +609,32 @@ impl Renderer {
                     },
                 ]
             };
+            // 同じ頂点が複数の面で異なる角を占めるため、ワイヤー表示時だけ面順に展開する。
+            if stage.wireframe && self.models[key].wire_vertices.is_none() {
+                let wire = self.model_resource(ModelResource::Vertices, || {
+                    empty_buffer(
+                        &self.device,
+                        wgpu::BufferUsages::VERTEX,
+                        mesh.indices.len() as u64 * BODY_STRIDE,
+                    )
+                })?;
+                self.models.get_mut(key).unwrap().wire_vertices = Some(wire);
+            }
             let p = self.models.get_mut(key).expect("inserted above");
+            if !stage.wireframe {
+                p.wire_vertices = None;
+            }
+            if let Some(buffer) = &p.wire_vertices {
+                let mut data = Vec::with_capacity(mesh.indices.len() * BODY_STRIDE as usize);
+                for &index in &mesh.indices {
+                    let start = index as usize * 8;
+                    let vertex = body.get(start..start + 8).unwrap_or(&[0.0; 8]);
+                    for x in vertex {
+                        data.extend_from_slice(&x.to_ne_bytes());
+                    }
+                }
+                self.queue.write_buffer(buffer, 0, &data);
+            }
             self.queue.write_buffer(&p.vertices, 0, &bytes(&body));
             self.queue.write_buffer(&p.edge_vertices, 0, &edge_data);
             for (k, (m, (buf, _))) in skin.materials.iter().zip(&p.materials).enumerate() {
@@ -577,7 +645,7 @@ impl Renderer {
                         .as_ref()
                         .map_or(0.0, |(_, mode)| *mode as u8 as f32),
                     f32::from(u8::from(mesh.materials[k].flags & FLAG_SHADOW_RECEIVE != 0)),
-                    0.0,
+                    f32::from(u8::from(stage.wireframe)),
                 ];
                 let u = [
                     diffuse(m).as_slice(),
@@ -616,10 +684,10 @@ impl Renderer {
                     &self.queue,
                     &pic.image.resized(w, h).mip_chain(),
                 );
-                let (buf, group) = self
+                let (buf, [group]) = self
                     .material_groups(
                         vec![[view, self.white.clone(), self.toon.clone()]],
-                        &self.picture_sampler,
+                        [&self.picture_sampler],
                     )
                     .pop()
                     .expect("one group");
@@ -635,8 +703,25 @@ impl Renderer {
         }
         let accessory_keys = Self::accessory_keys(stage);
         for (a, key) in stage.accessories.iter().zip(&accessory_keys) {
-            if !self.models.contains_key(key) {
-                let prepared = self.prepare_accessory(a.mesh);
+            let screen = if !a
+                .mesh
+                .accessory
+                .materials
+                .iter()
+                .any(|m| m.texture.kind == mds_accessory::TextureKind::Screen)
+            {
+                None
+            } else if stage.capture_mode == 3 {
+                self.movie.as_ref().map(|m| &m.display)
+            } else {
+                self.capture.as_ref().map(|c| &c.display)
+            };
+            if self
+                .models
+                .get(key)
+                .is_none_or(|p| p.screen.as_ref() != screen)
+            {
+                let prepared = self.prepare_accessory(a.mesh, screen);
                 self.models.insert(*key, prepared);
             }
             let w = a.world;
@@ -676,10 +761,12 @@ impl Renderer {
                 .zip(&p.materials)
                 .zip(&a.mesh.textures)
             {
+                let use_screen =
+                    screen.is_some() && m.texture.kind == mds_accessory::TextureKind::Screen;
                 let alpha = mds_accessory::transform::drawn_alpha(m, a.state.opacity);
                 p.alpha.push(alpha);
                 let params = [
-                    f32::from(u8::from(t.texture.is_some())),
+                    f32::from(u8::from(t.texture.is_some() || use_screen)),
                     t.sphere
                         .as_ref()
                         .map_or(0.0, |(_, mode)| *mode as u8 as f32),
@@ -750,10 +837,10 @@ impl Renderer {
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
-            let (rect, group) = self
+            let (rect, [group]) = self
                 .material_groups(
                     vec![[display.clone(), self.white.clone(), self.toon.clone()]],
-                    &self.picture_sampler,
+                    [&self.picture_sampler],
                 )
                 .pop()
                 .expect("one group");
@@ -793,7 +880,11 @@ impl Renderer {
     }
 
     /// Buffers for an accessory: its faces ordered by material, as `DrawSubset` draws them.
-    fn prepare_accessory(&self, mesh: &crate::AccessoryMesh) -> Prepared {
+    fn prepare_accessory(
+        &self,
+        mesh: &crate::AccessoryMesh,
+        screen: Option<&wgpu::TextureView>,
+    ) -> Prepared {
         let device = &self.device;
         let acc = &mesh.accessory;
         let mut indices = Vec::with_capacity(acc.indices.len());
@@ -813,16 +904,24 @@ impl Renderer {
         let views = mesh
             .textures
             .iter()
-            .map(|t| {
+            .zip(&acc.materials)
+            .map(|(t, m)| {
+                let fallback = if m.texture.kind == mds_accessory::TextureKind::Screen {
+                    screen.unwrap_or(&self.white)
+                } else {
+                    &self.white
+                };
                 let sphere = t.sphere.as_ref().map(|(img, _)| img.clone());
                 [
-                    self.view_of(&mut uploaded, &t.texture, &self.white),
+                    self.view_of(&mut uploaded, &t.texture, fallback),
                     self.view_of(&mut uploaded, &sphere, &self.white),
                     self.toon.clone(),
                 ]
             })
             .collect();
         Prepared {
+            screen: screen.cloned(),
+            wire_vertices: None,
             vertices: empty_buffer(
                 device,
                 wgpu::BufferUsages::VERTEX,
@@ -830,7 +929,7 @@ impl Renderer {
             ),
             edge_vertices: empty_buffer(device, wgpu::BufferUsages::VERTEX, 4),
             indices: index_buf,
-            materials: self.material_groups(views, &self.repeat),
+            materials: self.material_groups(views, [&self.repeat, &self.base_level]),
             edge_drawn: Vec::new(),
             alpha: Vec::new(),
             ranges,
@@ -853,26 +952,28 @@ impl Renderer {
     }
 
     /// A uniform buffer and a bind group per material, over its texture, sphere and toon views.
-    fn material_groups(
+    fn material_groups<const N: usize>(
         &self,
         views: Vec<[wgpu::TextureView; 3]>,
-        texture_sampler: &wgpu::Sampler,
-    ) -> Vec<(wgpu::Buffer, wgpu::BindGroup)> {
+        samplers: [&wgpu::Sampler; N],
+    ) -> Vec<(wgpu::Buffer, [wgpu::BindGroup; N])> {
         views
             .iter()
             .map(|[tex, sphere, toon]| {
                 let buf = empty_buffer(&self.device, wgpu::BufferUsages::UNIFORM, MATERIAL_BYTES);
-                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.material_layout,
-                    entries: &[
-                        bind_entry(0, buf.as_entire_binding()),
-                        bind_entry(1, wgpu::BindingResource::TextureView(tex)),
-                        bind_entry(2, wgpu::BindingResource::TextureView(sphere)),
-                        bind_entry(3, wgpu::BindingResource::TextureView(toon)),
-                        bind_entry(4, wgpu::BindingResource::Sampler(texture_sampler)),
-                        bind_entry(5, wgpu::BindingResource::Sampler(&self.sampler)),
-                    ],
+                let group = samplers.map(|texture_sampler| {
+                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.material_layout,
+                        entries: &[
+                            bind_entry(0, buf.as_entire_binding()),
+                            bind_entry(1, wgpu::BindingResource::TextureView(tex)),
+                            bind_entry(2, wgpu::BindingResource::TextureView(sphere)),
+                            bind_entry(3, wgpu::BindingResource::TextureView(toon)),
+                            bind_entry(4, wgpu::BindingResource::Sampler(texture_sampler)),
+                            bind_entry(5, wgpu::BindingResource::Sampler(&self.sampler)),
+                        ],
+                    })
                 });
                 (buf, group)
             })
@@ -960,9 +1061,11 @@ impl Renderer {
                     ]
                 })
                 .collect();
-            self.material_groups(views, &self.repeat)
+            self.material_groups(views, [&self.repeat, &self.base_level])
         })?;
         Ok(Prepared {
+            screen: None,
+            wire_vertices: None,
             vertices,
             edge_vertices,
             indices,
@@ -1365,7 +1468,7 @@ impl Renderer {
                         mesh.materials.iter().zip(&res.materials).zip(&res.alpha)
                     {
                         if m.count > 0 && alpha > 0.0 && m.flags & FLAG_GROUND_SHADOW != 0 {
-                            pass.set_bind_group(1, group, &[]);
+                            pass.set_bind_group(1, &group[usize::from(stage.disable_mipmaps)], &[]);
                             pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
                             note(Some(index), Kind::Edge, m.start, m.count / 3, &|| {
                                 probe::ground_world(&frame.view, &frame.light)
@@ -1378,7 +1481,8 @@ impl Renderer {
             // when two different models overlap in the same frame.
             for kind in [Kind::Body, Kind::Edge] {
                 if stage.hide_models
-                    || (kind == Kind::Edge && (stage.suppress_outlines || stage.transparent_models))
+                    || (kind == Kind::Edge
+                        && (stage.wireframe || stage.suppress_outlines || stage.transparent_models))
                 {
                     continue;
                 }
@@ -1392,7 +1496,7 @@ impl Renderer {
                         continue;
                     }
                     let vertices = if kind == Kind::Body {
-                        &res.vertices
+                        res.wire_vertices.as_ref().unwrap_or(&res.vertices)
                     } else {
                         &res.edge_vertices
                     };
@@ -1440,8 +1544,12 @@ impl Renderer {
                             (additive && fixed && alpha < 1.0).then_some(&pipelines.additive_rear);
                         for pipe in rear.into_iter().chain([pipeline]) {
                             pass.set_pipeline(pipe);
-                            pass.set_bind_group(1, group, &[]);
-                            pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
+                            pass.set_bind_group(1, &group[usize::from(stage.disable_mipmaps)], &[]);
+                            if stage.wireframe {
+                                pass.draw(m.start..m.start + m.count, 0..1);
+                            } else {
+                                pass.draw_indexed(m.start..m.start + m.count, 0, 0..1);
+                            }
                             note(Some(index), kind, m.start, m.count / 3, &|| world);
                         }
                     }
@@ -1476,7 +1584,7 @@ impl Renderer {
                         .get(index)
                         .is_none_or(|row| row.get(subset).is_some_and(|pass| pass.body));
                     if enabled && count > 0 && alpha > 0.0 {
-                        pass.set_bind_group(1, group, &[]);
+                        pass.set_bind_group(1, &group[usize::from(stage.disable_mipmaps)], &[]);
                         pass.draw_indexed(start..start + count, 0, 0..1);
                         note(None, Kind::Other, start, count / 3, &|| {
                             probe::accessory_world(&a.world, &frame.view)

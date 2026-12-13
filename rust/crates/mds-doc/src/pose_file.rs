@@ -127,14 +127,12 @@ pub fn save_vpd(
 /// names are zero after their NUL; bytes after the joints are dropped.
 /// The vertex overwrite stays on `pmd`, as on the C++ model.
 pub fn save_pmd(pmd: &mut Pmd) -> Result<Vec<u8>, Error> {
-    let unsupported = |what| Error::Edit(mds_edit::Error::Unsupported(what));
-    let ext = pmd
-        .extension
-        .as_ref()
-        .ok_or(unsupported("a PMD without the English section"))?;
-    if ext.english.is_none() || ext.physics.is_none() {
-        return Err(unsupported("a PMD without English names or physics"));
-    }
+    let bytes = encode_pmd(pmd)?;
+    apply_base_morph(pmd);
+    Ok(bytes)
+}
+
+pub(crate) fn apply_base_morph(pmd: &mut Pmd) {
     if let Some(m) = pmd.morphs.first() {
         for &(v, offset) in &m.offsets {
             if let Some(v) = pmd.vertices.get_mut(v as usize) {
@@ -142,7 +140,12 @@ pub fn save_pmd(pmd: &mut Pmd) -> Result<Vec<u8>, Error> {
             }
         }
     }
+}
+
+pub(crate) fn encode_pmd(pmd: &Pmd) -> Result<Vec<u8>, Error> {
     let mut p = pmd.clone();
+    crate::pmd_edit::prepare_extensions(&mut p);
+    apply_base_morph(&mut p);
     if let Some(ext) = &mut p.extension {
         ext.english_flag = 1;
     }

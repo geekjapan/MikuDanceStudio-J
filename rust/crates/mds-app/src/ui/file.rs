@@ -273,12 +273,12 @@ const SAVE_AVI: Dialog = Dialog {
     folder: "user",
     save: true,
 };
-/// The C++ writes any D3DX picture format; this port writes PNG.
+/// 既定の拡張子は旧版の lpstrDefExt と同じ bmp。
 const SAVE_PICTURE: Dialog = Dialog {
     title: "画像ファイルに出力",
     title_en: "render to picture file",
-    filter: "PNG files(*.png)",
-    ext: &["png"],
+    filter: "All picture formats",
+    ext: mds_render::still::EXTENSIONS,
     folder: "user",
     save: true,
 };
@@ -327,9 +327,39 @@ fn remember_folder(kind: &'static str, path: &Path) {
     });
 }
 
+/// 読込と拡張モデル保存で DirModel を共有する。
+pub fn model_folder() -> PathBuf {
+    if let Some(dir) = STATE.with_borrow(|s| s.folders.get("model").filter(|_| s.remember).cloned())
+    {
+        return dir;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+        .join("UserFile")
+        .join("Model")
+}
+
+pub(super) fn remember_model(path: &Path) {
+    remember_folder("model", path);
+}
+
+/// WM_CLOSE はシーンの変更より拡張モデルの確認を優先する。
+pub fn confirmation(ctx: &Ctx, prompt: Prompt) -> Option<(&'static str, &'static str)> {
+    if prompt == Prompt::Quit && ctx.editor.doc.edit.enhanced_model_dirty {
+        return Some(if english(ctx) {
+            ("quit","There is a enhanced model not preserved by 'save enhanced model'.\n\nDo you realy quit?")
+        } else {
+            ("終了","'拡張モデル保存'していない拡張編集したモデルがあります\n\n終了してよろしいですか？")
+        });
+    }
+    prompt.text_in(ctx.editor.modified, english(ctx))
+}
+
 /// The OK/Cancel box of `prompt`; `true` when there is none or OK was chosen.
 fn confirm(ctx: &Ctx, prompt: Prompt) -> bool {
-    match prompt.text_in(ctx.editor.modified, english(ctx)) {
+    match confirmation(ctx, prompt) {
         Some((caption, text)) => ask(ctx, caption, text),
         None => true,
     }
@@ -691,7 +721,7 @@ fn render_picture(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 /// Menu 276: the frame on screen at the render size (menu 212, `settings.render_width` and
-/// `render_height`) with the frame dump's 8x pattern, as a PNG. The C++ opens a recording window
+/// `render_height`) with the frame dump's 8x pattern. The C++ opens a recording window
 /// at that size and writes the back buffer through D3DX.
 pub fn render_picture_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
     let size = ctx.editor.output_size();
@@ -701,7 +731,10 @@ pub fn render_picture_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
         .with_stage(size, &mds_render::SAMPLES_8X, |f, st| {
             mds_render::render_frame_with(&gpu, f, st)
         })??;
-    write(path, &mds_render::encode_png(size[0], size[1], &px))
+    write(
+        path,
+        &mds_render::still::encode(path, size[0], size[1], &px)?,
+    )
 }
 
 // ---- recording, WAV switches ----

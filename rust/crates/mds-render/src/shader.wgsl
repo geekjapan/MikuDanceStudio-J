@@ -33,7 +33,7 @@ struct Material {
     // rgb specular color, w specular power.
     specular: vec4<f32>,
     // x 1 when the texture slot has an image, y sphere mode (0 none, 1 multiply, 2 add), z 1 when
-    // the material receives the self-shadow; w unused.
+    // the material receives the self-shadow; w selects wireframe for models and shadow ambient for accessories.
     params: vec4<f32>,
     // Accessories only.
     emissive: vec4<f32>,
@@ -72,6 +72,7 @@ struct VsOut {
     // Self-shadow off: the highlight, lit per vertex.
     @location(3) specular: vec3<f32>,
     @location(4) shadow: vec4<f32>,
+    @location(5) @interpolate(linear) barycentric: vec3<f32>,
 }
 
 fn shifted(clip: vec4<f32>) -> vec4<f32> {
@@ -96,8 +97,10 @@ fn model_clip(p: vec3<f32>) -> vec4<f32> {
 }
 
 @vertex
-fn vs_main(v: VsIn) -> VsOut {
+fn vs_main(v: VsIn, @builtin(vertex_index) index: u32) -> VsOut {
     var o: VsOut;
+    let corner = index % 3u;
+    o.barycentric = select(vec3<f32>(0.0), vec3<f32>(1.0), vec3<u32>(corner) == vec3<u32>(0u, 1u, 2u));
     o.clip = model_clip(v.position);
     o.world = v.position;
     o.shadow = scene.light_view_proj * vec4<f32>(v.position, 1.0);
@@ -233,6 +236,14 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
             color = color * textureSampleLevel(toon, clamped, vec2<f32>(0.5, 0.5 - 0.5 * ndl), 0.0).rgb;
         }
         color = color + specular;
+    }
+    if mat.params.w != 0.0 {
+        // 画面上の重心座標から各辺までの距離を求め、内側の約 1 画素を残す。
+        let dx = dpdx(i.barycentric);
+        let dy = dpdy(i.barycentric);
+        if all(i.barycentric > sqrt(dx * dx + dy * dy)) {
+            discard;
+        }
     }
     return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), mat.diffuse.a);
 }

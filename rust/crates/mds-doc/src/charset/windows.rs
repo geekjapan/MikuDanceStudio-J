@@ -11,6 +11,14 @@ const TRUNCATE: usize = usize::MAX;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn MultiByteToWideChar(
+        page: u32,
+        flags: u32,
+        source: *const c_char,
+        bytes: c_int,
+        dest: *mut u16,
+        words: c_int,
+    ) -> c_int;
     fn WideCharToMultiByte(
         page: u32,
         flags: u32,
@@ -27,6 +35,21 @@ unsafe extern "system" {
 // MSVC では通常ビルドと静的 CRT 版で、それぞれの CRT に 3 関数を解決させる。
 #[cfg_attr(not(target_env = "msvc"), link(name = "ucrtbase", kind = "raw-dylib"))]
 unsafe extern "C" {
+    fn mbstowcs_s(
+        written: *mut usize,
+        dest: *mut u16,
+        words: usize,
+        source: *const c_char,
+        count: usize,
+    ) -> c_int;
+    fn _mbstowcs_s_l(
+        written: *mut usize,
+        dest: *mut u16,
+        words: usize,
+        source: *const c_char,
+        count: usize,
+        locale: *mut c_void,
+    ) -> c_int;
     fn _create_locale(category: c_int, locale: *const c_char) -> *mut c_void;
     fn _free_locale(locale: *mut c_void);
     fn _wcstombs_s_l(
@@ -80,6 +103,47 @@ impl Drop for Locales {
                 // SAFETY: _create_locale で得た所有権を持ち、解放はこの 1 回だけ。
                 unsafe { _free_locale(locale) };
             }
+        }
+    }
+}
+
+pub(super) fn decode(source: &[u8], dest: &mut [u16], startup: bool) {
+    let mut terminated = Vec::with_capacity(source.len() + 1);
+    terminated.extend_from_slice(source);
+    terminated.push(0);
+    let src = terminated.as_ptr().cast();
+    // SAFETY: CP_ACP は 0。終端を含む必要な長さを先に問い合わせる。
+    let count = unsafe { MultiByteToWideChar(0, 0, src, -1, null_mut(), 0) };
+    if count > 0 {
+        let mut buf = vec![0; count as usize];
+        // SAFETY: 入出力は独立し、配列の長さは UTF-16 単位。
+        let n = unsafe { MultiByteToWideChar(0, 0, src, -1, buf.as_mut_ptr(), count) };
+        if n > 0 {
+            super::copy_wide(dest, buf.into_iter().take(n as usize - 1));
+            return;
+        }
+    }
+    // SAFETY: src は終端付き。dest は空ではなく、ロケールはスレッド内で所有。
+    unsafe {
+        if startup {
+            mbstowcs_s(null_mut(), dest.as_mut_ptr(), dest.len(), src, TRUNCATE);
+        } else {
+            LOCALES.with(|table| {
+                for &locale in &table.0 {
+                    if !locale.is_null()
+                        && _mbstowcs_s_l(
+                            null_mut(),
+                            dest.as_mut_ptr(),
+                            dest.len(),
+                            src,
+                            TRUNCATE,
+                            locale,
+                        ) == 0
+                    {
+                        break;
+                    }
+                }
+            });
         }
     }
 }

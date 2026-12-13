@@ -6,7 +6,7 @@
 
 ## 対応表
 
-40本の内訳は照合24本、一部12本、固有4本。旧ソースは比較元のコミットに保存し、現行版では Cargo と Windows の Rust 検証ツールで検査する。
+40本の内訳は照合25本、一部11本、固有4本。旧ソースは比較元のコミットに保存し、現行版では Cargo と Windows の Rust 検証ツールで検査する。
 
 | 比較元 | 範囲 | Rust の検証箇所 | 検証できる挙動と残る差 |
 | --- | --- | --- | --- |
@@ -19,7 +19,7 @@
 | `tests/bone_pick_test.cpp` | 照合 | `app/ui_viewport/math.rs`、`app/ui_viewport/mouse.rs` | 物理モード0〜3、表示とボーン種別、固定軸の7・8画素境界、重複時の循環と Shift 切替。 |
 | `tests/camera_position_test.cpp` | 照合 | `doc/save.rs` | XYZ の一括再生、編集、キー登録、保存、隣接する再生設定。旧構造体の32・64ビット位置は Rust の保存形式に依存しない。 |
 | `tests/camera_world_transform_test.cpp` | 一部 | `app/camera_canonical.rs`、`app/ui_viewport/mouse.rs`、`doc/camera_reload.rs` | 親切替、追従、姿勢と手編集の分離、再読込。D3D9 の World・View・ライト設定回数は未照合。 |
-| `tests/charset_conv_test.cpp` | 一部 | `mds-formats/src/text.rs`、`doc/save.rs` | CP932 の復号不能バイトと保存。Windows ロケールを順に試す代替変換とバッファ不足時の切替は未対応。 |
+| `tests/charset_conv_test.cpp` | 照合 | `mds-doc/src/charset.rs`、`mds-doc/src/charset/windows.rs` | 空入力、起動時の ASCII、CP932 の優先、ロケール 4 枠の順序、全候補の失敗とバッファ不足を確認。[変換条件](RUST_CHARSET.md)と下記の Wine の差を参照。 |
 | `tests/d3dx_import_probe.cpp` | 照合 | `tests/d3dx_import_probe.rs`、`tests/check_d3dx_imports.py` | 検証用 PE の直接インポート、移動・拡大・積・転置と回転角。 |
 | `tests/dialog_order_arrays_test.cpp` | 一部 | `doc/slot_boundaries.rs`、`app/ui_dialog/model_dialogs.rs` | 欠番を含むモデル99、アクセサリ7・254の独立した並び替え。旧ダイアログ毎の一時配列寿命は未観測。 |
 | `tests/drag_precision_test.cpp` | 一部 | `app/ui_viewport/drag_precision.rs`、`mds-app/src/ui/accessory_panel.rs`、`doc/panel.rs` | x64 での12組の上下移動と修飾キー、角度表示とボーン初期化の丸め。画面から到達できない選択状態は後述。 |

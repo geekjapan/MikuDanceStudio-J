@@ -910,9 +910,11 @@ diff --git a/c2rust-transpile/src/c_ast/closed_plan.rs b/c2rust-transpile/src/c_
 new file mode 100644
 --- /dev/null
 +++ b/c2rust-transpile/src/c_ast/closed_plan.rs
-@@ -0,0 +1,493 @@
+@@ -0,0 +1,520 @@
 +use super::*;
 +use serde_derive::Serialize;
++use std::sync::Arc;
++use std::io::Write;
 +use std::collections::{BTreeMap, BTreeSet};
 +
 +#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
@@ -1124,14 +1126,14 @@ new file mode 100644
 +
 +#[derive(Debug, Serialize)]
 +struct DeclFact {
-+    id: u64, key: DeclKey, symbol: SymbolKey, name: String, signature: TypeFact, definition: bool,
-+    aliases: Vec<String>, redeclarations: Vec<TypeFact>, visibility: Vec<(bool, String)>, native_attributes: Vec<String>, cursor_parameters: bool, blockers: BTreeSet<Blocker>,
++    id: u64, key: DeclKey, symbol: SymbolKey, name: String, signature: Arc<TypeFact>, definition: bool,
++    aliases: Vec<String>, redeclarations: Vec<Arc<TypeFact>>, visibility: Vec<(bool, String)>, native_attributes: Vec<String>, cursor_parameters: bool, blockers: BTreeSet<Blocker>,
 +}
 +
 +#[derive(Debug, Serialize)]
 +struct CallFact {
 +    id: u64, key: CallKey, owner: Option<DeclKey>, callee_expression: u64, arguments: Vec<u64>, direct: Option<u64>,
-+    promoted_arguments: Vec<TypeFact>, disposition: Disposition,
++    promoted_arguments: Vec<Arc<TypeFact>>, disposition: Disposition,
 +}
 +
 +struct UnitFacts {
@@ -1181,10 +1183,17 @@ new file mode 100644
 +                return Err("mixed or unresolved original target widths".into());
 +            }
 +            target = Some(contract);
++            // Only cache complete roots. A nested type's expansion depends on
++            // its remaining depth/budget, and type ids are local to this AST.
++            let mut roots = HashMap::new();
++            let mut fact = |q: Option<CQualTypeId>| roots.entry(q).or_insert_with(|| Arc::new(match q {
++                Some(q) => type_fact(ast, q, 0),
++                None => TypeFact { qualifiers: (false,false,false), shape: TypeShape::Unknown(TypeIssue::MissingType) },
++            })).clone();
 +            let mut declarations = BTreeMap::new();
 +            for (&id, decl) in &ast.c_decls {
 +                if let CDeclKind::Function { typ, name, body, attrs, is_global, .. } = &decl.kind {
-+                    let signature = type_fact(ast, CQualTypeId::new(*typ), 0);
++                    let signature = fact(Some(CQualTypeId::new(*typ)));
 +                    let cursor_parameters = ast.tys_of_params(match &decl.kind { CDeclKind::Function { parameters, .. } => parameters, _ => unreachable!() })
 +                        .is_some_and(|params| params.iter().any(|p| ast.is_va_list(p.ctype)));
 +                    let mut blockers = BTreeSet::new();
@@ -1192,12 +1201,9 @@ new file mode 100644
 +                    if has_unknown(&signature) { blockers.insert(Blocker::UnknownSignature); }
 +                    if *is_global { blockers.insert(Blocker::ExportPolicyUnknown); }
 +                    if *is_global && body.is_some() { blockers.insert(Blocker::Exported); }
-+                    let redeclarations = ast.source_function_types.get(&id).map(|types| types.iter().map(|q| match q {
-+                        Some(q) => type_fact(ast, *q, 0),
-+                        None => TypeFact { qualifiers: (false,false,false), shape: TypeShape::Unknown(TypeIssue::MissingType) },
-+                    }).collect::<Vec<_>>()).unwrap_or_default();
++                    let redeclarations = ast.source_function_types.get(&id).map(|types| types.iter().map(|q| fact(*q)).collect::<Vec<_>>()).unwrap_or_default();
 +                    if redeclarations.is_empty() { blockers.insert(Blocker::MissingRedeclarationEvidence); }
-+                    if redeclarations.is_empty() || redeclarations.iter().any(has_unknown) { blockers.insert(Blocker::UnknownSignature); }
++                    if redeclarations.is_empty() || redeclarations.iter().any(|t| has_unknown(t)) { blockers.insert(Blocker::UnknownSignature); }
 +                    if redeclarations.iter().any(|t| t != &signature) { blockers.insert(Blocker::SignatureMismatch); }
 +                    let visibility = ast.source_function_visibility.get(&id).cloned().unwrap_or_default();
 +                    let native_attributes = ast.source_function_attribute_names.get(&id).cloned().unwrap_or_default();
@@ -1235,7 +1241,7 @@ new file mode 100644
 +                    calls.insert(id, CallFact { id: id.0, key: CallKey { unit: identity.key.clone(), expression: id },
 +                        owner: owners.get(&id).copied().flatten().map(|declaration| DeclKey { unit: identity.key.clone(), declaration }), callee_expression: callee.0,
 +                        arguments: args.iter().map(|a| a.0).collect(), direct: direct.map(|d| d.0),
-+                        promoted_arguments: args.iter().map(|a| expr_type_fact(ast, *a)).collect(),
++                        promoted_arguments: args.iter().map(|a| fact(ast[*a].kind.get_qual_type())).collect(),
 +                        disposition: Disposition::Existing });
 +                }
 +            }
@@ -1333,7 +1339,7 @@ new file mode 100644
 +        for (id, f) in &facts.declarations {
 +            let Some(decl) = ast.c_decls.get(id) else { return Err("original declaration missing".into()); };
 +            let CDeclKind::Function { typ, .. } = decl.kind else { return Err("original declaration kind differs".into()); };
-+            if f.signature != type_fact(ast, CQualTypeId::new(typ), 0) || f.symbol != symbol(ast, identity, *id)? {
++            if *f.signature != type_fact(ast, CQualTypeId::new(typ), 0) || f.symbol != symbol(ast, identity, *id)? {
 +                return Err("original declaration binding differs".into());
 +            }
 +        }
@@ -1354,20 +1360,41 @@ new file mode 100644
 +        Ok(())
 +    }
 +
-+    pub(crate) fn report(&self) -> serde_json::Value {
-+        serde_json::json!({"schema": 1, "status": "ClosedDiagnosticPlan", "lowering": "not_authorized",
-+            "units": self.units.values().map(|u| serde_json::json!({"identity": u.identity,
-+                "source_sha256": u.sources.iter().map(|(p,b)| (p.to_string_lossy().into_owned(), c2rust_ast_exporter::sha256(b))).collect::<BTreeMap<_,_>>(),
-+                "native_ast_exports": 1, "typed_imports": 1,
-+                "declarations": u.declarations.values().collect::<Vec<_>>(), "calls": u.calls.values().collect::<Vec<_>>()
-+            })).collect::<Vec<_>>()})
++    // Keep the full schema-1 JSON, but never build an in-memory Value tree.
++    // The checker consumes the same framing one declaration or call at a time.
++    pub(crate) fn write_report(&self, mut out: impl Write) -> Result<(), std::io::Error> {
++        out.write_all(b"{\"schema\":1,\"status\":\"ClosedDiagnosticPlan\",\"lowering\":\"not_authorized\",\"units\":[\n")?;
++        for (index, unit) in self.units.values().enumerate() {
++            if index != 0 { out.write_all(b",\n")?; }
++            let seals = unit.sources.iter().map(|(path, bytes)|
++                (path.to_string_lossy(), c2rust_ast_exporter::sha256(bytes))).collect::<BTreeMap<_,_>>();
++            out.write_all(b"{\"identity\":")?;
++            serde_json::to_writer(&mut out, &unit.identity)?;
++            out.write_all(b",\"source_sha256\":")?;
++            serde_json::to_writer(&mut out, &seals)?;
++            out.write_all(b",\"native_ast_exports\":1,\"typed_imports\":1,\n\"declarations\":[\n")?;
++            for (i, decl) in unit.declarations.values().enumerate() {
++                if i != 0 { out.write_all(b",")?; }
++                serde_json::to_writer(&mut out, decl)?;
++                out.write_all(b"\n")?;
++            }
++            out.write_all(b"],\"calls\":[\n")?;
++            for (i, call) in unit.calls.values().enumerate() {
++                if i != 0 { out.write_all(b",")?; }
++                serde_json::to_writer(&mut out, call)?;
++                out.write_all(b"\n")?;
++            }
++            out.write_all(b"]}\n")?;
++        }
++        out.write_all(b"]}\n")?;
++        out.flush()
 +    }
-+}
 +
-+fn expr_type_fact(ast: &TypedAstContext, id: CExprId) -> TypeFact {
-+    match ast[id].kind.get_qual_type() {
-+        Some(q) => type_fact(ast, q, 0),
-+        None => TypeFact { qualifiers: (false, false, false), shape: TypeShape::Unknown(TypeIssue::MissingType) },
++    #[cfg(test)]
++    fn report(&self) -> serde_json::Value {
++        let mut bytes = Vec::new();
++        self.write_report(&mut bytes).unwrap();
++        serde_json::from_slice(&bytes).unwrap()
 +    }
 +}
 +
@@ -5015,7 +5042,7 @@ new file mode 100644
 +        for unit in units.values() { plan.bind(&unit.identity, &unit.ast).map_err(|e| format_err!("common plan: {e}"))?; }
 +        let root = tcfg.output_dir.as_ref().unwrap();
 +        fs::create_dir_all(root)?;
-+        fs::write(root.join("closed-variadic-plan.json"), serde_json::to_vec_pretty(&plan.report())?)?;
++        plan.write_report(std::io::BufWriter::new(fs::File::create(root.join("closed-variadic-plan.json"))?))?;
 +        println!("COMMON_PLAN_CLOSED {}", units.len());
 +        Ok(Self { units, emission, plan, transaction })
 +    }

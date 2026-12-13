@@ -114,7 +114,10 @@ pub fn look_at(quat: [f32; 4], a: [f32; 3], b: [f32; 3], mode: u8) -> [f32; 4] {
     let n = norm3([t[0], if mode == 5 { 0.0 } else { t[1] }, t[2]]);
 
     let len = (n[2] * n[2] + n[0] * n[0]).sqrt();
-    let (c, s) = if mode == 5 {
+    // 鉛直の骨には水平方向がない。ゼロ除算で後続の回転を壊さず、ヨーを0にする。
+    let (c, s) = if len == 0.0 {
+        (1.0, 0.0)
+    } else if mode == 5 {
         (-n[2] / len, n[0] / len)
     } else {
         (n[0] / len, n[2] / len)

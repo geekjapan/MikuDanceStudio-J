@@ -788,3 +788,104 @@ fn camera_stop_seeks_only_the_selected_slot() {
         assert_eq!(live.bones[1].trans, expected);
     }
 }
+
+#[test]
+fn virtual_kinect_records_motion_and_round_trips_pmm_and_vmd() {
+    let mut rig = Rig::model_mode();
+    mocap::update(&rig.egui, |s| s.virtual_kinect = true);
+    rig.editor.apply(Command::SetFrame(10)).unwrap();
+    let before = keys(&rig);
+    rig.run("menu:291").unwrap();
+    rig.pass(0);
+    assert!(rig.state().tracking);
+    assert_eq!(keys(&rig), before);
+    rig.run("menu:292").unwrap();
+    for now in [1500, 3000] {
+        rig.pass(now);
+    }
+    for i in 0..30 {
+        rig.pass(4500 + i * 33);
+    }
+    assert_eq!(rig.state().stage, STAGE_RECORDING);
+    rig.run("menu:292").unwrap();
+    rig.pass(5500);
+    assert!(!rig.state().kinect);
+    assert!(rig.editor.modified);
+    let captured = keys(&rig);
+    let motion = |track: &[Key]| {
+        track
+            .iter()
+            .filter(|k| (10..40).contains(&k.0))
+            .map(|k| (k.0, k.1, k.2))
+            .collect::<Vec<_>>()
+    };
+    for bone in [1, 2, 3] {
+        let recorded = motion(&captured[bone]);
+        assert_eq!(recorded.len(), 30);
+        for (i, (frame, pos, rot)) in recorded.iter().enumerate() {
+            assert_eq!(*frame, 10 + i as u32);
+            assert!(
+                pos.iter().chain(rot).all(|v| v.is_finite()),
+                "{bone} {frame} {pos:?} {rot:?}"
+            );
+        }
+    }
+    let center = motion(&captured[1]);
+    assert!(center[0].1[0] < center[20].1[0]);
+    assert_eq!(center[0].1[1], 10.);
+    assert!(motion(&captured[2]).windows(2).any(|w| w[0].2 != w[1].2));
+    let saved = rig.editor.doc.save().unwrap();
+    let mut loaded = Rig::new();
+    loaded
+        .editor
+        .doc
+        .load_scene(&saved, |p| std::fs::read(fixtures().join(p)).ok())
+        .unwrap();
+    assert_eq!(keys(&loaded), captured);
+    rig.editor
+        .apply(Command::SelectAll(mds_doc::SelectAll::Bone))
+        .unwrap();
+    let doc = &rig.editor.doc;
+    let vmd = mds_doc::vmd_save::save(&doc.pmm, doc.selected_model());
+    let mut imported = Rig::model_mode();
+    imported.editor.apply(Command::LoadMotion(vmd)).unwrap();
+    let restored = keys(&imported);
+    for bone in [1, 2, 3] {
+        assert_eq!(motion(&restored[bone]), motion(&captured[bone]));
+    }
+    rig.editor.apply(Command::Undo).unwrap();
+    assert!(motion(&keys(&rig)[1]).is_empty());
+    rig.editor.apply(Command::Redo).unwrap();
+    assert_eq!(motion(&keys(&rig)[1]), center);
+}
+
+#[test]
+fn replay_loses_and_recovers_tracking_without_registering_the_countdown() {
+    let mut rig = Rig::model_mode();
+    let before = keys(&rig);
+    let mut sample = [[0., mds_kinect::joints::LOST, 0.]; mds_kinect::joints::JOINT_COUNT];
+    sample[0] = [90., 900., 0.];
+    let sensor = mds_kinect::VirtualSensor::replay([Some(sample), None, Some(sample)].into_iter());
+    mocap::start_session(&mut rig.ctx(0), Box::new(sensor), false).unwrap();
+    rig.pass(0);
+    assert_eq!(
+        rig.editor.doc.selected_model().unwrap().bone_pose[1].translation[0],
+        1.
+    );
+    rig.run("menu:292").unwrap();
+    rig.pass(100);
+    assert!(!rig.state().tracking);
+    assert_eq!(rig.state().stage, 0);
+    assert!(rig.run("menu:292").is_err());
+    rig.run("menu:293").unwrap();
+    rig.pass(200);
+    assert!(rig.state().tracking);
+    assert_eq!(
+        rig.editor.doc.selected_model().unwrap().bone_pose[1].translation[0],
+        -1.
+    );
+    rig.pass(300);
+    assert!(!rig.state().tracking);
+    rig.run("menu:291").unwrap();
+    assert_eq!(keys(&rig), before);
+}

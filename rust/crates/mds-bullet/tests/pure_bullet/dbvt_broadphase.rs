@@ -293,3 +293,35 @@ fn malformed_native_topology_bits_ranks_and_cached_free_are_rejected() {
     .is_err());
     assert_eq!(bp.aabb(ProxyKey(0)), bounds(0.0, 1.0));
 }
+
+#[test]
+fn ray_queries_visit_dynamic_then_fixed_and_follow_moved_leaves() {
+    for policy in policies() {
+        let mut bp = DbvtBroadphase::new(policy);
+        let fixed = bp.create_proxy(bounds(-1.0, 1.0), 10, 1, -1);
+        for _ in 0..2 {
+            bp.calculate_overlapping_pairs(|_| panic!());
+        }
+        let dynamic = bp.create_proxy(bounds(-2.0, 2.0), 20, 1, -1);
+        let cast = |bp: &DbvtBroadphase| {
+            let mut hits = Vec::new();
+            bp.ray_test(
+                Vec3([-8.0, 0.0, 0.0]),
+                Vec3([1.0, 1e30, 1e30]),
+                [0; 3],
+                16.0,
+                bounds(0.0, 0.0),
+                |key| {
+                    hits.push(key);
+                    false
+                },
+            );
+            hits
+        };
+        assert_eq!(cast(&bp), [dynamic, fixed]);
+        bp.set_aabb(fixed, bounds(3.0, 4.0));
+        assert_eq!(cast(&bp), [dynamic]);
+        bp.destroy_proxy(dynamic, |_| panic!());
+        assert!(cast(&bp).is_empty());
+    }
+}

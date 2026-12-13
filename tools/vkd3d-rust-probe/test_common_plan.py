@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check_common_plan import canonical, validate_plan
+from check_common_plan import canonical, unclassified_names, validate_plan
 
 
 class CommonPlanDataTests(unittest.TestCase):
@@ -62,6 +62,17 @@ class CommonPlanDataTests(unittest.TestCase):
         self.reject(lambda u: u['calls'][0].update(direct=99), 'unknown declaration')
         self.reject(lambda u: u['declarations'][0]['key'].update(unit='other-unit'), 'semantic scope')
         self.reject(lambda u: u['calls'][0]['key'].update(expression=10), 'semantic scope')
+
+    def test_unclassified_names_follow_report_symbols(self):
+        facts = {'unit': 'blob.c', 'unclassified_definitions': [
+            {'symbol': {'unit': 'blob.c', 'static': 'vkd3d_blob_AddRef'}},
+            {'symbol': {'linker': 'external_fn'}},
+        ]}
+        self.assertEqual(list(unclassified_names(facts)), [
+            ('blob.c', 'vkd3d_blob_AddRef'), ('blob.c', 'external_fn')])
+        facts['unclassified_definitions'][0]['symbol']['unit'] = 'other.c'
+        with self.assertRaisesRegex(ValueError, 'another unit'):
+            list(unclassified_names(facts))
 
     def test_unknown_signatures_remain_blocked(self):
         self.reject(lambda u: u['declarations'][0].update(blockers=[]), 'lost its blocker')

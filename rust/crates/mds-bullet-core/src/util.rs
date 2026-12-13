@@ -210,13 +210,7 @@ pub fn quaternion_velocity([p, q]: [Vec3; 2], [a, b]: [Quat; 2], dt: f32) -> (Ve
     if a == b {
         return (linear, Vec3::ZERO);
     }
-    let diff = Quat(std::array::from_fn(|i| a.0[i] - b.0[i]));
-    let sum = Quat(std::array::from_fn(|i| a.0[i] + b.0[i]));
-    let nearest = if diff.length2() < sum.length2() {
-        b
-    } else {
-        Quat(b.0.map(|v| -v))
-    };
+    let nearest = a.nearest(b);
     let [x, y, z, w] = nearest.multiply(a.inverse()).normalize().0;
     let axis = Vec3([x, y, z]);
     let axis = if axis.length2() < f32::EPSILON * f32::EPSILON {

@@ -123,7 +123,8 @@ impl Collider<'_> {
         }
     }
 
-    fn preferred(self) -> ([Vec3; 6], usize) {
+    /// 優先貫通方向の配列と有効な先頭要素数。
+    pub fn preferred(self) -> ([Vec3; 6], usize) {
         let mut dirs = [Vec3::ZERO; 6];
         let n = match self {
             Self::Primitive(Shape::Box { .. }) | Self::Convex(Convex::Box2d { .. }) => {

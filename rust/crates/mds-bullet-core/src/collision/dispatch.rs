@@ -14,6 +14,11 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 pub enum Surface<'a> {
+    /// btEmptyShape はスケールを保持するが境界にはマージンだけを使う。
+    Empty {
+        margin: f32,
+        scale: Vec3,
+    },
     Mesh(&'a Mesh, f32),
     Bvh(&'a BvhMesh, Vec3),
     Terrain(&'a Terrain<'a>),
@@ -21,13 +26,14 @@ pub enum Surface<'a> {
 impl Surface<'_> {
     fn margin(self) -> f32 {
         match self {
-            Self::Mesh(_, m) => m,
+            Self::Empty { margin, .. } | Self::Mesh(_, margin) => margin,
             Self::Bvh(b, _) => b.margin,
             Self::Terrain(t) => t.margin,
         }
     }
-    fn process(self, bounds: Aabb, visit: impl FnMut(Triangle)) {
+    pub fn process(self, bounds: Aabb, visit: impl FnMut(Triangle)) {
         match self {
+            Self::Empty { .. } => {}
             Self::Mesh(m, _) => m.process(bounds, visit),
             Self::Bvh(b, scale) => b.process(bounds, scale, visit),
             Self::Terrain(t) => t.process(bounds, visit),
@@ -51,10 +57,11 @@ fn expand((min, max): (Vec3, Vec3), margin: f32) -> Aabb {
 }
 
 impl<'a> CollisionShape<'a> {
-    fn bounds(self, t: Transform) -> Aabb {
+    pub fn bounds(self, t: Transform) -> Aabb {
         match self {
             Self::Convex(c) => expand(c.aabb(t), 0.),
             Self::Compound(c) => c.bounds(t),
+            Self::Concave(Surface::Empty { margin, .. }) => expand((t.origin, t.origin), margin),
             Self::Concave(Surface::Bvh(b, s)) => b.bounds(s, t),
             Self::Concave(Surface::Terrain(h)) => h.bounds(t),
             Self::Concave(Surface::Mesh(m, margin)) => {

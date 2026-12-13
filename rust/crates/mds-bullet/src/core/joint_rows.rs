@@ -339,8 +339,7 @@ pub fn generate_rows(
                 }
             }
         }
-        result.rows[result.len] = row;
-        result.len += 1;
+        result.push(row);
     }
     result
 }

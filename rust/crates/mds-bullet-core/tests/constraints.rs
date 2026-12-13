@@ -66,6 +66,7 @@ fn compare_at(name: &str, mut c: Constraint, pair: [RigidBody; 2]) {
     assert!(!expected.is_empty());
     assert_eq!(rows.as_slice().len(), expected.len(), "{name}");
     for (i, (row, line)) in rows.as_slice().iter().zip(expected).enumerate() {
+        assert_eq!(line.split_whitespace().count(), 15);
         let fields = row
             .j1_linear
             .0
@@ -150,6 +151,22 @@ fn mixed_constraints_share_solver_slots_and_write_back() {
         .all(|row| row.applied_impulse.abs() <= 0.375));
     solver.writeback(&mut bodies, &mut []);
     let [a, b] = bodies.each_ref().map(RigidBody::snapshot);
+    let line = include_str!("fixtures/constraints.txt")
+        .lines()
+        .find(|line| line.starts_with("velocities "))
+        .unwrap();
+    assert_eq!(line.split_whitespace().count(), 13);
+    let velocities = [
+        a.linear_velocity,
+        a.angular_velocity,
+        b.linear_velocity,
+        b.angular_velocity,
+    ]
+    .into_iter()
+    .flat_map(|v| v.0);
+    for (v, bits) in velocities.zip(line.split_whitespace().skip(1)) {
+        assert_eq!(v, f32::from_bits(u32::from_str_radix(bits, 16).unwrap()));
+    }
     assert_ne!(a.linear_velocity, Vec3([-1., 2., 3.]));
     assert!(
         a.linear_velocity
@@ -226,4 +243,88 @@ fn linear_pair_and_single_bilateral_match_legacy() {
     for (value, hex) in values.zip(line.split_whitespace().skip(1)) {
         assert_eq!(value.to_bits(), u32::from_str_radix(hex, 16).unwrap());
     }
+}
+
+#[test]
+fn cone_twist_ellipse_fixed_swing_and_motor_match_legacy() {
+    use mds_bullet_core::constraints::ConeTwist;
+    let mut c = ConeTwist::new(IDS, frames());
+    c.swing = [0.2, 0.3];
+    c.twist = 0.1;
+    compare_at("twist", Constraint::ConeTwist(c), tilted());
+    let pair = || {
+        let mut pair = bodies();
+        let mut world = pair[1].snapshot().world;
+        world.basis = Basis::from_rotation(
+            Quat::from_axis_angle(Z, 0.5)
+                .multiply(Quat::from_axis_angle(Y, 0.25))
+                .multiply(Quat::from_axis_angle(X, 0.375)),
+        );
+        pair[1].set_center_of_mass_transform(world);
+        pair
+    };
+    compare_at("cone", Constraint::ConeTwist(c), pair());
+    c.swing = [0.; 2];
+    c.twist = 0.;
+    compare_at("fixed", Constraint::ConeTwist(c), pair());
+    c.twist = 0.1;
+    for (name, swing) in [("coney", [0.2, 0.]), ("conez", [0., 0.3])] {
+        c.swing = swing;
+        compare_at(name, Constraint::ConeTwist(c), pair());
+    }
+    c.swing = [0.2, 0.3];
+    c.motor_enabled = true;
+    c.set_motor_target(Quat::from_axis_angle(Y, 0.5).multiply(Quat::from_axis_angle(X, 0.375)));
+    compare_at("conemotor", Constraint::ConeTwist(c), pair());
+}
+
+#[test]
+fn contact_copy_writes_impulses_without_mutating_source() {
+    use mds_bullet_core::{
+        constraints::pair::ContactConstraint, contact::PairManifold,
+        contact_solver::ContactManifold, shape::Shape,
+    };
+    let mut pair = bodies();
+    let shape = Shape::Sphere { radius: 1. };
+    let mut source = PairManifold::new(shape, shape).unwrap();
+    source.process(
+        pair[0].contact_body(),
+        pair[1].contact_body(),
+        &mut Default::default(),
+    );
+    assert_eq!(source.contacts().len(), 1);
+    let mut points = source.contacts().to_vec();
+    let mut copy = ContactConstraint::from_manifold(&ContactManifold::new(IDS, &mut points));
+    let mut manifolds = [copy.manifold()];
+    let mut objects = IDS.map(|_| IslandObject {
+        activation: BodyActivation::default(),
+        classification: CollisionClassification::Dynamic,
+        contact_response: true,
+        island_tag: 0,
+        companion_id: -1,
+        hit_fraction: 1.,
+    });
+    let mut workspace = SolverWorkspace::default();
+    let mut joints = [point()];
+    let mut solver = GroupSolver::setup_constraints(
+        &mut workspace,
+        &mut objects,
+        &pair,
+        &mut joints,
+        &mut manifolds,
+        GroupSelection {
+            bodies: &IDS,
+            joints: &[0],
+            manifolds: &[0],
+        },
+        1. / 60.,
+        SolverMode::Simd,
+    )
+    .unwrap();
+    solver
+        .iterate_constraints(&pair, &joints, |_, _| {})
+        .unwrap();
+    solver.writeback(&mut pair, &mut manifolds);
+    assert!(copy.points[0].applied_impulse > 0.);
+    assert_eq!(points[0].applied_impulse, 0.);
 }

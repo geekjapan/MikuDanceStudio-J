@@ -6,6 +6,12 @@ float Script : STANDARDSGLOBAL <
     string ScriptOrder = "standard";
 > = 0.8;
 
+texture ScnMap : RENDERCOLORTARGET <
+    int Width = 64;
+    int Height = 32;
+    string Format = "A8R8G8B8";
+>;
+
 texture TurnRT : OFFSCREENRENDERTARGET <
     string Description = "Turn";
     int Width = 64;

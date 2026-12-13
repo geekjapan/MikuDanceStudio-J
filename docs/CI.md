@@ -2,11 +2,13 @@
 
 `CI` runs on branch pushes, pull requests, and manual dispatches. Push and pull request runs share a concurrency group for the source branch, so a newer run cancels an older run. Manual runs use a separate group for each branch.
 
-- Windows x64: build the vendored Bullet dependency with Conan, build Release with CMake, install the checksum-verified DirectX June 2010 runtime, and run CTest. JUnit results and CTest logs are uploaded even when a test fails.
+- [Windows x64 regression checks](../.github/workflows/windows-build.yml) build Rust tools for D3DX9 comparisons, install the DirectX test runtime, and run Rust regression tests. The job archives diagnostics, test logs, and camera comparison data.
 - Rust release builds: compile the entire workspace with the lockfile on Windows x64, macOS Apple Silicon, and Linux x64 and ARM64. Each target uploads the `mds-app` executable in a tar archive to preserve executable permissions.
 - Linux Rust: install the toolchain from `rust/rust-toolchain.toml`, fetch the pinned ray-mmd corpus, build the patched vkd3d-shader library, and run `tools/rust/check.sh` (format, Clippy with warnings denied, and workspace tests). Mesa supplies a software Vulkan adapter. FFmpeg supplies the media test tools. The Rust log is uploaded even when a check fails. Missing GPU adapters fail the job.
 
-Windows CI and `Windows release` call `windows-build.yml`. CI archives Rust executables as build artifacts. It does not publish a release. The release workflow retains its `v*` tag and manual existing-tag triggers. It packages Windows x64 and publishes only after its build and tests succeed. Only the publish job has repository write permission.
+The [CI workflow](../.github/workflows/ci.yml) uploads the application binary for each target. The separate [Rust packages workflow](../.github/workflows/rust-package.yml) builds archives with runtime libraries and licenses on pull requests for Windows x64, Linux x64, and macOS arm64. It extracts and checks each package. Linux also exercises the GUI under Xvfb.
+
+[Windows release](../.github/workflows/release.yml) calls `rust-package.yml` with an existing tag and runs only the source and Windows jobs. Only the publish job can write the ZIP and SHA-256 file to GitHub Releases. This fork does not publish releases. See the [release policy](RELEASES.md).
 
 Windows Win32 and Intel macOS are unsupported and are excluded from the CI matrices.
 
@@ -34,9 +36,9 @@ Rust のバージョンは `rust/rust-toolchain.toml` に従う。
 
 ## Verification limits
 
-The Rust build artifacts contain the application executable only. They are not standalone installers: MME requires the matching vkd3d-shader shared library at runtime, and Linux requires the application system libraries. These jobs verify compilation and linking; the Linux test job verifies runtime behavior separately. The C++ application targets Windows only.
+The `mds-app-<target>` archives from `CI` contain only the executable. For MME, use the `rust-package-<target>` archives with the matching native vkd3d-shader library. See [runtime requirements](PACKAGING.md) for system libraries.
 
-Hosted runners do not replace native GUI checks or comparisons on the reference Windows host. CTest can report GPU tests as skipped. Rust adapter-specific hash tests can report a missing baseline on a new adapter, and corpus tests can report unsupported effects. Read the saved test logs before treating those checks as verified. The Rust suite also contains tests that deliberately exercise missing-input handling and tests ignored by default.
+On Windows and macOS, package checks allow the specific error `mds-app: no wgpu adapter`. In that case the smoke test skips PNG verification. Rust adapter-specific hash tests can report a missing baseline on a new adapter, and corpus tests can report unsupported effects. Read the saved test logs before treating those checks as verified. The Rust suite also contains tests that deliberately exercise missing-input handling and tests ignored by default.
 
 ## Local checks
 

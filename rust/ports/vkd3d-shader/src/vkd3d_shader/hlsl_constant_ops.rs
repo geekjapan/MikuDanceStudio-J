@@ -1347,7 +1347,7 @@ unsafe extern "C" fn hlsl_ir_constant(
 }
 #[inline]
 unsafe extern "C" fn hlsl_ir_expr(mut node: *const hlsl_ir_node) -> *mut hlsl_ir_expr {
-    if !((*node).r#type.0 == hlsl_ir_node_type::HLSL_IR_EXPR.0) {
+    if !((*crate::required(node)).r#type.0 == hlsl_ir_node_type::HLSL_IR_EXPR.0) {
         let vkd3d_dbg_class: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -2892,11 +2892,11 @@ unsafe extern "C" fn fold_add(
         match r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].f = (*src1).value.u[k as usize].f
-                    + (*src2).value.u[k as usize].f;
+                    + (*crate::required(src2)).value.u[k as usize].f;
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].d = (*src1).value.u[k as usize].d
-                    + (*src2).value.u[k as usize].d;
+                    + (*crate::required(src2)).value.u[k as usize].d;
             }
             hlsl_base_type::HLSL_TYPE_INT
             | hlsl_base_type::HLSL_TYPE_MIN16UINT
@@ -2905,7 +2905,7 @@ unsafe extern "C" fn fold_add(
                     .value
                     .u[k as usize]
                     .u
-                    .wrapping_add((*src2).value.u[k as usize].u);
+                    .wrapping_add((*crate::required(src2)).value.u[k as usize].u);
             }
             _ => {
                 let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -2985,7 +2985,7 @@ unsafe extern "C" fn fold_and(
             | hlsl_base_type::HLSL_TYPE_UINT
             | hlsl_base_type::HLSL_TYPE_BOOL => {
                 (*dst).u[k as usize].u = (*src1).value.u[k as usize].u
-                    & (*src2).value.u[k as usize].u;
+                    & (*crate::required(src2)).value.u[k as usize].u;
             }
             _ => {
                 let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -3065,7 +3065,7 @@ unsafe extern "C" fn fold_or(
             | hlsl_base_type::HLSL_TYPE_UINT
             | hlsl_base_type::HLSL_TYPE_BOOL => {
                 (*dst).u[k as usize].u = (*src1).value.u[k as usize].u
-                    | (*src2).value.u[k as usize].u;
+                    | (*crate::required(src2)).value.u[k as usize].u;
             }
             _ => {
                 let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -3144,7 +3144,7 @@ unsafe extern "C" fn fold_bit_xor(
             | hlsl_base_type::HLSL_TYPE_MIN16UINT
             | hlsl_base_type::HLSL_TYPE_UINT => {
                 (*dst).u[k as usize].u = (*src1).value.u[k as usize].u
-                    ^ (*src2).value.u[k as usize].u;
+                    ^ (*crate::required(src2)).value.u[k as usize].u;
             }
             _ => {
                 let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -3217,7 +3217,7 @@ unsafe extern "C" fn fold_dot(
         );
     }
     if !((*(*src1).node.data_type).e.numeric.dimx
-        == (*(*src2).node.data_type).e.numeric.dimx)
+        == (*(*crate::required(src2)).node.data_type).e.numeric.dimx)
     {
         let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_1: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -3243,7 +3243,7 @@ unsafe extern "C" fn fold_dot(
         match r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[0usize].f
-                    += (*src1).value.u[k as usize].f * (*src2).value.u[k as usize].f;
+                    += (*src1).value.u[k as usize].f * (*crate::required(src2)).value.u[k as usize].f;
             }
             _ => {
                 let vkd3d_dbg_class_2: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -3335,7 +3335,7 @@ unsafe extern "C" fn fold_dp2add(
         );
     }
     if !((*(*src1).node.data_type).e.numeric.dimx
-        == (*(*src2).node.data_type).e.numeric.dimx)
+        == (*(*crate::required(src2)).node.data_type).e.numeric.dimx)
     {
         let vkd3d_dbg_class_2: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_2: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
@@ -3355,7 +3355,7 @@ unsafe extern "C" fn fold_dp2add(
                 .as_ptr(),
         );
     }
-    if !((*(*src3).node.data_type).e.numeric.dimx == 1 as ::core::ffi::c_uint) {
+    if !((*(*crate::required(src3)).node.data_type).e.numeric.dimx == 1 as ::core::ffi::c_uint) {
         let vkd3d_dbg_class_3: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_ERR;
         let mut vkd3d_dbg_channel_3: *mut vkd3d_debug_channel = vkd3d_debug_channel_default;
         vkd3d_debug_channel_printf(
@@ -3373,13 +3373,13 @@ unsafe extern "C" fn fold_dp2add(
                 .as_ptr(),
         );
     }
-    (*dst).u[0usize].f = (*src3).value.u[0usize].f;
+    (*dst).u[0usize].f = (*crate::required(src3)).value.u[0usize].f;
     k = 0 as ::core::ffi::c_uint;
     while k < (*(*src1).node.data_type).e.numeric.dimx {
         match r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[0usize].f
-                    += (*src1).value.u[k as usize].f * (*src2).value.u[k as usize].f;
+                    += (*src1).value.u[k as usize].f * (*crate::required(src2)).value.u[k as usize].f;
             }
             _ => {
                 let vkd3d_dbg_class_4: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -3457,7 +3457,7 @@ unsafe extern "C" fn fold_div(
         match r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 if (*(*ctx).profile).major_version >= 4 as ::core::ffi::c_uint
-                    && (*src2).value.u[k as usize].f
+                    && (*crate::required(src2)).value.u[k as usize].f
                         == 0 as ::core::ffi::c_int as ::core::ffi::c_float
                 {
                     hlsl_warning_(
@@ -3471,7 +3471,7 @@ unsafe extern "C" fn fold_div(
                     );
                 }
                 (*dst).u[k as usize].f = (*src1).value.u[k as usize].f
-                    / (*src2).value.u[k as usize].f;
+                    / (*crate::required(src2)).value.u[k as usize].f;
                 if (*(*ctx).profile).major_version < 4 as ::core::ffi::c_uint
                     && (*dst).u[k as usize].f.is_finite() as i32 == 0
                 {
@@ -3487,7 +3487,7 @@ unsafe extern "C" fn fold_div(
                 }
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
-                if (*src2).value.u[k as usize].d
+                if (*crate::required(src2)).value.u[k as usize].d
                     == 0 as ::core::ffi::c_int as ::core::ffi::c_double
                 {
                     hlsl_warning_(
@@ -3501,10 +3501,10 @@ unsafe extern "C" fn fold_div(
                     );
                 }
                 (*dst).u[k as usize].d = (*src1).value.u[k as usize].d
-                    / (*src2).value.u[k as usize].d;
+                    / (*crate::required(src2)).value.u[k as usize].d;
             }
             hlsl_base_type::HLSL_TYPE_INT => {
-                if (*src2).value.u[k as usize].i == 0 as int32_t {
+                if (*crate::required(src2)).value.u[k as usize].i == 0 as int32_t {
                     hlsl_error_(
                         ctx,
                         loc,
@@ -3516,16 +3516,16 @@ unsafe extern "C" fn fold_div(
                     return r#false != 0;
                 }
                 if (*src1).value.u[k as usize].i == INT_MIN as int32_t
-                    && (*src2).value.u[k as usize].i == -1 as int32_t
+                    && (*crate::required(src2)).value.u[k as usize].i == -1 as int32_t
                 {
                     (*dst).u[k as usize].i = INT_MIN as int32_t;
                 } else {
                     (*dst).u[k as usize].i = (*src1).value.u[k as usize].i
-                        / (*src2).value.u[k as usize].i;
+                        / (*crate::required(src2)).value.u[k as usize].i;
                 }
             }
             hlsl_base_type::HLSL_TYPE_MIN16UINT | hlsl_base_type::HLSL_TYPE_UINT => {
-                if (*src2).value.u[k as usize].u == 0 as uint32_t {
+                if (*crate::required(src2)).value.u[k as usize].u == 0 as uint32_t {
                     hlsl_error_(
                         ctx,
                         loc,
@@ -3540,7 +3540,7 @@ unsafe extern "C" fn fold_div(
                     .value
                     .u[k as usize]
                     .u
-                    .wrapping_div((*src2).value.u[k as usize].u);
+                    .wrapping_div((*crate::required(src2)).value.u[k as usize].u);
             }
             _ => {
                 let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -3619,18 +3619,18 @@ unsafe extern "C" fn fold_equal(
         match (*(*src1).node.data_type).e.numeric.r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].f
-                    == (*src2).value.u[k as usize].f) as ::core::ffi::c_int as uint32_t;
+                    == (*crate::required(src2)).value.u[k as usize].f) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].d
-                    == (*src2).value.u[k as usize].d) as ::core::ffi::c_int as uint32_t;
+                    == (*crate::required(src2)).value.u[k as usize].d) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_INT
             | hlsl_base_type::HLSL_TYPE_UINT
             | hlsl_base_type::HLSL_TYPE_BOOL
             | hlsl_base_type::HLSL_TYPE_MIN16UINT => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].u
-                    == (*src2).value.u[k as usize].u) as ::core::ffi::c_int as uint32_t;
+                    == (*crate::required(src2)).value.u[k as usize].u) as ::core::ffi::c_int as uint32_t;
             }
             _ => {}
         }
@@ -3692,21 +3692,21 @@ unsafe extern "C" fn fold_gequal(
         match (*(*src1).node.data_type).e.numeric.r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].f
-                    >= (*src2).value.u[k as usize].f) as ::core::ffi::c_int as uint32_t;
+                    >= (*crate::required(src2)).value.u[k as usize].f) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].d
-                    >= (*src2).value.u[k as usize].d) as ::core::ffi::c_int as uint32_t;
+                    >= (*crate::required(src2)).value.u[k as usize].d) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_INT => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].i
-                    >= (*src2).value.u[k as usize].i) as ::core::ffi::c_int as uint32_t;
+                    >= (*crate::required(src2)).value.u[k as usize].i) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_UINT
             | hlsl_base_type::HLSL_TYPE_BOOL
             | hlsl_base_type::HLSL_TYPE_MIN16UINT => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].u
-                    >= (*src2).value.u[k as usize].u) as ::core::ffi::c_int as uint32_t;
+                    >= (*crate::required(src2)).value.u[k as usize].u) as ::core::ffi::c_int as uint32_t;
             }
             _ => {}
         }
@@ -3768,21 +3768,21 @@ unsafe extern "C" fn fold_less(
         match (*(*src1).node.data_type).e.numeric.r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].f
-                    < (*src2).value.u[k as usize].f) as ::core::ffi::c_int as uint32_t;
+                    < (*crate::required(src2)).value.u[k as usize].f) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].d
-                    < (*src2).value.u[k as usize].d) as ::core::ffi::c_int as uint32_t;
+                    < (*crate::required(src2)).value.u[k as usize].d) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_INT => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].i
-                    < (*src2).value.u[k as usize].i) as ::core::ffi::c_int as uint32_t;
+                    < (*crate::required(src2)).value.u[k as usize].i) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_UINT
             | hlsl_base_type::HLSL_TYPE_BOOL
             | hlsl_base_type::HLSL_TYPE_MIN16UINT => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].u
-                    < (*src2).value.u[k as usize].u) as ::core::ffi::c_int as uint32_t;
+                    < (*crate::required(src2)).value.u[k as usize].u) as ::core::ffi::c_int as uint32_t;
             }
             _ => {}
         }
@@ -3842,7 +3842,7 @@ unsafe extern "C" fn fold_lshift(
     }
     k = 0 as ::core::ffi::c_uint;
     while k < (*dst_type).e.numeric.dimx {
-        let mut shift: ::core::ffi::c_uint = ((*src2).value.u[k as usize].u
+        let mut shift: ::core::ffi::c_uint = ((*crate::required(src2)).value.u[k as usize].u
             as ::core::ffi::c_uint)
             .wrapping_rem(32 as ::core::ffi::c_uint);
         match (*(*src1).node.data_type).e.numeric.r#type {
@@ -3950,15 +3950,15 @@ unsafe extern "C" fn fold_mad(
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].f = fmaf(
                     (*src1).value.u[k as usize].f,
-                    (*src2).value.u[k as usize].f,
-                    (*src3).value.u[k as usize].f,
+                    (*crate::required(src2)).value.u[k as usize].f,
+                    (*crate::required(src3)).value.u[k as usize].f,
                 );
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].d = fma(
                     (*src1).value.u[k as usize].d,
-                    (*src2).value.u[k as usize].d,
-                    (*src3).value.u[k as usize].d,
+                    (*crate::required(src2)).value.u[k as usize].d,
+                    (*crate::required(src3)).value.u[k as usize].d,
                 );
             }
             hlsl_base_type::HLSL_TYPE_INT
@@ -3968,8 +3968,8 @@ unsafe extern "C" fn fold_mad(
                     .value
                     .u[k as usize]
                     .u
-                    .wrapping_mul((*src2).value.u[k as usize].u)
-                    .wrapping_add((*src3).value.u[k as usize].u);
+                    .wrapping_mul((*crate::required(src2)).value.u[k as usize].u)
+                    .wrapping_add((*crate::required(src3)).value.u[k as usize].u);
             }
             _ => {
                 let vkd3d_dbg_class_2: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -4047,31 +4047,31 @@ unsafe extern "C" fn fold_max(
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].f = fmaxf(
                     (*src1).value.u[k as usize].f,
-                    (*src2).value.u[k as usize].f,
+                    (*crate::required(src2)).value.u[k as usize].f,
                 );
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].d = fmax(
                     (*src1).value.u[k as usize].d,
-                    (*src2).value.u[k as usize].d,
+                    (*crate::required(src2)).value.u[k as usize].d,
                 );
             }
             hlsl_base_type::HLSL_TYPE_INT => {
                 (*dst).u[k as usize].i = if (*src1).value.u[k as usize].i
-                    >= (*src2).value.u[k as usize].i
+                    >= (*crate::required(src2)).value.u[k as usize].i
                 {
                     (*src1).value.u[k as usize].i
                 } else {
-                    (*src2).value.u[k as usize].i
+                    (*crate::required(src2)).value.u[k as usize].i
                 };
             }
             hlsl_base_type::HLSL_TYPE_MIN16UINT | hlsl_base_type::HLSL_TYPE_UINT => {
                 (*dst).u[k as usize].u = if (*src1).value.u[k as usize].u
-                    >= (*src2).value.u[k as usize].u
+                    >= (*crate::required(src2)).value.u[k as usize].u
                 {
                     (*src1).value.u[k as usize].u
                 } else {
-                    (*src2).value.u[k as usize].u
+                    (*crate::required(src2)).value.u[k as usize].u
                 };
             }
             _ => {
@@ -4149,31 +4149,31 @@ unsafe extern "C" fn fold_min(
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].f = fminf(
                     (*src1).value.u[k as usize].f,
-                    (*src2).value.u[k as usize].f,
+                    (*crate::required(src2)).value.u[k as usize].f,
                 );
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].d = fmin(
                     (*src1).value.u[k as usize].d,
-                    (*src2).value.u[k as usize].d,
+                    (*crate::required(src2)).value.u[k as usize].d,
                 );
             }
             hlsl_base_type::HLSL_TYPE_INT => {
                 (*dst).u[k as usize].i = if (*src1).value.u[k as usize].i
-                    <= (*src2).value.u[k as usize].i
+                    <= (*crate::required(src2)).value.u[k as usize].i
                 {
                     (*src1).value.u[k as usize].i
                 } else {
-                    (*src2).value.u[k as usize].i
+                    (*crate::required(src2)).value.u[k as usize].i
                 };
             }
             hlsl_base_type::HLSL_TYPE_MIN16UINT | hlsl_base_type::HLSL_TYPE_UINT => {
                 (*dst).u[k as usize].u = if (*src1).value.u[k as usize].u
-                    <= (*src2).value.u[k as usize].u
+                    <= (*crate::required(src2)).value.u[k as usize].u
                 {
                     (*src1).value.u[k as usize].u
                 } else {
-                    (*src2).value.u[k as usize].u
+                    (*crate::required(src2)).value.u[k as usize].u
                 };
             }
             _ => {
@@ -4253,11 +4253,11 @@ unsafe extern "C" fn fold_mod(
         match r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 x = (*src1).value.u[k as usize].f;
-                y = (*src2).value.u[k as usize].f;
+                y = (*crate::required(src2)).value.u[k as usize].f;
                 (*dst).u[k as usize].f = x - truncf(x / y) * y;
             }
             hlsl_base_type::HLSL_TYPE_INT => {
-                if (*src2).value.u[k as usize].i == 0 as int32_t {
+                if (*crate::required(src2)).value.u[k as usize].i == 0 as int32_t {
                     hlsl_error_(
                         ctx,
                         loc,
@@ -4269,16 +4269,16 @@ unsafe extern "C" fn fold_mod(
                     return r#false != 0;
                 }
                 if (*src1).value.u[k as usize].i == INT_MIN as int32_t
-                    && (*src2).value.u[k as usize].i == -1 as int32_t
+                    && (*crate::required(src2)).value.u[k as usize].i == -1 as int32_t
                 {
                     (*dst).u[k as usize].i = 0 as ::core::ffi::c_int as int32_t;
                 } else {
                     (*dst).u[k as usize].i = (*src1).value.u[k as usize].i
-                        % (*src2).value.u[k as usize].i;
+                        % (*crate::required(src2)).value.u[k as usize].i;
                 }
             }
             hlsl_base_type::HLSL_TYPE_MIN16UINT | hlsl_base_type::HLSL_TYPE_UINT => {
-                if (*src2).value.u[k as usize].u == 0 as uint32_t {
+                if (*crate::required(src2)).value.u[k as usize].u == 0 as uint32_t {
                     hlsl_error_(
                         ctx,
                         loc,
@@ -4293,7 +4293,7 @@ unsafe extern "C" fn fold_mod(
                     .value
                     .u[k as usize]
                     .u
-                    .wrapping_rem((*src2).value.u[k as usize].u);
+                    .wrapping_rem((*crate::required(src2)).value.u[k as usize].u);
             }
             _ => {
                 let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -4370,11 +4370,11 @@ unsafe extern "C" fn fold_mul(
         match r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].f = (*src1).value.u[k as usize].f
-                    * (*src2).value.u[k as usize].f;
+                    * (*crate::required(src2)).value.u[k as usize].f;
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].d = (*src1).value.u[k as usize].d
-                    * (*src2).value.u[k as usize].d;
+                    * (*crate::required(src2)).value.u[k as usize].d;
             }
             hlsl_base_type::HLSL_TYPE_INT
             | hlsl_base_type::HLSL_TYPE_MIN16UINT
@@ -4383,7 +4383,7 @@ unsafe extern "C" fn fold_mul(
                     .value
                     .u[k as usize]
                     .u
-                    .wrapping_mul((*src2).value.u[k as usize].u);
+                    .wrapping_mul((*crate::required(src2)).value.u[k as usize].u);
             }
             _ => {
                 let vkd3d_dbg_class_1: vkd3d_debug_class = vkd3d_debug_class::VKD3D_DEBUG_CLASS_FIXME;
@@ -4462,18 +4462,18 @@ unsafe extern "C" fn fold_nequal(
         match (*(*src1).node.data_type).e.numeric.r#type {
             hlsl_base_type::HLSL_TYPE_FLOAT | hlsl_base_type::HLSL_TYPE_HALF => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].f
-                    != (*src2).value.u[k as usize].f) as ::core::ffi::c_int as uint32_t;
+                    != (*crate::required(src2)).value.u[k as usize].f) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_DOUBLE => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].d
-                    != (*src2).value.u[k as usize].d) as ::core::ffi::c_int as uint32_t;
+                    != (*crate::required(src2)).value.u[k as usize].d) as ::core::ffi::c_int as uint32_t;
             }
             hlsl_base_type::HLSL_TYPE_INT
             | hlsl_base_type::HLSL_TYPE_UINT
             | hlsl_base_type::HLSL_TYPE_BOOL
             | hlsl_base_type::HLSL_TYPE_MIN16UINT => {
                 (*dst).u[k as usize].u = ((*src1).value.u[k as usize].u
-                    != (*src2).value.u[k as usize].u) as ::core::ffi::c_int as uint32_t;
+                    != (*crate::required(src2)).value.u[k as usize].u) as ::core::ffi::c_int as uint32_t;
             }
             _ => {}
         }
@@ -4556,9 +4556,9 @@ unsafe extern "C" fn fold_ternary(
     k = 0 as ::core::ffi::c_uint;
     while k < (*dst_type).e.numeric.dimx {
         (*dst).u[k as usize] = if (*src1).value.u[k as usize].u != 0 {
-            (*src2).value.u[k as usize]
+            (*crate::required(src2)).value.u[k as usize]
         } else {
-            (*src3).value.u[k as usize]
+            (*crate::required(src3)).value.u[k as usize]
         };
         k = k.wrapping_add(1);
     }
@@ -4614,7 +4614,7 @@ unsafe extern "C" fn fold_rshift(
     }
     k = 0 as ::core::ffi::c_uint;
     while k < (*dst_type).e.numeric.dimx {
-        let mut shift: ::core::ffi::c_uint = ((*src2).value.u[k as usize].u
+        let mut shift: ::core::ffi::c_uint = ((*crate::required(src2)).value.u[k as usize].u
             as ::core::ffi::c_uint)
             .wrapping_rem(32 as ::core::ffi::c_uint);
         match (*(*src1).node.data_type).e.numeric.r#type {
@@ -5224,18 +5224,18 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
             ::core::ptr::null_mut::<hlsl_ir_expr>()
         };
         if !e1.is_null() && (*crate::required(e1)).op.0 == op.0
-            && (*(*e1).operands[0usize].node).r#type.0
+            && (*(*crate::required(e1)).operands[0usize].node).r#type.0
                 != hlsl_ir_node_type::HLSL_IR_CONSTANT.0
-            && (*(*e1).operands[1usize].node).r#type.0
+            && (*(*crate::required(e1)).operands[1usize].node).r#type.0
                 == hlsl_ir_node_type::HLSL_IR_CONSTANT.0
         {
             if (*arg2).r#type.0 == hlsl_ir_node_type::HLSL_IR_CONSTANT.0 {
-                arg1 = (*e1).operands[0usize].node;
+                arg1 = (*crate::required(e1)).operands[0usize].node;
                 arg2 = hlsl_block_add_binary_expr(
                     ctx,
                     block,
                     op,
-                    (*e1).operands[1usize].node,
+                    (*crate::required(e1)).operands[1usize].node,
                     arg2,
                 );
                 progress = r#true != 0;
@@ -5244,18 +5244,18 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
                     ctx,
                     block,
                     op,
-                    (*e1).operands[0usize].node,
+                    (*crate::required(e1)).operands[0usize].node,
                     arg2,
                 );
-                arg2 = (*e1).operands[1usize].node;
+                arg2 = (*crate::required(e1)).operands[1usize].node;
                 progress = r#true != 0;
             }
         }
         if !progress && (*arg1).r#type.0 != hlsl_ir_node_type::HLSL_IR_CONSTANT.0
             && !e2.is_null() && (*crate::required(e2)).op.0 == op.0
-            && (*(*e2).operands[0usize].node).r#type.0
+            && (*(*crate::required(e2)).operands[0usize].node).r#type.0
                 != hlsl_ir_node_type::HLSL_IR_CONSTANT.0
-            && (*(*e2).operands[1usize].node).r#type.0
+            && (*(*crate::required(e2)).operands[1usize].node).r#type.0
                 == hlsl_ir_node_type::HLSL_IR_CONSTANT.0
         {
             arg1 = hlsl_block_add_binary_expr(
@@ -5263,9 +5263,9 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
                 block,
                 op,
                 arg1,
-                (*e2).operands[0usize].node,
+                (*crate::required(e2)).operands[0usize].node,
             );
-            arg2 = (*e2).operands[1usize].node;
+            arg2 = (*crate::required(e2)).operands[1usize].node;
             progress = r#true != 0;
         }
         if !progress && !e1.is_null() && (*crate::required(e1)).op.0 == op.0
@@ -5275,13 +5275,13 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
                     block,
                     instr,
                     op,
-                    (*e1).operands[1usize].node,
+                    (*crate::required(e1)).operands[1usize].node,
                     arg2,
                 );
                 !tmp.is_null()
             }
         {
-            arg1 = (*e1).operands[0usize].node;
+            arg1 = (*crate::required(e1)).operands[0usize].node;
             arg2 = tmp;
             progress = r#true != 0;
         }
@@ -5293,14 +5293,14 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
                     block,
                     instr,
                     op,
-                    (*e1).operands[0usize].node,
+                    (*crate::required(e1)).operands[0usize].node,
                     arg2,
                 );
                 !tmp.is_null()
             }
         {
             arg1 = tmp;
-            arg2 = (*e1).operands[1usize].node;
+            arg2 = (*crate::required(e1)).operands[1usize].node;
             progress = r#true != 0;
         }
         if !progress && !e2.is_null() && (*crate::required(e2)).op.0 == op.0
@@ -5311,13 +5311,13 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
                     instr,
                     op,
                     arg1,
-                    (*e2).operands[0usize].node,
+                    (*crate::required(e2)).operands[0usize].node,
                 );
                 !tmp.is_null()
             }
         {
             arg1 = tmp;
-            arg2 = (*e2).operands[1usize].node;
+            arg2 = (*crate::required(e2)).operands[1usize].node;
             progress = r#true != 0;
         }
         if !progress && is_op_commutative(op) as ::core::ffi::c_int != 0 && !e2.is_null()
@@ -5329,13 +5329,13 @@ pub unsafe extern "C" fn hlsl_fold_binary_exprs(
                     instr,
                     op,
                     arg1,
-                    (*e2).operands[1usize].node,
+                    (*crate::required(e2)).operands[1usize].node,
                 );
                 !tmp.is_null()
             }
         {
             arg1 = tmp;
-            arg2 = (*e2).operands[0usize].node;
+            arg2 = (*crate::required(e2)).operands[0usize].node;
             progress = r#true != 0;
         }
     }

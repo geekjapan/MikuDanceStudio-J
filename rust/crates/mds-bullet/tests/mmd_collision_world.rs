@@ -275,3 +275,23 @@ fn mmd_world_rejects_foreign_handles_without_changing_ownership() {
     assert_eq!(w.create_body(invalid, 1), Err(InvalidArgument));
     assert_eq!(w.objects().bodies().len(), 1);
 }
+
+#[test]
+fn removing_a_sphere_keeps_the_moved_spheres_contact_alive() {
+    let mut w = MmdCollisionWorld::new();
+    let removed = w.create_body(body(0, 0.0), 1).unwrap();
+    let first = w.create_body(body(0, 0.5), 1).unwrap();
+    let last = w.create_body(body(0, 0.75), 1).unwrap();
+    w.perform_discrete_collision_detection();
+    let contact = w.manifolds().iter().find(|m| m.bodies == [2, 3]).unwrap();
+    let lifetime = contact.manifold.contacts()[0].lifetime;
+    w.remove_body(removed).unwrap();
+    w.perform_discrete_collision_detection();
+    let pair = [first, last].map(|handle| w.objects().index(handle).unwrap());
+    let contact = w.manifolds().iter().find(|m| m.bodies == pair).unwrap();
+    assert_eq!(contact.manifold.contacts()[0].lifetime, lifetime + 1);
+    w.remove_body(first).unwrap();
+    w.perform_discrete_collision_detection();
+    assert!(w.manifolds().iter().all(|m| m.bodies.contains(&0)));
+    assert_eq!(w.objects().non_static(), &[1]);
+}

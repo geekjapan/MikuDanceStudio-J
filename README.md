@@ -11,64 +11,50 @@ Documentation / 文档索引 / ドキュメント: [docs](docs/README.md).
 
 [English](#english) | [中文](#中文) | [日本語](#日本語)
 
-MME is compiled directly into the EXE; see [integration](third_party/mmeffect/README.md).
-MME 已静态内置于 EXE；当前对齐状态、修复清单和验证边界见 [PORTING_STATUS](docs/PORTING_STATUS.md)。
-All builds require Python 3 / 所有构建均需要 Python 3 / Python 3 が必要です。
-
 ---
 
 ## English
 
-MikuDanceStudio is a Windows desktop 3D dance animation studio written in C++:
-load PMD/PMX models and VMD/VPD motion data, edit bones / morphs / camera /
-lighting / accessories in a DirectX 9 viewport, with built-in Bullet 2.75 rigid
-body physics, AVI video recording, VSQ audio alignment, and animation data
-export.
+MikuDanceStudio-J is a Rust desktop editor that aims to reproduce
+[MikuMikuDance](https://learnmmd.com/downloads/) 9.32. Open a PMM project,
+load PMD or PMX models, edit animation on the timeline, and preview physics
+with the Rust port of Bullet 2.75. The editor uses wgpu and plays WAV audio.
+It records uncompressed AVI or PNG sequences. The old DirectShow codec picker,
+`MMDxShow.dll`, and NVIDIA 3D Vision are outside this build.
+See the [comparison tests](docs/RUST_TEST_PARITY.md) and
+[MME coverage](docs/RUST_MME_TEST_PARITY.md) for remaining differences.
 
-This project is a continuation of a behavior-level port of
-[MikuMikuDance](https://learnmmd.com/downloads/) v932: the observable behavior
-of the original program (UI, file formats, rendering, physics solve order) is
-the alignment target, rebuilt with a modern toolchain
-(MSVC v143 / CMake / Conan 2).
+### Run a package
 
-### Features
+This fork does not publish GitHub Releases. On a pull request, download the
+[`Rust packages`](.github/workflows/rust-package.yml) artifact for your system
+(`rust-package-windows-x64`, `rust-package-linux-amd64`, or `rust-package-macos`
+for Apple silicon). Extract the artifact and the ZIP or tar.gz inside it.
+Keep the files together and start `mds-app.exe` on Windows or `./mds-app` on
+Linux and macOS. Supply your own models and motions. In the archive, open
+`README.txt` for launch examples and `PACKAGING.md` for system requirements.
+Source links in this README refer to the repository.
 
-* **Models**: PMD / PMX loading (incl. BDEF4/SDEF weights), bone trees, IK,
-  morphs, toon rendering
-* **Animation**: VMD load/save, VPD export, frame editor (bone / morph /
-  camera / lighting / self-made expression / accessory tracks), frame playback
-  with physics preview
-* **Physics**: Bullet 2.75 rigid bodies + constraints (6DOF spring),
-  deterministic solve order
-* **Rendering**: DirectX 9 fixed pipeline + optional SM2/SM3 effect chain
-  (HDR RT), toon textures, ground shadows, stereoscopic 3D (NVIDIA 3D Vision)
-* **Multimedia**: Wave/AVI recording (DirectShow, incl. the MMDxShow push
-  source filter), VSQ score import, Kinect skeleton input
-* **UI**: EN/JP bilingual, 168-control main window, timeline, accessory
-  editing, undo/redo
+### Building from source
 
-### Building from Source
+Install rustup and use the [pinned toolchain](rust/rust-toolchain.toml).
+Use the x64 MSVC build tools on Windows or Xcode Command Line Tools on macOS.
+On Ubuntu install `clang pkg-config libasound2-dev libudev-dev libwayland-dev`.
+Run these commands from the repository root.
 
-Dependencies: Windows 10/11, Visual Studio 2022 (v143 toolset + Desktop
-development with C++ workload), [CMake](https://cmake.org/) ≥ 3.21,
-[Conan](https://conan.io/) 2.x, and Python 3 (embedded MME icon resources).
-
-```powershell
-conan profile detect --force
-conan create recipes/bullet275 --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile=""
-conan install . --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile="" --output-folder=out/ci
-cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake"
-cmake --build out/ci/build --config Release
+```sh
+cd rust
+cargo build --release --locked -p mds-app
 ```
 
-Artifacts: `out/ci/build/Release/MikuDanceStudio.exe` (the GUI application) and
-`out/ci/build/Release/MMDxShow.dll` (DirectShow push source filter). Place the DLL
-under `Data/` next to the EXE, as the release packager does. Default toon textures
-are embedded; optional `Data/toon01.bmp..toon10.bmp` override them.
+Run `.\target\release\mds-app.exe` on Windows or `./target/release/mds-app` on
+Linux and macOS. Append `--frame-dump scene.pmm out 0 3` to write two PNGs
+without opening the editor. Create `out` first and supply a valid PMM file.
 
-> Note: the Conan profiles under `profiles/` assume a Windows + MSVC host; if
-> your default profile is already set up that way, you can simply
-> `include(default)`.
+The [CI](.github/workflows/ci.yml) binary and this build omit the native
+vkd3d-shader library that MME needs. [Packages](docs/PACKAGING.md) include it.
+The Windows package also enables `dxopenni`. Kinect capture requires a separate
+`Data/DxOpenNI.dll`.
 
 ### Acknowledgments
 
@@ -78,8 +64,7 @@ are embedded; optional `Data/toon01.bmp..toon10.bmp` override them.
   whose behavior this project aligns to; thank you for two decades of
   contribution to the creative community
 * [Bullet Physics](https://github.com/bulletphysics/bullet3) (zlib license)
-* The MikuMikuEffect (MME) community effect ecosystem — the 37 `Exp*` APIs in
-  `exports/` are compatible with it
+* The MikuMikuEffect (MME) community
 
 ### License
 
@@ -107,45 +92,39 @@ in good faith to resolve it. Please report problems in
 
 ## 中文
 
-MikuDanceStudio 是一个用 C++ 编写的 Windows 桌面 3D 舞蹈动画工作室：加载 PMD/PMX 模型、
-VMD/VPD 动作数据，在 DirectX 9 视口中编辑骨骼/形态/相机/照明/附件，内建 Bullet 2.75
-刚体物理、AVI 视频录制与 VSQ 音频对齐，并可导出动画数据。
+MikuDanceStudio-J 是用 Rust 编写的桌面动画编辑器，目标是复现
+[MikuMikuDance](https://learnmmd.com/downloads/) 9.32 的行为。可以打开 PMM 工程、
+加载 PMD 和 PMX 模型、编辑时间轴，并用 Rust 移植的 Bullet 2.75 预览物理效果。
+编辑器用 wgpu 渲染，支持播放 WAV，可录制未压缩 AVI 或输出 PNG 序列。
+旧版的 DirectShow 编码器选择、`MMDxShow.dll` 和 NVIDIA 3D Vision 不在此版本中。
+其余差异见[对照测试](docs/RUST_TEST_PARITY.md)和 [MME 验证范围](docs/RUST_MME_TEST_PARITY.md)。
 
-本工程是 [MikuMikuDance](https://learnmmd.com/downloads/) v932 行为级移植的延续：
-以原版程序的可观测行为（UI、文件格式、渲染、物理求解序列）为对齐目标，在现代工具链
-（MSVC v143 / CMake / Conan 2）下重建整个应用程序。
+### 运行软件包
 
-### 功能
-
-* **模型**：PMD / PMX（含 BDEF4/SDEF 权重）加载，骨骼树、IK、形态（morph）、toon 渲染
-* **动画**：VMD 加载/保存、VPD 导出、帧编辑器（骨骼/形态/相机/照明/自作表情/附件轨道）、
-  帧回放与物理预览
-* **物理**：Bullet 2.75 刚体 + 约束（6DOF spring），确定性求解顺序
-* **渲染**：DirectX 9 固定管线 + 可选 SM2/SM3 特效链（HDR RT）、toon 纹理、地面阴影、
-  立体视觉（NVIDIA 3D Vision）
-* **多媒体**：Wave/AVI 录制（DirectShow，含 MMDxShow 推源过滤器）、VSQ 乐谱导入、
-  Kinect 骨骼输入
-* **UI**：EN/JP 双语、168 控件主窗口、时间轴、附件编辑、撤销/重做
+本分支不发布 GitHub Release。请在 PR 的 [`Rust packages`](.github/workflows/rust-package.yml)
+中下载对应的产物 `rust-package-windows-x64`、`rust-package-linux-amd64` 或
+`rust-package-macos`（Apple 芯片）。解压下载的文件，再完整解压其中的 ZIP 或 tar.gz。
+在 Windows 上启动 `mds-app.exe`，在 Linux 和 macOS 上运行 `./mds-app`。模型与动作需自行准备。
+包内的 `README.txt` 提供启动示例，`PACKAGING.md` 列出运行环境。本文的源码链接指向仓库中的文件。
 
 ### 从源码构建
 
-依赖：Windows 10/11、Visual Studio 2022（v143 工具集 + C++ 桌面开发工作负载）、
-[CMake](https://cmake.org/) ≥ 3.21、[Conan](https://conan.io/) 2.x。
+安装 rustup，使用[仓库指定的工具链](rust/rust-toolchain.toml)。Windows 需要 x64 MSVC 构建工具，
+macOS 需要 Xcode 命令行工具。Ubuntu 需要安装
+`clang pkg-config libasound2-dev libudev-dev libwayland-dev`。在仓库根目录执行以下命令。
 
-```powershell
-conan profile detect --force
-conan create recipes/bullet275 --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile=""
-conan install . --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile="" --output-folder=out/ci
-cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake"
-cmake --build out/ci/build --config Release
+```sh
+cd rust
+cargo build --release --locked -p mds-app
 ```
 
-产物：`out/ci/build/Release/MikuDanceStudio.exe`（GUI 主程序）、`out/ci/build/Release/MMDxShow.dll`
-（DirectShow 推源过滤器）。将 DLL 放入 EXE 旁的 `Data/` 目录；发布打包会自动安排。
-默认 toon 贴图已内嵌，也可以用 `Data/toon01.bmp..toon10.bmp` 覆盖。
+在 Windows 上运行 `.\target\release\mds-app.exe`，在 Linux 和 macOS 上运行
+`./target/release/mds-app`。要在无窗口模式下输出两张 PNG，请先创建 `out` 目录，
+再加上参数 `--frame-dump scene.pmm out 0 3`，将 `scene.pmm` 换成实际工程路径。
 
-> 说明：`profiles/` 下的 Conan profile 假定主机为 Windows + MSVC；若你的默认 profile
-> 已如此设置，可直接 `include(default)`。
+上述构建和 [CI](.github/workflows/ci.yml) 的单独可执行文件均需另配 MME 所用的原生
+vkd3d-shader 库。[软件包](docs/PACKAGING.md)已包含此库。Windows 软件包还启用了
+`dxopenni`，使用 Kinect 需另备 `Data/DxOpenNI.dll`。
 
 ### 致谢
 
@@ -154,7 +133,7 @@ cmake --build out/ci/build --config Release
 * [MikuMikuDance](https://learnmmd.com/downloads/)（樋口優）——
   本工程对齐行为的目标程序，感谢二十年来对创作社区的贡献
 * [Bullet Physics](https://github.com/bulletphysics/bullet3)（zlib 许可）
-* MikuMikuEffect（MME）社区特效生态 —— `exports/` 的 37 个 `Exp*` API 与之兼容
+* MikuMikuEffect（MME）社区
 
 ### 许可
 
@@ -175,56 +154,40 @@ DirectX SDK / Windows SDK（微软 EULA）。
 
 ## 日本語
 
-MikuDanceStudio は C++ で書かれた Windows デスクトップ向け 3D ダンスアニメーション
-スタジオです。PMD/PMX モデルと VMD/VPD モーションデータを読み込み、DirectX 9
-ビューポート上でボーン／モーフ／カメラ／照明／アクセサリを編集できます。
-Bullet 2.75 剛体物理、AVI 動画録画、VSQ 音源との同期、アニメーションデータの
-エクスポートを内蔵しています。
+MikuDanceStudio-J は [MikuMikuDance](https://learnmmd.com/downloads/) 9.32 の動作を目標にした
+Rust 製のデスクトップアニメーションエディターです。PMM プロジェクトを開き、PMD・PMX モデルを
+読み込み、タイムラインで編集できます。物理プレビューには Rust に移植した Bullet 2.75、
+描画には wgpu を使います。WAV を再生し、非圧縮 AVI または PNG 連番を出力できます。
+旧版の DirectShow コーデック選択、`MMDxShow.dll`、NVIDIA 3D Vision は含みません。
+残る差は[比較試験](docs/RUST_TEST_PARITY.md)と [MME の検証範囲](docs/RUST_MME_TEST_PARITY.md)を参照してください。
 
-本プロジェクトは [MikuMikuDance](https://learnmmd.com/downloads/) v932 の
-動作レベルでの移植を継続するものです。オリジナルの観測可能な動作（UI、ファイル
-フォーマット、レンダリング、物理求解の順序）を合わせ込みの目標とし、現代的な
-ツールチェーン（MSVC v143 / CMake / Conan 2）でアプリケーション全体を再構築します。
+### 配布物の起動
 
-### 機能
-
-* **モデル**：PMD / PMX（BDEF4/SDEF ウェイト対応）読み込み、ボーンツリー、IK、
-  モーフ、トゥーンレンダリング
-* **アニメーション**：VMD 読み込み／保存、VPD エクスポート、フレームエディタ
-  （ボーン／モーフ／カメラ／照明／自作表情／アクセサリトラック）、物理プレビュー付き
-  フレーム再生
-* **物理**：Bullet 2.75 剛体＋コンストレイント（6DOF スプリング）、決定論的な
-  求解順序
-* **レンダリング**：DirectX 9 固定機能パイプライン＋オプションの SM2/SM3
-  エフェクトチェーン（HDR RT）、トゥーンテクスチャ、地面影、立体視
-  （NVIDIA 3D Vision）
-* **マルチメディア**：Wave/AVI 録画（DirectShow、MMDxShow プッシュソースフィルタ
-  含む）、VSQ 楽譜インポート、Kinect スケルトン入力
-* **UI**：英／日バイリンガル、168 コントロールのメインウィンドウ、タイムライン、
-  アクセサリ編集、元に戻す／やり直し
+このフォークでは GitHub Release を公開しません。PR の [`Rust packages`](.github/workflows/rust-package.yml) から
+環境に合う成果物 `rust-package-windows-x64`、`rust-package-linux-amd64`、`rust-package-macos`（Apple シリコン）
+のいずれかをダウンロードしてください。ダウンロードしたファイルを展開し、中の ZIP または tar.gz も
+フォルダーごと展開します。Windows は `mds-app.exe`、Linux と macOS は `./mds-app` を起動します。
+モデルとモーションは別途用意してください。配布物内では起動例を `README.txt`、実行環境を
+`PACKAGING.md` で確認できます。本文のソースへのリンクはリポジトリ内のパスです。
 
 ### ソースからのビルド
 
-必要環境：Windows 10/11、Visual Studio 2022（v143 ツールセット＋「C++ による
-デスクトップ開発」ワークロード）、[CMake](https://cmake.org/) ≥ 3.21、
-[Conan](https://conan.io/) 2.x。
+rustup を導入し、[指定のツールチェーン](rust/rust-toolchain.toml)を使います。Windows は x64 MSVC ビルドツール、
+macOS は Xcode コマンドラインツール、Ubuntu は `clang pkg-config libasound2-dev libudev-dev libwayland-dev`
+を用意し、リポジトリのルートから実行します。
 
-```powershell
-conan profile detect --force
-conan create recipes/bullet275 --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile=""
-conan install . --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile="" --output-folder=out/ci
-cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake"
-cmake --build out/ci/build --config Release
+```sh
+cd rust
+cargo build --release --locked -p mds-app
 ```
 
-成果物：`out/ci/build/Release/MikuDanceStudio.exe`（GUI アプリケーション）、
-`out/ci/build/Release/MMDxShow.dll`（DirectShow プッシュソースフィルタ）。DLL は EXE の
-隣の `Data/` に配置します。リリース ZIP にはこの配置で含まれます。
-標準 toon は内蔵されており、`Data/toon01.bmp..toon10.bmp` で上書きできます。
+Windows は `.\target\release\mds-app.exe`、Linux と macOS は `./target/release/mds-app` を起動します。
+画面を開かずに PNG を 2 枚出力するには、先に `out` を作成し、実在する PMM のパスを使って
+`--frame-dump scene.pmm out 0 3` を引数に加えます。
 
-> 注：`profiles/` 配下の Conan プロファイルはホストが Windows + MSVC であることを
-> 前提としています。デフォルトプロファイルが既にその設定であれば、そのまま
-> `include(default)` できます。
+このビルドと [CI](.github/workflows/ci.yml) の単体実行ファイルで MME を使う場合は、ネイティブ版
+vkd3d-shader が別途必要です。[配布物](docs/PACKAGING.md)には同梱します。Windows の配布物は
+`dxopenni` も有効にします。Kinect での収録には `Data/DxOpenNI.dll` を別途用意してください。
 
 ### 謝辞
 
@@ -234,8 +197,7 @@ cmake --build out/ci/build --config Release
   本プロジェクトが動作を合わせ込む対象のプログラム。20 年にわたる創作コミュニティへの
   貢献に感謝します
 * [Bullet Physics](https://github.com/bulletphysics/bullet3)（zlib ライセンス）
-* MikuMikuEffect（MME）コミュニティのエフェクトエコシステム —— `exports/` の
-  37 個の `Exp*` API は互換性を保っています
+* MikuMikuEffect（MME）コミュニティ
 
 ### ライセンス
 

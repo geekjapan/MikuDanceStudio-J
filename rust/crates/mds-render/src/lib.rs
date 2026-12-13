@@ -167,6 +167,10 @@ pub struct Frame<'a> {
 /// What a PMM frame draws besides the models' own passes. `Stage::default()` draws none of it.
 #[derive(Clone, Copy, Default)]
 pub struct Stage<'a> {
+    /// V によるモデルの半透明化。アクセサリには適用しない。
+    pub transparent_models: bool,
+    /// エフェクト描画の本体と輪郭を省略する。影の深度は残す。
+    pub hide_models: bool,
     /// The projected ground shadow (the PMM view flag `ground_shadow`), or `None`.
     pub ground_shadow: Option<GroundShadow>,
     /// 非再生でビューポートの操作対象がボーンのとき、輪郭の描画を省く。
@@ -229,6 +233,8 @@ impl Stage<'_> {
         Stage {
             ground_shadow: None,
             suppress_outlines: false,
+            transparent_models: false,
+            hide_models: false,
             self_shadow: frame.toon.then_some(SelfShadow {
                 mode: 2,
                 distance: 0.0,

@@ -316,7 +316,7 @@ impl Dbvt {
     }
     /// btDbvtBroadphase::setAabb の動的な葉を処理する。離れた位置への移動では
     /// 余白を付けず、交差したまま領域をはみ出した場合だけ予測分を加える。
-    pub(super) fn update_dynamic(
+    pub fn update_dynamic(
         &mut self,
         key: ProxyKey,
         old: Aabb,

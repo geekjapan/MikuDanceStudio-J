@@ -29,7 +29,6 @@ tmp="${TMPDIR:-/tmp}"
 root="${MDS_VKD3D_OUT:-${tmp%/}/mds-vkd3d}"
 dl="$root/dl"
 record="${MDS_VKD3D_RECORD_DIR:-}"
-make_flags=()
 if [ -n "$record" ]; then
   mkdir -p "$record"
   record="$(cd "$record" && pwd)"
@@ -176,6 +175,7 @@ PRODUCER_PY
 
 producer_make() {
   if [ -n "$record" ]; then
+    set -- -f "$src/Makefile" V=1 "$@"
     python3 -I - "$record/make-commands.jsonl" "$@" <<'MAKE_ARGV_PY'
 import json, sys
 with open(sys.argv[1], 'a') as stream:
@@ -237,6 +237,7 @@ build_in() {
   # The tarball ships headers generated from the .idl files. Keep make from regenerating them
   # with widl, which these hosts lack.
   touch "$src"/include/*.h
+  local status
   ( cd "$src"
     if [ -n "$record" ]; then
       # Configure and all make/generator children receive only this audited environment.
@@ -244,20 +245,16 @@ build_in() {
         case "$name" in PATH|HOME|TMPDIR|LANG|LC_ALL|CC|CONFIG_SITE) ;; *) unset "$name" ;; esac
       done
     fi
-    local configure_flags=()
+    # Bash 3.2 は set -u の下で空の配列を展開できない。必須引数から組み立てる。
+    local configure_args=(--prefix="$prefix" --disable-tests --disable-static --disable-doxygen-doc
+                          --without-ncurses --without-xcb --without-opengl SONAME_LIBVULKAN=unused-libvulkan
+                          "CPPFLAGS=-I$work/hdr/include -I$work/spv/include" "$@")
     if [ -n "$record" ]; then
-      configure_flags=(--disable-dependency-tracking)
-      make_flags=(-f "$src/Makefile" V=1)
-    fi
-    if [ -n "$record" ]; then
-      printf '%s\0' ./configure "${configure_flags[@]}" --prefix="$prefix" --disable-tests --disable-static --disable-doxygen-doc \
-        --without-ncurses --without-xcb --without-opengl SONAME_LIBVULKAN=unused-libvulkan \
-        "CPPFLAGS=-I$work/hdr/include -I$work/spv/include" "$@" > "$record/configure-argv.nul"
+      configure_args=(--disable-dependency-tracking "${configure_args[@]}")
+      printf '%s\0' ./configure "${configure_args[@]}" > "$record/configure-argv.nul"
       env | LC_ALL=C sort | sed -n '/^\(CONFIG_SITE\|CC\|CFLAGS\|CPPFLAGS\|LDFLAGS\|AR\|RANLIB\|BISON\|FLEX\)=/p' > "$record/build-environment.txt"
     fi
-    ./configure "${configure_flags[@]}" --prefix="$prefix" --disable-tests --disable-static --disable-doxygen-doc \
-      --without-ncurses --without-xcb --without-opengl \
-      SONAME_LIBVULKAN=unused-libvulkan CPPFLAGS="-I$work/hdr/include -I$work/spv/include" "$@" >"$work/configure.log" 2>&1 \
+    ./configure "${configure_args[@]}" >"$work/configure.log" 2>&1 \
       || { tail -30 "$work/configure.log"; exit 1; }
     if [ -n "$record" ]; then
       local compiler
@@ -278,24 +275,24 @@ build_in() {
     fi
     producer_stage configured
     exe=""; case "$*" in *mingw32*) exe=.exe ;; esac
-    local generated_flags=()
-    if [ -n "$record" ]; then
-      generated_flags=(libs/vkd3d-shader/hlsl.tab.c libs/vkd3d-shader/hlsl.yy.c
-                       libs/vkd3d-shader/preproc.tab.c libs/vkd3d-shader/preproc.yy.c)
-    fi
     # The generated headers that `make all` would build first through BUILT_SOURCES.
-    producer_make "${make_flags[@]}" include/private/spirv_grammar.h include/private/vkd3d_version.h \
-      libs/vkd3d-shader/hlsl.tab.h libs/vkd3d-shader/preproc.tab.h "${generated_flags[@]}" >"$work/make.log" 2>&1 \
+    local generated=(include/private/spirv_grammar.h include/private/vkd3d_version.h
+                     libs/vkd3d-shader/hlsl.tab.h libs/vkd3d-shader/preproc.tab.h)
+    if [ -n "$record" ]; then
+      generated+=(libs/vkd3d-shader/hlsl.tab.c libs/vkd3d-shader/hlsl.yy.c
+                  libs/vkd3d-shader/preproc.tab.c libs/vkd3d-shader/preproc.yy.c)
+    fi
+    producer_make "${generated[@]}" >"$work/make.log" 2>&1 \
       || { tail -40 "$work/make.log"; exit 1; }
     producer_stage frozen
     # Under qemu user emulation (linux-amd64 on an arm64 host) the LTO link cannot use the
     # parallel make's jobserver, so link again without -j when the parallel build fails.
-    producer_make "${make_flags[@]}" -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" libvkd3d-shader.la "vkd3d-compiler$exe" \
+    producer_make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" libvkd3d-shader.la "vkd3d-compiler$exe" \
       >>"$work/make.log" 2>&1 \
-      || producer_make "${make_flags[@]}" libvkd3d-shader.la "vkd3d-compiler$exe" >>"$work/make.log" 2>&1 \
+      || producer_make libvkd3d-shader.la "vkd3d-compiler$exe" >>"$work/make.log" 2>&1 \
       || { tail -40 "$work/make.log"; exit 1; }
     producer_stage compiled
-    producer_make "${make_flags[@]}" install-libLTLIBRARIES install-binPROGRAMS lib_LTLIBRARIES=libvkd3d-shader.la \
+    producer_make install-libLTLIBRARIES install-binPROGRAMS lib_LTLIBRARIES=libvkd3d-shader.la \
       "bin_PROGRAMS=vkd3d-compiler$exe" >>"$work/make.log" 2>&1 || { tail -40 "$work/make.log"; exit 1; }
     producer_stage installed
     mkdir -p "$prefix/share/vkd3d" "$prefix/include/vkd3d"
@@ -303,6 +300,9 @@ build_in() {
     mkdir -p "$prefix/share/vkd3d/patches"
     cp "$here"/patches/*.patch "$prefix/share/vkd3d/patches/"
     cp include/vkd3d_shader.h include/vkd3d_types.h "$prefix/include/vkd3d/" )
+  # Bash 3.2 ではサブシェルでの失敗後も親が続行するため、失敗を明示的に返す。
+  status=$?
+  if [ "$status" -ne 0 ]; then return "$status"; fi
   rm -f "$prefix"/lib/*.la "$prefix"/bin/*.la
   case "$*" in *mingw32*) copy_mingw_runtime "$prefix/bin" ;; esac
   if [ -n "$record" ] && [[ "$*" == *mingw32* ]]; then
@@ -333,9 +333,9 @@ docker_build() { # platform target [configure args...]
   local args="$*"
   local record_packages=""
   if [ -n "$record" ] && [ "$target" = windows ]; then record_packages=python3; fi
-  local record_mount=()
-  if [ -n "$record" ]; then record_mount=(-v "$record:/record" -e MDS_VKD3D_RECORD_DIR=/record); fi
-  docker run --rm "${record_mount[@]}" --platform "$platform" -v "$here:/tools:ro" -v "$dl:/dl:ro" -v "$root:/out" \
+  local docker_args=(run --rm)
+  if [ -n "$record" ]; then docker_args+=(-v "$record:/record" -e MDS_VKD3D_RECORD_DIR=/record); fi
+  docker "${docker_args[@]}" --platform "$platform" -v "$here:/tools:ro" -v "$dl:/dl:ro" -v "$root:/out" \
     -e MDS_VKD3D_OUT=/out -e IN_CONTAINER=1 "$IMAGE" bash -euc "
       apt-get update -qq >/dev/null
       apt-get install -y -qq --no-install-recommends build-essential bison flex pkg-config \

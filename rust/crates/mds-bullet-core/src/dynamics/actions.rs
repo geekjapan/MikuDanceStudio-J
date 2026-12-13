@@ -1,6 +1,9 @@
 //! Altered Rust translation of Bullet 2.75 dynamics-world action scheduling.
 //! See mds-bullet/src/core/mod.rs for the retained Bullet zlib notice.
+use super::extended::Extensions;
 use super::*;
+use crate::collision::{CollisionShape, Contacts};
+use crate::raycast::RayHit as WorldHit;
 use crate::{
     activation::DeactivationSettings,
     character::{CharacterWorld, GhostObject, KinematicCharacterController},
@@ -15,52 +18,77 @@ use crate::{
 };
 
 /// Both variants share the legacy fixed-step clock, island builder and solver.
-pub type DynamicsWorld = ActionWorld<false>;
-pub type ContinuousDynamicsWorld = ActionWorld<true>;
+pub type DynamicsWorld<'a> = ActionWorld<'a, false>;
+pub type ContinuousDynamicsWorld<'a> = ActionWorld<'a, true>;
 
-enum Attachment {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionId(u64);
+
+/// 各サブステップの積分後に、登録済み剛体の状態を変更できる。
+pub struct ActionContext<'w, 's> {
+    world: &'w mut DiscreteCollisionWorld,
+    shapes: &'w Extensions<'s>,
+}
+impl ActionContext<'_, '_> {
+    pub fn body_mut(&mut self, handle: BodyHandle) -> Result<&mut RigidBody, InvalidArgument> {
+        let i = self.world.objects.index(handle)?;
+        Ok(&mut self.world.objects.solver_parts().0[i])
+    }
+    pub fn ray_test(&self, from: Vec3, to: Vec3, filter: [i16; 2]) -> Option<WorldHit> {
+        self.shapes.ray(self.world, from, to, filter)
+    }
+    pub fn objects(&self) -> &crate::world_objects::WorldObjects {
+        &self.world.objects
+    }
+}
+
+type Callback<'a> = Box<dyn FnMut(&mut ActionContext<'_, '_>, f32) + 'a>;
+enum Attachment<'a> {
+    Custom(ActionId, Callback<'a>),
     Sensor(GhostObject),
     Character(Box<KinematicCharacterController>),
     Vehicle(RaycastVehicle),
 }
-impl Attachment {
+impl Attachment<'_> {
     fn ghost(&self) -> Option<&GhostObject> {
         match self {
             Self::Sensor(g) => Some(g),
             Self::Character(c) => Some(c.ghost()),
-            Self::Vehicle(_) => None,
+            Self::Vehicle(_) | Self::Custom(..) => None,
         }
     }
     fn ghost_mut(&mut self) -> Option<&mut GhostObject> {
         match self {
             Self::Sensor(g) => Some(g),
             Self::Character(c) => Some(c.ghost_mut()),
-            Self::Vehicle(_) => None,
+            Self::Vehicle(_) | Self::Custom(..) => None,
         }
     }
 }
 
-struct RegisteredAction {
-    handle: BodyHandle,
-    action: Attachment,
+struct RegisteredAction<'a> {
+    handle: Option<BodyHandle>,
+    action: Attachment<'a>,
     prior_activation: Option<ActivationState>,
 }
 
 /// Use the default Constraint enum for mixed built-in joints, or provide a
 /// custom TypedConstraint type with stable body indices for its lifetime.
-pub struct ActionWorld<const CONTINUOUS: bool, C = Constraint> {
+pub struct ActionWorld<'a, const CONTINUOUS: bool, C = Constraint> {
     collision: DiscreteCollisionWorld,
     state: DynamicsState,
     clock: StepClock,
     constraints: Vec<C>,
     suppressed: Vec<bool>,
-    actions: Vec<RegisteredAction>,
+    actions: Vec<RegisteredAction<'a>>,
+    next_action: u64,
+    extensions: Extensions<'a>,
     ghost_dispatcher: CollisionDispatcher,
     ccd: Vec<Ccd>,
     pub allowed_penetration: f32,
     toi: f32,
 }
-impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
+impl<'a, const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<'a, CONTINUOUS, C> {
     pub fn new(policy: DbvtPolicy) -> Self {
         Self {
             collision: DiscreteCollisionWorld::public(policy),
@@ -69,12 +97,15 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
             constraints: Vec::new(),
             suppressed: Vec::new(),
             actions: Vec::new(),
+            next_action: 0,
+            extensions: Extensions::default(),
             ghost_dispatcher: CollisionDispatcher::new(),
             ccd: Vec::new(),
             allowed_penetration: 0.04,
             toi: 1.,
         }
     }
+    /// 基本形状のワールド。拡張形状の照会には shape、ray_test、extended_manifolds を使う。
     pub fn collision(&self) -> &DiscreteCollisionWorld {
         &self.collision
     }
@@ -96,6 +127,28 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
         self.ccd.push(Ccd::default());
         self.sync_overlaps();
         Ok(body)
+    }
+    /// desc の shape_kind と shape_params は shape で置き換える。
+    pub fn create_shaped_body(
+        &mut self,
+        desc: BodyDesc,
+        shape: CollisionShape<'a>,
+    ) -> Result<BodyHandle, InvalidArgument> {
+        let body = self.extensions.create(&mut self.collision, desc, shape)?;
+        self.ccd.push(Ccd::default());
+        self.sync_overlaps();
+        Ok(body)
+    }
+    pub fn shape(&self, body: BodyHandle) -> Result<CollisionShape<'a>, InvalidArgument> {
+        Ok(self
+            .extensions
+            .shape(&self.collision, self.collision.objects.index(body)?))
+    }
+    pub fn extended_manifolds(&self) -> impl Iterator<Item = ([BodyHandle; 2], &Contacts)> {
+        self.extensions.manifolds(&self.collision)
+    }
+    pub fn ray_test(&self, from: Vec3, to: Vec3, filter: [i16; 2]) -> Option<WorldHit> {
+        self.extensions.ray(&self.collision, from, to, filter)
     }
     pub fn body_mut(&mut self, body: BodyHandle) -> Result<&mut RigidBody, InvalidArgument> {
         let i = self.collision.objects.index(body)?;
@@ -159,17 +212,42 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
         }
         Some(c)
     }
-    fn attachment(&self, body: BodyHandle) -> Option<&Attachment> {
+    fn attachment(&self, body: BodyHandle) -> Option<&Attachment<'a>> {
         self.actions
             .iter()
-            .find(|entry| entry.handle == body)
+            .find(|entry| entry.handle == Some(body))
             .map(|entry| &entry.action)
     }
-    fn attachment_mut(&mut self, body: BodyHandle) -> Option<&mut Attachment> {
+    fn attachment_mut(&mut self, body: BodyHandle) -> Option<&mut Attachment<'a>> {
         self.actions
             .iter_mut()
-            .find(|entry| entry.handle == body)
+            .find(|entry| entry.handle == Some(body))
             .map(|entry| &mut entry.action)
+    }
+    /// 車両・キャラクターと同じ登録順で毎サブステップ実行する。
+    pub fn add_action(
+        &mut self,
+        action: impl FnMut(&mut ActionContext<'_, '_>, f32) + 'a,
+    ) -> ActionId {
+        let id = ActionId(self.next_action);
+        self.next_action += 1;
+        self.actions.push(RegisteredAction {
+            handle: None,
+            action: Attachment::Custom(id, Box::new(action)),
+            prior_activation: None,
+        });
+        id
+    }
+    pub fn remove_custom_action(&mut self, id: ActionId) -> bool {
+        let Some(i) = self
+            .actions
+            .iter()
+            .position(|entry| matches!(entry.action,Attachment::Custom(k,_) if k==id))
+        else {
+            return false;
+        };
+        self.actions.swap_remove(i);
+        true
     }
     pub fn add_vehicle(
         &mut self,
@@ -181,7 +259,7 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
             return Err(InvalidArgument);
         }
         self.actions.push(RegisteredAction {
-            handle: chassis,
+            handle: Some(chassis),
             action: Attachment::Vehicle(vehicle),
             prior_activation: None,
         });
@@ -211,6 +289,9 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
         step_height: f32,
     ) -> Result<(), InvalidArgument> {
         let i = self.collision.objects.index(body)?;
+        if !matches!(self.shape(body)?, CollisionShape::Convex(_)) {
+            return Err(InvalidArgument);
+        }
         let key = self.collision.proxy_by_body[i];
         self.register_ghost(
             body,
@@ -223,7 +304,7 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
     fn register_ghost(
         &mut self,
         body: BodyHandle,
-        action: Attachment,
+        action: Attachment<'a>,
     ) -> Result<(), InvalidArgument> {
         let i = self.collision.objects.index(body)?;
         if self.attachment(body).is_some() {
@@ -235,7 +316,7 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
         obj.activation
             .force_activation_state(ActivationState::DisableDeactivation);
         self.actions.push(RegisteredAction {
-            handle: body,
+            handle: Some(body),
             action,
             prior_activation,
         });
@@ -272,16 +353,16 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
         to: Vec3,
         filter: [i16; 2],
     ) -> Option<crate::raycast::RayHit> {
-        use crate::raycast::{Ray, RayShape};
+        use crate::raycast::Ray;
         let world = &self.collision;
         let mut closest = None;
         let mut limit = 1.;
         self.ghost(body)?
             .ray_test(world.broadphase.states(), filter, from, to, |key, a, b| {
                 let i = world.broadphase.owner(key);
-                let shape = RayShape::Primitive(world.objects.data()[i].shape);
+                let shape = self.extensions.shape(world, i);
                 let t = world.objects.bodies()[i].snapshot().world;
-                if let Some(hit) = Ray::new(a, b).ray_test_single(shape, t) {
+                if let Some(hit) = extended::cast_ray(Ray::new(a, b), shape, t) {
                     if hit.fraction < limit {
                         limit = hit.fraction;
                         closest = Some(crate::raycast::RayHit {
@@ -298,7 +379,11 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
     }
 
     pub fn remove_action(&mut self, body: BodyHandle) -> bool {
-        let Some(i) = self.actions.iter().position(|entry| entry.handle == body) else {
+        let Some(i) = self
+            .actions
+            .iter()
+            .position(|entry| entry.handle == Some(body))
+        else {
             return false;
         };
         let RegisteredAction {
@@ -350,7 +435,7 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
         }
     }
     pub fn detect(&mut self) {
-        self.collision.perform_discrete_collision_detection();
+        self.extensions.detect(&mut self.collision);
         self.sync_overlaps();
     }
 
@@ -362,12 +447,25 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
         } in &mut self.actions
         {
             let world = &mut self.collision;
-            let i = world.objects.index(*body).expect("registered action");
+            let index = || {
+                world
+                    .objects
+                    .index(body.expect("attached body"))
+                    .expect("registered action")
+            };
             match action {
+                Attachment::Custom(_, callback) => callback(
+                    &mut ActionContext {
+                        world,
+                        shapes: &self.extensions,
+                    },
+                    dt,
+                ),
                 Attachment::Sensor(_) => {}
                 Attachment::Character(controller) => {
+                    let i = index();
                     let mut objects = world.objects.dispatch_objects();
-                    controller.update_action(
+                    controller.update_with_shapes(
                         &mut CharacterWorld {
                             objects: &mut objects,
                             states: world.broadphase.states(),
@@ -375,12 +473,15 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
                             allowed_penetration: self.allowed_penetration,
                         },
                         dt,
+                        &self.extensions.shapes,
                     );
                     let t = objects[i].contact.world;
                     world.objects.solver_parts().0[i].set_world_transform(t);
                     world.objects.data[i].motion.set_world_transform(t);
                 }
-                Attachment::Vehicle(vehicle) => update_vehicle(vehicle, world, i, dt),
+                Attachment::Vehicle(vehicle) => {
+                    update_vehicle(vehicle, world, &self.extensions, index(), dt)
+                }
             }
         }
     }
@@ -402,21 +503,32 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
         }
         for _ in 0..step.executed {
             if CONTINUOUS {
-                self.collision.update_aabbs();
+                self.extensions.update_aabbs(&mut self.collision);
             }
             self.collision.objects.predict_unconstraint_motion(step.dt);
             self.detect();
             let (bodies, objects, _, pairs, manifolds) = self.collision.dynamics_parts();
             self.state.solve_registered(
                 (bodies, objects, &mut self.constraints, pairs, manifolds),
+                self.extensions.contacts(),
                 step.dt,
                 &mut observe,
             )?;
             if CONTINUOUS {
-                self.toi = ccd::calculate_time_of_impacts(&mut self.collision, step.dt, &self.ccd);
+                self.toi = ccd::calculate_time_of_impacts(
+                    &mut self.collision,
+                    step.dt,
+                    &self.ccd,
+                    &self.extensions,
+                );
                 self.sync_overlaps();
             }
-            ccd::integrate(&mut self.collision, step.dt * self.toi, &self.ccd);
+            ccd::integrate(
+                &mut self.collision,
+                step.dt * self.toi,
+                &self.ccd,
+                &self.extensions,
+            );
             self.update_actions(step.dt);
             self.collision
                 .objects
@@ -438,6 +550,7 @@ impl<const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<CONTINUOUS, C> {
 fn update_vehicle(
     vehicle: &mut RaycastVehicle,
     world: &mut DiscreteCollisionWorld,
+    extensions: &Extensions<'_>,
     i: usize,
     dt: f32,
 ) {
@@ -456,7 +569,7 @@ fn update_vehicle(
                     .apply(c.direction)
                     .scale(c.rest_length + c.radius),
             );
-            let hit = world.ray_test(from, to, [1, -1])?;
+            let hit = extensions.ray(world, from, to, [1, -1])?;
             let target = world.objects.index(hit.body).ok()?;
             Some(ClosestHit {
                 hit: RayHit {

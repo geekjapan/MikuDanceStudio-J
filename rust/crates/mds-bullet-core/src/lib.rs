@@ -9,6 +9,7 @@ mod core;
 
 pub use core::*;
 
+pub mod broadphase;
 pub mod bvh;
 pub mod raycast;
 

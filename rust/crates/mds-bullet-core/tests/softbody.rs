@@ -689,3 +689,73 @@ fn hulls_and_ellipsoids() {
     }
     assert!(reference.next().is_none());
 }
+
+#[test]
+fn cluster_contacts() {
+    use mds_bullet_core::{
+        body::{BodyInit, RigidBody},
+        math::Transform,
+        narrowphase::Collider,
+        softbody::{ClusterJoint, ContactTarget},
+    };
+    let mut reference = include_str!("fixtures/softbody-cluster-contact.txt").lines();
+    let points: Vec<_> = (0..8)
+        .map(|i| Vec3([(i >> 2) as f32, ((i >> 1) & 1) as f32, (i & 1) as f32]))
+        .collect();
+    for s in 0..3 {
+        let mut bodies = Vec::new();
+        for i in 0..if s == 2 { 1 } else { 2 } {
+            let mut b = SoftBody::from_convex_hull(&points).unwrap();
+            let k = i as f32;
+            b.transform(Transform {
+                origin: Vec3([k * if s == 0 { 0.95 } else { 0.85 }, k * 0.1, k * 0.2]),
+                ..Transform::IDENTITY
+            });
+            b.generate_clusters(1, 100);
+            bodies.push(b);
+        }
+        let mut rigids = [RigidBody::new(BodyInit {
+            mass: 0.,
+            local_inertia: Vec3::ZERO,
+            linear_damping: 0.,
+            angular_damping: 0.,
+            center_of_mass: Transform {
+                origin: Vec3([1.75, 0.5, 0.5]),
+                ..Transform::IDENTITY
+            },
+        })];
+        bodies[0].set_velocity(Vec3([1., 0.2, 0.1]));
+        for t in 0..5 {
+            for b in &mut bodies {
+                b.predict_motion(1. / 60., Vec3::ZERO);
+            }
+            let target = if s == 2 {
+                ContactTarget::Rigid(0, Collider::Primitive(Shape::Sphere { radius: 0.625 }))
+            } else {
+                ContactTarget::Cluster(1, 0)
+            };
+            let contact = ClusterJoint::contact(&bodies, &rigids, (0, 0), target);
+            assert_eq!(
+                format!("contacts {}", contact.as_slice().len()),
+                reference.next().unwrap(),
+                "{s} {t}"
+            );
+            ClusterJoint::solve(contact.as_slice(), &mut bodies, &mut rigids);
+            for b in &mut bodies {
+                b.solve_constraints();
+                b.update_normals();
+                assert_eq!(
+                    format!(
+                        "{s} {t} {} {} {} {:016x}",
+                        b.nodes().len(),
+                        b.links().len(),
+                        b.faces().len(),
+                        state_hash(b)
+                    ),
+                    reference.next().unwrap()
+                );
+            }
+        }
+    }
+    assert!(reference.next().is_none());
+}

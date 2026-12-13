@@ -110,6 +110,7 @@ pub struct ClusterJoint {
     endpoints: [JointBody; 2],
     references: [Vec3; 2],
     angular: bool,
+    contact: Option<Contact>,
     pub settings: JointSettings,
     /// Optional speed controller for angular joints.
     pub speed: Option<fn(f32) -> f32>,
@@ -141,6 +142,7 @@ impl ClusterJoint {
             endpoints,
             references,
             angular: matches!(kind, JointType::Angular { .. }),
+            contact: None,
             settings: JointSettings::default(),
             speed: None,
         }
@@ -159,7 +161,16 @@ impl ClusterJoint {
         let states = self.endpoints.map(|id| id.state(bodies, rigids));
         let mut offsets = self.references;
         let mut drift;
-        let terms = if self.angular {
+        let terms = if let Some(c) = self.contact {
+            drift = c
+                .normal
+                .scale(c.depth)
+                .scale(self.settings.erp)
+                .scale(1. / dt);
+            std::array::from_fn(|i| {
+                rigid::mass_matrix(states[i].inverse_mass, states[i].inertia, offsets[i])
+            })
+        } else if self.angular {
             for (axis, state) in offsets.iter_mut().zip(states) {
                 *axis = state.frame.basis.apply(*axis);
             }
@@ -234,7 +245,18 @@ impl ClusterJoint {
                     let speed = v.dot(x);
                     v.sub(x.scale(p.joint.speed.map_or(speed, |control| control(speed))))
                 } else {
-                    a.velocity(x).sub(b.velocity(y))
+                    let relative = a.velocity(x).sub(b.velocity(y));
+                    if let Some(c) = p.joint.contact {
+                        let speed = relative.dot(c.normal);
+                        if speed < 0. {
+                            let normal = c.normal.scale(speed);
+                            normal.add(relative.sub(normal).scale(c.friction))
+                        } else {
+                            Vec3::ZERO
+                        }
+                    } else {
+                        relative
+                    }
                 };
                 let j = p
                     .matrix
@@ -255,5 +277,168 @@ impl Prepared<'_> {
             let r = (!self.joint.angular).then_some(self.offsets[i]);
             id.apply(bodies, rigids, kind, r, if i == 0 { j.negate() } else { j });
         }
+    }
+}
+
+use crate::{
+    gjk_epa::{self, QueryResult, SupportMap},
+    narrowphase::Collider,
+};
+
+#[derive(Clone, Copy, Debug)]
+struct Contact {
+    normal: Vec3,
+    depth: f32,
+    friction: f32,
+}
+
+#[derive(Clone, Copy)]
+enum Support<'a> {
+    Cluster(&'a SoftBody, &'a [usize]),
+    Rigid(Collider<'a>),
+}
+
+impl SupportMap for Support<'_> {
+    fn margin(self) -> f32 {
+        match self {
+            Self::Cluster(..) => 0.,
+            Self::Rigid(c) => c.margin(),
+        }
+    }
+    fn support(self, direction: Vec3, with_margin: bool) -> Vec3 {
+        match self {
+            Self::Rigid(c) => c.support(direction, with_margin),
+            Self::Cluster(body, ids) => {
+                // Preserve the unnormalized direction and first support on ties.
+                let mut best = body.nodes[ids[0]].position;
+                let mut dot = direction.dot(best);
+                for &i in &ids[1..] {
+                    let x = body.nodes[i].position;
+                    let value = direction.dot(x);
+                    if value > dot {
+                        best = x;
+                        dot = value;
+                    }
+                }
+                best
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ContactTarget<'a> {
+    Cluster(usize, usize),
+    Rigid(usize, Collider<'a>),
+}
+
+impl ClusterJoint {
+    /// Generate a one-step contact from a broadphase pair. Recreate contacts
+    /// after prediction each step, retaining only permanent joints between steps.
+    pub fn contact(
+        bodies: &[SoftBody],
+        rigids: &[RigidBody],
+        (i, k): (usize, usize),
+        target: ContactTarget<'_>,
+    ) -> Option<Self> {
+        let a = &bodies[i];
+        let ca = &a.clusters[k];
+        if !ca.collide {
+            return None;
+        }
+        let (endpoint, shape, transform, guess, margin, friction, erp, split) = match target {
+            ContactTarget::Cluster(j, l) => {
+                let b = &bodies[j];
+                let cb = &b.clusters[l];
+                if !cb.collide || (i == j && ca.connected(cb)) {
+                    return None;
+                }
+                (
+                    JointBody::Cluster(j, l),
+                    Support::Cluster(b, cb.indices()),
+                    Transform::IDENTITY,
+                    ca.frame.origin.sub(cb.frame.origin),
+                    a.config.margin + b.config.margin,
+                    a.config.dynamic_friction.min(b.config.dynamic_friction),
+                    a.config
+                        .cluster_soft_hardness
+                        .max(b.config.cluster_soft_hardness),
+                    (a.config.cluster_soft_split + b.config.cluster_soft_split) * 0.5,
+                )
+            }
+            ContactTarget::Rigid(j, collider) => {
+                let body = &rigids[j];
+                let s = body.snapshot();
+                let fixed = s.is_static || s.is_kinematic;
+                if (fixed && ca.contains_anchor) || a.collision_disabled(j) {
+                    return None;
+                }
+                let (erp, split) = if fixed {
+                    (
+                        a.config.cluster_kinetic_hardness,
+                        a.config.cluster_kinetic_split,
+                    )
+                } else {
+                    (
+                        a.config.cluster_rigid_hardness,
+                        a.config.cluster_rigid_split,
+                    )
+                };
+                (
+                    JointBody::Rigid(j),
+                    Support::Rigid(collider),
+                    s.interpolation_world,
+                    Vec3([1., 0., 0.]),
+                    a.config.margin + collider.margin(),
+                    a.config.dynamic_friction.min(body.contact_body().friction),
+                    erp,
+                    split,
+                )
+            }
+        };
+        let shapes = [Support::Cluster(a, ca.indices()), shape];
+        let transforms = [Transform::IDENTITY, transform];
+        let solution = match gjk_epa::distance(shapes, transforms, guess) {
+            QueryResult::Success(s) => s,
+            QueryResult::Failure(_) => match gjk_epa::penetration(shapes, transforms, guess, false)
+            {
+                QueryResult::Success(s) => s,
+                QueryResult::Failure(_) => return None,
+            },
+        };
+        if solution.distance >= margin || solution.normal.length2() == 0. {
+            return None;
+        }
+        let normal = solution.normal.normalize();
+        let endpoints = [JointBody::Cluster(i, k), endpoint];
+        let states = endpoints.map(|id| id.state(bodies, rigids));
+        let references = std::array::from_fn(|i| solution.witnesses[i].sub(states[i].frame.origin));
+        let relative = states[0]
+            .velocity(references[0])
+            .sub(states[1].velocity(references[1]));
+        let speed = relative.dot(normal);
+        let tangent = relative.sub(normal.scale(speed));
+        let friction = if tangent.length2() < -speed * friction {
+            1.
+        } else {
+            friction
+        };
+        let contact = Contact {
+            normal,
+            depth: solution.distance - margin,
+            friction,
+        };
+        Some(Self {
+            endpoints,
+            references,
+            angular: false,
+            contact: Some(contact),
+            settings: JointSettings {
+                erp,
+                cfm: 1.,
+                split,
+            },
+            speed: None,
+        })
     }
 }

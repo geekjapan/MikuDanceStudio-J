@@ -94,6 +94,11 @@ impl SoftBody {
             matrix: Basis::IDENTITY,
         });
     }
+    pub(super) fn collision_disabled(&self, body: usize) -> bool {
+        self.anchors
+            .iter()
+            .any(|a| a.body == body && a.disable_collision)
+    }
     pub fn clear_anchors(&mut self) {
         self.anchors.clear();
     }
@@ -118,11 +123,7 @@ impl SoftBody {
         cache: &mut SparseSdf,
         candidates: impl IntoIterator<Item = usize>,
     ) {
-        if self
-            .anchors
-            .iter()
-            .any(|a| a.body == body && a.disable_collision)
-        {
+        if self.collision_disabled(body) {
             return;
         }
         let rigid = &rigids[body];

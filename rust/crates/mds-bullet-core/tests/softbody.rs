@@ -437,3 +437,82 @@ fn anchors_and_rigid_contacts() {
     }
     assert!(reference.next().is_none());
 }
+
+#[test]
+fn vertex_face_pairs() {
+    use mds_bullet_core::softbody::VertexFacePair;
+    let mut reference = include_str!("fixtures/softbody-pair.txt").lines();
+    for s in 0..3 {
+        let mut b = SoftBody::default();
+        b.append_node(Vec3([-2., 0., -2.]), if s == 1 { 0. } else { 2. });
+        b.append_node(Vec3([2., 0., -2.]), 1.);
+        b.append_node(Vec3([0., 0., 2.]), 3.);
+        b.append_face([0, 1, 2]);
+        b.config.dynamic_friction = 0.4;
+        let mut a = SoftBody::rope(
+            Vec3([0.2, 0.3, if s == 2 { -2.1 } else { 0.1 }]),
+            Vec3([0.1, 3., 0.1]),
+            0,
+            2,
+        );
+        a.config.position_iterations = 2;
+        a.set_velocity(Vec3([0.4, -1., 0.1]));
+        let mut bodies = [a, b];
+        for t in 0..8 {
+            for b in &mut bodies {
+                b.predict_motion(1. / 60., Vec3::ZERO);
+            }
+            SoftBody::solve_all(
+                &mut bodies,
+                &mut [],
+                [VertexFacePair {
+                    vertex_body: 0,
+                    vertex: 0,
+                    face_body: 1,
+                    face: 0,
+                }],
+            );
+            for b in &mut bodies {
+                b.update_normals();
+                assert_eq!(
+                    format!(
+                        "{s} {t} {} {} {} {:016x}",
+                        b.nodes().len(),
+                        b.links().len(),
+                        b.faces().len(),
+                        state_hash(b)
+                    ),
+                    reference.next().unwrap()
+                );
+            }
+        }
+    }
+    assert!(reference.next().is_none());
+}
+
+#[test]
+fn rays() {
+    let body = SoftBody::patch(
+        [
+            Vec3([-2., 4., 1.]),
+            Vec3([3., 2., -1.]),
+            Vec3([-3., 3., 5.]),
+            Vec3([1., 5., 5.]),
+        ],
+        [5, 4],
+        3,
+        true,
+    )
+    .unwrap();
+    let mut output = String::new();
+    for i in -3..=3 {
+        for j in 0..=5 {
+            let at = |y| Vec3([i as f32 + 0.1, y, j as f32 + 0.2]);
+            let (face, t) = body
+                .ray_test(at(6.), at(1.))
+                .map_or((-1, 1.), |h| (h.face as i32, h.fraction));
+            writeln!(output, "{i} {j} {face} {:08x}", t.to_bits()).unwrap();
+        }
+    }
+    assert_eq!(output, include_str!("fixtures/softbody-ray.txt"));
+}

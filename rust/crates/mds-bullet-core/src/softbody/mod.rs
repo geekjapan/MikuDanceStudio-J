@@ -30,3 +30,5 @@ pub use pose::Pose;
 mod cluster;
 pub use cluster::{Cluster, ImpulseKind};
 mod rigid;
+mod surface;
+pub use surface::{RayHit, VertexFacePair};

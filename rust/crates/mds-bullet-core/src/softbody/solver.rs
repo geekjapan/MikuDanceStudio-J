@@ -14,6 +14,7 @@ pub struct Config {
     pub margin: f32,
     pub dynamic_friction: f32,
     pub rigid_hardness: f32,
+    pub soft_hardness: f32,
     pub kinetic_hardness: f32,
     pub anchor_hardness: f32,
     pub pose_matching: f32,
@@ -34,6 +35,7 @@ impl Default for Config {
             margin: 0.25,
             dynamic_friction: 0.2,
             rigid_hardness: 1.,
+            soft_hardness: 1.,
             kinetic_hardness: 0.1,
             anchor_hardness: 0.7,
             pose_matching: 0.,
@@ -121,6 +123,13 @@ impl SoftBody {
     }
     /// Supply the same body indices as append_anchor and collide_rigid.
     pub fn solve_with_rigids(&mut self, rigids: &mut [crate::body::RigidBody]) {
+        self.solve_contacts(rigids, |_| {});
+    }
+    pub(super) fn solve_contacts(
+        &mut self,
+        rigids: &mut [crate::body::RigidBody],
+        mut soft: impl FnMut(&mut Self),
+    ) {
         self.prepare_anchors(rigids);
         self.apply_clusters(super::ImpulseKind::Velocity);
         let cfg = self.config;
@@ -136,6 +145,7 @@ impl SoftBody {
         if cfg.position_iterations > 0 {
             for _ in 0..cfg.position_iterations {
                 self.solve_rigid_constraints(rigids);
+                soft(self);
                 self.static_solve(1);
             }
             let k = inv_dt * (1. - cfg.damping);

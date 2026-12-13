@@ -33,8 +33,8 @@ HOOKS = {
          '\n        crate::observer::algorithm_free(key.0);', 'after'),
     ),
     'discrete_collision_world.rs': (
-        ('        if let Some(key) = self.proxy_by_body.pop() {',
-         '\n            crate::observer::unregister(self.broadphase.owner(key));', 'after'),
+        ('        let key = self.proxy_by_body.swap_remove(i);',
+         '\n        crate::observer::unregister(self.broadphase.owner(key));', 'after'),
     ),
     'mmd_collision_world.rs': (
         ('        let key = self.proxy_by_body.swap_remove(index);',

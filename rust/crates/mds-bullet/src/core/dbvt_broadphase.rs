@@ -268,6 +268,10 @@ impl DbvtBroadphase {
         self.proxy(key).requested
     }
 
+    pub(crate) fn set_owner(&mut self, key: ProxyKey, owner: usize) {
+        self.proxy_mut(key).owner = owner;
+    }
+
     pub fn owner(&self, key: ProxyKey) -> usize {
         self.proxy(key).owner
     }

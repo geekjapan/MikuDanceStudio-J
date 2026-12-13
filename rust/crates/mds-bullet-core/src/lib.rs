@@ -9,6 +9,7 @@ mod core;
 
 pub use core::*;
 
+pub mod bvh;
 pub mod raycast;
 
 mod mmd_step_clock;

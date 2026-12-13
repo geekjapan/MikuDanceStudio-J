@@ -56,6 +56,33 @@ pub struct Aabb {
 }
 
 impl Aabb {
+    pub(crate) fn ray_intersects(
+        self,
+        from: Vec3,
+        inverse: Vec3,
+        signs: [usize; 3],
+        lambda_max: f32,
+        aabb: Self,
+    ) -> bool {
+        let bounds = [self.min.add(aabb.min), self.max.add(aabb.max)];
+        let mut lo = (bounds[signs[0]].0[0] - from.0[0]) * inverse.0[0];
+        let mut hi = (bounds[1 - signs[0]].0[0] - from.0[0]) * inverse.0[0];
+        for i in 1..3 {
+            let l = (bounds[signs[i]].0[i] - from.0[i]) * inverse.0[i];
+            let h = (bounds[1 - signs[i]].0[i] - from.0[i]) * inverse.0[i];
+            if lo > h || l > hi {
+                return false;
+            }
+            if l > lo {
+                lo = l;
+            }
+            if h < hi {
+                hi = h;
+            }
+        }
+        lo < lambda_max && hi > 0.0
+    }
+
     pub fn merge(self, rhs: Self) -> Self {
         Self {
             min: Vec3(std::array::from_fn(|i| {
@@ -719,25 +746,7 @@ impl Dbvt {
         mut process: impl FnMut(ProxyKey) -> bool,
     ) {
         self.query(
-            |v| {
-                let bounds = [v.min.add(aabb.min), v.max.add(aabb.max)];
-                let mut lo = (bounds[signs[0]].0[0] - from.0[0]) * inverse.0[0];
-                let mut hi = (bounds[1 - signs[0]].0[0] - from.0[0]) * inverse.0[0];
-                for i in 1..3 {
-                    let l = (bounds[signs[i]].0[i] - from.0[i]) * inverse.0[i];
-                    let h = (bounds[1 - signs[i]].0[i] - from.0[i]) * inverse.0[i];
-                    if lo > h || l > hi {
-                        return false;
-                    }
-                    if l > lo {
-                        lo = l;
-                    }
-                    if h < hi {
-                        hi = h;
-                    }
-                }
-                lo < lambda_max && hi > 0.0
-            },
+            |v| v.ray_intersects(from, inverse, signs, lambda_max, aabb),
             &mut |key| {
                 process(key);
             },

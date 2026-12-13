@@ -755,7 +755,10 @@ fn key(l: &Live) -> (bool, i32, String) {
 /// A reader of the texture names a file at `file` stores (relative to its folder, `\` or `/`).
 fn beside(file: &Path) -> impl FnMut(&str) -> Option<Vec<u8>> + '_ {
     let folder = file.parent().unwrap_or(Path::new("."));
-    move |name| std::fs::read(effect_file(folder, name)).ok()
+    move |name| {
+        let read = |n: &str| std::fs::read(effect_file(folder, n)).ok();
+        crate::scene::texture_lookup(name, crate::scene::is_pmd(file), read)
+    }
 }
 
 /// Shared toon files are application data, independently of the object's folder.

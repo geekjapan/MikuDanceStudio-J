@@ -9,6 +9,45 @@ mod portable;
 #[cfg(windows)]
 mod windows;
 
+/// Win32 の ConvertAnsiToWide に渡していた NUL 終端の文字列を復元する。
+/// 起動前は CRT の既定ロケール、それ以降はレンダラーの候補順で再試行する。
+/// Windows 以外では日本語版の CP932 を使う。戻り値は終端を除いた UTF-16 単位数。
+pub fn ansi_to_wide(source: &[u8], dest: &mut [u16], startup: bool) -> usize {
+    let Some(first) = dest.first_mut() else {
+        return 0;
+    };
+    *first = 0;
+    let source = source.split(|&b| b == 0).next().unwrap_or_default();
+    if source.is_empty() {
+        return 0;
+    }
+    #[cfg(windows)]
+    windows::decode(source, dest, startup);
+    #[cfg(not(windows))]
+    {
+        let _ = startup;
+        let text = mds_formats::text::decode_sjis(source);
+        copy_wide(dest, text.encode_utf16());
+    }
+    dest.iter().position(|&w| w == 0).unwrap_or(dest.len())
+}
+
+fn copy_wide(dest: &mut [u16], words: impl Iterator<Item = u16>) {
+    let mut n = 0;
+    for w in words.take(dest.len() - 1) {
+        dest[n] = w;
+        n += 1;
+    }
+    dest[n] = 0;
+}
+
+/// PMD のトゥーン欄のバイト列を旧版のファイル検索用の名前に戻す。
+pub fn legacy_toon_name(text: &str) -> String {
+    let mut words = [0; 256];
+    let n = ansi_to_wide(&control_bytes(text, 255), &mut words, false);
+    String::from_utf16_lossy(&words[..n])
+}
+
 /// 空文字では変換先を変更しない。失敗時の途中まで書かれたバイトも PMM に残る。
 pub(super) fn wide_to_sjis(text: &str, dest: &mut [u8]) {
     let text = text.split_once('\0').map_or(text, |(head, _)| head);
@@ -138,5 +177,32 @@ mod tests {
         let mut dest = *b"abcdefgh";
         wide_to_sjis("Aゔ😀", &mut dest);
         assert_eq!(&dest, b"\0bcdefgh");
+    }
+}
+
+#[cfg(test)]
+mod ansi_tests {
+    use super::*;
+    #[test]
+    fn empty_startup_and_truncated_input() {
+        let mut buf = [0x5555; 32];
+        assert_eq!(ansi_to_wide(b"", &mut buf, false), 0);
+        assert_eq!(buf[..2], [0, 0x5555]);
+        assert_eq!(ansi_to_wide(b"model.pmx\0later", &mut buf, true), 9);
+        assert_eq!(String::from_utf16(&buf[..9]).unwrap(), "model.pmx");
+        assert_eq!(buf[9], 0);
+        assert_eq!(ansi_to_wide(b"abcdef", &mut buf[..3], false), 2);
+        assert_eq!(&buf[..3], &[97, 98, 0]);
+        assert_eq!(ansi_to_wide(b"x", &mut [], true), 0);
+        assert_eq!(ansi_to_wide(b"x", &mut buf[..1], true), 0);
+        assert_eq!(buf[0], 0);
+        assert_eq!(legacy_toon_name("toon01.bmp"), "toon01.bmp");
+    }
+    #[test]
+    #[cfg(not(windows))]
+    fn japanese_ansi_uses_the_original_code_page() {
+        let mut buf = [0; 8];
+        assert_eq!(ansi_to_wide(&[0x8f, 0x89, 0x89, 0xb9], &mut buf, false), 2);
+        assert_eq!(String::from_utf16(&buf[..2]).unwrap(), "初音");
     }
 }

@@ -128,6 +128,19 @@ impl<T> Pool<T> {
         let n = self.size(b)?;
         Some(&mut self.data[b.start..b.start + n])
     }
+    /// gim_realloc の確保、短い方の長さだけコピー、解放という順序を保つ。
+    /// 新しい領域を確保できない場合、元のブロックは引き続き有効。
+    pub fn reallocate(&mut self, b: Block, count: usize) -> Option<Block>
+    where
+        T: Copy,
+    {
+        let copy = self.size(b)?.min(count);
+        let new = self.allocate(count)?;
+        self.data.copy_within(b.start..b.start + copy, new.start);
+        self.free(b);
+        Some(new)
+    }
+
     pub fn free(&mut self, b: Block) -> bool {
         let Some(n) = self.size(b) else { return false };
         self.sizes[b.start] = (0, 0);

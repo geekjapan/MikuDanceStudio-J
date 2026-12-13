@@ -174,3 +174,19 @@ fn replay(inputs: &str, native: &str, output_variable: &str) {
     );
     assert!(!inputs.is_empty());
 }
+
+#[test]
+fn point_distance_tracks_both_margins() {
+    let sphere = Shape::Sphere { radius: 2. };
+    let pose = Transform {
+        origin: Vec3([3., 4., 1.]),
+        ..Transform::IDENTITY
+    };
+    for (x, expected) in [(4., -1.25), (5.25, 0.), (7., 1.75)] {
+        let point = Vec3([x, 4., 1.]);
+        assert_eq!(
+            gjk_epa::signed_distance_to_point(sphere, pose, point, 0.25),
+            expected
+        );
+    }
+}

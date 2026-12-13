@@ -133,6 +133,7 @@ pub struct BodySnapshot {
 
 /// Altered translation of the supported-target btRigidBody numeric operations.
 /// Sleeping, activation, motion states and world registration are outside this kernel.
+#[derive(Clone)]
 pub struct RigidBody {
     state: BodySnapshot,
     linear_factor: Vec3,

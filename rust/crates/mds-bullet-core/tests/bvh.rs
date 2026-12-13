@@ -115,3 +115,44 @@ fn refit_and_packed_ids() {
         assert!(hits(&b, origin).is_empty());
     }
 }
+
+#[test]
+fn serialized_native_words_and_round_trip() {
+    use mds_bullet_core::bvh::BvhLayout::*;
+    // 旧 56cc6c79 Linux x64 のバッファの FNV-1a。非量子化時は未初期化の
+    // m_bvhQuantization をゼロに揃える。ノード、部分木、ヘッダーはすべて比較対象。
+    let hashes = [
+        0x41627e73b16d0888,
+        0x96b737952c5d4844,
+        0x04b8dc77d4a58868,
+        0xb0f3432ef316b102,
+    ];
+    for (i, hash) in hashes.into_iter().enumerate() {
+        let mut bvh = OptimizedBvh::build(&mesh(), i & 1 != 0, bounds(10.));
+        bvh.set_traversal(Traversal::CacheFriendly);
+        let big = i & 2 != 0;
+        let native = bvh.serialize(Generic64, big);
+        let actual = native.iter().fold(0xcbf29ce484222325_u64, |n, &b| {
+            (n ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+        assert_eq!(actual, hash);
+        for layout in [Generic32, Generic64, Aligned32, Aligned64] {
+            let bytes = bvh.serialize(layout, big);
+            let tree = OptimizedBvh::deserialize(&bytes, layout, big).unwrap();
+            assert_eq!(tree.serialize(layout, big), bytes);
+            assert!(OptimizedBvh::deserialize(&bytes[..bytes.len() - 1], layout, big).is_none());
+        }
+    }
+}
+
+#[test]
+fn invalid_tree_layout_is_rejected() {
+    use mds_bullet_core::bvh::BvhLayout::Generic64;
+    let mut bytes = OptimizedBvh::build(&mesh(), true, bounds(10.)).serialize(Generic64, false);
+    for offset in [60, 240, 248 + 12, 248 + 16 + 12] {
+        let saved = bytes.clone();
+        bytes[offset..offset + 4].copy_from_slice(&i32::MIN.to_le_bytes());
+        assert!(OptimizedBvh::deserialize(&bytes, Generic64, false).is_none());
+        bytes = saved;
+    }
+}

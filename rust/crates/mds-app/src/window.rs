@@ -11,7 +11,7 @@ use mds_app::viewport::WindowViewport;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
+pub fn run(pmm: Option<PathBuf>, virtual_kinect: bool) -> Result<(), String> {
     let editor = match &pmm {
         Some(path) => Editor::startup(path)?,
         None => Editor::empty(),
@@ -32,6 +32,7 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             install_cjk_font(&cc.egui_ctx);
+            ui::mocap::update(&cc.egui_ctx, |s| s.virtual_kinect = virtual_kinect);
             #[cfg(all(windows, feature = "dxopenni"))]
             ui::mocap::attach_window(cc);
             let root = std::env::current_exe()

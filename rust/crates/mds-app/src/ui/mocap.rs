@@ -13,6 +13,7 @@
 //!   `Data\DxOpenNI.dll` only with the Windows `dxopenni` feature; without it, or when the DLL
 //!   fails, they answer [`UNAVAILABLE`] or the loader's message. [`start_session`] takes any
 //!   [`Sensor`], which is how the tests run a [`mds_kinect::Fake`].
+//!   `--virtual-kinect` 指定時は 291 の入力を [`mds_kinect::VirtualSensor`] に切り替える。
 //! * [`pass`] is `FrameDriver`'s Kinect part (`src/app/frame_driver.cpp:444` to `:517`): the
 //!   tracking probe and `ManageKinectRecordGate`, the stage timer, and `PumpKinectSkeleton`
 //!   (`src/app/oni_skeleton_pump.cpp:471`), whose end of a recording runs [`register_capture`].
@@ -21,7 +22,7 @@
 //! * The overlay (`PrepareFrameTextOverlay`, `src/render/overlay_producers.cpp:162`): the
 //!   countdown digit of stages 1 to 3 and the recording mark of stage 4, drawn as text where the
 //!   C++ draws cells of its sprite sheet. 赤人表示は DLL の深度テクスチャを
-//!   読み取り、旧版の右上の表示領域と UV で描く。画像がないときは描画しない。
+//!   読み取り、旧版の右上の表示領域と UV で描く。仮想入力では深度の代わりに関節を線で結ぶ。
 //!
 //! 標準姿勢はモデルと表示用の骨へ直接反映し、編集フラグ・履歴・キーには触れない。
 //! 停止時は選択スロットを現在フレームへ戻し、録画時だけキー登録後に再評価する。
@@ -78,6 +79,8 @@ pub struct State {
     pub tracking: bool,
     /// `depthDeviceEnabled`: a session runs (menu 291 checked).
     pub kinect: bool,
+    /// このウィンドウの Kinect メニューだけを仮想入力に切り替える。
+    pub virtual_kinect: bool,
     /// `framesPerSecond` (`frame_driver.cpp:370` to `:386`), the start of its one-second window
     /// and the passes counted in it.
     pub fps: i32,
@@ -95,6 +98,7 @@ impl Default for State {
             red_man: true,
             tracking: false,
             kinect: false,
+            virtual_kinect: false,
             fps: 0,
             fps_since_ms: 0,
             fps_frames: 0,
@@ -159,7 +163,11 @@ fn kinect(ctx: &mut Ctx) -> Result<(), String> {
         stop_session(ctx);
         return Ok(());
     }
-    let sensor = open(ctx, None)?;
+    let sensor: Box<dyn Sensor> = if state(&egui).virtual_kinect {
+        Box::new(mds_kinect::VirtualSensor::demo())
+    } else {
+        open(ctx, None)?
+    };
     start_session(ctx, sensor, false)
 }
 
@@ -404,14 +412,19 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let record_gate = st.tracking && Mode::of(ctx) == Mode::Model;
     for &(id, ja, en) in LABELS {
         let (checked, runs) = match id {
-            "menu:291" => (st.kinect, available || st.kinect),
+            "menu:291" => (st.kinect, available || st.virtual_kinect || st.kinect),
             "menu:292" => (st.stage != 0, record_gate),
             "menu:293" => (st.mirror, true),
             "menu:294" => (st.lost_bone, true),
             "menu:295" => (st.red_man, true),
             _ => (false, available),
         };
-        let item = egui::Button::new(help::pick(ui.ctx(), ja, en)).selected(checked);
+        let label = if id == "menu:291" && st.virtual_kinect {
+            help::pick(ui.ctx(), "Kinect（仮想）", "Kinect (virtual)")
+        } else {
+            help::pick(ui.ctx(), ja, en)
+        };
+        let item = egui::Button::new(label).selected(checked);
         if ui.add_enabled(runs && ctx.enabled(id), item).clicked() {
             ctx.run(id);
         }
@@ -513,6 +526,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let dev = device(&egui);
     let st = state(&egui);
     let frame = ctx.editor.current_frame();
+    let mut preview = None;
     let (finished, depth) = dev.with(|d| {
         let Some(live) = d else {
             update(&egui, |s| s.tracking = false);
@@ -566,6 +580,9 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                     }
                 },
             );
+            if st.virtual_kinect && !live.session.from_file && st.tracking && st.red_man && model {
+                preview = Some(capture.joints.clone());
+            }
             st.stage = pump.stage;
             finished = pump.finished.map(|keys| (samples, keys));
         }
@@ -624,6 +641,11 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             shadow,
         );
         painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
+    }
+    if let Some(joints) = preview {
+        for line in red_man(view, &joints) {
+            painter.line_segment(line.map(|p| p / ppp), egui::Stroke::new(2.0, Color32::RED));
+        }
     }
     if let Some(texture) = depth {
         // ui_viewport_refresh.cpp の RightViewportVertices。余白は表示しない。

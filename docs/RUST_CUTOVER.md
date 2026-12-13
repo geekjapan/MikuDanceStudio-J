@@ -24,7 +24,7 @@
 | src/main、app、window、features | mds-app、mds-doc、mds-edit、mds-ops | [UI 入力](RUST_UI_EVENTS.md)、[フレーム状態](RUST_FRAME_STATE.md)、[操作一覧](../tools/ui_inventory/inventory.tsv) |
 | src/io、include/mikudancestudio のファイル配置 | mds-formats、mds-vsq、mds-doc、mds-accessory | [文字変換](RUST_CHARSET.md)、保存と再読込、異常入力 |
 | src/math、model、骨とモーションの構造体 | mds-crtmath、mds-math、mds-pose、mds-scene、mds-skin、mds-kinect | [シーク](RUST_MODEL_SEEK.md)、[演算](../tools/oracle/math.md)、ポーズと変形の記録 |
-| src/physics、recipes/bullet275 | mds-physics、mds-bullet-core、mds-bullet、mds-bullet-sys | [物理の比較](../tools/bullet-replay/README.md)、ワールドと関節、C ABI |
+| src/physics、recipes/bullet275 | mds-physics、mds-bullet-core、mds-bullet、mds-bullet-sys | [物理の比較](../tools/bullet-replay/README.md)、[Bullet の対応表](../rust/crates/mds-bullet-core/PORTING.md)、ワールドと関節、C ABI |
 | src/render、Direct3D のラッパー | mds-render、mds-image、mds-d3d9 | [旧描画の比較と再計算](../tools/renderer-replay/README.md)、golden2 |
 | src/exports、third_party/mmeffect | mds-fx、mds-mme、mds-mmert、mds-shader、mds-vkd3d | [MME の試験対応表](RUST_MME_TEST_PARITY.md)、エフェクトの計画と描画 |
 | src/media、mmdxshow | mds-media、mds-app | [背景画像](RUST_BACKGROUND_PICTURES.md)、[WAV](RUST_WAV_PLAYBACK.md)、AVI のストリーム選択と出力の読み戻し |
@@ -57,10 +57,10 @@ CXX=false bash tools/rust/check.sh
 
 ソース検査は Git のインデックスを対象とする。拡張子とビルド設定名だけでは、
 生成コードや実行時の互換性は判定できない。CI は各ホストで Cargo からビルドする。
-mds-bullet-sys の 2 枚のヘッダーは外部の C 呼び出し元向けの宣言。
+mds-bullet-sys の `mds_bt.h`、`mds_mmd.h`、`Bullet-C-Api.h` は外部の C 呼び出し元向けの宣言。
 シェーダーの検証用ヘッダーがある場合も個別に C11 のヘッダーとして構文検査する。
 製品は Rust の物理コアを直接使う。Bullet のライセンスは配布物に残す。
-vkd3d-shader は C の共有ライブラリで、検証用の C2Rust の実験とは独立している。
+製品に同梱する vkd3d-shader は C の共有ライブラリ。Linux GNU で比較に使う [Rust 版](../rust/ports/vkd3d-shader/README.md)は x86-64 と ARM64 が対象。
 
 ## 旧版を調べる場合
 

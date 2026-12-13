@@ -24,3 +24,18 @@ Prepared native intake uses schema 3 with a version 1 invocation envelope. The o
 `PreparedProgram` owns the output transaction and publication. Its final commit checks every captured physical source, including units excluded from emission. When a filter excludes all units, a successful commit publishes only the complete diagnostic report after that check. A changed source refuses publication. The transaction and its publish method are private to the program module; the driver cannot publish after an early return.
 
 Hosted native controls include recoverable `#error`, modules and VFS-overlay refusals after a legal baseline, coordinated metadata negatives, source changes in filtered and unemitted units, and report-only filter-zero publication. Test names and successful executions are compared with the definitions in applied source. The separate `arm64-ordinary-types` job checks the actual patched ordinary tool source on an Ubuntu ARM64 host with `DOCS_RS=1`. It skips native exporter building and proves typing only; it does not execute the exporter, test native ABI or replace the LLVM18/full24 gates. All new hosted checks require an actual run before acceptance.
+
+## 全24単位のメモリ使用量を確認する
+
+`closed-variadic-plan.json` はスキーマ1の単一の JSON で、宣言・呼び出しは
+それぞれ1レコードずつ改行して書き出す。コンパイラは翻訳単位ごとに完全な
+修飾型の展開結果を共有する。深さや残りの展開回数に依存する部分木は共有しない。
+全単位のシンボル解決・再束縛が終わってから出力を始め、書き込みやフラッシュに
+失敗した場合は一時ディレクトリを公開しない。検査はこの改行形式のまま行う。
+整形し直したファイルを入力に使うと区切りの検査で失敗する。
+
+Linux では上記の検査コマンドを実行するシェルで `ulimit -v 12582912` を設定すると、
+子プロセスを含む各プロセスの仮想アドレス空間を12 GiBに制限できる。
+`on.diagnostics.jsonl` の最終行の `wait4_resource.max_rss` は子プロセスの
+ピーク常駐メモリを KiB 単位で示す。入力は分割せず、全24単位の取り込みと出力の
+回数、生成物の一致、未分類の定義、失敗時に出力が公開されないことを合わせて確認する。

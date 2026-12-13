@@ -32,12 +32,52 @@ pub fn read_model(dir: &Path, stored: &str) -> Result<Vec<u8>, String> {
     std::fs::read(resolve(dir, stored)).map_err(|e| format!("{stored}: {e}"))
 }
 
+/// Unicode の名前で見つからない PMD のテクスチャだけを旧 ANSI 経路で再検索する。
+pub(crate) fn texture_lookup<T>(
+    name: &str,
+    pmd: bool,
+    mut lookup: impl FnMut(&str) -> Option<T>,
+) -> Option<T> {
+    if let Some(found) = lookup(name) {
+        return Some(found);
+    }
+    if !pmd {
+        return None;
+    }
+    let legacy = mds_doc::legacy_toon_name(name);
+    if legacy.is_empty() || legacy == name {
+        return None;
+    }
+    lookup(&legacy)
+}
+
+#[test]
+fn pmd_ansi_lookup_preserves_the_original_name_first() {
+    let mut attempts = Vec::new();
+    let mut lookup = |s: &str| {
+        attempts.push(s.to_owned());
+        s.is_ascii().then_some(1)
+    };
+    assert_eq!(texture_lookup("a.bmp", true, &mut lookup), Some(1));
+    assert_eq!(texture_lookup("😀.bmp", false, &mut lookup), None);
+    assert_eq!(texture_lookup("😀.bmp", true, &mut lookup), Some(1));
+    assert_eq!(attempts, ["a.bmp", "😀.bmp", "😀.bmp", "?.bmp"]);
+}
+
+pub(crate) fn is_pmd(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pmd"))
+}
+
 /// A reader of the texture names a file at `file` stores (relative to its folder, `\` or `/`).
 fn beside(file: &Path) -> impl Fn(&str) -> Option<Vec<u8>> + '_ {
     let folder = file.parent().unwrap_or(Path::new("."));
     move |name: &str| {
-        let path = folder.join(name.replace('\\', "/"));
-        std::fs::read(mds_formats::path::resolve_path_ci(&path)?).ok()
+        let read = |n: &str| {
+            let path = folder.join(n.replace('\\', "/"));
+            std::fs::read(mds_formats::path::resolve_path_ci(&path)?).ok()
+        };
+        texture_lookup(name, is_pmd(file), read)
     }
 }
 

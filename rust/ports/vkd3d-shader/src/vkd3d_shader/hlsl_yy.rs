@@ -12089,7 +12089,7 @@ pub unsafe extern "C" fn hlsl_yy_delete_buffer(
         >();
     }
     if (*crate::required(b)).yy_is_our_buffer != 0 {
-        hlsl_yyfree((*b).yy_ch_buf as *mut ::core::ffi::c_void, yyscanner);
+        hlsl_yyfree((*crate::required(b)).yy_ch_buf as *mut ::core::ffi::c_void, yyscanner);
     }
     hlsl_yyfree(b as *mut ::core::ffi::c_void, yyscanner);
 }
@@ -12102,7 +12102,7 @@ unsafe extern "C" fn hlsl_yy_init_buffer(
     let mut yyg: *mut yyguts_t = yyscanner as *mut yyguts_t;
     hlsl_yy_flush_buffer(b, yyscanner);
     (*crate::required(b)).yy_input_file = file;
-    (*b).yy_fill_buffer = 1 as ::core::ffi::c_int;
+    (*crate::required(b)).yy_fill_buffer = 1 as ::core::ffi::c_int;
     if b
         != if !(*yyg).yy_buffer_stack.is_null() {
             *(*yyg).yy_buffer_stack.offset((*yyg).yy_buffer_stack_top as isize)
@@ -12110,10 +12110,10 @@ unsafe extern "C" fn hlsl_yy_init_buffer(
             ::core::ptr::null_mut::<yy_buffer_state>()
         }
     {
-        (*b).yy_bs_lineno = 1 as ::core::ffi::c_int;
-        (*b).yy_bs_column = 0 as ::core::ffi::c_int;
+        (*crate::required(b)).yy_bs_lineno = 1 as ::core::ffi::c_int;
+        (*crate::required(b)).yy_bs_column = 0 as ::core::ffi::c_int;
     }
-    (*b).yy_is_interactive = 0 as ::core::ffi::c_int;
+    (*crate::required(b)).yy_is_interactive = 0 as ::core::ffi::c_int;
     *__errno_location() = oerrno;
 }
 #[unsafe(no_mangle)]
@@ -12126,11 +12126,11 @@ pub unsafe extern "C" fn hlsl_yy_flush_buffer(
         return;
     }
     (*crate::required(b)).yy_n_chars = 0 as ::core::ffi::c_int;
-    *(*b).yy_ch_buf.offset(0isize) = YY_END_OF_BUFFER_CHAR as ::core::ffi::c_char;
-    *(*b).yy_ch_buf.offset(1isize) = YY_END_OF_BUFFER_CHAR as ::core::ffi::c_char;
-    (*b).yy_buf_pos = (*b).yy_ch_buf.offset(0isize);
-    (*b).yy_at_bol = 1 as ::core::ffi::c_int;
-    (*b).yy_buffer_status = YY_BUFFER_NEW;
+    *(*crate::required(b)).yy_ch_buf.offset(0isize) = YY_END_OF_BUFFER_CHAR as ::core::ffi::c_char;
+    *(*crate::required(b)).yy_ch_buf.offset(1isize) = YY_END_OF_BUFFER_CHAR as ::core::ffi::c_char;
+    (*crate::required(b)).yy_buf_pos = (*crate::required(b)).yy_ch_buf.offset(0isize);
+    (*crate::required(b)).yy_at_bol = 1 as ::core::ffi::c_int;
+    (*crate::required(b)).yy_buffer_status = YY_BUFFER_NEW;
     if b
         == if !(*yyg).yy_buffer_stack.is_null() {
             *(*yyg).yy_buffer_stack.offset((*yyg).yy_buffer_stack_top as isize)

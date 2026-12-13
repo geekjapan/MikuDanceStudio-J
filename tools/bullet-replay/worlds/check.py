@@ -17,7 +17,7 @@ import _build
 
 DATA = HERE / 'data'
 MANIFEST_SHA256 = '129e134dd484017c5ea4524ce7271240733f9967240a037fd3a2ac09826b6590'
-MUTATIONS_SHA256 = '5e8c6dcef4f53f362f35e5c486d16be6da53fd5bc73addc6c846076358c051be'
+MUTATIONS_SHA256 = '849052729192956118557baf18ed7bd2b25118a5e6d1d09a2d616d229ce94400'
 MODES = ('ascending', 'descending', 'alternating', 'ordinary')
 POLICIES = ('generic-reference', 'mmd-win64-sse')
 

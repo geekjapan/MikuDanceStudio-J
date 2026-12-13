@@ -521,6 +521,11 @@ impl WorldObjects {
             public_kinematic: kinematic,
             hashed: kinematic || mass > 0.0,
         });
+        self.body_handle(index)
+    }
+
+    pub(crate) fn body_handle(&self, index: usize) -> BodyHandle {
+        let slot = self.data[index].slot;
         BodyHandle {
             world: self.identity,
             slot,

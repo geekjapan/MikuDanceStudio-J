@@ -1,7 +1,6 @@
 //! Altered Rust translation of btGjkPairDetector.cpp. See mod.rs for license.
-use super::gjk_epa::{calc_pen_depth, PenDepth};
+use super::gjk_epa::{calc_pen_depth, PenDepth, SupportMap};
 use super::math::{Basis, Transform, Vec3};
-use super::shape::Shape;
 use super::simplex::VoronoiSimplexSolver;
 
 #[derive(Clone, Copy, Debug)]
@@ -31,17 +30,34 @@ fn length_zyx(v: Vec3) -> f32 {
 }
 
 /// Uses the configuration-owned simplex, including witnesses retained by reset.
-pub fn closest_points(
-    shapes: [Shape; 2],
+pub fn closest_points<S: SupportMap>(
+    shapes: [S; 2],
+    transforms: [Transform; 2],
+    maximum_distance_squared: f32,
+    simplex: &mut VoronoiSimplexSolver,
+) -> Query {
+    closest_points_with(
+        shapes,
+        transforms,
+        maximum_distance_squared,
+        simplex,
+        calc_pen_depth,
+    )
+}
+
+/// 指定した貫通深度ソルバーを使う。凸キャストのように GJK だけを使う場合は Failed を返す。
+pub fn closest_points_with<S: SupportMap>(
+    shapes: [S; 2],
     mut transforms: [Transform; 2],
     maximum_distance_squared: f32,
     simplex: &mut VoronoiSimplexSolver,
+    penetration: impl FnOnce([S; 2], [Transform; 2]) -> PenDepth,
 ) -> Query {
     let offset = transforms[0].origin.add(transforms[1].origin).scale(0.5);
     for transform in &mut transforms {
         transform.origin = transform.origin.sub(offset);
     }
-    let [margin_a, margin_b] = shapes.map(Shape::margin);
+    let [margin_a, margin_b] = shapes.map(S::margin);
     let margin = margin_a + margin_b;
     let mut query = Query {
         contact: None,
@@ -70,16 +86,12 @@ pub fn closest_points(
         ]);
         let p = support_world(
             transforms[0].basis,
-            shapes[0]
-                .supporting_vertex_without_margin_nonvirtual(da)
-                .expect("convex shape"),
+            shapes[0].support(da, false),
             transforms[0].origin,
         );
         let q = support_world(
             transforms[1].basis,
-            shapes[1]
-                .supporting_vertex_without_margin_nonvirtual(db)
-                .expect("convex shape"),
+            shapes[1].support(db, false),
             transforms[1].origin,
         );
         let w = p.sub(q);
@@ -165,7 +177,7 @@ pub fn closest_points(
     }
     if contact.is_none() || (query.degeneracy != 0 && f64::from(distance + margin) < 0.01) {
         query.cached_axis = Vec3::ZERO;
-        match calc_pen_depth(shapes, transforms) {
+        match penetration(shapes, transforms) {
             PenDepth::Penetrating(solution) => {
                 query.cached_axis = solution.normal;
                 let [p, q] = solution.witnesses;

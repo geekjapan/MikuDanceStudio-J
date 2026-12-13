@@ -339,46 +339,67 @@ impl Ray {
 }
 
 pub(crate) trait RayBroadphase {
-    fn candidates(
+    fn candidates(&self, from: Vec3, to: Vec3, bounds: Aabb, process: impl FnMut(usize) -> bool) {
+        let delta = to.sub(from);
+        if !delta.length2().is_finite() {
+            return;
+        }
+        if delta.length2() == 0. {
+            // 旧版 DBVT は長さゼロの候補を棄却する。高速化なしの SAP は
+            // レイの長さによらず全件列挙するので、回転だけの掃引も判定できる。
+            if bounds != POINT {
+                self.traverse(from, Vec3::ZERO, [0; 3], 0., bounds, process);
+            }
+            return;
+        }
+        let direction = delta.normalize();
+        let inverse = Vec3(direction.0.map(|x| if x == 0. { 1e18 } else { 1. / x }));
+        let signs = inverse.0.map(|x| usize::from(x < 0.));
+        self.traverse(from, inverse, signs, direction.dot(delta), bounds, process)
+    }
+    fn traverse(
         &self,
         from: Vec3,
         inverse: Vec3,
         signs: [usize; 3],
         length: f32,
+        bounds: Aabb,
         process: impl FnMut(usize) -> bool,
     );
 }
 
-const POINT: Aabb = Aabb {
+pub(crate) const POINT: Aabb = Aabb {
     min: Vec3::ZERO,
     max: Vec3::ZERO,
 };
 
 impl RayBroadphase for DbvtBroadphase {
-    fn candidates(
+    fn traverse(
         &self,
         from: Vec3,
         inverse: Vec3,
         signs: [usize; 3],
         length: f32,
+        bounds: Aabb,
         mut process: impl FnMut(usize) -> bool,
     ) {
-        self.ray_test(from, inverse, signs, length, POINT, |key| {
+        self.ray_test(from, inverse, signs, length, bounds, |key| {
             process(self.owner(key))
         });
     }
 }
 
 impl RayBroadphase for AxisSweep32 {
-    fn candidates(
+    fn traverse(
         &self,
         from: Vec3,
         inverse: Vec3,
         signs: [usize; 3],
         length: f32,
+        bounds: Aabb,
         mut process: impl FnMut(usize) -> bool,
     ) {
-        self.ray_test(from, inverse, signs, length, POINT, |key| {
+        self.ray_test(from, inverse, signs, length, bounds, |key| {
             process(self.handle(key).expect("live SAP proxy").owner)
         });
     }
@@ -406,15 +427,8 @@ impl Ray {
         filter: [i16; 2],
         mut report: impl FnMut(RayHit) -> f32,
     ) {
-        let delta = self.to.sub(self.from);
-        if delta.length2() == 0.0 || !delta.length2().is_finite() {
-            return;
-        }
-        let direction = delta.normalize();
-        let inverse = Vec3(direction.0.map(|x| if x == 0.0 { 1e18 } else { 1.0 / x }));
-        let signs = inverse.0.map(|x| usize::from(x < 0.0));
         let mut limit = 1.0;
-        broadphase.candidates(self.from, inverse, signs, direction.dot(delta), |index| {
+        broadphase.candidates(self.from, self.to, POINT, |index| {
             if limit == 0.0 {
                 return false;
             }

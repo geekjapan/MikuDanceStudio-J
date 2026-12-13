@@ -2,12 +2,18 @@
 //! btTriangleConvexcastCallback and btCollisionWorld::objectQuerySingle.
 //! See mds-bullet/src/core/mod.rs for the retained Bullet zlib notice.
 use crate::{
+    collision::{sweep_hit, CollisionShape},
     contact::plane_space,
+    dbvt::Aabb,
+    discrete_collision_world::DiscreteCollisionWorld,
     gjk_epa::SupportMap,
     gjk_pair::closest_points,
     math::{Basis, Transform, Vec3},
+    narrowphase::Collider,
+    raycast::{RayBroadphase, RayHit},
     shape::Shape,
     simplex::VoronoiSimplexSolver,
+    world_objects::WorldObjects,
 };
 
 /// A borrowed support map permits casts against additional convex shapes.
@@ -281,6 +287,9 @@ impl Sweep<'_> {
 
     pub fn temporal_aabb(self) -> (Vec3, Vec3) {
         let (linear, angular) = self.from.calculate_velocity(self.to, 1.);
+        self.motion_bounds(linear, angular)
+    }
+    fn motion_bounds(self, linear: Vec3, angular: Vec3) -> (Vec3, Vec3) {
         let (min, max) = self.shape.aabb(Transform {
             basis: Basis::from_rotation(self.from.basis.rotation()),
             origin: Vec3::ZERO,
@@ -289,6 +298,92 @@ impl Sweep<'_> {
         (
             min.add(Vec3(linear.0.map(|v| v.min(0.)))).sub(extra),
             max.add(Vec3(linear.0.map(|v| v.max(0.)))).add(extra),
+        )
+    }
+}
+
+impl Sweep<'_> {
+    pub(crate) fn closest<'a>(
+        self,
+        objects: &WorldObjects,
+        broadphase: &impl RayBroadphase,
+        filter: [i16; 2],
+        allowed: f32,
+        shape: impl Fn(usize) -> CollisionShape<'a>,
+    ) -> Option<RayHit> {
+        let mut closest = None;
+        self.trace(objects, broadphase, filter, allowed, shape, |hit| {
+            closest = Some(hit);
+            hit.fraction
+        });
+        closest
+    }
+    pub(crate) fn trace<'a>(
+        self,
+        objects: &WorldObjects,
+        broadphase: &impl RayBroadphase,
+        filter: [i16; 2],
+        allowed: f32,
+        shape: impl Fn(usize) -> CollisionShape<'a>,
+        mut report: impl FnMut(RayHit) -> f32,
+    ) {
+        // btCollisionWorld は並進をレイに含める。GhostObject の掃引とは異なり
+        // 候補検索用の境界には回転による拡張だけを加える。
+        let (_, angular) = self.from.calculate_velocity(self.to, 1.);
+        let (min, max) = self.motion_bounds(Vec3::ZERO, angular);
+        let mut limit = 1.;
+        broadphase.candidates(self.from.origin, self.to.origin, Aabb { min, max }, |i| {
+            if limit == 0. {
+                return false;
+            }
+            let [group, mask] = objects.data()[i].filter;
+            if filter[0] & mask != 0 && filter[1] & group != 0 {
+                let world = objects.bodies()[i].snapshot().world;
+                if let Some(hit) = sweep_hit(self, shape(i), world, allowed, limit) {
+                    limit = report(RayHit {
+                        body: objects.body_handle(i),
+                        normal: hit.normal,
+                        point: hit.point,
+                        triangle: hit.triangle,
+                        fraction: hit.fraction,
+                    });
+                }
+            }
+            limit != 0.
+        });
+    }
+}
+
+impl DiscreteCollisionWorld {
+    fn sweep_target(&self, i: usize) -> CollisionShape<'static> {
+        CollisionShape::Convex(Collider::Primitive(self.objects().data()[i].shape))
+    }
+    /// btCollisionWorld::convexSweepTest。filter はグループとマスク、allowed は許容貫通量。
+    pub fn convex_sweep_test(
+        &self,
+        sweep: Sweep<'_>,
+        filter: [i16; 2],
+        allowed: f32,
+    ) -> Option<RayHit> {
+        sweep.closest(self.objects(), self.broadphase(), filter, allowed, |i| {
+            self.sweep_target(i)
+        })
+    }
+    /// 各剛体の最近接ヒットを報告する。返り値 0 で打ち切り、1 で全剛体を検索する。
+    pub fn convex_sweep_test_with(
+        &self,
+        sweep: Sweep<'_>,
+        filter: [i16; 2],
+        allowed: f32,
+        report: impl FnMut(RayHit) -> f32,
+    ) {
+        sweep.trace(
+            self.objects(),
+            self.broadphase(),
+            filter,
+            allowed,
+            |i| self.sweep_target(i),
+            report,
         )
     }
 }

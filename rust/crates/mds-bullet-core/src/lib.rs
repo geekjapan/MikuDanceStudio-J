@@ -8,6 +8,7 @@
 mod core;
 
 pub use core::*;
+pub mod softbody;
 
 mod mmd_step_clock;
 pub use mmd_step_clock::MmdStepClock;

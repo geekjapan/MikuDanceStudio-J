@@ -4,6 +4,7 @@
 
 mod camera;
 mod light;
+mod panel_state;
 mod replay;
 mod shadow;
 mod support;

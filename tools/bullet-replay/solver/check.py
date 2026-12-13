@@ -8,7 +8,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build import Build, observe_simplex
+from build import Build, diagnostic_solver, observe_simplex
 from common import CORE, CRT, HERE, LOCAL, read_archive, require, save, sha, snapshot, sources
 import mixed
 import schema
@@ -101,6 +101,15 @@ def replay_world(build, name, case):
     return {"rows": len(actual.splitlines()), "snapshots": len(counts.splitlines())}
 
 
+def replay_diagnostics(build):
+    folder = build.out / "diagnostics"
+    source = (CORE / "solver.rs").read_text(encoding="utf-8")
+    binary = build.compile(folder, "diagnostics", changes={"solver.rs": diagnostic_solver(source)})
+    name = "bullet_diagnostics::tracing_preserves_motors_and_all_32_frames"
+    actual = build.execute(folder / "run", [binary, "--exact", name])
+    require(f"test {name} ... ok".encode() in actual.splitlines(), "Bullet 診断試験が未実行")
+
+
 def verify(build, report, mutations):
     index, data = read_archive()
     compiler = build.setup()
@@ -114,6 +123,9 @@ def verify(build, report, mutations):
     report["tests"] = actual.count(b" ... ok")
     require(report["tests"] >= 49, "Rust テストの件数が不足")
     print(f"Rust テスト {report['tests']} 件合格", flush=True)
+    replay_diagnostics(build)
+    report["diagnostics"] = "PASS"
+    print("Bullet 診断 4 条件のモーター値と 32 フレームが一致", flush=True)
     selected = io.BytesIO() if mutations else None
     report["mixed"] = replay_mixed(build, data["mixed"], compiler, selected)
     print(f"混合ソルバー {report['mixed']['solves']} 回、記録どおりの NaN 差 {report['mixed']['different_words']} 語", flush=True)

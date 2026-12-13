@@ -15,6 +15,17 @@ TOOLCHAIN = ["rustup", "run", "1.95.0"]
 EXE = ".exe" if os.name == "nt" else ""
 
 
+def diagnostic_solver(source):
+    """旧診断の反復数をばねの速度計算と反復ループの両方に渡す。"""
+    step = "                    iterations: 10,"
+    loop = "        for iteration in 0..10 {"
+    for anchor in (step, loop):
+        require(source.splitlines().count(anchor) == 1 and source.count(anchor) == 1,
+                f"診断用の反復数の設定位置が一意でない {anchor!r}")
+    return source.replace(step, step.replace("10", "crate::bullet_diagnostics::ITERATIONS")).replace(
+        loop, loop.replace("10", "crate::bullet_diagnostics::ITERATIONS as usize"))
+
+
 def observe_simplex(source):
     call = re.compile(
         r"(            self\.manifolds\[index\]\.manifold\.process\(\n"
@@ -167,7 +178,7 @@ class Build:
             args.extend(["-D", "warnings"])
         if driver == "mixed":
             args.extend(["-L", f"dependency={self.out}", "--extern", f"bullet_core_support={self.support}"])
-        if driver == "tests":
+        if driver in ("tests", "diagnostics"):
             args.append("--test")
         if observe:
             args.extend(["--cfg", "observe"])

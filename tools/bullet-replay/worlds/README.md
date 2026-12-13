@@ -68,10 +68,19 @@ python3 -I tools/bullet-replay/worlds/check.py --out-dir out/worlds-with-control
 
 ## 旧版から基準を再採取する
 
+現行の検査では Rust の `runner/` を使う。旧 C++ を生成する採取器はコミット `71cb2391e22196c7fa140c9230370c2a2ccca512` から取り出す。採取器が Git の履歴を参照するため、展開先は作業ツリー内に置く。
+
 再採取は Linux x86_64 専用で、通常の CI では実行しない。固定したコミット `83aa3e151c43129ee880976419a4492cdac4a73f` のオブジェクトを保持する Git リポジトリで、上記ツールに加え `git`、`clang++`、GNU `ld`、`ar`、C++ 標準ライブラリと開発用ヘッダーを用意する。採取時は Ubuntu 上の Clang 18.1.3 を使用した。
 
 ```sh
-python3 -I tools/bullet-replay/worlds/capture.py --out-dir out/worlds-legacy --mutations
+set -eu
+mkdir -p out
+snapshot=$(mktemp -d "$PWD/out/worlds-capture.XXXXXXXX")
+tools=tools/bullet-replay/worlds
+git --no-replace-objects archive -o "$snapshot/scripts.tar" \
+  71cb2391e22196c7fa140c9230370c2a2ccca512 -- "$tools/capture.py" "$tools/_native.py"
+tar -xf "$snapshot/scripts.tar" -C "$snapshot"
+python3 -I "$snapshot/$tools/capture.py" --out-dir "$PWD/out/worlds-legacy" --mutations
 diff -r tools/bullet-replay/worlds/data out/worlds-legacy/data
 cmp tools/bullet-replay/worlds/mutations.json out/worlds-legacy/mutations.json
 ```

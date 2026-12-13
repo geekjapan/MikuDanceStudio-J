@@ -111,20 +111,79 @@ pub enum Place {
     Dialog,
 }
 
+/// PMM の options[1..=6] に保存する開閉状態と旧版の操作 ID。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Panel {
+    slot: u8,
+    collapse: &'static str,
+    expand: &'static str,
+}
+
+impl Panel {
+    const fn new(slot: u8, collapse: &'static str, expand: &'static str) -> Self {
+        Self {
+            slot,
+            collapse,
+            expand,
+        }
+    }
+
+    fn set(self, ctx: &mut Ctx, expanded: bool) -> Result<(), String> {
+        ctx.editor.apply(mds_doc::Command::SetPanelExpanded {
+            panel: self.slot,
+            expanded,
+        })
+    }
+}
+
 pub struct Area {
     /// The inventory area.
     pub name: &'static str,
     pub place: Place,
+    panel: Option<Panel>,
     pub actions: fn() -> &'static [Action],
     pub show: fn(&mut egui::Ui, &mut Ctx),
     pub pass: fn(&mut egui::Ui, &mut Ctx),
 }
 
+impl Area {
+    pub fn show_side(&self, ui: &mut egui::Ui, ctx: &mut Ctx) {
+        // カメラ操作時の親選択欄とモデル操作時の数値欄は別のモードの開閉に従わない。
+        let camera = camera_panel::in_camera_mode(ctx);
+        let panel = self.panel.filter(|&p| {
+            !matches!(
+                (p, camera),
+                (bone_panel::PANEL, true) | (camera_panel::PANEL, false)
+            )
+        });
+        let open = panel.map(|p| ctx.editor.doc.pmm.settings.options[p.slot as usize] != 0);
+        let response = egui::CollapsingHeader::new(self.name)
+            .id_salt((self.name, panel.is_some()))
+            .default_open(open.unwrap_or(true))
+            .open(open)
+            .show(ui, |ui| (self.show)(ui, ctx));
+        if let Some(p) = panel.filter(|_| response.header_response.clicked()) {
+            ctx.run(if open == Some(true) {
+                p.collapse
+            } else {
+                p.expand
+            });
+        }
+    }
+}
+
 macro_rules! area {
+    ($name:literal, $module:ident, panel) => {
+        Area {
+            panel: Some($module::PANEL),
+            ..area!($name, $module, Place::Side)
+        }
+    };
     ($name:literal, $module:ident, $place:expr) => {
         Area {
             name: $name,
             place: $place,
+            panel: None,
             actions: $module::actions,
             show: $module::show,
             pass: $module::pass,
@@ -146,12 +205,12 @@ pub const AREAS: [Area; 21] = [
     area!("play", play, Place::Bottom),
     area!("timeline", timeline, Place::Bottom),
     area!("model-panel", model_panel, Place::Side),
-    area!("camera-panel", camera_panel, Place::Side),
-    area!("light-panel", light_panel, Place::Side),
-    area!("accessory-panel", accessory_panel, Place::Side),
-    area!("bone-panel", bone_panel, Place::Side),
-    area!("morph-panel", morph_panel, Place::Side),
-    area!("shadow-panel", shadow_panel, Place::Side),
+    area!("camera-panel", camera_panel, panel),
+    area!("light-panel", light_panel, panel),
+    area!("accessory-panel", accessory_panel, panel),
+    area!("bone-panel", bone_panel, panel),
+    area!("morph-panel", morph_panel, panel),
+    area!("shadow-panel", shadow_panel, panel),
     area!("viewport", viewport, Place::Viewport),
     area!("dialog", dialog, Place::Dialog),
     area!("mme-dialog", mme_dialog, Place::Dialog),

@@ -52,7 +52,7 @@ save vmd edit.vmd
 
 ## pending
 
-- Kinectによるモーション取得はセンサー未接続のためスキップ。
+- Kinect実機からの取得はセンサー未接続のためスキップ。[仮想センサーの録画と本家でのVMD再保存](VIRTUAL_KINECT.md)は合格。
 - 実音声の再生と映像同期は音声デバイスがなく、本家で `Cannot make DirectSound!!`、Rustで `no sound` となったためスキップ。
 - 影の初期モード差と描画結果は、Wine上の本家でviewのself-shadowが無効のため保留。距離の保存試験とは分けた。
 - Windowsネイティブでの追試は実行環境がLinuxのため保留。

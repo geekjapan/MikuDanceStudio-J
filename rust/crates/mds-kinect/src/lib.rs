@@ -34,6 +34,7 @@ pub mod pose;
 pub mod register;
 pub mod sensor;
 pub mod session;
+pub mod virtual_sensor;
 #[cfg(all(windows, feature = "dxopenni"))]
 pub mod window;
 
@@ -42,3 +43,4 @@ pub use error::Error;
 pub use register::KeyRegistration;
 pub use sensor::{Fake, FakeHandle, Sensor};
 pub use session::{Pump, PumpInput, Session, Version};
+pub use virtual_sensor::VirtualSensor;

@@ -1,13 +1,13 @@
 # `--mds-script` の操作と照合手順
 
-旧 [script_parse.hpp](../src/tools/script_parse.hpp) の全 116 コマンドを、[Rust の構文定義](../rust/crates/mds-doc/src/script/parse.rs) と突き合わせた。固定語、引数の個数と型が一致する。下の表は旧 [script_mode.cpp](../src/tools/script_mode.cpp) の `Runner::Run` と、製品の `mds-app --mds-script <script> <out-dir>` の対応を示す。
+旧 [script_parse.hpp](https://github.com/geekjapan/MikuDanceStudio-J/blob/71cb2391e22196c7fa140c9230370c2a2ccca512/src/tools/script_parse.hpp) の全 116 コマンドを、[Rust の構文定義](../rust/crates/mds-doc/src/script/parse.rs) と突き合わせた。固定語、引数の個数と型が一致する。下の表は旧 [script_mode.cpp](https://github.com/geekjapan/MikuDanceStudio-J/blob/71cb2391e22196c7fa140c9230370c2a2ccca512/src/tools/script_mode.cpp) の `Runner::Run` と、製品の `mds-app --mds-script <script> <out-dir>` の対応を示す。
 
 ## 読み方
 
 - 入力は UTF-8。先頭の BOM を取り除き、空白、タブ、改行で区切る。二重引用符で 1 語にまとめられる。最初の語が `#` で始まる行はコメント。固定語が重なる場合は最長一致。例えば `paste different` は `paste` と引数 1 個には分解しない。
 - `t` は空でない文字列、`n` は符号と小数点を許す十進数、`i` は符号を許す整数。`f` は 1〜6 桁の数字で 0〜99999、`l` は 0〜3 の 1 桁。`o` は `on` または `off`。
 - `b` は `right` または `middle`、`m` は `none`、`shift`、`ctrl` のいずれか。`r` は `rotate` または `move`、`a` は `x`、`y`、`z` のいずれか。記号は左から引数順に 1 個ずつ対応し、`-` は引数なし。
-- 旧版は `ScriptOp` と操作先を記載した。`M` はメニュー、`C` はメイン画面のコントロール、`D` はダイアログ内の項目。番号は [menu_commands.h](../include/mikudancestudio/menu_commands.h)、[panel_controls.hpp](../include/mikudancestudio/panel_controls.hpp)、[dialogs.rc](../res/templates/dialog/dialogs.rc) に対応する。
+- 旧版は `ScriptOp` と操作先を記載した。`M` はメニュー、`C` はメイン画面のコントロール、`D` はダイアログ内の項目。番号は [menu_commands.h](https://github.com/geekjapan/MikuDanceStudio-J/blob/71cb2391e22196c7fa140c9230370c2a2ccca512/include/mikudancestudio/menu_commands.h)、[panel_controls.hpp](https://github.com/geekjapan/MikuDanceStudio-J/blob/71cb2391e22196c7fa140c9230370c2a2ccca512/include/mikudancestudio/panel_controls.hpp)、[dialogs.rc](https://github.com/geekjapan/MikuDanceStudio-J/blob/71cb2391e22196c7fa140c9230370c2a2ccca512/res/templates/dialog/dialogs.rc) に対応する。
 - Rust 欄の「本体」は [mds-app の execute](../rust/crates/mds-app/src/script.rs) が処理する。「文書」は同じ関数から [mds-doc の Runner::step](../rust/crates/mds-doc/src/script.rs) に渡す。実際のファイル処理、物理再生、メッセージ記録は製品のホストを通す。
 - 入力例は [tests/fixtures/rust](../tests/fixtures/rust) からの相対パスと行番号。6 組の 54 本に合計 812 行の操作があり、全 116 語を含む。主な操作の失敗例は [製品 CLI の回帰試験](../rust/crates/mds-app/tests/script_cli/commands.rs) にも収めた。
 

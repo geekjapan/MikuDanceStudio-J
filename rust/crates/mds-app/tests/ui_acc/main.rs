@@ -71,10 +71,7 @@ fn state(editor: &Editor) -> mds_formats::pmm::AccessoryState {
 #[test]
 fn the_edits_the_parent_and_register_save_what_the_cpp_saves() {
     let want = fixtures().join("script/expected/accessory/registered.pmm");
-    let Ok(want) = std::fs::read(&want) else {
-        println!("SKIP: {} is missing", want.display());
-        return;
-    };
+    let want = std::fs::read(&want).unwrap_or_else(|e| panic!("{}: {e}", want.display()));
     let mut editor = scene();
     let slot = tri(&editor);
     with_ctx(&mut editor, None, |ctx| {

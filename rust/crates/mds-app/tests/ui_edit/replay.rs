@@ -199,10 +199,6 @@ fn replay(set: &str, name: &str, keys: bool) -> (usize, usize) {
 }
 
 fn check(set: &str, name: &str, lines: usize, files: usize) {
-    if !fixtures().join(set).join("expected").join(name).is_dir() {
-        println!("SKIP: tests/fixtures/rust/{set}/expected/{name} is missing");
-        return;
-    }
     for keys in [false, true] {
         let (compared, through) = replay(set, name, keys);
         eprintln!(

@@ -279,3 +279,59 @@ fn gravity_direction_updates_only_the_edited_axis() {
     assert_eq!(rig.editor.doc.pmm.physics.gravity_direction, [0., 0.1, 0.]);
     rig.cancel();
 }
+
+#[test]
+fn avi_prefill_uses_the_panel_text_and_only_includes_a_loaded_wave() {
+    let mut rig = Rig::open("swing600.pmm");
+    rig.editor.options.start_frame = 12345678;
+    rig.editor.options.stop_frame = 12345679;
+    rig.run("dlg:IDD_AVI_OUTPUT").unwrap();
+    assert_eq!(rig.field(0), "1234567");
+    assert_eq!(rig.field(1), "1234567");
+    assert_eq!(rig.field(2), "30");
+    rig.cancel();
+    assert_eq!(dialog::take_avi_request(&rig.egui), None);
+    for enabled in [0, 1] {
+        rig.editor.doc.pmm.wave.enabled = enabled;
+        rig.fill("dlg:IDD_AVI_OUTPUT", &["3", "3", "1e100"]);
+        assert!(rig.ok().is_err());
+        assert_eq!(dialog::take_avi_request(&rig.egui), None);
+        rig.type_into(2, "30");
+        if enabled == 0 {
+            rig.with(|ctx| dialog::set_check(ctx, 0, true));
+        }
+        rig.ok().unwrap();
+        let request = dialog::take_avi_request(&rig.egui).unwrap();
+        assert_eq!(request.include_wave, enabled != 0);
+        assert_eq!(request.format, AviFormat::UncompressedAvi);
+        assert_eq!((request.start_frame, request.end_frame), (3, 3));
+    }
+}
+
+#[test]
+fn numeric_overflow_keeps_the_pose_and_the_dialog_open() {
+    for (mut rig, id) in [
+        (bone_rig(), "IDD_BONE_NUMERIC_INPUT"),
+        (camera_rig(), "IDD_CAMERA_NUMERIC_INPUT"),
+    ] {
+        let before = rig.saved();
+        rig.fill(&format!("dlg:{id}"), &["10", "20", "1e50"]);
+        assert!(rig.ok().is_err());
+        assert_eq!(rig.shown(), Some(id));
+        assert_eq!(rig.saved(), before);
+    }
+}
+
+#[test]
+fn parented_numeric_camera_uses_the_panel_z_sign_and_preserves_a_zero_roll() {
+    let mut rig = camera_rig();
+    rig.editor.doc.pmm.appearance.camera_parent_model = 0;
+    rig.editor.doc.pmm.camera_state[2] = 12.5;
+    rig.run("dlg:IDD_CAMERA_NUMERIC_INPUT").unwrap();
+    assert_eq!(rig.field(2).trim(), "-12.500");
+    rig.type_into(2, "-2.75");
+    rig.type_into(5, "0");
+    rig.ok().unwrap();
+    assert_eq!(rig.editor.doc.pmm.camera_state[2], 2.75);
+    assert_eq!(rig.editor.doc.pmm.camera_state[8], 0.0);
+}

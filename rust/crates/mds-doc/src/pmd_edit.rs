@@ -3,9 +3,40 @@
 
 use crate::charset::{control_bytes, fixed_path, sjis};
 use crate::{not, Document, Error, ModelFile, PhysicsField};
-use mds_formats::pmd::{Joint, Pmd, Rigid};
+use mds_formats::pmd::{English, Extension, Joint, Physics, Pmd, Rigid};
 use mds_formats::pmx;
 use mds_formats::text::{decode_sjis, FixedSjis, PmxText};
+
+/// pmd_load.cpp 538, 610。旧形式でも英名編集と拡張モデル保存に
+/// 日本語名、既定トゥーン、空の物理テーブルを用意する。
+pub(crate) fn prepare_extensions(p: &mut Pmd) {
+    let ext = p.extension.get_or_insert_with(|| Extension {
+        english_flag: 0,
+        english: None,
+        toon_textures: std::array::from_fn(|i| {
+            let text = format!("toon{:02}.bmp", i + 1);
+            let mut raw = [0; 100];
+            raw[..text.len()].copy_from_slice(text.as_bytes());
+            FixedSjis { raw, text }
+        }),
+        physics: None,
+    });
+    if ext.english.is_none() {
+        ext.english_flag = 1;
+        ext.english = Some(English {
+            name: p.name.clone(),
+            comment: p.comment.clone(),
+            bone_names: p.bones.iter().map(|b| b.name.clone()).collect(),
+            morph_names: p.morphs.iter().skip(1).map(|m| m.name.clone()).collect(),
+            group_names: p.bone_groups.clone(),
+        });
+    }
+    let physics = ext.physics.get_or_insert_with(|| Physics {
+        rigids: vec![],
+        joints: None,
+    });
+    physics.joints.get_or_insert_with(Vec::new);
+}
 
 /// The English name the dialog of menu 259 edits
 /// (`CollectEnglishNameEdit`, `src/window/english_name_dialog.cpp` 118-205,

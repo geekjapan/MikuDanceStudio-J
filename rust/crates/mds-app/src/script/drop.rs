@@ -223,7 +223,7 @@ impl Session {
             "bmp" | "jpg" => background::load_picture_path(&mut ctx, path),
             "avi" => background::load_movie_path(&mut ctx, path),
             "vpd" => file::load_pose_path(&mut ctx, path),
-            "oni" => crate::actions::run(&mut ctx, "menu:296"),
+            "oni" => crate::ui::mocap::load_oni_path(&mut ctx, path),
             _ => return Ok(()),
         };
         if let Err(error) = result {

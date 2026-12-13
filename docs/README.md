@@ -1,13 +1,21 @@
 # 文档索引
 
-构建步骤见项目 [README](../README.md#building-from-source)，版本、打包与发布流程见 [RELEASES](RELEASES.md)。
+Rust 编辑器的构建步骤见项目 [README](../README.md#从源码构建)。运行环境和打包步骤见 [PACKAGING](PACKAGING.md)，版本与发布流程见 [RELEASES](RELEASES.md)。
 
-## 当前维护文档
+## Rust 版
+
+| 文档 | 内容 |
+|---|---|
+| [持续集成](CI.md) | 各平台的构建、测试与产物 |
+| [对照测试](RUST_TEST_PARITY.md) | Rust 测试覆盖的旧版行为和剩余差异 |
+| [MME 对照测试](RUST_MME_TEST_PARITY.md) | 效果测试与验证范围 |
+
+## 旧版 C++ 对照资料
 
 | 文档 | 内容 |
 |---|---|
 | [架构](ARCHITECTURE.md) | 子系统、模块边界与有意保留的兼容偏差 |
-| [移植与验证状态](PORTING_STATUS.md) | 最近验证结果和仍未覆盖的行为 |
+| [移植与验证状态](PORTING_STATUS.md) | 旧版验证结果和仍未覆盖的行为 |
 | [x64 重建基准](X64_RECONSTRUCTION.md) | 参考二进制身份、证据规则与布局维护方式 |
 | [源码格式](FORMATTING.md) | clang-format、VS Code formatter 和批量格式检查命令 |
 | [源码重构与数值兼容](reconstruction/source_refactoring.md) | 汇编替换、浮点算序、帧定位和编辑器重构的约束与验证 |

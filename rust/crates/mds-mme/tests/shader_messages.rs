@@ -69,3 +69,24 @@ fn the_last_assignment_can_clear_or_restore_a_shader() {
     assert!(!sas.techniques[0].passes[0].custom_shaders);
     assert!(sas.techniques[1].passes[0].custom_shaders);
 }
+
+#[test]
+fn skip_validation_uses_shader_caps_and_preserves_last_invalid_fallback() {
+    let mut events = Vec::new();
+    let mut sas=scan("technique New {pass P {VertexShader=compile vs_4_0 VS(); PixelShader=compile ps_4_0 PS();}}
+                     technique Old {pass P {VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS();}}",&mut events).unwrap();
+    let choose =
+        |s: &Sas, skip| mds_mme::plan::select_with_validation(s, 0, 0, false, false, false, skip);
+    assert!(!sas.techniques[0].shader_caps_ok);
+    assert!(sas.techniques[1].shader_caps_ok);
+    assert_eq!(choose(&sas, false), (Some(0), true));
+    assert_eq!(choose(&sas, true), (Some(1), true));
+    sas.techniques[1].hardware_ok = false;
+    assert_eq!(choose(&sas, true), (Some(1), true));
+    sas.techniques[1].shader_caps_ok = false;
+    assert_eq!(choose(&sas, true), (Some(1), false));
+    for t in &mut sas.techniques {
+        t.use_texture = 1;
+    }
+    assert_eq!(choose(&sas, true), (None, true));
+}

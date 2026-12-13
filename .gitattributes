@@ -9,3 +9,4 @@ src/**/*.inc text eol=lf
 tools/ui_inventory/* text eol=lf
 tests/fixtures/rust/camera-reload/*.txt text eol=lf
 tests/fixtures/rust/camera-reload/*.tsv text eol=lf
+rust/crates/mds-bullet/tests/diagnostics/*.txt text eol=lf

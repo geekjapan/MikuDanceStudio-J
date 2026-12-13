@@ -144,3 +144,74 @@ fn strided() {
     assert_eq!(mesh.bounds().unwrap().min, Vec3([-2., 0., 0.]));
     assert!(mesh.principal_axes().is_none());
 }
+
+#[test]
+fn mirrored_bvh() {
+    use mds_bullet_core::raycast::{Ray, RayShape};
+    let mut p = MeshPart::default();
+    for i in 0..81 {
+        let x = (i % 9) as f32 - 4.;
+        let y = (i / 9) as f32 - 4.;
+        let z = (i % 3) as f32 * 0.25;
+        p.add_triangle(
+            [[x, y, z], [x + 1., y, z], [x, y + 1., z]].map(Vec3),
+            Some(0.),
+        );
+    }
+    let mut rows = include_str!("fixtures/scaled.txt").lines();
+    let id = Transform::IDENTITY;
+    for quantized in [false, true] {
+        let mut mesh = BvhMesh::build(
+            Mesh {
+                parts: vec![p.clone()],
+                ..Mesh::default()
+            },
+            quantized,
+        )
+        .unwrap();
+        for k in [-2., 0.5, 1.] {
+            let scale = Vec3([k, 1.5, -k]);
+            for j in -6..=6 {
+                let x = j as f32;
+                let mut hash = 2166136261u32;
+                let mut word = |w: u32| hash = (hash ^ w).wrapping_mul(16777619);
+                let b = mesh.bounds(scale, id);
+                for p in [b.min, b.max] {
+                    p.0.map(f32::to_bits).into_iter().for_each(&mut word);
+                }
+                let mut n = 0;
+                mesh.process(
+                    Aabb {
+                        min: Vec3([x, -2., -1.5]),
+                        max: Vec3([x + 1., 1., 0.5]),
+                    },
+                    scale,
+                    |t| {
+                        n += 1;
+                        word(t.part as u32);
+                        word(t.index as u32);
+                        for p in t.points {
+                            p.0.map(f32::to_bits).into_iter().for_each(&mut word);
+                        }
+                    },
+                );
+                assert_eq!(
+                    format!("{n} {hash:08x}"),
+                    rows.next().unwrap(),
+                    "{quantized} {k} {j}"
+                );
+            }
+        }
+        let ray = Ray::new(Vec3([0.25, 0.25, 2.]), Vec3([0.25, 0.25, -2.]));
+        let hit = ray.ray_test_single(RayShape::BvhMesh(&mesh), id).unwrap();
+        assert_eq!(hit.triangle, Some([0, 40]));
+        let moved: Vec<_> = p
+            .vertices
+            .iter()
+            .map(|v| v.add(Vec3([0., 0., 1.])))
+            .collect();
+        mesh.update_vertices(0, &moved).unwrap();
+        let next = ray.ray_test_single(RayShape::BvhMesh(&mesh), id).unwrap();
+        assert_eq!(next.point.0[2], hit.point.0[2] + 1.);
+    }
+}

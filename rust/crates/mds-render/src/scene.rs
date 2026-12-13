@@ -80,6 +80,7 @@ pub fn stage_at(pmm: &Pmm, frame: u32) -> Stage<'static> {
         suppress_outlines: false,
         transparent_models: false,
         hide_models: false,
+        disable_mipmaps: false,
         shadow_map_display: None,
         self_shadow: evaluate_self_shadow(&pmm.self_shadow, f64::from(frame))
             .filter(|&(mode, _)| pmm.self_shadow_mode != 0 && mode != 0)

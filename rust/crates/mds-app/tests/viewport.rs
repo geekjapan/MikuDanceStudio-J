@@ -300,6 +300,7 @@ fn model_visibility_respects_the_effect_gate_and_restores_the_original_pixels() 
                 ModelDisplay {
                     transparent,
                     hidden,
+                    ..Default::default()
                 },
             )
             .unwrap();

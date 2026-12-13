@@ -44,10 +44,12 @@ pub fn fit_viewport([l, t, r, b]: [i32; 4], [width, height]: [u32; 2]) -> [i32; 
 pub struct ModelDisplay {
     pub transparent: bool,
     pub hidden: bool,
+    pub disable_mipmaps: bool,
 }
 
 impl ModelDisplay {
     fn apply(self, editor: &Editor, stage: &mut mds_render::Stage) {
+        stage.disable_mipmaps = self.disable_mipmaps;
         stage.transparent_models = self.transparent;
         stage.hide_models = self.hidden
             && (editor.playing() || editor.doc.pmm.timeline.edit_mode >= 2)

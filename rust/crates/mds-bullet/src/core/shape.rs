@@ -94,6 +94,10 @@ impl Shape {
 
     /// Nonvirtual convex support used by Bullet's GJK/EPA kernels.
     pub fn supporting_vertex_without_margin_nonvirtual(self, direction: Vec3) -> Option<Vec3> {
+        self.support_core(direction, self.margin())
+    }
+
+    pub(crate) fn support_core(self, direction: Vec3, margin: f32) -> Option<Vec3> {
         Some(match self {
             Self::Sphere { .. } => Vec3::ZERO,
             Self::Box {
@@ -121,7 +125,7 @@ impl Shape {
                 for cap in [half_height, -half_height] {
                     let vertex = Vec3([0.0, cap, 0.0])
                         .add(Vec3(v.0.map(|x| x * 1.0)).scale(radius))
-                        .sub(v.scale(CONVEX_MARGIN));
+                        .sub(v.scale(margin));
                     let dot = vertex.dot(v);
                     if dot > maximum {
                         maximum = dot;
@@ -194,6 +198,10 @@ impl Shape {
     }
 
     pub fn aabb(self, transform: Transform) -> (Vec3, Vec3) {
+        self.aabb_with_margin(transform, self.margin())
+    }
+
+    pub(crate) fn aabb_with_margin(self, transform: Transform, margin: f32) -> (Vec3, Vec3) {
         let half = match self {
             Self::Sphere { radius } => {
                 let center = transform.origin.0;
@@ -204,14 +212,14 @@ impl Shape {
             }
             Self::Box {
                 half_extents_without_margin: half,
-            } => Vec3(half.0.map(|v| v + CONVEX_MARGIN)),
+            } => Vec3(half.0.map(|v| v + margin)),
             Self::CapsuleY {
                 radius,
                 half_height,
             } => Vec3([
-                radius + CONVEX_MARGIN,
-                (radius + half_height) + CONVEX_MARGIN,
-                radius + CONVEX_MARGIN,
+                radius + margin,
+                (radius + half_height) + margin,
+                radius + margin,
             ]),
             Self::StaticPlane { .. } => return (Vec3([-1e18; 3]), Vec3([1e18; 3])),
         };

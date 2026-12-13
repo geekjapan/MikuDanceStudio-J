@@ -13,6 +13,7 @@ pub mod geometry;
 pub mod gimpact;
 pub mod mesh;
 pub mod narrowphase;
+pub mod softbody;
 
 pub mod broadphase;
 pub mod bvh;
@@ -33,4 +34,7 @@ pub mod character;
 pub mod constraints;
 pub mod continuous;
 pub mod diagnostics;
+pub mod dynamics;
+mod linear;
 pub mod sdk;
+pub mod util;

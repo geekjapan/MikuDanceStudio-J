@@ -250,7 +250,19 @@ pub fn solve_group(
     selection: GroupSelection<'_>,
     dt: f32,
 ) -> Result<(), UninitializedSolverSlot> {
-    let mut solver = GroupSolver::setup(
+    solve_typed_group(workspace, objects, bodies, joints, manifolds, selection, dt)
+}
+
+pub(crate) fn solve_typed_group<C: TypedConstraint>(
+    workspace: &mut SolverWorkspace,
+    objects: &mut [IslandObject],
+    bodies: &mut [RigidBody],
+    joints: &mut [C],
+    manifolds: &mut [ContactManifold<'_>],
+    selection: GroupSelection<'_>,
+    dt: f32,
+) -> Result<(), UninitializedSolverSlot> {
+    let mut solver = GroupSolver::setup_constraints(
         workspace,
         objects,
         bodies,
@@ -260,7 +272,7 @@ pub fn solve_group(
         dt,
         SolverMode::Simd,
     )?;
-    solver.iterate(bodies, joints, |_, _| {})?;
+    solver.iterate_constraints(bodies, joints, |_, _| {})?;
     solver.writeback(bodies, manifolds);
     Ok(())
 }

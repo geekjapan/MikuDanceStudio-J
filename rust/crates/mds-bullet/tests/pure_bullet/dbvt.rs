@@ -130,6 +130,16 @@ fn root_bounds_and_stored_leaf_tt_survive_update_and_clear() {
             panic!("must use updated stored leaf")
         });
         assert_eq!(tree.bounds(), Some(volume.merge(far)));
+        let mut visited = Vec::new();
+        tree.visit_bounds(0, usize::MAX, |b, leaf| visited.push((b, leaf)));
+        assert_eq!(
+            visited,
+            [(volume, true), (far, true), (volume.merge(far), false)]
+        );
+        visited.clear();
+        tree.visit_bounds(0, 0, |b, leaf| visited.push((b, leaf)));
+        assert_eq!(visited, [(volume.merge(far), false)]);
+        tree.visit_bounds(1, 0, |_, _| panic!("empty depth range"));
         tree.clear();
         assert_eq!(tree.leaf_count(), 2);
         assert_eq!(tree.bounds(), None);

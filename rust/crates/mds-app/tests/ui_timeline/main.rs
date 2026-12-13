@@ -5,6 +5,7 @@
 mod drag;
 mod frame_state;
 mod navigation;
+mod pointer;
 mod rig;
 mod scale;
 
@@ -620,7 +621,10 @@ fn name_clicks_select_rows() {
     // The display row toggles (`displayKeyframesPresent`, ui_editor_click.cpp:447).
     click(&mut rig, Track::Display, false);
     assert!(rig.panel().display_row);
+    assert!(selected(&rig).is_empty());
     click(&mut rig, Track::Display, false);
+    assert!(rig.panel().display_row);
+    click(&mut rig, Track::Display, true);
     assert!(!rig.panel().display_row);
 }
 
@@ -664,13 +668,16 @@ fn a_header_folds_its_group_and_only_the_view() {
         .find(|r| matches!(r.kind, RowKind::Header(g) if g != timeline::MORPHS))
         .unwrap()
         .clone();
-    timeline::click_name(&mut rig.ctx(), &header, false).unwrap();
+    let RowKind::Header(group) = header.kind else {
+        unreachable!()
+    };
+    timeline::click_fold(&rig.ctx(), group);
     let folded = rig.panel().folded;
     let rows = timeline::rows(&rig.editor.doc, &folded);
     assert!(rows.len() < all.len());
     assert!(rows.contains(&header));
     assert_bytes("fold", &rig.save(), &before);
-    timeline::click_name(&mut rig.ctx(), &header, false).unwrap();
+    timeline::click_fold(&rig.ctx(), group);
     assert!(rig.panel().folded.is_empty());
 }
 
@@ -839,6 +846,7 @@ fn draw(rig: &mut Rig) {
     egui.run_ui(egui::RawInput::default(), |ui| {
         timeline::pass(ui, &mut ctx);
         timeline::show(ui, &mut ctx);
+        timeline::sidebar(ui, &mut ctx);
     })
     .drop_without_applying_deltas();
 }

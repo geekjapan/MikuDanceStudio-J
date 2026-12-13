@@ -140,12 +140,13 @@ impl DynamicsState {
         dt: f32,
         observe: &mut impl FnMut(DynamicsEvent<'_>),
     ) -> Result<(), StepError> {
-        self.solve_registered(collision.dynamics_parts(), dt, observe)
+        self.solve_registered(collision.dynamics_parts(), std::iter::empty(), dt, observe)
     }
 
-    pub(crate) fn solve_registered<C: TypedConstraint>(
+    pub(crate) fn solve_registered<'a, C: TypedConstraint>(
         &mut self,
-        parts: DynamicsParts<'_, impl Iterator<Item = [usize; 2]>, C>,
+        parts: DynamicsParts<'a, impl Iterator<Item = [usize; 2]>, C>,
+        additional: impl Iterator<Item = super::contact_solver::ContactManifold<'a>>,
         dt: f32,
         observe: &mut impl FnMut(DynamicsEvent<'_>),
     ) -> Result<(), StepError> {
@@ -156,9 +157,15 @@ impl DynamicsState {
                 bodies: joint.bodies(),
             })
             .collect();
-        let island_manifolds: Vec<_> = manifolds.iter().map(|m| m.island_view()).collect();
+        let mut island_manifolds: Vec<_> = manifolds.iter().map(|m| m.island_view()).collect();
         self.islands.calculate(objects, pairs, &constraints);
         let mut contacts: Vec<_> = manifolds.iter_mut().map(|m| m.contact_view()).collect();
+        for contact in additional {
+            island_manifolds.push(super::islands::IslandManifold {
+                bodies: contact.bodies,
+            });
+            contacts.push(contact);
+        }
         let workspace = &mut self.solver;
         let mut result = Ok(());
         self.islands.solve_constraints(

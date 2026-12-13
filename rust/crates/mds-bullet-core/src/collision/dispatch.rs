@@ -24,7 +24,7 @@ pub enum Surface<'a> {
     Terrain(&'a Terrain<'a>),
 }
 impl Surface<'_> {
-    fn margin(self) -> f32 {
+    pub(crate) fn margin(self) -> f32 {
         match self {
             Self::Empty { margin, .. } | Self::Mesh(_, margin) => margin,
             Self::Bvh(b, _) => b.margin,
@@ -75,6 +75,10 @@ impl<'a> CollisionShape<'a> {
                 expand((center.sub(extent), center.add(extent)), margin)
             }
         }
+    }
+    pub(crate) fn contact_threshold(self) -> f32 {
+        let b = self.bounds(Transform::IDENTITY);
+        (b.max.sub(b.min).length() * 0.5 + b.max.add(b.min).scale(0.5).length()) * 0.02
     }
     fn revision(self) -> Option<u64> {
         match self {
@@ -130,6 +134,36 @@ fn convex_pair(
     mut report: impl FnMut(Contact),
 ) {
     let [a, b] = shapes;
+    for plane in 0..2 {
+        let Collider::Primitive(Shape::StaticPlane { normal, constant }) = shapes[plane] else {
+            continue;
+        };
+        let (c, t, p) = (shapes[1 - plane], world[1 - plane], world[plane]);
+        let dir = t.inverse().multiply(p).basis.apply(normal.negate());
+        let vertex = match c {
+            Collider::Primitive(s) => {
+                let Some(v) = s.supporting_vertex(dir) else {
+                    return;
+                };
+                v
+            }
+            Collider::Convex(s) => s.supporting_vertex(dir),
+            Collider::Triangle(v, m) => Convex::Triangle(v)
+                .support_without_margin(dir)
+                .add(dir.normalize().scale(m)),
+        };
+        let local = p.inverse().multiply(t).apply(vertex);
+        let distance = normal.dot(local) - constant;
+        if distance < threshold {
+            let hit = Contact {
+                normal_on_b: p.basis.apply(normal),
+                point_on_b: p.apply(local.sub(normal.scale(distance))),
+                distance,
+            };
+            report(if plane == 0 { swapped(hit) } else { hit });
+        }
+        return;
+    }
     if let [Some(ra), Some(rb)] = shapes.map(radius) {
         let d = world[0].origin.sub(world[1].origin);
         let length = d.length();
@@ -358,7 +392,10 @@ pub fn time_of_impact(motions: [CollisionMotion<'_>; 2], fractions: &mut [f32; 2
             surface_time_of_impact(b.convex(y), s, a.from, &mut fractions[1])
         }
         (CollisionShape::Convex(x), CollisionShape::Convex(y)) => {
-            if radius(x).is_some() && (radius(y).is_some() || triangle(y).is_some())
+            if [x, y]
+                .iter()
+                .any(|c| matches!(c, Collider::Primitive(Shape::StaticPlane { .. })))
+                || radius(x).is_some() && (radius(y).is_some() || triangle(y).is_some())
                 || radius(y).is_some() && triangle(x).is_some()
                 || matches!(
                     (x, y),
@@ -376,5 +413,69 @@ pub fn time_of_impact(motions: [CollisionMotion<'_>; 2], fractions: &mut [f32; 2
             convex_time_of_impact([a.convex(x), b.convex(y)], fractions)
         }
         _ => 1.,
+    }
+}
+
+pub(crate) fn sweep_hit(
+    sweep: crate::continuous::Sweep<'_>,
+    shape: CollisionShape<'_>,
+    t: Transform,
+    allowed: f32,
+    limit: f32,
+) -> Option<crate::continuous::Hit> {
+    use crate::{
+        continuous::{ConvexShape, Target},
+        gjk_epa::SupportMap,
+    };
+    match shape {
+        CollisionShape::Convex(Collider::Primitive(s)) => {
+            sweep.object_query_single(Target::Primitive(s), t, allowed, limit)
+        }
+        CollisionShape::Convex(c) => sweep.object_query_single(
+            Target::Convex(ConvexShape::Custom {
+                support: &|d, m| c.support(d, m),
+                margin: c.margin(),
+                aabb: &|t| c.aabb(t),
+            }),
+            t,
+            allowed,
+            limit,
+        ),
+        CollisionShape::Compound(c) => c
+            .children()
+            .iter()
+            .filter_map(|&(local, s)| {
+                sweep_hit(
+                    sweep,
+                    CollisionShape::Convex(Collider::Convex(s)),
+                    t.multiply(local),
+                    allowed,
+                    limit,
+                )
+            })
+            .min_by(|a, b| a.fraction.total_cmp(&b.fraction)),
+        CollisionShape::Concave(s) => {
+            let mut triangles = Vec::new();
+            let local = crate::continuous::Sweep {
+                from: t.inverse().multiply(sweep.from),
+                to: t.inverse().multiply(sweep.to),
+                ..sweep
+            };
+            let (min, max) = local.temporal_aabb();
+            let min = min.add(local.from.origin);
+            let max = max.add(local.from.origin);
+            s.process(Aabb { min, max }, |tri| {
+                triangles.push((tri.points, [tri.part as i32, tri.index as i32]))
+            });
+            sweep.object_query_single(
+                Target::Triangles {
+                    triangles: &triangles,
+                    margin: s.margin(),
+                },
+                t,
+                allowed,
+                limit,
+            )
+        }
     }
 }

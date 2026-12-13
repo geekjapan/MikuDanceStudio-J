@@ -516,3 +516,56 @@ fn rays() {
     }
     assert_eq!(output, include_str!("fixtures/softbody-ray.txt"));
 }
+
+#[test]
+fn cloth_uv_and_cutting() {
+    let mut reference = include_str!("fixtures/softbody-cutting.txt").lines();
+    let expected = reference.next().unwrap();
+    for s in 0..4 {
+        let (mut body, uv) = SoftBody::patch_uv(
+            [
+                Vec3([-2., 4., 1.]),
+                Vec3([3., 2., -1.]),
+                Vec3([-3., 3., 5.]),
+                Vec3([1., 5., 5.]),
+            ],
+            [5, 4],
+            341,
+            true,
+        )
+        .unwrap();
+        let mut hash = 14695981039346656037u64;
+        for byte in uv
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+        {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(1099511628211);
+        }
+        assert_eq!(format!("uv {hash:016x}"), expected);
+        body.set_velocity(Vec3([0.3, 0.4, 1.]));
+        assert!(!body.cut_link(0, 19, 0.3));
+        if s == 1 {
+            assert!(body.cut_link(7, 6, 0.4));
+        }
+        if s > 1 {
+            body.generate_bending_constraints(2, 1.);
+            body.refine(|x| x.0[0] - 0.25, 0.0001, s == 3);
+        }
+        for t in 0..10 {
+            body.step(1. / 60., Vec3([0., -9.81, 0.]));
+            assert_eq!(
+                format!(
+                    "{s} {t} {} {} {} {:016x}",
+                    body.nodes().len(),
+                    body.links().len(),
+                    body.faces().len(),
+                    state_hash(&body)
+                ),
+                reference.next().unwrap()
+            );
+        }
+    }
+    assert!(reference.next().is_none());
+}

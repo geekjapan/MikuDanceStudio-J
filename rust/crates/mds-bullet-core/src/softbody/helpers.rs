@@ -3,7 +3,7 @@ use super::SoftBody;
 use crate::math::Vec3;
 use std::collections::VecDeque;
 
-fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+pub(super) fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     a.add(b.sub(a).scale(t))
 }
 
@@ -26,11 +26,36 @@ impl SoftBody {
     }
 
     /// Corners and pin bits are ordered (0,0), (1,0), (0,1), (1,1).
-    pub fn patch(
+    pub fn patch(corners: [Vec3; 4], size: [usize; 2], fixed: u8, diagonals: bool) -> Option<Self> {
+        Self::patch_grid(corners, size, u16::from(fixed), diagonals, false)
+    }
+    /// Bits 4..8 pin the top, left, right, bottom midpoints and center.
+    pub fn patch_uv(
+        corners: [Vec3; 4],
+        size: [usize; 2],
+        fixed: u16,
+        diagonals: bool,
+    ) -> Option<(Self, Vec<[[f32; 2]; 3]>)> {
+        let body = Self::patch_grid(corners, size, fixed, diagonals, true)?;
+        let [w, h] = size;
+        let du = 1. / (w - 1) as f32;
+        let dv = 1. / (h - 1) as f32;
+        let coords = body
+            .faces
+            .iter()
+            .map(|f| {
+                f.nodes
+                    .map(|i| [du * (i % w) as f32, dv * (h - 1 - i / w) as f32])
+            })
+            .collect();
+        Some((body, coords))
+    }
+    fn patch_grid(
         [a, b, c, d]: [Vec3; 4],
         [w, h]: [usize; 2],
-        fixed: u8,
+        fixed: u16,
         diagonals: bool,
+        uv: bool,
     ) -> Option<Self> {
         if w < 2 || h < 2 {
             return None;
@@ -50,6 +75,18 @@ impl SoftBody {
                 body.set_mass(i, 0.);
             }
         }
+        if uv {
+            let mx = (w - 1) / 2;
+            let my = (h - 1) / 2;
+            for (bit, i) in [mx, my * w, my * w + w - 1, (h - 1) * w + mx, my * w + mx]
+                .into_iter()
+                .enumerate()
+            {
+                if fixed & (16 << bit) != 0 {
+                    body.set_mass(i, 0.);
+                }
+            }
+        }
         for y in 0..h {
             for x in 0..w {
                 let i = y * w + x;
@@ -61,7 +98,9 @@ impl SoftBody {
                 }
                 if x + 1 < w && y + 1 < h {
                     let (a, b, c, d) = (i, i + 1, i + w, i + w + 1);
-                    let (first, second, diagonal) = if (x + y) % 2 == 1 {
+                    let (first, second, diagonal) = if uv {
+                        ([a, c, d], [d, b, a], [a, d])
+                    } else if (x + y) % 2 == 1 {
                         ([a, b, d], [a, d, c], [a, d])
                     } else {
                         ([c, a, b], [c, b, d], [b, c])

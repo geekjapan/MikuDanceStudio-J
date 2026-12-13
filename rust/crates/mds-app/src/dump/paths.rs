@@ -1,8 +1,8 @@
 //! PrepareTraceRequest と同じく、絶対パスを UTF-16 のコード単位で数える。
-use std::path::{absolute, Component, Path, PathBuf};
+use crate::file::{full_tool_path, wide_len, TOOL_PATH_LIMIT};
+use std::path::{Path, PathBuf};
 
 const INPUT_LIMIT: usize = 256;
-const OUTPUT_LIMIT: usize = 4 * 260;
 
 pub(super) enum Output {
     Report,
@@ -10,26 +10,8 @@ pub(super) enum Output {
     Meshes,
 }
 
-fn full(path: &Path) -> Result<PathBuf, String> {
-    let absolute = absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // GetFullPathNameW はファイルの有無やシンボリックリンクを調べずに .. を取り除く。
-    let mut full = PathBuf::new();
-    for part in absolute.components() {
-        if part == Component::ParentDir {
-            full.pop();
-        } else {
-            full.push(part);
-        }
-    }
-    Ok(full)
-}
-
-fn wide_len(p: &Path) -> usize {
-    p.to_string_lossy().encode_utf16().count()
-}
-
 pub(super) fn input(name: &Path) -> Result<PathBuf, String> {
-    let path = full(name)?;
+    let path = full_tool_path(name)?;
     if wide_len(&path) >= INPUT_LIMIT {
         return Err(format!("input path too long: {}", path.display()));
     }
@@ -41,7 +23,7 @@ pub(super) fn input(name: &Path) -> Result<PathBuf, String> {
 
 pub(super) fn mesh_name(out: &Path, file: &Path) -> Result<PathBuf, String> {
     let name = file.file_name().ok_or("missing mesh file name")?;
-    if wide_len(out) + wide_len(Path::new(name)) + 10 >= OUTPUT_LIMIT {
+    if wide_len(out) + wide_len(Path::new(name)) + 10 >= TOOL_PATH_LIMIT {
         return Err("mesh dump output path too long".into());
     }
     let mut target = name.to_owned();
@@ -56,7 +38,7 @@ fn check_length(pmm: &Path, out: &Path, kind: &Output) -> Result<(), String> {
     } else {
         0
     };
-    if wide_len(out) + 4 + image_name >= OUTPUT_LIMIT {
+    if wide_len(out) + 4 + image_name >= TOOL_PATH_LIMIT {
         return Err(format!("output path too long: {}", out.display()));
     }
     Ok(())
@@ -64,7 +46,7 @@ fn check_length(pmm: &Path, out: &Path, kind: &Output) -> Result<(), String> {
 
 pub(super) fn prepare(pmm: &Path, out: &Path, kind: Output) -> Result<(PathBuf, PathBuf), String> {
     let pmm = input(pmm)?;
-    let out = full(out)?;
+    let out = full_tool_path(out)?;
     check_length(&pmm, &out, &kind)?;
     if matches!(kind, Output::Report) {
         if pmm

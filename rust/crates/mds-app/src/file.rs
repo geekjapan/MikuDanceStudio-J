@@ -7,8 +7,29 @@ use crate::scene::read_model;
 use mds_doc::Document;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::{absolute, Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// 旧ツールの FullPath が終端文字込みで確保する UTF-16 の長さ。
+pub(crate) const TOOL_PATH_LIMIT: usize = 4 * 260;
+
+pub(crate) fn full_tool_path(path: &Path) -> Result<PathBuf, String> {
+    let absolute = absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // GetFullPathNameW はファイルの有無やシンボリックリンクを調べずに .. を取り除く。
+    let mut full = PathBuf::new();
+    for part in absolute.components() {
+        if part == Component::ParentDir {
+            full.pop();
+        } else {
+            full.push(part);
+        }
+    }
+    Ok(full)
+}
+
+pub(crate) fn wide_len(p: &Path) -> usize {
+    p.to_string_lossy().encode_utf16().count()
+}
 
 /// A PMM and the model files it names; model paths resolve against `dir` as
 /// [`read_model`] does. Rejects a negative current frame, as `SceneSession::Load` does.

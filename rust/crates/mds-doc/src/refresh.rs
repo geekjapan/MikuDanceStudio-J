@@ -160,7 +160,7 @@ pub(crate) fn self_shadow(p: &mut Pmm, mode: &mut u8) {
     let Some(mut k) = key(&p.self_shadow, i) else {
         return;
     };
-    if k.frame != frame {
+    if k.frame > frame {
         match key(&p.self_shadow, k.previous) {
             Some(prev) => k = prev,
             None => return,

@@ -2432,7 +2432,7 @@ fn shadow_mode_at(pmm: &Pmm) -> u8 {
     };
     let k = pool.get(i);
     let k = match k {
-        Some(k) if k.frame != frame => pool.get(k.previous),
+        Some(k) if k.frame > frame => pool.get(k.previous),
         k => k,
     };
     k.map_or(0, |k| k.mode)

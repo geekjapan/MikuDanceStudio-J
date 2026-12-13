@@ -979,7 +979,9 @@ impl Editor {
                         false,
                     )
                 } else {
-                    mds_render::render_frame_with(r.gpu(), f, &stage)
+                    let png =
+                        matches!(r.settings.format, crate::ui::dialog::AviFormat::PngSequence);
+                    mds_render::render_frame_with(r.gpu(), &scene::output_frame(f, png), &stage)
                 }
             },
         )??;

@@ -230,7 +230,35 @@ pub fn parse(input: &str) -> Result<Vec<Step<'_>>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{parse, COMMANDS};
+
+    // 旧 script_parse_test.cpp と同じ代表値で最長一致と引数の切り分けを検査する。
+    #[test]
+    fn every_script_command_is_reachable_by_its_own_words() {
+        assert_eq!(COMMANDS.len(), 116);
+        let mut names = std::collections::BTreeSet::new();
+        for &(name, kinds) in COMMANDS {
+            assert!(names.insert(name), "{name}");
+            let args: Vec<_> = kinds
+                .bytes()
+                .map(|kind| match kind {
+                    b't' => "x.pmm",
+                    b'o' => "on",
+                    b'b' => "right",
+                    b'm' => "none",
+                    b'r' => "move",
+                    b'a' => "x",
+                    b'f' | b'n' | b'l' | b'i' => "1",
+                    _ => panic!("unknown type {kind}"),
+                })
+                .collect();
+            let line = format!("{name} {}", args.join(" "));
+            let steps = parse(&line).unwrap();
+            assert_eq!(steps.len(), 1, "{line}");
+            assert_eq!(steps[0].name, name);
+            assert_eq!(steps[0].args, args);
+        }
+    }
 
     #[test]
     fn validates_the_whole_script_and_reports_the_original_line() {

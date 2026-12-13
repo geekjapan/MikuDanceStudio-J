@@ -517,37 +517,33 @@ impl Trace {
     }
 }
 
+// PrepareScriptRequest は入出力ともに FullPath を通してから存在を調べる。
+fn script_path(name: &str) -> Option<PathBuf> {
+    let path = file::full_tool_path(Path::new(name)).ok()?;
+    (file::wide_len(&path) < file::TOOL_PATH_LIMIT).then_some(path)
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
+    let usage = "usage: mds-app --mds-script <script> <out-dir>";
     let [script, out] = args else {
-        return Err("usage: mds-app --mds-script <script> <out-dir>".into());
+        return Err(usage.into());
     };
-    let path = Path::new(script);
-    let out = Path::new(out);
-    if !path.is_file() || !out.is_dir() {
-        return Err("the script must be a file and <out-dir> an existing directory".into());
+    if script.is_empty() || out.is_empty() {
+        return Err(usage.into());
     }
+    let invalid = "the script must be a file and <out-dir> an existing directory";
+    let path = script_path(script).filter(|p| p.is_file()).ok_or(invalid)?;
+    let out = script_path(out).filter(|p| p.is_dir()).ok_or(invalid)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.parent().ok_or("executable directory")?;
     let script = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    // GetFullPathNameW は相対指定の .. を解決してから出力先を渡す。
-    // Unix の absolute は .. を残すため、この場合だけ実在する親をたどる。
-    let out = std::path::absolute(out).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    let out = if out
-        .components()
-        .any(|c| c == std::path::Component::ParentDir)
-    {
-        out.canonicalize().map_err(|e| e.to_string())?
-    } else {
-        out
-    };
     execute(&parse(&script)?, root, &out)
 }
 
 // 対話欄に収まらない値は、ハンドラーが切り詰める前に実行中の行で止める。
 fn check_dialog(step: &Step<'_>, root: &Path, out: &Path) -> Result<(), String> {
     let args = &step.args;
-    let too_long = |path: &Path| path.to_string_lossy().encode_utf16().count() >= 256;
+    let too_long = |path: &Path| file::wide_len(path) >= 256;
     match step.name {
         "bias" | "shift lip" | "register blink" | "multiply camera" | "multiply bone"
         | "multiply morph" | "scale range" => {
@@ -835,4 +831,17 @@ fn execute(steps: &[Step<'_>], root: &Path, out: &Path) -> Result<(), String> {
         )?;
     }
     write(&out.join("manifest.tsv"), logs.manifest.as_bytes())
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::{file, script_path};
+    #[test]
+    fn script_limit_includes_absolute_prefix_and_utf16_terminator() {
+        let base = std::env::current_dir().unwrap().join("星🌟");
+        let length = file::wide_len(&base);
+        let input = |limit| format!("{}{}", base.display(), "a".repeat(limit - length));
+        assert!(script_path(&input(1039)).is_some());
+        assert!(script_path(&input(1040)).is_none());
+    }
 }

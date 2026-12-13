@@ -72,13 +72,27 @@ fn stage(dir: &Path, suite: &str) -> PathBuf {
     exe
 }
 
+fn launch(exe: &Path, script: &Path, out: &Path, cwd: &Path) -> std::process::Output {
+    let mut command = Command::new(exe);
+    command
+        .args(["--mds-script".as_ref(), script.as_os_str(), out.as_os_str()])
+        .current_dir(cwd);
+    // 別ボリュームへのコピー中に他の試験が子プロセスを起動すると、書込用の
+    // 記述子が exec まで残る。実行を開始できなかった場合だけ短時間待つ。
+    for delay in [1, 2, 4, 8, 16, 32] {
+        match command.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            result => return result.unwrap(),
+        }
+    }
+    command.output().unwrap()
+}
+
 fn invoke(exe: &Path, script: &Path, out: &Path) -> std::process::Output {
     // スクリプト内の相対入力はプロセスの作業ディレクトリに依存しない。
-    Command::new(exe)
-        .args(["--mds-script".as_ref(), script.as_os_str(), out.as_os_str()])
-        .current_dir(out)
-        .output()
-        .unwrap()
+    launch(exe, script, out, out)
 }
 
 fn hash(bytes: &[u8]) -> String {

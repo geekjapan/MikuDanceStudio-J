@@ -1,6 +1,7 @@
 //! [`Renderer`]: the pipelines, the default textures and the per-model buffers, kept between frames
 //! on a device the caller owns.
 
+mod capture;
 use crate::mesh::{
     EdgeView, FLAG_DOUBLE_SIDED, FLAG_EDGE, FLAG_GROUND_SHADOW, FLAG_SHADOW_CAST,
     FLAG_SHADOW_RECEIVE,
@@ -109,6 +110,7 @@ fn depth_state(write: bool, stencil: wgpu::StencilState) -> wgpu::DepthStencilSt
 /// The GPU side of one model. The index buffer is written once; the vertex buffers and material
 /// uniforms are rewritten for every frame, because the pose and the material morphs change them.
 struct Prepared {
+    screen: Option<wgpu::TextureView>,
     wire_vertices: Option<wgpu::Buffer>,
     vertices: wgpu::Buffer,
     edge_vertices: wgpu::Buffer,
@@ -175,6 +177,7 @@ pub struct Renderer {
     /// The last background picture: the image it was made from, its uniform and bind group.
     picture: Option<(Arc<Image>, wgpu::Buffer, wgpu::BindGroup)>,
     movie: Option<MovieLayer>,
+    capture: Option<capture::Capture>,
     targets: Option<Targets>,
 }
 
@@ -303,6 +306,7 @@ impl Renderer {
             models: HashMap::new(),
             picture: None,
             movie: None,
+            capture: None,
             targets: None,
         };
         match pollster::block_on(error_scope.pop()) {
@@ -360,7 +364,20 @@ impl Renderer {
         }
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         self.upload(frame, stage).map_err(|e| e.to_string())?;
-        let encoder = self.encode(target, frame, stage, (None, sample_count), draw, None);
+        let intermediate = self.capture_target(target, stage.capture_mode);
+        let output = intermediate.as_ref().unwrap_or(target);
+        let mut encoder = self.encode(output, frame, stage, (None, sample_count), draw, None);
+        if matches!(stage.capture_mode, 1 | 2) {
+            self.capture(stage.capture_mode, output, &mut encoder);
+            if intermediate.is_some() {
+                wgpu::util::TextureBlitter::new(&self.device, COLOR_FORMAT).copy(
+                    &self.device,
+                    &mut encoder,
+                    output,
+                    target,
+                );
+            }
+        }
         self.queue.submit([encoder.finish()]);
         finish(error_scope)
     }
@@ -393,7 +410,9 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let row_bytes = width * 4;
@@ -465,9 +484,8 @@ impl Renderer {
             }
             read_buf.unmap();
         }
-        finish(error_scope)?;
         let n = frame.samples.len() as f32;
-        Ok(sum
+        let pixels: Vec<u8> = sum
             .iter()
             .enumerate()
             .map(|(k, &s)| {
@@ -475,7 +493,26 @@ impl Renderer {
                 let v = if k % 4 == 3 { v } else { linear_to_srgb(v) };
                 (v * 255.0).round().clamp(0.0, 255.0) as u8
             })
-            .collect())
+            .collect();
+        if matches!(stage.capture_mode, 1 | 2) {
+            if frame.samples.len() > 1 {
+                self.queue.write_texture(
+                    target.as_image_copy(),
+                    &pixels,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row_bytes),
+                        rows_per_image: Some(height),
+                    },
+                    size,
+                );
+            }
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.capture(stage.capture_mode, &target_view, &mut encoder);
+            self.queue.submit([encoder.finish()]);
+        }
+        finish(error_scope)?;
+        Ok(pixels)
     }
 
     pub(crate) fn observe(&mut self, frame: &Frame, stage: &Stage) -> Result<Vec<Draw>, String> {
@@ -666,8 +703,25 @@ impl Renderer {
         }
         let accessory_keys = Self::accessory_keys(stage);
         for (a, key) in stage.accessories.iter().zip(&accessory_keys) {
-            if !self.models.contains_key(key) {
-                let prepared = self.prepare_accessory(a.mesh);
+            let screen = if !a
+                .mesh
+                .accessory
+                .materials
+                .iter()
+                .any(|m| m.texture.kind == mds_accessory::TextureKind::Screen)
+            {
+                None
+            } else if stage.capture_mode == 3 {
+                self.movie.as_ref().map(|m| &m.display)
+            } else {
+                self.capture.as_ref().map(|c| &c.display)
+            };
+            if self
+                .models
+                .get(key)
+                .is_none_or(|p| p.screen.as_ref() != screen)
+            {
+                let prepared = self.prepare_accessory(a.mesh, screen);
                 self.models.insert(*key, prepared);
             }
             let w = a.world;
@@ -707,10 +761,12 @@ impl Renderer {
                 .zip(&p.materials)
                 .zip(&a.mesh.textures)
             {
+                let use_screen =
+                    screen.is_some() && m.texture.kind == mds_accessory::TextureKind::Screen;
                 let alpha = mds_accessory::transform::drawn_alpha(m, a.state.opacity);
                 p.alpha.push(alpha);
                 let params = [
-                    f32::from(u8::from(t.texture.is_some())),
+                    f32::from(u8::from(t.texture.is_some() || use_screen)),
                     t.sphere
                         .as_ref()
                         .map_or(0.0, |(_, mode)| *mode as u8 as f32),
@@ -824,7 +880,11 @@ impl Renderer {
     }
 
     /// Buffers for an accessory: its faces ordered by material, as `DrawSubset` draws them.
-    fn prepare_accessory(&self, mesh: &crate::AccessoryMesh) -> Prepared {
+    fn prepare_accessory(
+        &self,
+        mesh: &crate::AccessoryMesh,
+        screen: Option<&wgpu::TextureView>,
+    ) -> Prepared {
         let device = &self.device;
         let acc = &mesh.accessory;
         let mut indices = Vec::with_capacity(acc.indices.len());
@@ -844,16 +904,23 @@ impl Renderer {
         let views = mesh
             .textures
             .iter()
-            .map(|t| {
+            .zip(&acc.materials)
+            .map(|(t, m)| {
+                let fallback = if m.texture.kind == mds_accessory::TextureKind::Screen {
+                    screen.unwrap_or(&self.white)
+                } else {
+                    &self.white
+                };
                 let sphere = t.sphere.as_ref().map(|(img, _)| img.clone());
                 [
-                    self.view_of(&mut uploaded, &t.texture, &self.white),
+                    self.view_of(&mut uploaded, &t.texture, fallback),
                     self.view_of(&mut uploaded, &sphere, &self.white),
                     self.toon.clone(),
                 ]
             })
             .collect();
         Prepared {
+            screen: screen.cloned(),
             wire_vertices: None,
             vertices: empty_buffer(
                 device,
@@ -997,6 +1064,7 @@ impl Renderer {
             self.material_groups(views, [&self.repeat, &self.base_level])
         })?;
         Ok(Prepared {
+            screen: None,
             wire_vertices: None,
             vertices,
             edge_vertices,

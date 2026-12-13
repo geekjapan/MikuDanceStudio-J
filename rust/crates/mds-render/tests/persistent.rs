@@ -438,3 +438,116 @@ fn wireframe_leaves_the_face_empty_and_skips_the_outline() {
         assert_eq!(draw(false), solid);
     }
 }
+
+fn screen_mesh() -> mds_render::AccessoryMesh {
+    use mds_accessory::{accessory::TextureSlot, mesh::Vertex, Accessory, AccessoryMaterial};
+    mds_render::AccessoryMesh::new(Accessory {
+        vertices: [[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 1.0, 0.0]]
+            .map(|position| Vertex {
+                position,
+                normal: [0.0, 0.0, 1.0],
+                texcoord: [0.5; 2],
+            })
+            .to_vec(),
+        indices: vec![0, 1, 2, 2, 1, 0],
+        face_material: vec![0, 0],
+        attribute_table: vec![],
+        materials: vec![AccessoryMaterial {
+            diffuse: [1.0; 4],
+            ambient: [0.0; 4],
+            specular: [0.0; 4],
+            emissive: [1.0; 4],
+            power: 1.0,
+            texture: TextureSlot::parse(Some(b"screen.bmp")),
+        }],
+        normals_computed: false,
+        state: Default::default(),
+    })
+}
+
+#[test]
+fn screen_reads_the_previous_frame_or_the_current_avi() {
+    use mds_render::{AccessoryDraw, Image, Picture};
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
+    let mesh = screen_mesh();
+    let accessories = [AccessoryDraw {
+        mesh: &mesh,
+        state: &Default::default(),
+        world: [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ],
+    }];
+    let avi = std::sync::Arc::new(Image::new(1, 1, vec![0, 0, 255, 255]));
+    let movie = Some(Picture {
+        image: &avi,
+        rect: [0., 0., 10., 10.],
+    });
+    let mut f = frame(&[]);
+    let center = ((H / 2 * W + W / 2) * 4) as usize;
+    let rgb = |px: Vec<u8>| [px[center], px[center + 1], px[center + 2]];
+    let mut stage = Stage {
+        accessories: &accessories,
+        ..Stage::default()
+    };
+    assert_eq!(
+        rgb(renderer.render_frame_with(&f, &stage).unwrap()),
+        [255; 3]
+    );
+    f.background = [255, 0, 0, 255];
+    stage.accessories = &[];
+    stage.capture_mode = 1;
+    f.samples = &[[0., 0.], [0.25, -0.25]];
+    renderer.render_frame_with(&f, &stage).unwrap();
+    f.background = [0, 255, 0, 255];
+    stage.accessories = &accessories;
+    stage.capture_mode = 0;
+    assert_eq!(
+        rgb(renderer.render_frame_with(&f, &stage).unwrap()),
+        [255, 0, 0]
+    );
+    stage.capture_mode = 3;
+    stage.movie = movie;
+    assert_eq!(
+        rgb(renderer.render_frame_with(&f, &stage).unwrap()),
+        [0, 0, 255]
+    );
+    stage.movie = None;
+    stage.capture_mode = 2;
+    stage.accessories = &[];
+    let texture = target(gpu.device());
+    renderer
+        .render_into_with(&texture.create_view(&Default::default()), &f, &stage, 1)
+        .unwrap();
+    stage.accessories = &accessories;
+    f.background = [255, 0, 0, 255];
+    assert_eq!(
+        rgb(renderer.render_frame_with(&f, &stage).unwrap()),
+        [0, 255, 0]
+    );
+    let attachment = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: texture.size(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: texture.format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    stage.accessories = &[];
+    renderer
+        .render_into_with(&attachment.create_view(&Default::default()), &f, &stage, 1)
+        .unwrap();
+    stage.accessories = &accessories;
+    stage.capture_mode = 0;
+    assert_eq!(
+        rgb(renderer.render_frame_with(&f, &stage).unwrap()),
+        [255, 0, 0]
+    );
+    stage.capture_mode = 3;
+    assert_eq!(
+        rgb(renderer.render_frame_with(&f, &stage).unwrap()),
+        [255; 3]
+    );
+}

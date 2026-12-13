@@ -13,8 +13,8 @@
 //!   [`load_picture_path`] are the part after the dialog.
 //! * 216 and 233 show or hide them; showing needs a loaded file, and nothing happens without one.
 //! * 243 to 246 set the screen capture mode (`pmm.view.capture_mode`: 0 off, 1 full frame, 2 the
-//!   4:3 crop, 3 background refresh) through `Command::SetCaptureMode`; nothing reads it yet (the
-//!   capture is the recorder's).
+//!   4:3 crop, 3 background refresh) through `Command::SetCaptureMode`.
+//!   描画時は Stage が screen.bmp の更新に使う。
 //!
 //! The loaders place the file with `MediaAspect`, which reads `EditState::viewport` (the
 //! rectangle and `viewScale` of the window, which `window.rs` sets every pass from the central

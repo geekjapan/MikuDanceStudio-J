@@ -3,6 +3,15 @@ use image::codecs::{hdr::HdrEncoder, jpeg::JpegEncoder};
 
 pub const EXTENSIONS: &[&str] = &["bmp", "jpg", "png", "dds", "dib", "pfm", "hdr"];
 
+/// 描画前の透過判定と保存時に同じ形式を選ぶ。
+pub fn format_from_path(path: &std::path::Path) -> Option<&'static str> {
+    let name = path.to_string_lossy();
+    EXTENSIONS
+        .iter()
+        .copied()
+        .find(|ext| name.contains(&format!(".{ext}")))
+}
+
 /// A8R8G8B8 バックバッファに相当する上から順の RGBA 画素を保存用に変換する。
 pub fn encode(
     path: &std::path::Path,
@@ -17,12 +26,7 @@ pub fn encode(
     if size == 0 || rgba.len() != size as usize {
         return Err("invalid picture size".into());
     }
-    let name = path.to_string_lossy();
-    let ext = EXTENSIONS
-        .iter()
-        .copied()
-        .find(|ext| name.contains(&format!(".{ext}")))
-        .ok_or("unsupported picture format")?;
+    let ext = format_from_path(path).ok_or("unsupported picture format")?;
     let mut out = Vec::new();
     let rows = rgba.chunks_exact(width as usize * 4);
     let bgra = |p: &[u8]| [p[2], p[1], p[0], p[3]];

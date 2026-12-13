@@ -729,7 +729,8 @@ pub fn render_picture_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
     let px = ctx
         .editor
         .with_stage(size, &mds_render::SAMPLES_8X, |f, st| {
-            mds_render::render_frame_with(&gpu, f, st)
+            let png = mds_render::still::format_from_path(path) == Some("png");
+            mds_render::render_frame_with(&gpu, &crate::scene::output_frame(f, png), st)
         })??;
     write(
         path,

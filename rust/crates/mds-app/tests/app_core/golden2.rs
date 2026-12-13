@@ -86,7 +86,13 @@ fn mesh_of(path: &str) -> Mesh {
 }
 
 /// `render_at` of `mds-render/tests/golden2.rs`.
-fn direct(gpu: &Gpu, pmm: &Pmm, frame: u32, shadow_map: ShadowMapSize) -> Vec<u8> {
+fn direct(
+    gpu: &Gpu,
+    pmm: &Pmm,
+    frame: u32,
+    shadow_map: ShadowMapSize,
+    background: [u8; 4],
+) -> Vec<u8> {
     direct_with_view(
         gpu,
         pmm,
@@ -94,6 +100,7 @@ fn direct(gpu: &Gpu, pmm: &Pmm, frame: u32, shadow_map: ShadowMapSize) -> Vec<u8
         shadow_map,
         scene::camera_at(pmm, frame).unwrap().view(W, H),
         scene::light_at(pmm, frame).unwrap(),
+        background,
     )
 }
 
@@ -104,6 +111,7 @@ fn direct_with_view(
     shadow_map: ShadowMapSize,
     view: mds_render::View,
     light: mds_render::Light,
+    background: [u8; 4],
 ) -> Vec<u8> {
     let meshes: Vec<Mesh> = pmm
         .models
@@ -184,7 +192,7 @@ fn direct_with_view(
             height: H,
             view,
             light,
-            background: scene::clear_color(pmm),
+            background,
             toon: true,
             models: &models,
             samples: &SAMPLES_8X,
@@ -225,7 +233,9 @@ fn the_dump_of_every_golden2_scene_is_the_direct_render() {
             Pmm::read(&std::fs::read(golden2().join(format!("{name}.pmm"))).unwrap()).unwrap();
         for &frame in frames {
             let dumped = read_png(&out.join(format!("{name}-{frame}.png")));
-            let want = direct(&gpu, &pmm, frame, ShadowMapSize::default());
+            let mut background = scene::clear_color(&pmm);
+            background[3] = 0;
+            let want = direct(&gpu, &pmm, frame, ShadowMapSize::default(), background);
             let differ = dumped
                 .chunks(4)
                 .zip(want.chunks(4))
@@ -271,7 +281,7 @@ fn cpp_frame_dump_commands_select_the_shadow_map() {
         for frame in [0, 30] {
             let path = out.join(format!("selfshadow-{frame}.png"));
             assert!(
-                read_png(&path) == direct(&gpu, &pmm, frame, size),
+                read_png(&path) == direct(&gpu, &pmm, frame, size, scene::clear_color(&pmm)),
                 "{flag} frame {frame}"
             );
             std::fs::remove_file(path).unwrap();
@@ -354,7 +364,15 @@ fn cpp_frame_dump_starts_at_the_loaded_view_and_obeys_the_follow_camera_switch()
                 assert!(edge.ends_with(" 4.67711782 1 0.00399893569"), "{edge}");
             }
         }
-        let want = direct_with_view(&gpu, &pmm, frame, ShadowMapSize::default(), view, light);
+        let want = direct_with_view(
+            &gpu,
+            &pmm,
+            frame,
+            ShadowMapSize::default(),
+            view,
+            light,
+            scene::clear_color(&pmm),
+        );
         assert!(
             read_png(&saved) == want,
             "frame {frame}, camera {camera_mode}, follow {follow}"

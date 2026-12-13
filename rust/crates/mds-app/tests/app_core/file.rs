@@ -321,11 +321,16 @@ fn render_to_picture_writes_the_frame() {
     answer(Some(out.join("frame.png")));
     run(&mut e, "menu:276").unwrap();
     let data = std::fs::read(out.join("frame.png")).unwrap();
-    let info = png::Decoder::new(std::io::Cursor::new(data))
+    let mut reader = png::Decoder::new(std::io::Cursor::new(data))
         .read_info()
-        .unwrap()
-        .info()
-        .clone();
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let mut alpha = pixels.chunks_exact(4).map(|p| p[3]);
+    assert!(alpha.clone().any(|a| a == 0));
+    assert!(alpha.clone().any(|a| a == 255));
+    assert!(alpha.any(|a| a > 0 && a < 255));
     let s = &e.doc.pmm.settings;
     assert_eq!(
         (info.width as i32, info.height as i32),

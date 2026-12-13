@@ -168,7 +168,7 @@ impl<'a, const CONTINUOUS: bool, C: TypedConstraint> ActionWorld<'a, CONTINUOUS,
         self.extensions
             .sweep(&self.collision, sweep, filter, allowed)
     }
-    /// 各剛体の最近接ヒットを報告し、返り値を以降の上限にする。
+    /// メッシュの各面や複合形状の子ごとに交点を報告する。返り値 1 で全件、0 で終了し、交点の割合を返すと探索範囲を縮める。
     pub fn convex_sweep_test_with(
         &self,
         sweep: crate::continuous::Sweep<'_>,

@@ -13,6 +13,7 @@ pub mod geometry;
 pub mod gimpact;
 pub mod mesh;
 
+pub mod broadphase;
 pub mod bvh;
 pub mod raycast;
 

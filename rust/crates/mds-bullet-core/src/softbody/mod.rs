@@ -35,3 +35,5 @@ pub use surface::{RayHit, VertexFacePair};
 mod joints;
 mod topology;
 pub use joints::{ClusterJoint, ContactTarget, JointBody, JointSettings, JointType};
+mod world;
+pub use world::{CollisionFilter, RigidMode, RigidProxy, SoftMode, SoftWorld};

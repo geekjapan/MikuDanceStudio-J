@@ -53,9 +53,29 @@ pub enum PenDepth {
     Failed,
 }
 
+/// Local support used by GJK, EPA and conservative advancement.
+pub trait SupportMap: Copy {
+    fn margin(self) -> f32;
+    fn support(self, direction: Vec3, with_margin: bool) -> Vec3;
+}
+
+impl SupportMap for Shape {
+    fn margin(self) -> f32 {
+        self.margin()
+    }
+    fn support(self, d: Vec3, with_margin: bool) -> Vec3 {
+        if with_margin {
+            self.supporting_vertex_nonvirtual(d)
+        } else {
+            self.supporting_vertex_without_margin_nonvirtual(d)
+        }
+        .expect("GJK/EPA requires convex shapes")
+    }
+}
+
 #[derive(Clone, Copy)]
-struct Minkowski {
-    shapes: [Shape; 2],
+struct Minkowski<S> {
+    shapes: [S; 2],
     to1: Basis,
     to0: Transform,
     margins: bool,
@@ -63,8 +83,8 @@ struct Minkowski {
 fn apply_yzx(b: Basis, v: Vec3) -> Vec3 {
     Vec3(b.0.map(|r| (r[1] * v.0[1] + r[2] * v.0[2]) + r[0] * v.0[0]))
 }
-impl Minkowski {
-    fn new(shapes: [Shape; 2], t: [Transform; 2], margins: bool) -> Self {
+impl<S: SupportMap> Minkowski<S> {
+    fn new(shapes: [S; 2], t: [Transform; 2], margins: bool) -> Self {
         let inverse = t[0].basis.transpose();
         Self {
             shapes,
@@ -77,12 +97,7 @@ impl Minkowski {
         }
     }
     fn local(self, index: usize, d: Vec3) -> Vec3 {
-        if self.margins {
-            self.shapes[index].supporting_vertex_nonvirtual(d)
-        } else {
-            self.shapes[index].supporting_vertex_without_margin_nonvirtual(d)
-        }
-        .expect("GJK/EPA requires convex shapes")
+        self.shapes[index].support(d, self.margins)
     }
     fn support0(self, d: Vec3) -> Vec3 {
         self.local(0, d)
@@ -128,8 +143,8 @@ enum GjkStatus {
     Inside,
     Failed,
 }
-struct Gjk {
-    shape: Minkowski,
+struct Gjk<S> {
+    shape: Minkowski<S>,
     store: [Vertex; 4],
     free: [usize; 4],
     nfree: usize,
@@ -249,8 +264,8 @@ fn project4(a: Vec3, b: Vec3, c: Vec3, d: Vec3, w: &mut [f32; 4], mask: &mut usi
     }
     -1.0
 }
-impl Gjk {
-    fn new(shape: Minkowski) -> Self {
+impl<S: SupportMap> Gjk<S> {
+    fn new(shape: Minkowski<S>) -> Self {
         Self {
             shape,
             store: [Vertex::ZERO; 4],
@@ -474,7 +489,7 @@ fn native_min(a: f32, b: f32) -> f32 {
     }
 }
 impl Epa {
-    fn new(gjk: &Gjk) -> Self {
+    fn new(gjk: &Gjk<impl SupportMap>) -> Self {
         let mut e = Self {
             status: EpaStatus::Failed,
             vertices: [Vertex::ZERO; 68],
@@ -608,7 +623,7 @@ impl Epa {
         }
         false
     }
-    fn evaluate(&mut self, gjk: &mut Gjk, guess: Vec3) -> EpaStatus {
+    fn evaluate(&mut self, gjk: &mut Gjk<impl SupportMap>, guess: Vec3) -> EpaStatus {
         if gjk.simplex().rank > 1 && gjk.enclose() {
             self.vertices[..4].copy_from_slice(&gjk.store);
             self.status = EpaStatus::Valid;
@@ -722,7 +737,11 @@ impl Epa {
 
 /// Distance excludes margins, matching btGjkEpaSolver2::Distance.
 /// Both shapes must be convex. Dimensions are passed through like the native API.
-pub fn distance(shapes: [Shape; 2], transforms: [Transform; 2], guess: Vec3) -> QueryResult {
+pub fn distance<S: SupportMap>(
+    shapes: [S; 2],
+    transforms: [Transform; 2],
+    guess: Vec3,
+) -> QueryResult {
     let shape = Minkowski::new(shapes, transforms, false);
     let mut gjk = Gjk::new(shape);
     match gjk.evaluate(guess) {
@@ -748,8 +767,8 @@ pub fn distance(shapes: [Shape; 2], transforms: [Transform; 2], guess: Vec3) -> 
     }
 }
 
-pub fn penetration(
-    shapes: [Shape; 2],
+pub fn penetration<S: SupportMap>(
+    shapes: [S; 2],
     transforms: [Transform; 2],
     guess: Vec3,
     use_margins: bool,
@@ -795,7 +814,7 @@ pub fn penetration(
 }
 
 /// The native adapter writes outputs for penetration and distance fallback only.
-pub fn calc_pen_depth(shapes: [Shape; 2], transforms: [Transform; 2]) -> PenDepth {
+pub fn calc_pen_depth<S: SupportMap>(shapes: [S; 2], transforms: [Transform; 2]) -> PenDepth {
     let guess = transforms[0].origin.sub(transforms[1].origin);
     if let QueryResult::Success(solution) = penetration(shapes, transforms, guess, true) {
         PenDepth::Penetrating(solution)

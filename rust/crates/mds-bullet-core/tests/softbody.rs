@@ -1,3 +1,7 @@
+use mds_bullet_core::{
+    dbvt::DbvtPolicy,
+    softbody::{RigidMode, RigidProxy, SoftMode, SoftWorld},
+};
 use mds_bullet_core::{math::Vec3, shape::Shape, softbody::SparseSdf};
 use std::fmt::Write;
 
@@ -392,7 +396,7 @@ fn anchors_and_rigid_contacts() {
         math::Transform,
     };
     let mut reference = include_str!("fixtures/softbody-rigid.txt").lines();
-    let mut cache = SparseSdf::new(32);
+
     for s in 0..3 {
         let mut body = SoftBody::rope(Vec3([0.1, 0.8, 0.03]), Vec3([3., 2., -1.]), 2, 2);
         body.config.position_iterations = 3;
@@ -411,25 +415,25 @@ fn anchors_and_rigid_contacts() {
             body.append_anchor(0, 0, &rigids, true);
         }
         body.set_velocity(Vec3([0.2, -1., 0.1]));
+        let mut world = SoftWorld::new(DbvtPolicy::GenericReference);
+        world.add(body, Default::default());
+        let proxy = RigidProxy {
+            body: 0,
+            shape_id: 1,
+            shape: Shape::Sphere { radius: 0.625 },
+            filter: Default::default(),
+        };
         for t in 0..12 {
-            body.predict_motion(1. / 60., Vec3([0., -9.81, 0.]));
-            body.collide_rigid(
-                0,
-                &rigids,
-                1,
-                Shape::Sphere { radius: 0.625 },
-                &mut cache,
-                0..4,
-            );
-            body.solve_with_rigids(&mut rigids);
-            body.update_normals();
+            world.predict(1. / 60., Vec3([0., -9.81, 0.]));
+            world.solve(&mut rigids, &[proxy], &[]);
+            let body = &world.bodies()[0];
             assert_eq!(
                 format!(
                     "{s} {t} {} {} {} {:016x}",
                     body.nodes().len(),
                     body.links().len(),
                     body.faces().len(),
-                    rigid_state_hash(&body, Some(&rigids[0]))
+                    rigid_state_hash(body, Some(&rigids[0]))
                 ),
                 reference.next().unwrap()
             );
@@ -440,7 +444,6 @@ fn anchors_and_rigid_contacts() {
 
 #[test]
 fn vertex_face_pairs() {
-    use mds_bullet_core::softbody::VertexFacePair;
     let mut reference = include_str!("fixtures/softbody-pair.txt").lines();
     for s in 0..3 {
         let mut b = SoftBody::default();
@@ -457,23 +460,15 @@ fn vertex_face_pairs() {
         );
         a.config.position_iterations = 2;
         a.set_velocity(Vec3([0.4, -1., 0.1]));
-        let mut bodies = [a, b];
+        let mut world = SoftWorld::new(DbvtPolicy::GenericReference);
+        a.config.soft_mode = SoftMode::VertexFace;
+        b.config.soft_mode = SoftMode::VertexFace;
+        world.add(a, Default::default());
+        world.add(b, Default::default());
         for t in 0..8 {
-            for b in &mut bodies {
-                b.predict_motion(1. / 60., Vec3::ZERO);
-            }
-            SoftBody::solve_all(
-                &mut bodies,
-                &mut [],
-                [VertexFacePair {
-                    vertex_body: 0,
-                    vertex: 0,
-                    face_body: 1,
-                    face: 0,
-                }],
-            );
-            for b in &mut bodies {
-                b.update_normals();
+            world.predict(1. / 60., Vec3::ZERO);
+            world.solve(&mut [], &[], &[]);
+            for b in world.bodies() {
                 assert_eq!(
                     format!(
                         "{s} {t} {} {} {} {:016x}",
@@ -695,8 +690,6 @@ fn cluster_contacts() {
     use mds_bullet_core::{
         body::{BodyInit, RigidBody},
         math::Transform,
-        narrowphase::Collider,
-        softbody::{ClusterJoint, ContactTarget},
     };
     let mut reference = include_str!("fixtures/softbody-cluster-contact.txt").lines();
     let points: Vec<_> = (0..8)
@@ -725,25 +718,27 @@ fn cluster_contacts() {
             },
         })];
         bodies[0].set_velocity(Vec3([1., 0.2, 0.1]));
+        let mut world = SoftWorld::new(DbvtPolicy::GenericReference);
+        for mut b in bodies {
+            b.config.soft_mode = SoftMode::Cluster;
+            b.config.rigid_mode = RigidMode::Cluster;
+            world.add(b, Default::default());
+        }
+        let proxy = (s == 2).then_some(RigidProxy {
+            body: 0,
+            shape_id: 1,
+            shape: Shape::Sphere { radius: 0.625 },
+            filter: Default::default(),
+        });
         for t in 0..5 {
-            for b in &mut bodies {
-                b.predict_motion(1. / 60., Vec3::ZERO);
-            }
-            let target = if s == 2 {
-                ContactTarget::Rigid(0, Collider::Primitive(Shape::Sphere { radius: 0.625 }))
-            } else {
-                ContactTarget::Cluster(1, 0)
-            };
-            let contact = ClusterJoint::contact(&bodies, &rigids, (0, 0), target);
+            world.predict(1. / 60., Vec3::ZERO);
+            let count = world.solve(&mut rigids, proxy.as_slice(), &[]);
             assert_eq!(
-                format!("contacts {}", contact.as_slice().len()),
+                format!("contacts {count}"),
                 reference.next().unwrap(),
                 "{s} {t}"
             );
-            ClusterJoint::solve(contact.as_slice(), &mut bodies, &mut rigids);
-            for b in &mut bodies {
-                b.solve_constraints();
-                b.update_normals();
+            for b in world.bodies() {
                 assert_eq!(
                     format!(
                         "{s} {t} {} {} {} {:016x}",
@@ -758,4 +753,41 @@ fn cluster_contacts() {
         }
     }
     assert!(reference.next().is_none());
+}
+
+#[test]
+fn world_registration_filters_and_topology_changes() {
+    use mds_bullet_core::{
+        body::{BodyInit, RigidBody},
+        math::Transform,
+        softbody::CollisionFilter,
+    };
+    let mut world = SoftWorld::new(DbvtPolicy::GenericReference);
+    let mut rigids = [RigidBody::new(BodyInit {
+        mass: 0.,
+        local_inertia: Vec3::ZERO,
+        linear_damping: 0.,
+        angular_damping: 0.,
+        center_of_mass: Transform::IDENTITY,
+    })];
+    let proxy = RigidProxy {
+        body: 0,
+        shape_id: 2,
+        shape: Shape::Sphere { radius: 0.625 },
+        filter: CollisionFilter { group: 2, mask: 1 },
+    };
+    for mask in [0, 2] {
+        let b = SoftBody::rope(Vec3([0.1, 0.8, 0.03]), Vec3([3., 2., -1.]), 2, 2);
+        world.add(b, CollisionFilter { group: 1, mask });
+    }
+    world.predict(1. / 60., Vec3::ZERO);
+    world.solve(&mut rigids, &[proxy], &[]);
+    assert_eq!(world.bodies()[0].rigid_contacts(), 0);
+    assert_eq!(world.bodies()[1].rigid_contacts(), 1);
+    assert_eq!(world.remove(0).rigid_contacts(), 0);
+    assert_eq!(world.bodies()[0].rigid_contacts(), 1);
+    assert!(world.edit(0).cut_link(1, 2, 0.5));
+    world.predict(1. / 60., Vec3::ZERO);
+    world.solve(&mut rigids, &[proxy], &[]);
+    assert_eq!(world.bodies()[0].nodes().len(), 6);
 }

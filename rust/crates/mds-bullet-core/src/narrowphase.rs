@@ -219,11 +219,20 @@ pub fn convex_contact(
     solver: Solver,
     simplex: &mut VoronoiSimplexSolver,
 ) -> Option<Contact> {
-    let limit = shapes[0].margin() + shapes[1].margin() + threshold;
+    let limit2 = if shapes
+        .iter()
+        .all(|s| matches!(s, Collider::Convex(Convex::Box2d { .. } | Convex::Flat(_))))
+    {
+        let limit = shapes[0].margin() + shapes[1].margin() + threshold;
+        limit * limit
+    } else {
+        let limit = shapes[1].margin() as f64 + (threshold as f64 + shapes[0].margin() as f64);
+        (limit * limit) as f32
+    };
     match solver {
-        Solver::Epa => closest_points(shapes, world, limit * limit, simplex),
+        Solver::Epa => closest_points(shapes, world, limit2, simplex),
         Solver::Minkowski => {
-            closest_points_with(shapes, world, limit * limit, simplex, minkowski_penetration)
+            closest_points_with(shapes, world, limit2, simplex, minkowski_penetration)
         }
     }
     .contact

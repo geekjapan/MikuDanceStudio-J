@@ -38,6 +38,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
         ui.checkbox(&mut o.stop_at_playhead, "stop at playhead");
     });
     ui.checkbox(&mut o.looped, "loop");
+    super::view::volume_slider(ui, ctx);
 }
 
 pub fn pass(_ui: &mut egui::Ui, _ctx: &mut Ctx) {}

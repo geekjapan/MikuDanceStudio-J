@@ -5,10 +5,11 @@
 
 use eframe::{egui, egui_wgpu};
 use mds_app::editor::Editor;
+use mds_app::ui::view::window::WindowConfig;
 use mds_app::ui::{self, Ctx, Place, AREAS};
 use mds_app::viewport::WindowViewport;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
     let editor = match &pmm {
@@ -31,11 +32,13 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             install_cjk_font(&cc.egui_ctx);
-            if let Some(root) = std::env::current_exe()
+            #[cfg(all(windows, feature = "dxopenni"))]
+            ui::mocap::attach_window(cc);
+            let root = std::env::current_exe()
                 .ok()
-                .and_then(|p| p.parent().map(PathBuf::from))
-            {
-                ui::help::set_english(&cc.egui_ctx, ui::help::startup_english(&root));
+                .and_then(|p| p.parent().map(PathBuf::from));
+            if let Some(root) = &root {
+                ui::help::set_english(&cc.egui_ctx, ui::help::startup_english(root));
             }
             // The passes run on this thread, which owns the sound (`mds_app::audio`).
             #[cfg(feature = "audio")]
@@ -46,15 +49,25 @@ pub fn run(pmm: Option<PathBuf>) -> Result<(), String> {
             let max = state.device.limits().max_texture_dimension_2d as i32;
             let mut viewport = WindowViewport::new(state)?;
             let screenshot = Screenshot::from_env();
-            let (editor, status) = ui::file::prepare_startup(
+            let (mut editor, status) = ui::file::prepare_startup(
                 editor,
                 screenshot.is_none().then_some(&cc.egui_ctx),
                 &mut viewport,
             );
+            if let Some(dir) = &root {
+                ui::mme::load_settings(dir, &mut editor);
+            }
             if screenshot.is_some() && pmm.is_some() && editor.path.is_none() {
                 return Err(status.into());
             }
+            // 自動撮影は主画面を撮り、対話時の別窓設定を変更しない。
+            let config = root
+                .filter(|_| screenshot.is_none())
+                .map(|dir| WindowConfig::load(&dir, &cc.egui_ctx, &editor));
             Ok(Box::new(App {
+                #[cfg(all(windows, feature = "dxopenni"))]
+                kinect_ctx: cc.egui_ctx.clone(),
+                config,
                 max_texture_size: [max; 2],
                 viewport,
                 status,
@@ -120,6 +133,9 @@ fn install_cjk_font(ctx: &egui::Context) {
 }
 
 struct App {
+    #[cfg(all(windows, feature = "dxopenni"))]
+    kinect_ctx: egui::Context,
+    config: Option<WindowConfig>,
     editor: Editor,
     /// The device's largest texture, which bounds the render size (menu 212).
     max_texture_size: [i32; 2],
@@ -185,7 +201,23 @@ impl Screenshot {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        #[cfg(all(windows, feature = "dxopenni"))]
+        ui::mocap::detach_window(&self.kinect_ctx);
+        if let Some(config) = &self.config {
+            if let Err(e) = config.save(&self.editor) {
+                eprintln!("mds-app: mmconfig.ini: {e}");
+            }
+        }
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let wait = self
+            .editor
+            .display_wait_ms(self.clock.elapsed().as_millis() as u64);
+        if wait > 0 {
+            std::thread::sleep(Duration::from_millis(wait));
+        }
         ui::split_tab_input(ctx, raw);
     }
 
@@ -229,12 +261,26 @@ impl eframe::App for App {
                 }
             });
         });
-        egui::Panel::bottom("bottom").show(ui, |ui| {
+        let bottom = egui::Panel::bottom("bottom").show(ui, |ui| {
             for area in AREAS.iter().filter(|a| a.place == Place::Bottom) {
                 ui.horizontal(|ui| (area.show)(ui, &mut ctx));
             }
             ui.label(ctx.status.as_str());
         });
+        if !ctx.editor.playing()
+            && ctx.editor.doc.pmm.settings.options[0] == 0
+            && ui.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Secondary)
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|pos| bottom.response.rect.contains(pos))
+            })
+        {
+            if let Err(error) = ui::model_panel::select_combo(&mut ctx, 0) {
+                *ctx.status = error;
+            }
+        }
         let side: Vec<_> = AREAS
             .iter()
             .filter(|a| a.place == Place::Side && !(a.actions)().is_empty())
@@ -243,13 +289,12 @@ impl eframe::App for App {
             egui::Panel::right("side").show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for area in side {
-                        egui::CollapsingHeader::new(area.name)
-                            .default_open(true)
-                            .show(ui, |ui| (area.show)(ui, &mut ctx));
+                        area.show_side(ui, &mut ctx);
                     }
                 });
             });
         }
+        ui::timeline::sidebar(ui, &mut ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             for place in [Place::Viewport, Place::Dialog] {
                 for area in AREAS.iter().filter(|a| a.place == place) {

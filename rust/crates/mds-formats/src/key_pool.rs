@@ -21,9 +21,6 @@ pub const DISPLAY_KEY_CAPACITY: u32 = 1_000;
 /// Camera, light, gravity, self-shadow and accessory tracks.
 pub const GLOBAL_KEY_CAPACITY: u32 = 10_000;
 
-/// Most sparse records the C++ reader accepts in one track.
-const MAX_SPARSE: usize = 100_000;
-
 /// A pool record: a frame and the raw links of its track.
 pub trait Key {
     fn frame(&self) -> u32;
@@ -200,7 +197,9 @@ impl<K: Key> KeyPool<K> {
         let heads = r.vec(heads, min_size, &mut item)?;
         let n = r.i32()?;
         let n = usize::try_from(n).map_err(|_| r.invalid("negative key count"))?;
-        r.limit(n, MAX_SPARSE, "too many keys")?;
+        // Full-frame motions can exceed 100,000 keys. Each non-head record
+        // still needs a distinct slot in this pool, just as it does on write.
+        r.limit(n, capacity as usize - heads.len(), "too many keys")?;
         let mut last = heads.len() as i64 - 1;
         let records = r.vec(n, 4 + min_size, |r| {
             let index = r.i32()?;
@@ -317,6 +316,35 @@ mod tests {
         let mut p = pool();
         p.insert(6, K(7, 0, 0)).unwrap();
         assert!(p.validate_tracks().unwrap_err().contains("no track"));
+    }
+
+    #[test]
+    fn dense_bone_motion_round_trips_above_100k() {
+        let mut w = Writer::default();
+        w.u32(0);
+        w.u32(100_001);
+        for index in 1..=100_001 {
+            w.u32(index);
+            w.u32(index);
+        }
+        let p = KeyPool::read(&mut Reader::new(&w.out), 1, BONE_KEY_CAPACITY, 4, |r| {
+            Ok(K(r.u32()?, 0, 0))
+        })
+        .unwrap();
+        let mut saved = Writer::default();
+        p.write(&mut saved, 1, |w, k| {
+            w.u32(k.0);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(saved.out, w.out);
+    }
+
+    #[test]
+    fn sparse_count_excludes_reserved_heads() {
+        let bytes = [0, 0, 0, 0, 2, 0, 0, 0];
+        let result = KeyPool::read(&mut Reader::new(&bytes), 1, 2, 4, |r| Ok(K(r.u32()?, 0, 0)));
+        assert!(result.unwrap_err().to_string().contains("too many keys"));
     }
 
     #[test]

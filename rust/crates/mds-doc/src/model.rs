@@ -619,7 +619,7 @@ pub fn load_vmd(
                 &extra,
                 &clip,
                 frame as i32,
-                BoneTarget::Named,
+                BoneTarget::Vmd,
                 |p, i| touched.add(p, i),
             );
             if first_err(&mut first, r) {

@@ -477,3 +477,105 @@ impl<'a> Compound<'a> {
         Some((Transform { basis, origin }, i))
     }
 }
+
+/// Own the topology so a leaf cannot become stale through an external mutation.
+pub struct BvhMesh {
+    mesh: Mesh,
+    tree: crate::bvh::OptimizedBvh,
+    local: Aabb,
+    pub margin: f32,
+}
+fn scale_bounds(b: Aabb, s: Vec3) -> Aabb {
+    let a = scaled(b.min, s);
+    let z = scaled(b.max, s);
+    Aabb { min: a, max: a }.merge(Aabb { min: z, max: z })
+}
+impl BvhMesh {
+    pub fn build(mesh: Mesh, quantized: bool) -> Option<Self> {
+        let (tree, local) = Self::build_tree(&mesh, quantized)?;
+        Some(Self {
+            mesh,
+            tree,
+            local,
+            margin: 0.,
+        })
+    }
+    fn build_tree(mesh: &Mesh, quantized: bool) -> Option<(crate::bvh::OptimizedBvh, Aabb)> {
+        use crate::bvh::{BvhLeaf, OptimizedBvh};
+        let mut leaves = Vec::new();
+        for (part, p) in mesh.parts.iter().enumerate() {
+            for index in 0..p.indices.len() {
+                if quantized && (part >= 1024 || index >= 1 << 21) {
+                    return None;
+                }
+                let bounds = mesh.triangle(part, index)?.bounds();
+                leaves.push(BvhLeaf {
+                    bounds,
+                    part: i32::try_from(part).ok()?,
+                    index: i32::try_from(index).ok()?,
+                });
+            }
+        }
+        let local = leaves.iter().map(|l| l.bounds).reduce(Aabb::merge)?;
+        let tree = OptimizedBvh::build(&leaves, quantized, local);
+        Some((tree, local))
+    }
+    pub fn mesh(&self) -> &Mesh {
+        &self.mesh
+    }
+    pub fn tree(&self) -> &crate::bvh::OptimizedBvh {
+        &self.tree
+    }
+    pub fn update_vertices(&mut self, part: usize, vertices: &[Vec3]) -> Option<()> {
+        let p = self.mesh.parts.get_mut(part)?;
+        if vertices.len() != p.vertices.len() {
+            return None;
+        }
+        p.vertices.copy_from_slice(vertices);
+        if self.tree.is_quantized() {
+            self.local = self.mesh.bounds()?;
+            let mesh = &self.mesh;
+            self.tree.refit(self.local, |p, i| {
+                mesh.triangle(p as usize, i as usize)
+                    .expect("validated leaf")
+                    .bounds()
+            });
+        } else {
+            (self.tree, self.local) = Self::build_tree(&self.mesh, false)?;
+        }
+        Some(())
+    }
+    fn triangle(&self, p: i32, i: i32) -> Triangle {
+        self.mesh
+            .triangle(p as usize, i as usize)
+            .expect("validated leaf")
+    }
+    pub fn bounds(&self, scale: Vec3, t: Transform) -> Aabb {
+        let Aabb { min, max } = scale_bounds(self.local, scale);
+        transform_bounds(
+            max.add(min).scale(0.5),
+            max.sub(min).scale(0.5).add(Vec3([self.margin; 3])),
+            t,
+            0.,
+        )
+    }
+    pub fn process(&self, bounds: Aabb, scale: Vec3, mut visit: impl FnMut(Triangle)) {
+        if scale.0.contains(&0.) {
+            return;
+        }
+        let query = scale_bounds(bounds, Vec3(scale.0.map(f32::recip)));
+        self.tree.aabb_test(query, |p, i| {
+            let mut tri = self.triangle(p, i);
+            tri.points = tri.points.map(|v| scaled(v, scale));
+            visit(tri)
+        });
+    }
+    pub fn ray_test(&self, from: Vec3, to: Vec3, mut visit: impl FnMut(Triangle)) {
+        self.tree
+            .ray_test(from, to, |p, i| visit(self.triangle(p, i)));
+    }
+    pub fn box_cast(&self, from: Vec3, to: Vec3, extents: Aabb, mut visit: impl FnMut(Triangle)) {
+        self.tree
+            .box_cast(from, to, extents, |p, i| visit(self.triangle(p, i)));
+    }
+}

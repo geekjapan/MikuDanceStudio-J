@@ -34,6 +34,7 @@ pub enum RayShape<'a> {
     Primitive(Shape),
     /// 局所座標でマージンを含めた支持点を返す。
     Convex(&'a dyn Fn(Vec3) -> Vec3),
+    BvhMesh(&'a crate::mesh::BvhMesh),
     Triangles(&'a [Triangle]),
     Compound(&'a [(Transform, RayShape<'a>)]),
 }
@@ -247,6 +248,18 @@ impl Ray {
                 *limit,
             ),
             RayShape::Convex(support) => self.convex(support, world, *limit),
+            RayShape::BvhMesh(mesh) => {
+                let local = self.local(world);
+                mesh.ray_test(local.from, local.to, |t| {
+                    let triangle = Triangle {
+                        vertices: t.points,
+                        part: t.part as i32,
+                        index: t.index as i32,
+                    };
+                    local.mesh(self, world, &[triangle], limit, report);
+                });
+                return;
+            }
             RayShape::Triangles(triangles) => {
                 self.local(world)
                     .mesh(self, world, triangles, limit, report);

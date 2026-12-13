@@ -111,6 +111,23 @@ fn state_hash(b: &SoftBody) -> u64 {
     }
     word(b.total_mass().to_bits());
     word(b.volume().to_bits());
+    for c in b.clusters() {
+        word(c.collide as u32);
+        word(c.indices().len() as u32);
+        for &i in c.indices() {
+            word(i as u32);
+        }
+        for v in [c.frame.origin, c.linear_velocity, c.angular_velocity] {
+            for x in v.0 {
+                word(x.to_bits());
+            }
+        }
+        for i in 0..3 {
+            for x in c.frame.basis.0[i].into_iter().chain(c.world_inverse.0[i]) {
+                word(x.to_bits());
+            }
+        }
+    }
     if let Some(p) = b.pose() {
         for x in p.center.0 {
             word(x.to_bits());
@@ -294,6 +311,54 @@ fn pose_matching() {
         for t in 0..16 {
             body.add_force(10, Vec3([-20., 40., 50.]));
             body.step(1. / 60., Vec3([0., -9.81, 0.]));
+            assert_eq!(
+                format!(
+                    "{s} {t} {} {} {} {:016x}",
+                    body.nodes().len(),
+                    body.links().len(),
+                    body.faces().len(),
+                    state_hash(&body)
+                ),
+                reference.next().unwrap()
+            );
+        }
+    }
+    assert!(reference.next().is_none());
+}
+
+#[test]
+fn cluster_dynamics() {
+    use mds_bullet_core::softbody::ImpulseKind::{Drift, Velocity};
+    let mut reference = include_str!("fixtures/softbody-cluster.txt").lines();
+    for (s, k) in [0, 1, 4].into_iter().enumerate() {
+        let mut body = SoftBody::patch(
+            [
+                Vec3([-2., 4., 1.]),
+                Vec3([3., 2., -1.]),
+                Vec3([-3., 3., 5.]),
+                Vec3([1., 5., 5.]),
+            ],
+            [5, 4],
+            u8::from(s == 1),
+            true,
+        )
+        .unwrap();
+        body.generate_clusters(k, 100);
+        let c = body.cluster_mut(0);
+        c.node_damping = 0.2;
+        c.linear_damping = 0.1;
+        c.angular_damping = 0.3;
+        c.matching = 0.12;
+        for t in 0..10 {
+            body.add_force(10, Vec3([-20., 40., 50.]));
+            body.predict_motion(1. / 60., Vec3([0., -9.81, 0.]));
+            let c = body.cluster_mut(0);
+            let offset = Vec3([0.1, 0.2, 0.3]);
+            c.impulse(Velocity, offset, Vec3([0.2, -0.3, 0.1]));
+            c.impulse(Drift, offset, Vec3([0.3, 0.2, -0.1]));
+            c.angular_impulse(Drift, Vec3([-0.1, 0.1, 0.2]));
+            body.solve_constraints();
+            body.update_normals();
             assert_eq!(
                 format!(
                     "{s} {t} {} {} {} {:016x}",

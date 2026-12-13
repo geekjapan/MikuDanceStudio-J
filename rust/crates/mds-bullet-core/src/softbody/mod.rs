@@ -27,3 +27,5 @@ mod forces;
 pub use forces::{AeroModel, Forces};
 mod pose;
 pub use pose::Pose;
+mod cluster;
+pub use cluster::{Cluster, ImpulseKind};

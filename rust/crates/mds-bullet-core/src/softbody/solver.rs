@@ -55,6 +55,7 @@ impl SoftBody {
             n.position = n.position.add(n.velocity.scale(self.dt));
             n.force = Vec3::ZERO;
         }
+        self.update_clusters();
         self.update_pose();
     }
     fn solve_positions(&mut self, iterations: usize) {
@@ -105,6 +106,7 @@ impl SoftBody {
         }
     }
     pub fn solve_constraints(&mut self) {
+        self.apply_clusters(super::ImpulseKind::Velocity);
         let cfg = self.config;
         let inv_dt = 1. / self.dt;
         if cfg.velocity_iterations > 0 {
@@ -135,6 +137,8 @@ impl SoftBody {
                 n.velocity = n.velocity.add(n.position.sub(n.previous).scale(k));
             }
         }
+        self.damp_clusters();
+        self.apply_clusters(super::ImpulseKind::Drift);
     }
     pub fn step(&mut self, dt: f32, gravity: Vec3) {
         self.predict_motion(dt, gravity);

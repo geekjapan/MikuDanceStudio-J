@@ -11,7 +11,11 @@ pub fn run_mesh(args: &[String]) -> Result<(), String> {
     let [pmm, out, files @ ..] = args else {
         return Err(usage.into());
     };
-    if !pmm.to_ascii_lowercase().ends_with(".pmm") || out.is_empty() || files.is_empty() {
+    if !pmm.to_ascii_lowercase().ends_with(".pmm")
+        || out.is_empty()
+        || files.is_empty()
+        || files.iter().any(String::is_empty)
+    {
         return Err(usage.into());
     }
     let (pmm, out) = paths::prepare(Path::new(pmm), Path::new(out), paths::Output::Meshes)?;

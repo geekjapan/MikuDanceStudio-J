@@ -470,11 +470,7 @@ fn relative_output_path_is_resolved_before_an_out_input_is_reported() {
         "load pmm out/missing.pmm\nsave pmm after.pmm\n",
     )
     .unwrap();
-    let result = Command::new(exe)
-        .current_dir(&root)
-        .args(["--mds-script", "cmd.txt", "Data/../out"])
-        .output()
-        .unwrap();
+    let result = super::launch(&exe, Path::new("cmd.txt"), Path::new("Data/../out"), &root);
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert_eq!(result.status.code(), Some(1), "{stderr}");
     let path = stderr
@@ -940,4 +936,48 @@ fn english_combo_matches_the_camera_entry_case_insensitively() {
         "275b1634154d5ae13f219e205385a85df803e1ba8c366126cbb39e6ea1e714e9"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn script_request_resolves_parent_components_before_checking_files() {
+    let root = std::env::temp_dir().join(format!("mds-script-path-{}", std::process::id()));
+    let out = root.join("out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(root.join("cmd.txt"), "# test\n").unwrap();
+    // 存在しない中間ディレクトリも GetFullPathNameW は字句的に取り除く。
+    let result = Command::new(env!("CARGO_BIN_EXE_mds-app"))
+        .current_dir(&root)
+        .args(["--mds-script", "missing/../cmd.txt", "missing/../out/"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read(out.join("manifest.tsv")).unwrap(),
+        b"step\tfile\tsha256\n"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn empty_tool_arguments_are_rejected_before_accessing_files() {
+    for args in [
+        &["--mds-script", "", "out"][..],
+        &["--mds-script", "missing.txt", ""],
+        &["--mds-mesh-dump", "missing.pmm", "out", "a.x", ""],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_mds-app"))
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(
+            stderr.contains(&format!("usage: mds-app {}", args[0])),
+            "{stderr}"
+        );
+    }
 }

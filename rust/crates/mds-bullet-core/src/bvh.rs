@@ -149,22 +149,22 @@ impl Entry {
 
 // 分散最大の軸を選び、平均値より大きい中心を先頭へ寄せる。
 // 片寄りが大きい場合も入れ替えた順序を維持して中央で分割する。
-fn split(entries: &mut [Entry]) -> usize {
+pub(crate) fn split<T>(entries: &mut [T], center: impl Fn(&T) -> Vec3) -> usize {
     let n = entries.len();
     let mean = entries
         .iter()
-        .fold(Vec3::ZERO, |sum, e| sum.add(e.center()))
+        .fold(Vec3::ZERO, |sum, e| sum.add(center(e)))
         .scale(1.0 / n as f32);
     let variance = entries
         .iter()
         .fold(Vec3::ZERO, |sum, e| {
-            sum.add(Vec3(e.center().sub(mean).0.map(|x| x * x)))
+            sum.add(Vec3(center(e).sub(mean).0.map(|x| x * x)))
         })
         .scale(1.0 / (n as f32 - 1.0));
     let axis = (1..3).fold(0, |a, b| if variance.0[a] < variance.0[b] { b } else { a });
     let mut mid = 0;
     for i in 0..n {
-        if entries[i].center().0[axis] > mean.0[axis] {
+        if center(&entries[i]).0[axis] > mean.0[axis] {
             entries.swap(i, mid);
             mid += 1;
         }
@@ -214,7 +214,7 @@ impl Nodes {
             }
         };
         if n > 1 {
-            let mid = split(entries);
+            let mid = split(entries, |e| e.center());
             let (left, right) = entries.split_at_mut(mid);
             let children = [self.build(left), self.build(right)];
             if size > SUBTREE_LIMIT {

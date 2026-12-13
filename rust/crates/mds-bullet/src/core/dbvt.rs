@@ -314,6 +314,29 @@ impl Dbvt {
         let n = self.find(key);
         self.update_leaf(n, self.node(n).volume, lookahead);
     }
+    /// btDbvtBroadphase::setAabb の動的な葉を処理する。離れた位置への移動では
+    /// 余白を付けず、交差したまま領域をはみ出した場合だけ予測分を加える。
+    pub(super) fn update_dynamic(
+        &mut self,
+        key: ProxyKey,
+        old: Aabb,
+        mut requested: Aabb,
+        prediction: f32,
+    ) -> bool {
+        if !self.policy.intersects(self.volume(key), requested) {
+            self.update(key, requested);
+            return true;
+        }
+        let delta = requested.min.sub(old.min);
+        let mut velocity = old.max.sub(old.min).scale(0.5).scale(prediction);
+        for i in 0..3 {
+            if delta.0[i] < 0.0 {
+                velocity.0[i] = -velocity.0[i];
+            }
+        }
+        self.update_predicted(key, &mut requested, Some(velocity), Some(0.05))
+    }
+
     pub fn update_predicted(
         &mut self,
         key: ProxyKey,

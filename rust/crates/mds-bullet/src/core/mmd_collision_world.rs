@@ -28,7 +28,8 @@ impl MmdCollisionWorld {
     pub(crate) fn new() -> Self {
         let objects = WorldObjects::mmd();
         let mut collision = MmdCollisionState {
-            sweep: AxisSweep32::new_mmd(),
+            // この経路は接触ペアだけを使うためレイ用の木を更新しない。
+            sweep: AxisSweep32::mmd(None),
             proxy_by_body: Vec::new(),
             dispatcher: CollisionDispatcher::new(),
         };

@@ -544,6 +544,12 @@ pub(crate) fn sweep_hit(
         gjk_epa::SupportMap,
     };
     match shape {
+        CollisionShape::Plane { normal, constant } => sweep.object_query_single(
+            Target::Primitive(Shape::StaticPlane { normal, constant }),
+            t,
+            allowed,
+            limit,
+        ),
         CollisionShape::Convex(Collider::Primitive(s)) => {
             sweep.object_query_single(Target::Primitive(s), t, allowed, limit)
         }

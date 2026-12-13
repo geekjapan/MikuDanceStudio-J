@@ -1,8 +1,10 @@
 //! Altered Rust translation of btConvexConcaveCollisionAlgorithm and
 //! btCompoundCollisionAlgorithm. See mds-bullet/src/core/mod.rs for the zlib notice.
 
+use super::plane::{plane_pair, PlaneContacts};
 use super::{box2d_contacts, sphere_triangle, swapped, Contact, Transform, Vec3};
-use crate::contact::{ContactBody, PairManifold};
+use crate::box_box::box_box_contacts;
+use crate::contact::{capsule_axes_contact, ContactBody, ContactPoint, PairKind, PairManifold};
 use crate::convex::Convex;
 use crate::dbvt::{Aabb, DbvtPolicy};
 use crate::mesh::{BvhMesh, Compound, Mesh, Terrain, Triangle};
@@ -44,6 +46,7 @@ impl Surface<'_> {
 #[derive(Clone, Copy)]
 pub enum CollisionShape<'a> {
     Convex(Collider<'a>),
+    Plane { normal: Vec3, constant: f32 },
     Concave(Surface<'a>),
     Compound(&'a Compound<'a>),
 }
@@ -57,9 +60,32 @@ fn expand((min, max): (Vec3, Vec3), margin: f32) -> Aabb {
 }
 
 impl<'a> CollisionShape<'a> {
+    /// btStaticPlaneShape と同様、法線だけを正規化する。
+    pub fn plane(normal: Vec3, constant: f32) -> Self {
+        Self::Plane {
+            normal: normal.normalize(),
+            constant,
+        }
+    }
+    fn canonical(self) -> Self {
+        match self {
+            Self::Convex(Collider::Primitive(Shape::StaticPlane { normal, constant })) => {
+                Self::Plane { normal, constant }
+            }
+            _ => self,
+        }
+    }
+    pub fn angular_motion_disc(self) -> f32 {
+        let Aabb { min, max } = self.bounds(Transform::IDENTITY);
+        max.sub(min).length() * 0.5 + min.add(max).scale(0.5).length()
+    }
     pub fn bounds(self, t: Transform) -> Aabb {
         match self {
             Self::Convex(c) => expand(c.aabb(t), 0.),
+            Self::Plane { .. } => Aabb {
+                min: Vec3([-1e18; 3]),
+                max: Vec3([1e18; 3]),
+            },
             Self::Compound(c) => c.bounds(t),
             Self::Concave(Surface::Empty { margin, .. }) => expand((t.origin, t.origin), margin),
             Self::Concave(Surface::Bvh(b, s)) => b.bounds(s, t),
@@ -121,6 +147,48 @@ fn triangle(c: Collider<'_>) -> Option<[Vec3; 3]> {
     }
 }
 
+fn capsule(c: Collider<'_>) -> Option<(Shape, usize)> {
+    use crate::convex::Axis;
+    match c {
+        Collider::Primitive(s @ Shape::CapsuleY { .. }) => Some((s, 1)),
+        Collider::Convex(Convex::Capsule {
+            radius,
+            height,
+            axis,
+        }) => Some((
+            Shape::capsule_y(radius, height),
+            match axis {
+                Axis::X => 0,
+                Axis::Y => 1,
+                Axis::Z => 2,
+            },
+        )),
+        _ => None,
+    }
+}
+
+fn pair_kind(a: CollisionShape<'_>, b: CollisionShape<'_>) -> Option<PairKind> {
+    use CollisionShape::{Concave, Convex as Solid, Plane};
+    Some(match (a, b) {
+        (Solid(_), Plane { .. }) => PairKind::ConvexPlane { swapped: false },
+        (Plane { .. }, Solid(_)) => PairKind::ConvexPlane { swapped: true },
+        (
+            Solid(Collider::Primitive(Shape::Box { .. })),
+            Solid(Collider::Primitive(Shape::Box { .. })),
+        ) => PairKind::BoxBox,
+        (Solid(x), Solid(y)) if capsule(x).is_some() && capsule(y).is_some() => {
+            PairKind::CapsuleCapsule
+        }
+        (Solid(x), Solid(y)) if radius(x).is_some() && radius(y).is_some() => {
+            PairKind::SphereSphere
+        }
+        (Solid(_), Solid(_)) | (Solid(_), Concave(_)) | (Concave(_), Solid(_)) => {
+            PairKind::ConvexConvex
+        }
+        _ => return None,
+    })
+}
+
 fn convex_pair(
     shapes: [Collider<'_>; 2],
     world: [Transform; 2],
@@ -130,6 +198,32 @@ fn convex_pair(
     mut report: impl FnMut(Contact),
 ) {
     let [a, b] = shapes;
+    if let [Collider::Primitive(x @ Shape::Box { .. }), Collider::Primitive(y @ Shape::Box { .. })] =
+        shapes
+    {
+        for p in box_box_contacts(x, world[0], y, world[1]).unwrap() {
+            report(Contact {
+                normal_on_b: p.normal_on_b,
+                point_on_b: p.point_on_b,
+                distance: p.distance,
+            });
+        }
+        return;
+    }
+    if let [Some((x, i)), Some((y, j))] = shapes.map(capsule) {
+        if let Some((normal_on_b, point_on_b, distance)) =
+            capsule_axes_contact([x, y], world, [i, j], threshold)
+        {
+            if distance < threshold {
+                report(Contact {
+                    normal_on_b,
+                    point_on_b,
+                    distance,
+                });
+            }
+        }
+        return;
+    }
     if let [Some(ra), Some(rb)] = shapes.map(radius) {
         let d = world[0].origin.sub(world[1].origin);
         let length = d.length();
@@ -177,25 +271,37 @@ pub type Contacts = PairManifold<(), [[i32; 2]; 2]>;
 
 /// 同じ二物体の接触をフレーム間で保持する。形状自体を差し替える場合は clear する。
 pub struct CollisionPair {
-    threshold: f32,
+    threshold: Option<f32>,
+    pub plane_contacts: PlaneContacts,
     pub solver: Solver,
     simplex: VoronoiSimplexSolver,
     revisions: [Option<u64>; 2],
     caches: BTreeMap<[i32; 2], (Contacts, bool)>,
 }
-impl CollisionPair {
-    pub fn new(threshold: f32) -> Self {
+/// 既定では各子の組について、小さい方の角運動半径の 2% をしきい値にする。
+impl Default for CollisionPair {
+    fn default() -> Self {
         Self {
-            threshold,
+            threshold: None,
+            plane_contacts: PlaneContacts::default(),
             solver: Solver::Epa,
             simplex: VoronoiSimplexSolver::default(),
             revisions: [None; 2],
             caches: BTreeMap::new(),
         }
     }
+}
+impl CollisionPair {
+    pub fn new(threshold: f32) -> Self {
+        Self {
+            threshold: Some(threshold),
+            ..Self::default()
+        }
+    }
     pub fn clear(&mut self) {
         self.caches.clear();
     }
+    /// 平面との接触は常に凸形状が A、平面が B。入力の反転は kind() で判別できる。
     pub fn manifolds(&self) -> impl Iterator<Item = &Contacts> {
         self.caches.values().map(|(cache, _)| cache)
     }
@@ -204,12 +310,22 @@ impl CollisionPair {
     }
 
     pub fn process(&mut self, shapes: [CollisionShape<'_>; 2], bodies: [ContactBody; 2]) {
+        self.process_with(shapes, bodies, |_, _| {});
+    }
+    /// gContactAddedCallback 相当。カスタム材質を指定した組ではこちらを呼ぶ。
+    /// 接触点を新規追加または置換した直後、座標の更新前に摩擦や反発係数を調整できる。
+    pub fn process_with(
+        &mut self,
+        shapes: [CollisionShape<'_>; 2],
+        bodies: [ContactBody; 2],
+        mut on_added: impl FnMut(&mut ContactPoint, [[i32; 2]; 2]),
+    ) {
         let revisions = shapes.map(CollisionShape::revision);
         if revisions != self.revisions {
             self.clear();
             self.revisions = revisions;
         }
-        let [a, b] = shapes;
+        let [a, b] = shapes.map(CollisionShape::canonical);
         let [wa, wb] = bodies.map(|body| body.world);
         // 子の局所座標ではなく親の座標でキャッシュを維持する。
         for (_, visited) in self.caches.values_mut() {
@@ -217,27 +333,57 @@ impl CollisionPair {
         }
         a.visit(wa, b, wb, |a, ta, i| {
             b.visit(wb, a, ta, |b, tb, j| {
+                let Some(kind) = pair_kind(a, b) else {
+                    return;
+                };
                 let key = [i, j];
-                let (cache, visited) = self
-                    .caches
-                    .entry(key)
-                    .or_insert_with(|| (Contacts::for_contacts(self.threshold), false));
+                let (cache, visited) = self.caches.entry(key).or_insert_with(|| {
+                    let threshold = self.threshold.unwrap_or_else(|| {
+                        a.angular_motion_disc().min(b.angular_motion_disc()) * 0.02
+                    });
+                    (Contacts::for_kind(threshold, kind), false)
+                });
+                let threshold = cache.contact_breaking_threshold();
+                let reverse = matches!(kind, PairKind::ConvexPlane { swapped: true });
+                let [root_a, root_b] = if reverse { [wb, wa] } else { [wa, wb] };
                 if i >= 0 || j >= 0 {
-                    cache.refresh(wa, wb);
+                    cache.refresh(root_a, root_b);
                 }
                 let mut tags = [[-1, i], [-1, j]];
-                let mut add = |hit: Contact, tags| {
-                    cache.add_tagged(hit.normal_on_b, hit.point_on_b, hit.distance, bodies, tags)
+                if reverse {
+                    tags.swap(0, 1);
+                }
+                let mut add = |cache: &mut Contacts, hit: Contact, tags| {
+                    cache.add_tagged_with(
+                        hit.normal_on_b,
+                        hit.point_on_b,
+                        hit.distance,
+                        bodies,
+                        tags,
+                        &mut on_added,
+                    )
                 };
                 match (a, b) {
+                    (CollisionShape::Convex(x), CollisionShape::Plane { normal, constant })
+                    | (CollisionShape::Plane { normal, constant }, CollisionShape::Convex(x)) => {
+                        let world = if reverse { [tb, ta] } else { [ta, tb] };
+                        plane_pair(
+                            self.plane_contacts,
+                            x,
+                            (normal, constant),
+                            world,
+                            cache,
+                            |cache, hit| add(cache, hit, tags),
+                        );
+                    }
                     (CollisionShape::Convex(x), CollisionShape::Convex(y)) => {
                         convex_pair(
                             [x, y],
                             [ta, tb],
-                            self.threshold,
+                            threshold,
                             self.solver,
                             &mut self.simplex,
-                            |hit| add(hit, tags),
+                            |hit| add(cache, hit, tags),
                         );
                     }
                     (CollisionShape::Convex(x), CollisionShape::Concave(m))
@@ -251,16 +397,16 @@ impl CollisionPair {
                             convex_pair(
                                 [x, y],
                                 [tx, tm],
-                                self.threshold,
+                                threshold,
                                 self.solver,
                                 &mut self.simplex,
-                                |hit| add(if swap { swapped(hit) } else { hit }, tags),
+                                |hit| add(cache, if swap { swapped(hit) } else { hit }, tags),
                             );
                         });
                     }
                     _ => return,
                 }
-                cache.refresh(wa, wb);
+                cache.refresh(root_a, root_b);
                 *visited = true;
             });
         });
@@ -350,7 +496,7 @@ pub fn time_of_impact(motions: [CollisionMotion<'_>; 2], fractions: &mut [f32; 2
         }
     }
     let [a, b] = motions;
-    match (a.shape, b.shape) {
+    match (a.shape.canonical(), b.shape.canonical()) {
         (CollisionShape::Convex(x), CollisionShape::Concave(s)) => {
             surface_time_of_impact(a.convex(x), s, b.from, &mut fractions[0])
         }

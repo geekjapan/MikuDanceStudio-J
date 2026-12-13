@@ -3,7 +3,11 @@
 use super::{ClusterJoint, ContactTarget, SoftBody, SparseSdf, VertexFacePair};
 use crate::{
     body::RigidBody,
+    collision::Surface,
+    convex::Convex,
     dbvt::{Aabb, Dbvt, DbvtPolicy},
+    gjk_epa::{self, SupportMap},
+    math::Transform,
     math::Vec3,
     narrowphase::Collider,
     pair_cache::ProxyKey,
@@ -175,6 +179,7 @@ pub struct SoftWorld {
     trees: Vec<Option<Trees>>,
     deferred: Vec<ClusterJoint>,
     pub sdf: SparseSdf,
+    triangles: std::collections::BTreeMap<(usize, usize, usize), TriangleField>,
 }
 impl SoftWorld {
     pub fn new(policy: DbvtPolicy) -> Self {
@@ -185,6 +190,7 @@ impl SoftWorld {
             trees: Vec::new(),
             deferred: Vec::new(),
             sdf: SparseSdf::default(),
+            triangles: Default::default(),
         }
     }
     pub fn bodies(&self) -> &[SoftBody] {
@@ -259,12 +265,37 @@ impl SoftWorld {
         proxy: RigidProxy,
         contacts: &mut Vec<ClusterJoint>,
     ) {
-        if !self.filters[i].accepts(proxy.filter) || self.bodies[i].collision_disabled(proxy.body) {
+        if self.filters[i].accepts(proxy.filter) {
+            self.collider_pairs(
+                i,
+                rigids,
+                proxy.body,
+                Target::Primitive(proxy.shape, proxy.shape_id),
+                contacts,
+            );
+        }
+    }
+    fn collider_pairs(
+        &mut self,
+        i: usize,
+        rigids: &[RigidBody],
+        index: usize,
+        target: Target<'_>,
+        contacts: &mut Vec<ClusterJoint>,
+    ) {
+        if self.bodies[i].collision_disabled(index) {
             return;
         }
         let body = &self.bodies[i];
-        let state = rigids[proxy.body].snapshot();
-        let (min, max) = proxy.shape.aabb(state.interpolation_world);
+        let shape = match target {
+            Target::Primitive(shape, _) => Collider::Primitive(shape),
+            Target::Triangle(points, ..) => Collider::Convex(Convex::Hull {
+                points,
+                scale: Vec3([1.; 3]),
+            }),
+        };
+        let state = rigids[index].snapshot();
+        let (min, max) = shape.aabb(state.interpolation_world);
         let volume = Aabb { min, max };
         match body.config.rigid_mode {
             RigidMode::Off => {}
@@ -275,22 +306,54 @@ impl SoftWorld {
                     .collide_volume(expand(volume, body.config.margin), |n| {
                         nodes.push(n.0 as usize)
                     });
-                self.bodies[i].collide_rigid(
-                    proxy.body,
-                    rigids,
-                    proxy.shape_id,
-                    proxy.shape,
-                    &mut self.sdf,
-                    nodes,
-                );
-            }
-            RigidMode::Cluster => {
-                if matches!(proxy.shape, Shape::StaticPlane { .. }) {
+                if nodes.is_empty() {
                     return;
                 }
-                let target = ContactTarget::Rigid(proxy.body, Collider::Primitive(proxy.shape));
+                match target {
+                    Target::Primitive(primitive, key) => {
+                        self.bodies[i].collide_rigid(
+                            index,
+                            rigids,
+                            key,
+                            primitive,
+                            &mut self.sdf,
+                            nodes,
+                        );
+                    }
+                    Target::Triangle(points, part, face) => {
+                        let slot = self
+                            .triangles
+                            .entry((index, part, face))
+                            .or_insert_with(|| TriangleField {
+                                points: *points,
+                                sdf: SparseSdf::new(7),
+                            });
+                        if slot.points != *points || slot.sdf.voxel_size() != self.sdf.voxel_size()
+                        {
+                            slot.points = *points;
+                            slot.sdf.set_voxel_size(self.sdf.voxel_size());
+                        }
+                        let field = &mut slot.sdf;
+                        let point = Collider::Primitive(Shape::Sphere { radius: 0. });
+                        self.bodies[i].collide_samples(index, rigids, nodes, |p, m| {
+                            field.evaluate_with(p, 0, m, |v| {
+                                gjk_epa::signed_distance_with(
+                                    [shape, point],
+                                    Transform::IDENTITY,
+                                    v,
+                                )
+                            })
+                        });
+                    }
+                }
+            }
+            RigidMode::Cluster => {
+                if matches!(shape, Collider::Primitive(Shape::StaticPlane { .. })) {
+                    return;
+                }
+                let target = ContactTarget::Rigid(index, shape);
                 self.trees(i).clusters.collide_volume(
-                    expand(volume, body.config.margin + proxy.shape.margin()),
+                    expand(volume, body.config.margin + shape.margin()),
                     |c| {
                         if let Some(j) =
                             ClusterJoint::contact(&self.bodies, rigids, (i, c.0 as usize), target)
@@ -309,12 +372,24 @@ impl SoftWorld {
         proxies: &[RigidProxy],
         joints: &[ClusterJoint],
     ) -> usize {
+        self.solve_with_surfaces(rigids, proxies, &[], joints)
+    }
+    pub fn solve_with_surfaces(
+        &mut self,
+        rigids: &mut [RigidBody],
+        proxies: &[RigidProxy],
+        surfaces: &[SurfaceProxy<'_>],
+        joints: &[ClusterJoint],
+    ) -> usize {
         let mut pairs = Vec::new();
         let mut active = joints.to_vec();
         active.append(&mut self.deferred);
         for i in 0..self.bodies.len() {
             for &proxy in proxies {
                 self.rigid_pairs(i, rigids, proxy, &mut active);
+            }
+            for &surface in surfaces {
+                self.surface_pairs(i, rigids, surface, &mut active);
             }
             for j in i + 1..self.bodies.len() {
                 self.soft_pairs(i, j, &mut pairs, &mut active);
@@ -420,5 +495,80 @@ impl SoftWorld {
                 }
             });
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SurfaceProxy<'a> {
+    pub body: usize,
+    pub surface: Surface<'a>,
+    pub filter: CollisionFilter,
+}
+
+struct TriangleField {
+    points: [Vec3; 6],
+    sdf: SparseSdf,
+}
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Primitive(Shape, u64),
+    Triangle(&'a [Vec3; 6], usize, usize),
+}
+impl SoftWorld {
+    /// 凹形状の剛体を取り外すときに、その三角形の距離場を破棄する。
+    pub fn clear_surface_cache(&mut self, body: usize) -> usize {
+        let n = self.triangles.len();
+        self.triangles.retain(|&(id, _, _), _| id != body);
+        n - self.triangles.len()
+    }
+    // btSoftBodyTriangleCallback は三角形を両側に 0.06 ずつ押し出す。
+    fn surface_pairs(
+        &mut self,
+        i: usize,
+        rigids: &[RigidBody],
+        proxy: SurfaceProxy<'_>,
+        contacts: &mut Vec<ClusterJoint>,
+    ) {
+        const DEPTH: f32 = 0.06;
+        if !self.filters[i].accepts(proxy.filter)
+            || self.bodies[i].collision_disabled(proxy.body)
+            || self.bodies[i].config.rigid_mode == RigidMode::Off
+        {
+            return;
+        }
+        let Some(root) = self.trees(i).nodes.bounds() else {
+            return;
+        };
+        let b = expand(root, self.bodies[i].config.margin);
+        let inv = rigids[proxy.body].snapshot().world.inverse();
+        let center = inv.apply(b.max.add(b.min).scale(0.5));
+        let half = b
+            .max
+            .sub(b.min)
+            .scale(0.5)
+            .add(Vec3([proxy.surface.margin() + DEPTH; 3]));
+        let radius = Vec3(inv.basis.0.map(|row| Vec3(row.map(f32::abs)).dot(half)));
+        proxy.surface.process(
+            Aabb {
+                min: center.sub(radius),
+                max: center.add(radius),
+            },
+            |triangle| {
+                let [a, b, c] = triangle.points;
+                let cross = b.sub(a).cross(c.sub(a));
+                if cross.length2() == 0. {
+                    return;
+                }
+                let n = cross.normalize().scale(DEPTH);
+                let points = [a.add(n), b.add(n), c.add(n), a.sub(n), b.sub(n), c.sub(n)];
+                self.collider_pairs(
+                    i,
+                    rigids,
+                    proxy.body,
+                    Target::Triangle(&points, triangle.part, triangle.index),
+                    contacts,
+                );
+            },
+        );
     }
 }

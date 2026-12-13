@@ -487,7 +487,7 @@ fn squares(v: Vec3) -> Vec3 {
 
 /// GImpact uses the diagonal of the rotated tensor as weights for the squared offsets.
 pub fn compound_inertia(shape: &crate::mesh::Compound<'_>, mass: f32) -> Vec3 {
-    let children = shape.children();
+    let children = shape.members();
     children.iter().rev().fold(Vec3::ZERO, |acc, (t, s)| {
         let inertia = s.inertia(mass / children.len() as f32);
         let r = t.basis;

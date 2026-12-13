@@ -52,8 +52,8 @@
       "crlf": "c67846c236b022f4fc2e860fccf49c379ade63ce51e7355e53af85cdb762203c"
     },
     "rust/crates/mds-bullet/src/core/gjk_epa.rs": {
-      "lf": "340e3c2284a75b8b0daee15ad766f3b87ed49daedc1cae65bdc7057c069780db",
-      "crlf": "7ef54172803209b5fc084bb0aed89de415ddc90de82105e8810fcad35c3f62ae"
+      "lf": "828776faa43479a4e86ab97d800881ea5481073e896b23d4d4547279c9913b0a",
+      "crlf": "52604eddcfc9b9e4cd9b56319b366c35c4374b19367f63bacbbd3f1a6164e2c2"
     },
     "rust/crates/mds-bullet/src/core/gjk_pair.rs": {
       "lf": "b772b186ae47e3aad782c94873ddd568c82b9ae402ffd31b130dd327ed9af1e4",

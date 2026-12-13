@@ -159,7 +159,11 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             .map(|f| f.path().to_path_buf())
             .collect()
     });
-    if !dropped.is_empty() && !ctx.editor.playing() && !super::dialog::modal(ui.ctx()) {
+    if !dropped.is_empty()
+        && !ctx.editor.playing()
+        && !super::dialog::modal(ui.ctx())
+        && !super::mme_dialog::handles_drop(ui.ctx())
+    {
         drop_files(ctx, &dropped);
     }
 }

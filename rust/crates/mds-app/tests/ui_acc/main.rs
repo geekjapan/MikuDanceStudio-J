@@ -298,21 +298,18 @@ fn loading_selects_the_accessory() {
     assert!(editor.modified);
 }
 
-/// 488 and 489 set the panel's open state, which lives in the window and not in the scene.
 #[test]
-fn the_panel_buttons_keep_the_state_outside_the_scene() {
+fn panel_buttons_only_change_the_accessory_option_during_playback() {
     let mut editor = scene();
+    editor.toggle_play(0).unwrap();
     let saved = editor.doc.save().unwrap();
-    let egui = egui::Context::default();
-    let open = |egui: &egui::Context| {
-        egui.data(|d| d.get_temp::<bool>(egui::Id::unique("accessory-panel-expanded")))
-    };
-    with_ctx(&mut editor, Some(egui.clone()), |ctx| {
+    with_ctx(&mut editor, None, |ctx| {
         ctx.run("ctl:488");
-        assert_eq!(open(&egui), Some(false));
+        assert_eq!(ctx.editor.doc.pmm.settings.options[3], 0);
         ctx.run("ctl:489");
-        assert_eq!(open(&egui), Some(true));
+        assert_eq!(ctx.editor.doc.pmm.settings.options[3], 1);
     });
+    assert!(editor.playing());
     assert_eq!(editor.doc.save().unwrap(), saved);
 }
 

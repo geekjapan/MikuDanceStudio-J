@@ -392,3 +392,49 @@ fn changing_mipmaps_reuses_the_mesh_and_restores_the_filtered_image() {
     assert!(changes > 100, "changed pixels: {changes}");
     assert_eq!(filtered, draw(false));
 }
+
+#[test]
+fn wireframe_leaves_the_face_empty_and_skips_the_outline() {
+    let Some(gpu) = gpu_or_skip() else { return };
+    let mesh = coincident_triangles(0x10, 1.0);
+    let models = [(&mesh, None)];
+    let f = frame(&models);
+    let mut renderer = Renderer::new(gpu.device(), gpu.queue()).unwrap();
+    let center = ((H / 2 * W + W / 2) * 4) as usize;
+    for self_shadow in [
+        None,
+        Some(SelfShadow {
+            mode: 2,
+            distance: 0.0,
+        }),
+    ] {
+        let mut draw = |wireframe| {
+            renderer
+                .render_frame_with(
+                    &f,
+                    &Stage {
+                        wireframe,
+                        self_shadow,
+                        ..Stage::default()
+                    },
+                )
+                .unwrap()
+        };
+        let solid = draw(false);
+        assert_ne!(&solid[center..center + 4], &BACKGROUND);
+        let wire = draw(true);
+        assert_eq!(&wire[center..center + 4], &BACKGROUND);
+        let lines = wire
+            .chunks_exact(4)
+            .filter(|p| *p != BACKGROUND)
+            .collect::<Vec<_>>();
+        assert!(
+            (40..500).contains(&lines.len()),
+            "line pixels: {}",
+            lines.len()
+        );
+        assert!(lines.iter().all(|p| p[1] > p[0]));
+        assert_eq!(draw(true), wire);
+        assert_eq!(draw(false), solid);
+    }
+}

@@ -173,6 +173,8 @@ pub struct Stage<'a> {
     pub hide_models: bool,
     /// モデルとアクセサリの通常テクスチャを基底レベルの線形補間で描く。
     pub disable_mipmaps: bool,
+    /// モデル本体を三角形の辺だけで描き、輪郭を省く。
+    pub wireframe: bool,
     /// The projected ground shadow (the PMM view flag `ground_shadow`), or `None`.
     pub ground_shadow: Option<GroundShadow>,
     /// 非再生でビューポートの操作対象がボーンのとき、輪郭の描画を省く。
@@ -238,6 +240,7 @@ impl Stage<'_> {
             transparent_models: false,
             hide_models: false,
             disable_mipmaps: false,
+            wireframe: false,
             self_shadow: frame.toon.then_some(SelfShadow {
                 mode: 2,
                 distance: 0.0,

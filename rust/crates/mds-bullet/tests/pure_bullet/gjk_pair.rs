@@ -215,3 +215,26 @@ fn seeded_cache_survives_reset_and_first_support_exit() {
     assert_eq!(query.contact.unwrap().normal_on_b, Vec3([1.0, 2.0, 3.0]));
     assert!(query.contact.unwrap().distance > 0.0);
 }
+
+#[test]
+fn mesh_tags_follow_replacement_warm_start_and_compaction() {
+    let mut cache = PairManifold::<(), [i32; 2]>::for_contacts(0.02);
+    let bodies = [ContactBody {
+        world: Transform::IDENTITY,
+        friction: 0.5,
+        restitution: 0.,
+    }; 2];
+    let normal = Vec3([0., 1., 0.]);
+    cache.add_tagged(normal, Vec3::ZERO, -0.01, bodies, [2, 3]);
+    cache.add_tagged(normal, Vec3([1., 0., 0.]), -0.01, bodies, [2, 4]);
+    cache.contacts_mut()[0].applied_impulse = 7.;
+    cache.add_tagged(normal, Vec3::ZERO, -0.01, bodies, [3, 1]);
+    assert_eq!(cache.tags(), [[3, 1], [2, 4]]);
+    assert_eq!(cache.contacts()[0].applied_impulse, 7.);
+    cache.contacts_mut()[0].local_a.0[1] = 1.;
+    cache.refresh(Transform::IDENTITY, Transform::IDENTITY);
+    assert_eq!(cache.tags(), [[2, 4]]);
+    assert_eq!(cache.contacts()[0].world_b.0[0], 1.);
+    cache.clear_contacts();
+    assert!(cache.tags().is_empty());
+}

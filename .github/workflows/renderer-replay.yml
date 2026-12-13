@@ -42,6 +42,8 @@ jobs:
           rustfmt +1.95.0 --edition 2021 --check tools/renderer-replay/{draws,native,profile}.rs
       - name: 過去の実測ログと固定版の読み戻し試験を実行
         run: |
+          python3 -I -B tools/renderer-msaa-center-probe/test_check.py
+          python3 -I -B -O tools/renderer-msaa-center-probe/test_check.py
           python3 -I -B tools/renderer-sample-readback/test_run.py
           python3 -I -B -O tools/renderer-sample-readback/test_run.py
       - name: 影の描画条件・メッシュ・座標変換を照合

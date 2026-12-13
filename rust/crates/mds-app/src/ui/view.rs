@@ -3,11 +3,10 @@
 //! boxes (551, 552, 557), the frame volume slider 534, and the V, Shift+V, Alt+Enter and Esc keys
 //! (`src/app/key_ladder.cpp:68` and `:79`, `src/app/pump_edit_keys.cpp:298`).
 //!
-//! The display options live in egui's memory as a [`ViewOptions`] (see [`options`]).
-//! The viewport uses the AA switch. Grid, axes, info overlay and wire frame are pending,
-//! and the window shell shows one window. The ones the PMM stores are seeded from it whenever a
-//! document is opened; the menus here do not write them back (`Command::SetViewOption` and
-//! `SetFpsLimit` exist), so a save does not keep them.
+//! 表示上限は PMM の値を参照し、メニューからも同じ値を変更する。
+//! PMM に保存する表示フラグはメニューとパネルで同じ文書コマンドを使う。
+//! 画面固有の設定は egui のメモリに保持する。
+//! ビューポートのアンチエイリアスはメニュー 277 で切り替える。
 //!
 //! Through document commands: the output size dialog (212, `ScreenSizeDlgProc`,
 //! `command_file_menu.cpp:436`; a [`super::edit::Form`] that stays open while the size is refused),
@@ -18,12 +17,15 @@
 //!
 //! The window sets `EditState::max_texture_size` from the device for menu 212.
 
+pub mod window;
+
+use super::camera_panel::{atof, window_text};
 use super::edit::{self, Form};
 use super::help;
 use super::Ctx;
 use crate::actions::Action;
 use crate::editor::Editor;
-use egui::{Id, ViewportCommand, WindowLevel};
+use egui::{Id, ViewportCommand};
 use mds_doc::Command;
 
 /// The View menu's switches.
@@ -41,8 +43,10 @@ pub struct ViewOptions {
     pub self_shadow: bool,
     /// `fpsLimit` (menus 234 to 236): 1000, 30 or 60; PMM `view.fps_limit`.
     pub fps_limit: f32,
-    /// `GroundShadowColor()[0..4]`, the one value of the color dialog (menu 248), 0 to 2.
+    /// 旧版の GroundShadowColor は PMM の投影材質とは別の作業領域。
     pub ground_shadow_gray: f32,
+    pub ground_shadow_position: i32,
+    pub ground_shadow_text: String,
     /// The ground shadow color dialog is open.
     pub shadow_color_dialog: bool,
     /// The edge thickness dialog (menu 253) is open.
@@ -61,8 +65,10 @@ pub struct ViewOptions {
     pub wireframe: bool,
     /// `FullscreenMode` (menu 290, Alt+Enter, Esc).
     pub fullscreen: bool,
-    /// The panel column in its own window (menu 280). The shell has no second window yet.
+    /// 描画と視点操作を別窓に移す（メニュー 280）。
     pub separate_window: bool,
+    /// 通常表示のタイムライン幅と主窓に対する比率。別窓の幅は保存しない。
+    pub sidebar: Option<Sidebar>,
     /// Menu 281: that window above the others.
     pub on_top: bool,
     /// `FrameVolumeControlEnabled` (menu 299, check box 552).
@@ -71,13 +77,38 @@ pub struct ViewOptions {
     pub frame_normalization: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sidebar {
+    pub width: i32,
+    pub ratio: f32,
+}
+
+impl Sidebar {
+    pub fn from_drag(x: i32, window: i32) -> Self {
+        let width = x.max(250).min((window - 5).max(0));
+        Self {
+            width,
+            ratio: width as f32 / window.max(1) as f32,
+        }
+    }
+
+    pub fn resized(self, window: i32) -> i32 {
+        ((f64::from(self.ratio) * f64::from(window)) as i32).max(250)
+    }
+}
+
+pub(super) fn set_sidebar(ctx: &Ctx, sidebar: Sidebar) {
+    if let Some(egui) = &ctx.egui {
+        with(egui, ctx.editor, |o| o.sidebar = Some(sidebar));
+    }
+}
+
 impl ViewOptions {
     /// What a freshly opened document and the application start-up give. `previous` carries the
     /// options that are no document's: they stay across New and Open.
     fn seed(editor: &Editor, previous: Option<&ViewOptions>) -> ViewOptions {
         let p = &editor.doc.pmm;
         let mut o = previous.cloned().unwrap_or_else(|| ViewOptions {
-            ground_shadow_gray: 1.0,
             antialias: true,
             mipmap: true,
             frame_normalization: 100,
@@ -88,7 +119,6 @@ impl ViewOptions {
         o.ground_shadow = p.view.ground_shadow != 0;
         o.ground_shadow_transparent = p.physics.projected_shadow_blend != 0;
         o.self_shadow = p.self_shadow_mode != 0;
-        o.fps_limit = p.view.fps_limit;
         o
     }
 }
@@ -118,7 +148,10 @@ fn with<R>(egui: &egui::Context, editor: &Editor, f: impl FnOnce(&mut ViewOption
 
 /// The current options: what the window shell and the renderer read.
 pub fn options(egui: &egui::Context, editor: &Editor) -> ViewOptions {
-    with(egui, editor, |o| o.clone())
+    ViewOptions {
+        fps_limit: editor.doc.pmm.view.fps_limit,
+        ..with(egui, editor, |o| o.clone())
+    }
 }
 
 fn update<R>(ctx: &mut Ctx, f: impl FnOnce(&mut ViewOptions) -> R) -> Result<R, String> {
@@ -127,6 +160,17 @@ fn update<R>(ctx: &mut Ctx, f: impl FnOnce(&mut ViewOptions) -> R) -> Result<R, 
 }
 
 macro_rules! flip {
+    ($field:ident, $option:ident) => {
+        |c: &mut Ctx| {
+            let egui = c.egui.as_ref().ok_or("no window")?;
+            let on = !options(egui, c.editor).$field;
+            c.editor.apply(Command::SetViewOption {
+                option: mds_doc::ViewOption::$option,
+                on,
+            })?;
+            update(c, |o| o.$field = on)
+        }
+    };
     ($field:ident) => {
         |c: &mut Ctx| update(c, |o| o.$field = !o.$field)
     };
@@ -134,18 +178,22 @@ macro_rules! flip {
 
 macro_rules! fps {
     ($limit:expr) => {
-        |c: &mut Ctx| update(c, |o| o.fps_limit = $limit)
+        |c: &mut Ctx| c.editor.apply(Command::SetFpsLimit($limit))
     };
 }
 
 const ACTIONS: &[Action] = &[
-    Action::run("menu:211", flip!(info), false),
-    Action::run("ctl:551", flip!(info), false),
-    Action::run("menu:215", flip!(axes), false),
-    Action::run("ctl:557", flip!(axes), false),
-    Action::run("menu:221", flip!(ground_shadow), false),
-    Action::run("menu:254", flip!(ground_shadow_transparent), false),
-    Action::run("menu:279", flip!(self_shadow), false),
+    Action::run("menu:211", flip!(info, Information), false),
+    Action::run("ctl:551", flip!(info, Information), false),
+    Action::run("menu:215", flip!(axes, CoordinateAxis), false),
+    Action::run("ctl:557", flip!(axes, CoordinateAxis), false),
+    Action::run("menu:221", flip!(ground_shadow, GroundShadow), false),
+    Action::run(
+        "menu:254",
+        flip!(ground_shadow_transparent, GroundShadowTransparency),
+        false,
+    ),
+    Action::run("menu:279", flip!(self_shadow, SelfShadow), false),
     Action::run("menu:248", open_shadow_color, false),
     Action::run("menu:212", screen_size, true),
     Action::run("menu:247", toggle_follow_camera, true),
@@ -164,7 +212,7 @@ const ACTIONS: &[Action] = &[
     Action::run("menu:299", flip!(low_power), false),
     Action::run("ctl:552", flip!(low_power), false),
     Action::run("menu:280", flip!(separate_window), false),
-    Action::run("menu:281", toggle_on_top, false),
+    Action::run("menu:281", flip!(on_top), false),
     Action::run("menu:290", toggle_fullscreen, false),
     Action::run("key:Alt+Enter", toggle_fullscreen, false),
     Action::run("key:Esc@fullscreen", leave_fullscreen, false),
@@ -177,7 +225,14 @@ pub fn actions() -> &'static [Action] {
 }
 
 fn open_shadow_color(ctx: &mut Ctx) -> Result<(), String> {
-    update(ctx, |o| o.shadow_color_dialog = true)
+    update(ctx, |o| {
+        if !o.shadow_color_dialog {
+            o.shadow_color_dialog = true;
+            o.ground_shadow_text = format!("{:.2}", o.ground_shadow_gray);
+            o.ground_shadow_position =
+                ((f64::from(o.ground_shadow_gray) * 100.0) as i32).clamp(0, 200);
+        }
+    })
 }
 
 /// Menu 212: the width and height boxes hold the render size (`"%3d"`); OK refuses a size above
@@ -230,21 +285,9 @@ pub fn set_outline_color(ctx: &mut Ctx, rgb: [u8; 3]) -> Result<(), String> {
     ctx.editor.apply(Command::SetOutlineColor(rgb))
 }
 
-/// Menu 281 sets `HWND_TOPMOST` on the separate window, which the shell lacks: it applies to the
-/// main window instead.
-fn toggle_on_top(ctx: &mut Ctx) -> Result<(), String> {
-    let on = update(ctx, |o| {
-        o.on_top = !o.on_top;
-        o.on_top
-    })?;
-    send(
-        ctx,
-        ViewportCommand::WindowLevel(match on {
-            true => WindowLevel::AlwaysOnTop,
-            false => WindowLevel::Normal,
-        }),
-    );
-    Ok(())
+/// MicWndProc の WM_CLOSE は 280 のチェックだけを外す。
+pub(super) fn close_separate_window(egui: &egui::Context, editor: &Editor) {
+    with(egui, editor, |o| o.separate_window = false);
 }
 
 fn send(ctx: &Ctx, cmd: ViewportCommand) {
@@ -275,7 +318,10 @@ fn leave_fullscreen(ctx: &mut Ctx) -> Result<(), String> {
 /// Slider 534 at `position`: `FrameNormalization = 100 - position`
 /// (`ui_scroll_mouse.cpp:108`).
 pub fn set_frame_volume(ctx: &mut Ctx, position: u8) -> Result<(), String> {
-    update(ctx, |o| o.frame_normalization = 100 - position.min(100))
+    let level = 100 - position.min(100);
+    update(ctx, |o| o.frame_normalization = level)?;
+    crate::audio::set_volume(level);
+    Ok(())
 }
 
 /// `(id, label_ja, label_en)` of the menu rows, mnemonics dropped.
@@ -377,16 +423,27 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
     ui.separator();
     item(ui, ctx, "menu:299", Some(o.low_power));
-    let mut position = 100 - o.frame_normalization.min(100);
-    let label = help::pick(ui.ctx(), "フレーム音量", "frame volume");
-    if ui
-        .add(egui::Slider::new(&mut position, 0..=100).text(label))
-        .changed()
-    {
-        if let Err(e) = set_frame_volume(ctx, position) {
-            *ctx.status = e;
+}
+
+/// 旧版の再生ボタン横の縦スライダー。上端の位置 0 が最大音量。
+pub(super) fn volume_slider(ui: &mut egui::Ui, ctx: &mut Ctx) {
+    let mut level = options(ui.ctx(), ctx.editor).frame_normalization;
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = 57.;
+        let slider = egui::Slider::new(&mut level, 0..=100)
+            .vertical()
+            .show_value(false);
+        let label = help::pick(ui.ctx(), "WAV音量", "WAV volume");
+        if ui
+            .add(slider)
+            .on_hover_text(format!("{label} {level}%"))
+            .changed()
+        {
+            if let Err(e) = set_frame_volume(ctx, 100 - level) {
+                *ctx.status = e;
+            }
         }
-    }
+    });
 }
 
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
@@ -408,11 +465,31 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
         let mut open = true;
         let title = help::pick(&egui, "地面影色設定", "ground shadow color");
         egui::Window::new(title).open(&mut open).show(&egui, |ui| {
-            // `GroundShadowColorDlgProc`: slider 0 to 200 over 100, edit "%3.2f".
-            ui.add(egui::Slider::new(&mut o.ground_shadow_gray, 0.0..=2.0).step_by(0.01));
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Slider::new(&mut o.ground_shadow_position, 0..=200).show_value(false),
+                    )
+                    .changed()
+                {
+                    o.ground_shadow_gray = (f64::from(o.ground_shadow_position) / 100.0) as f32;
+                    o.ground_shadow_text = format!("{:.2}", o.ground_shadow_gray);
+                    ctx.editor.message();
+                }
+                let edit = ui
+                    .add(egui::TextEdit::singleline(&mut o.ground_shadow_text).desired_width(56.0));
+                if edit.lost_focus()
+                    && ui.input_mut(|i| i.consume_key(i.modifiers, egui::Key::Enter))
+                {
+                    // 旧版の Enter は存在しない 458 に TBM_SETPOS を送り、つまみは動かない。
+                    o.ground_shadow_gray = atof(window_text(&o.ground_shadow_text, 8)) as f32;
+                }
+            });
         });
         with(&egui, ctx.editor, |s| {
             s.ground_shadow_gray = o.ground_shadow_gray;
+            s.ground_shadow_position = o.ground_shadow_position;
+            s.ground_shadow_text = o.ground_shadow_text;
             s.shadow_color_dialog = open;
         });
     }

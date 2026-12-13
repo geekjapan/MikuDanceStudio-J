@@ -13,6 +13,16 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+fn manifold_order<T>(mut ids: [T; 2], m: &Contacts) -> [T; 2] {
+    if matches!(
+        m.kind(),
+        crate::contact::PairKind::ConvexPlane { swapped: true }
+    ) {
+        ids.swap(0, 1);
+    }
+    ids
+}
+
 struct ExtendedPair {
     collision: CollisionPair,
     threshold: f32,
@@ -114,7 +124,9 @@ impl<'a> Extensions<'a> {
     ) -> impl Iterator<Item = ([BodyHandle; 2], &'w Contacts)> + 'w {
         self.pairs.iter().flat_map(move |(key, p)| {
             let handles = key.map(|i| world.objects.body_handle(i));
-            p.collision.manifolds().map(move |m| (handles, m))
+            p.collision
+                .manifolds()
+                .map(move |m| (manifold_order(handles, m), m))
         })
     }
 
@@ -130,7 +142,7 @@ impl<'a> Extensions<'a> {
             let bodies = *ids;
             let threshold = p.threshold;
             p.collision.manifolds_mut().map(move |m| ContactManifold {
-                bodies,
+                bodies: manifold_order(bodies, m),
                 points: m.contacts_mut(),
                 processing_threshold: threshold,
             })
@@ -215,6 +227,18 @@ impl<'a> Extensions<'a> {
         });
     }
 
+    pub(super) fn sweep(
+        &self,
+        world: &DiscreteCollisionWorld,
+        sweep: crate::continuous::Sweep<'_>,
+        filter: [i16; 2],
+        allowed: f32,
+    ) -> Option<RayHit> {
+        sweep.closest(&world.objects, &world.broadphase, filter, allowed, |i| {
+            self.shape(world, i)
+        })
+    }
+
     pub(super) fn ray(
         &self,
         world: &DiscreteCollisionWorld,
@@ -225,18 +249,11 @@ impl<'a> Extensions<'a> {
         if self.shapes.is_empty() {
             return world.ray_test(from, to, filter);
         }
-        let delta = to.sub(from);
-        if delta.length2() == 0. || !delta.length2().is_finite() {
-            return None;
-        }
-        let direction = delta.normalize();
-        let inv = Vec3(direction.0.map(|x| if x == 0. { 1e18 } else { 1. / x }));
-        let signs = inv.0.map(|x| usize::from(x < 0.));
         let mut closest = None;
         let mut limit = 1.;
         world
             .broadphase
-            .candidates(from, inv, signs, direction.dot(delta), |i| {
+            .candidates(from, to, crate::raycast::POINT, |i| {
                 let [group, mask] = world.objects.data()[i].filter;
                 if group & filter[1] != 0 && mask & filter[0] != 0 {
                     let t = world.objects.bodies()[i].snapshot().world;

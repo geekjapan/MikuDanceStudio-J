@@ -279,3 +279,31 @@ fn gravity_direction_updates_only_the_edited_axis() {
     assert_eq!(rig.editor.doc.pmm.physics.gravity_direction, [0., 0.1, 0.]);
     rig.cancel();
 }
+
+#[test]
+fn avi_prefill_uses_the_panel_text_and_only_includes_a_loaded_wave() {
+    let mut rig = Rig::open("swing600.pmm");
+    rig.editor.options.start_frame = 12345678;
+    rig.editor.options.stop_frame = 12345679;
+    rig.run("dlg:IDD_AVI_OUTPUT").unwrap();
+    assert_eq!(rig.field(0), "1234567");
+    assert_eq!(rig.field(1), "1234567");
+    assert_eq!(rig.field(2), "30");
+    rig.cancel();
+    assert_eq!(dialog::take_avi_request(&rig.egui), None);
+    for enabled in [0, 1] {
+        rig.editor.doc.pmm.wave.enabled = enabled;
+        rig.fill("dlg:IDD_AVI_OUTPUT", &["3", "3", "1e100"]);
+        assert!(rig.ok().is_err());
+        assert_eq!(dialog::take_avi_request(&rig.egui), None);
+        rig.type_into(2, "30");
+        if enabled == 0 {
+            rig.with(|ctx| dialog::set_check(ctx, 0, true));
+        }
+        rig.ok().unwrap();
+        let request = dialog::take_avi_request(&rig.egui).unwrap();
+        assert_eq!(request.include_wave, enabled != 0);
+        assert_eq!(request.format, AviFormat::UncompressedAvi);
+        assert_eq!((request.start_frame, request.end_frame), (3, 3));
+    }
+}

@@ -484,7 +484,7 @@ pub fn convex_hull(input: &[Vec3], options: HullOptions) -> Option<Hull> {
 }
 
 // btShapeHull was implemented by John McCutchan. Preserve the original sampling order.
-const DIRECTIONS: [Vec3; 42] = [
+pub(crate) const DIRECTIONS: [Vec3; 42] = [
     Vec3([0.000000, -0.000000, -1.000000]),
     Vec3([0.723608, -0.525725, -0.447219]),
     Vec3([-0.276388, -0.850649, -0.447219]),

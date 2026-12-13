@@ -54,8 +54,8 @@ pub struct Repeat {
 impl Repeat {
     /// Whether a left or right arrow in `state` steps a frame this pass; `dt` is the frame delta
     /// (`deltaTime`). A press steps and re-arms the timer; a hold adds `dt` and, past 0.4 s,
-    /// steps every pass without re-arming. With Ctrl the press jumps to a keyframe instead
-    /// (not ported) and the hold does nothing.
+    /// steps every pass without re-arming. With Ctrl the timeline handles the keyframe
+    /// jump on press and the hold does nothing.
     pub fn step(&mut self, state: KeyState, ctrl: bool, dt: f32) -> bool {
         match state {
             KeyState::Pressed if !ctrl => {

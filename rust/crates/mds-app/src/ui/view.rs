@@ -290,7 +290,10 @@ fn leave_fullscreen(ctx: &mut Ctx) -> Result<(), String> {
 /// Slider 534 at `position`: `FrameNormalization = 100 - position`
 /// (`ui_scroll_mouse.cpp:108`).
 pub fn set_frame_volume(ctx: &mut Ctx, position: u8) -> Result<(), String> {
-    update(ctx, |o| o.frame_normalization = 100 - position.min(100))
+    let level = 100 - position.min(100);
+    update(ctx, |o| o.frame_normalization = level)?;
+    crate::audio::set_volume(level);
+    Ok(())
 }
 
 /// `(id, label_ja, label_en)` of the menu rows, mnemonics dropped.
@@ -392,16 +395,27 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
     ui.separator();
     item(ui, ctx, "menu:299", Some(o.low_power));
-    let mut position = 100 - o.frame_normalization.min(100);
-    let label = help::pick(ui.ctx(), "フレーム音量", "frame volume");
-    if ui
-        .add(egui::Slider::new(&mut position, 0..=100).text(label))
-        .changed()
-    {
-        if let Err(e) = set_frame_volume(ctx, position) {
-            *ctx.status = e;
+}
+
+/// 旧版の再生ボタン横の縦スライダー。上端の位置 0 が最大音量。
+pub(super) fn volume_slider(ui: &mut egui::Ui, ctx: &mut Ctx) {
+    let mut level = options(ui.ctx(), ctx.editor).frame_normalization;
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = 57.;
+        let slider = egui::Slider::new(&mut level, 0..=100)
+            .vertical()
+            .show_value(false);
+        let label = help::pick(ui.ctx(), "WAV音量", "WAV volume");
+        if ui
+            .add(slider)
+            .on_hover_text(format!("{label} {level}%"))
+            .changed()
+        {
+            if let Err(e) = set_frame_volume(ctx, 100 - level) {
+                *ctx.status = e;
+            }
         }
-    }
+    });
 }
 
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {

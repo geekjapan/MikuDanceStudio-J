@@ -791,3 +791,83 @@ fn world_registration_filters_and_topology_changes() {
     world.solve(&mut rigids, &[proxy], &[]);
     assert_eq!(world.bodies()[0].nodes().len(), 6);
 }
+
+#[test]
+fn debug_draw() {
+    use mds_bullet_core::{
+        diagnostics::DebugDraw,
+        softbody::{DrawFlags, Note},
+    };
+    struct Recorder {
+        hash: u64,
+        lines: usize,
+        labels: usize,
+    }
+    impl Recorder {
+        fn word(&mut self, word: u32) {
+            for byte in word.to_le_bytes() {
+                self.hash = (self.hash ^ u64::from(byte)).wrapping_mul(1099511628211);
+            }
+        }
+        fn vector(&mut self, v: Vec3) {
+            for x in v.0 {
+                self.word(x.to_bits());
+            }
+        }
+    }
+    impl DebugDraw for Recorder {
+        fn line(&mut self, a: Vec3, b: Vec3, c: Vec3) {
+            self.lines += 1;
+            self.vector(a);
+            self.vector(b);
+            self.vector(c);
+        }
+        fn text(&mut self, p: Vec3, s: &str) {
+            self.labels += 1;
+            self.vector(p);
+            for byte in s.bytes() {
+                self.word(u32::from(byte));
+            }
+        }
+    }
+    let mut b = SoftBody::patch(
+        [
+            Vec3([-2., 4., 1.]),
+            Vec3([3., 2., -1.]),
+            Vec3([-3., 3., 5.]),
+            Vec3([1., 5., 5.]),
+        ],
+        [5, 4],
+        3,
+        true,
+    )
+    .unwrap();
+    b.append_tetra([0, 1, 6, 10]);
+    b.set_pose(true, true);
+    b.append_note(Note::centered(
+        "test",
+        Vec3([0.1, 0.2, 0.3]),
+        &b.faces()[2].nodes,
+    ));
+    let mut world = SoftWorld::new(DbvtPolicy::GenericReference);
+    world.add(b, Default::default());
+    world.predict(1. / 60., Vec3([0., -9.81, 0.]));
+    world.solve(&mut [], &[], &[]);
+    let mut output = String::new();
+    for i in 0..5 {
+        let mut d = Recorder {
+            hash: 14695981039346656037,
+            lines: 0,
+            labels: 0,
+        };
+        match i {
+            0 => world.draw(&mut d, &[], &[], DrawFlags::STANDARD),
+            1 => world.draw(&mut d, &[], &[], 255),
+            2 => world.bodies()[0].draw_frame(&mut d),
+            3 => world.bodies()[0].draw_infos(&mut d, true, true),
+            _ => world.draw_trees(0, &mut d, DrawFlags::NODE_TREE, 0, 0),
+        }
+        writeln!(output, "{i} {} {} {:016x}", d.lines, d.labels, d.hash).unwrap();
+    }
+    assert_eq!(output, include_str!("fixtures/softbody-draw.txt"));
+}

@@ -7,7 +7,7 @@ pub struct Pose {
     pub rotation: Basis,
     pub stretch: Basis,
     weights: Vec<f32>,
-    offsets: Vec<Vec3>,
+    pub(super) offsets: Vec<Vec3>,
     inverse_covariance: Basis,
 }
 pub(super) fn determinant(b: Basis) -> f32 {

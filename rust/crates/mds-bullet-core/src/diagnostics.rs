@@ -19,6 +19,7 @@ pub struct ArcFrame {
 }
 
 pub trait DebugDraw {
+    fn text(&mut self, _position: Vec3, _text: &str) {}
     fn line(&mut self, a: Vec3, b: Vec3, color: Vec3);
     fn contact(&mut self, point: Vec3, normal: Vec3, distance: f32, _lifetime: i32, color: Vec3) {
         self.line(point, point.add(normal.scale(distance)), color);

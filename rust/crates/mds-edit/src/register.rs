@@ -46,6 +46,8 @@ pub struct DisplayClip {
 pub enum BoneTarget {
     /// The bone named `clip.name` (`RegisterBoneKey`, `useSelected = 0`).
     Named,
+    /// Named bone with the VMD fixed-axis rotation convention.
+    Vmd,
     /// The selected bone, whatever the clip's name (`useSelected = 1`).
     /// `-1` (no selection) registers nothing.
     Selected(i32),
@@ -123,13 +125,21 @@ fn twist_parts(q: &mut [f32; 4]) -> ([f32; 3], f32) {
 
 /// The twist correction of `RegisterBoneKey`: the sine takes the sign of the
 /// angle between the bone axis and the quaternion's axis, which it scales.
-pub fn twist(bone_axis: [f32; 3], mut q: [f32; 4]) -> [f32; 4] {
+pub fn twist(bone_axis: [f32; 3], q: [f32; 4]) -> [f32; 4] {
+    correct_twist(bone_axis, q, false)
+}
+
+// MMD 9.32 imports VMD rotations along the bone's fixed axis. Reusing the
+// source vector here would multiply by the half-angle sine a second time.
+// Keep the clipboard and VPD correction separate.
+fn correct_twist(bone_axis: [f32; 3], mut q: [f32; 4], vmd: bool) -> [f32; 4] {
     let (axis, mut sin_half) = twist_parts(&mut q);
     if dot(bone_axis, axis) / (norm(axis) * norm(bone_axis)) < 0.0 {
         sin_half = -sin_half;
     }
+    let direction = if vmd { bone_axis } else { axis };
     for i in 0..3 {
-        q[i] = sin_half * axis[i];
+        q[i] = sin_half * direction[i];
     }
     Quat(q).normalize().0
 }
@@ -223,7 +233,7 @@ impl Tracks {
     ) -> Result<()> {
         let frame = (frame_offset as u32).wrapping_add(clip.frame);
         let bone = match target {
-            BoneTarget::Named => {
+            BoneTarget::Named | BoneTarget::Vmd => {
                 let want = cstr(&clip.name);
                 rig.bones.iter().position(|b| cstr(&b.name) == want)
             }
@@ -246,7 +256,7 @@ impl Tracks {
             rotation = if mirrored {
                 mirrored_twist(axis, rotation)
             } else {
-                twist(axis, rotation)
+                correct_twist(axis, rotation, target == BoneTarget::Vmd)
             };
         }
         let write_position = rig.bones[bone].writes_position;
@@ -604,4 +614,21 @@ fn ik_entry(v: &mut Vec<u8>, i: usize) -> &mut u8 {
         v.resize(i + 1, 1);
     }
     &mut v[i]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::correct_twist;
+
+    #[test]
+    fn fixed_axis_keeps_both_directions_and_the_half_angle() {
+        for x in [-0.6, 0.6] {
+            let q = correct_twist([1., 0., 0.], [x, 0., 0., 0.8], true);
+            assert!((q[0] - x).abs() < 1e-6);
+            assert!((q[3] - 0.8).abs() < 1e-6);
+        }
+        let q = correct_twist([0., 1., 0.], [0.48, 0.36, 0., 0.8], true);
+        assert_eq!(q[0], 0.);
+        assert!((q[1] - 0.6).abs() < 1e-6);
+    }
 }

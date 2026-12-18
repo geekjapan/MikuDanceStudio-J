@@ -6,6 +6,7 @@ Rust 编辑器的构建步骤见项目 [README](../README.md#从源码构建)。
 
 | 文档 | 内容 |
 |---|---|
+| [MMD・Blender 間の形式変換](MMD_INTEROP.md) | PMX、VMD、glTF、GLB、VRM、BVH の変換と往復試験 |
 | [持续集成](CI.md) | 各平台的构建、测试与产物 |
 | [对照测试](RUST_TEST_PARITY.md) | Rust 测试覆盖的旧版行为和剩余差异 |
 | [MME 对照测试](RUST_MME_TEST_PARITY.md) | 效果测试与验证范围 |

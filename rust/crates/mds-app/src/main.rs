@@ -10,6 +10,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("--interop") => mds_interop::run(&args[1..]).map_err(|e| format!("{e:#}")),
         Some("--virtual-kinect") if args.len() <= 2 => window::run(args.get(1).map(Into::into), true),
         Some("--mds-msaa-probe") => dump::run_msaa_probe(&args[1..]),
         Some("--mds-edge-probe") => dump::run_probe(&args[1..], dump::Probe::Edge),

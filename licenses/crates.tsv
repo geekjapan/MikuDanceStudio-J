@@ -5,11 +5,13 @@ ahash	0.8.12	MIT OR Apache-2.0	https://github.com/tkaitchuck/ahash	package	LICEN
 allocator-api2	0.2.21	MIT OR Apache-2.0	https://github.com/zakarumych/allocator-api2	package	LICENSE-APACHE LICENSE-MIT
 alsa	0.11.0	Apache-2.0/MIT	https://github.com/diwic/alsa-rs	package	LICENSE-APACHE LICENSE-MIT
 alsa-sys	0.4.0	MIT	https://github.com/diwic/alsa-sys	package	LICENSE
+anyhow	1.0.105	MIT OR Apache-2.0	https://github.com/dtolnay/anyhow	package	LICENSE-APACHE LICENSE-MIT
 arboard	3.7.0	MIT OR Apache-2.0	https://github.com/1Password/arboard	package	LICENSE-APACHE.txt LICENSE-MIT.txt
 arrayvec	0.7.8	MIT OR Apache-2.0	https://github.com/bluss/arrayvec	package	LICENSE-APACHE LICENSE-MIT
 as-raw-xcb-connection	1.0.1	MIT OR Apache-2.0	https://github.com/psychon/as-raw-xcb-connection	package	LICENSE-APACHE LICENSE-MIT
 ash	0.38.0+1.3.281	MIT OR Apache-2.0	https://github.com/ash-rs/ash	package	LICENSE-APACHE LICENSE-MIT
 autocfg	1.5.1	Apache-2.0 OR MIT	https://github.com/cuviper/autocfg	package	LICENSE-APACHE LICENSE-MIT
+base64	0.22.1	MIT OR Apache-2.0	https://github.com/marshallpierce/rust-base64	package	LICENSE-APACHE LICENSE-MIT
 bit-set	0.10.0	Apache-2.0 OR MIT	https://github.com/contain-rs/bit-set	package	LICENSE-APACHE LICENSE-MIT
 bit-vec	0.9.1	Apache-2.0 OR MIT	https://github.com/contain-rs/bit-vec	package	LICENSE-APACHE LICENSE-MIT
 bitflags	1.3.2	MIT/Apache-2.0	https://github.com/bitflags/bitflags	package	LICENSE-APACHE LICENSE-MIT
@@ -19,6 +21,7 @@ block2	0.5.1	MIT	https://github.com/madsmtm/objc2	fetched	LICENSE.txt
 block2	0.6.2	MIT	https://github.com/madsmtm/objc2	fetched	LICENSE.md
 bytemuck	1.25.2	Zlib OR Apache-2.0 OR MIT	https://github.com/Lokathor/bytemuck	package	LICENSE-APACHE LICENSE-MIT LICENSE-ZLIB
 bytemuck_derive	1.12.1	Zlib OR Apache-2.0 OR MIT	https://github.com/Lokathor/bytemuck	package	LICENSE-APACHE LICENSE-MIT LICENSE-ZLIB
+byteorder	1.5.1	Unlicense OR MIT	https://github.com/BurntSushi/byteorder	package	COPYING LICENSE-MIT UNLICENSE
 byteorder-lite	0.1.0	Unlicense OR MIT	https://github.com/image-rs/byteorder-lite	package	LICENSE-MIT UNLICENSE
 calloop	0.13.0	MIT	https://github.com/Smithay/calloop	package	LICENSE.txt
 calloop-wayland-source	0.3.0	MIT	https://github.com/smithay/calloop-wayland-source	package	LICENSE.txt
@@ -78,8 +81,12 @@ foreign-types-shared	0.3.1	MIT/Apache-2.0	https://github.com/sfackler/foreign-ty
 gethostname	1.1.0	Apache-2.0	https://codeberg.org/swsnr/gethostname.rs.git	package	LICENSE
 getrandom	0.3.4	MIT OR Apache-2.0	https://github.com/rust-random/getrandom	package	LICENSE-APACHE LICENSE-MIT
 gl_generator	0.14.0	Apache-2.0	https://github.com/brendanzab/gl-rs/	fetched	LICENSE
+glam	0.30.10	MIT OR Apache-2.0	https://github.com/bitshifter/glam-rs	package	LICENSE-APACHE LICENSE-MIT
 glifo	0.3.0	Apache-2.0 OR MIT	https://github.com/linebender/vello	package	LICENSE-APACHE LICENSE-MIT
 glow	0.17.0	MIT OR Apache-2.0 OR Zlib	https://github.com/grovesNL/glow	package	LICENSE-APACHE LICENSE-MIT LICENSE-ZLIB
+gltf	1.4.1	MIT OR Apache-2.0	https://github.com/gltf-rs/gltf	package	LICENSE-APACHE LICENSE-MIT
+gltf-derive	1.4.1	MIT OR Apache-2.0	https://github.com/gltf-rs/gltf	package	LICENSE-APACHE LICENSE-MIT
+gltf-json	1.4.1	MIT OR Apache-2.0	https://github.com/gltf-rs/gltf	package	LICENSE-APACHE LICENSE-MIT
 glutin	0.32.3	Apache-2.0	https://github.com/rust-windowing/glutin	package	LICENSE
 glutin-winit	0.5.0	MIT	https://github.com/rust-windowing/glutin	package	LICENSE
 glutin_egl_sys	0.7.1	Apache-2.0	https://github.com/rust-windowing/glutin	package	LICENSE
@@ -95,10 +102,13 @@ hashbrown	0.17.1	MIT OR Apache-2.0	https://github.com/rust-lang/hashbrown	packag
 hybrid-array	0.4.15	MIT OR Apache-2.0	https://github.com/RustCrypto/hybrid-array	package	LICENSE-APACHE LICENSE-MIT
 image	0.25.10	MIT OR Apache-2.0	https://github.com/image-rs/image	package	LICENSE-APACHE LICENSE-MIT
 indexmap	2.14.2	Apache-2.0 OR MIT	https://github.com/indexmap-rs/indexmap	package	LICENSE-APACHE LICENSE-MIT
+inflections	1.1.1	MIT	https://docs.rs/inflections	package	LICENSE
 itertools	0.15.0	MIT OR Apache-2.0	https://github.com/rust-itertools/itertools	package	LICENSE-APACHE LICENSE-MIT
+itoa	1.0.19	MIT OR Apache-2.0	https://github.com/dtolnay/itoa	package	LICENSE-APACHE LICENSE-MIT
 jobserver	0.1.35	MIT OR Apache-2.0	https://github.com/rust-lang/jobserver-rs	package	LICENSE-APACHE LICENSE-MIT
 khronos_api	3.1.0	Apache-2.0	https://github.com/brendanzab/gl-rs/	fetched	LICENSE
 kurbo	0.13.1	Apache-2.0 OR MIT	https://github.com/linebender/kurbo	package	LICENSE-APACHE LICENSE-MIT
+lazy_static	1.5.1	MIT OR Apache-2.0	https://github.com/rust-lang-nursery/lazy-static.rs	package	LICENSE-APACHE LICENSE-MIT
 libc	0.2.191	MIT OR Apache-2.0	https://github.com/rust-lang/libc	package	LICENSE-APACHE LICENSE-MIT
 libloading	0.8.9	ISC	https://github.com/nagisa/rust_libloading/	package	LICENSE
 libloading	0.9.0	ISC	https://github.com/nagisa/rust_libloading/	package	LICENSE
@@ -179,6 +189,8 @@ scopeguard	1.2.0	MIT OR Apache-2.0	https://github.com/bluss/scopeguard	package	L
 self_cell	1.3.0	Apache-2.0 OR GPL-2.0-only	https://github.com/Voultapher/self_cell	package	LICENSE-APACHE LICENSE-GPLv2
 serde	1.0.229	MIT OR Apache-2.0	https://github.com/serde-rs/serde	package	LICENSE-APACHE LICENSE-MIT
 serde_core	1.0.229	MIT OR Apache-2.0	https://github.com/serde-rs/serde	package	LICENSE-APACHE LICENSE-MIT
+serde_derive	1.0.229	MIT OR Apache-2.0	https://github.com/serde-rs/serde	package	LICENSE-APACHE LICENSE-MIT
+serde_json	1.0.157	MIT OR Apache-2.0	https://github.com/serde-rs/json	package	LICENSE-APACHE LICENSE-MIT
 sha2	0.11.3	MIT OR Apache-2.0	https://github.com/RustCrypto/hashes	package	LICENSE-APACHE LICENSE-MIT
 shlex	2.0.1	MIT OR Apache-2.0	https://github.com/comex/rust-shlex	package	LICENSE-APACHE LICENSE-MIT
 simd-adler32	0.3.10	MIT	https://github.com/mcountryman/simd-adler32	package	LICENSE.md
@@ -255,5 +267,6 @@ xml-rs	0.8.29	MIT	https://github.com/kornelski/xml-rs	package	LICENSE
 zerocopy	0.8.63	BSD-2-Clause OR Apache-2.0 OR MIT	https://github.com/google/zerocopy	package	LICENSE-APACHE LICENSE-BSD LICENSE-MIT
 zerocopy-derive	0.8.63	BSD-2-Clause OR Apache-2.0 OR MIT	https://github.com/google/zerocopy	package	LICENSE-APACHE LICENSE-BSD LICENSE-MIT
 zlib-rs	0.6.8	Zlib	https://github.com/trifectatechfoundation/zlib-rs	package	LICENSE
+zmij	1.0.23	MIT	https://github.com/dtolnay/zmij	package	LICENSE-MIT
 zune-core	0.5.3	MIT OR Apache-2.0 OR Zlib	https://github.com/etemesi254/zune-image	package	LICENSE-APACHE LICENSE-MIT LICENSE-ZLIB
 zune-jpeg	0.5.15	MIT OR Apache-2.0 OR Zlib	https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg	package	LICENSE-APACHE LICENSE-MIT LICENSE-ZLIB

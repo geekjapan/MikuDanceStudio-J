@@ -7,6 +7,7 @@ Rust 编辑器的构建步骤见项目 [README](../README.md#从源码构建)。
 | 文档 | 内容 |
 |---|---|
 | [MMD・Blender 間の形式変換](MMD_INTEROP.md) | PMX、VMD、glTF、GLB、VRM、BVH の変換と往復試験 |
+| [Blender 書き出しの検証と音声の仕上げ](MMD_INTEROP_VALIDATION.md) | 本家 MMD 9.32 との画素比較、編集コマの対応、60 fps 動画の音声差し替え |
 | [持续集成](CI.md) | 各平台的构建、测试与产物 |
 | [对照测试](RUST_TEST_PARITY.md) | Rust 测试覆盖的旧版行为和剩余差异 |
 | [MME 对照测试](RUST_MME_TEST_PARITY.md) | 效果测试与验证范围 |

@@ -5,19 +5,89 @@ use gltf::{
     Document,
 };
 
-type Images = Vec<(String, Vec<u8>)>;
+#[derive(Default)]
+pub struct MeshExtras {
+    pub images: Vec<(String, Vec<u8>)>,
+    pub source_ids: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Contents {
+    Geometry,
+    Animation,
+    SkinnedAnimation,
+}
+
+/// Blender が全てゼロのモーフ差分で bufferView と sparse を両方省く場合がある。
+/// gltf クレートにも読めるよう、先頭の 1 要素だけにゼロを指定した sparse に直す。
+/// どの要素数でも、追加する領域はインデックスと最大 1 個の MAT4 だけで済む。
+fn document(raw: &Value, bin: &mut std::borrow::Cow<'_, [u8]>) -> Result<Document> {
+    match Document::from_json(serde_json::from_value(raw.clone())?) {
+        Ok(doc) => return Ok(doc),
+        Err(gltf::Error::Validation(issues))
+            if issues.iter().all(|(path, issue)| {
+                matches!(issue, gltf::json::validation::Error::Missing)
+                    && path.to_string().starts_with("accessors[")
+                    && path.to_string().ends_with(".bufferView")
+            }) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut root = raw.clone();
+    let length = root["buffers"][0]["byteLength"]
+        .as_u64()
+        .context("BINサイズなし")?;
+    ensure!(length <= bin.len() as u64, "BIN不足");
+    let views = root["bufferViews"]
+        .as_array_mut()
+        .context("bufferViewsなし")?;
+    // 領域を増やす前に、既存の参照が元のバッファからはみ出していないか確認する。
+    for view in views.iter() {
+        let start = view["byteOffset"].as_u64().unwrap_or(0);
+        let size = view["byteLength"]
+            .as_u64()
+            .context("bufferViewサイズなし")?;
+        ensure!(
+            start.checked_add(size).is_some_and(|n| n <= length),
+            "bufferView範囲外"
+        );
+    }
+    let index = views.len();
+    let start = (length as usize).next_multiple_of(4);
+    views.push(json!({"buffer":0, "byteOffset":start, "byteLength":68}));
+    for a in root["accessors"].as_array_mut().context("accessorsなし")? {
+        if a.get("bufferView").is_none() && a.get("sparse").is_none() {
+            ensure!(
+                a.get("byteOffset").is_none() && a.get("extensions").is_none(),
+                "未対応の bufferView なしアクセサ"
+            );
+            a["sparse"] = json!({
+                "count": 1,
+                "indices": {"bufferView": index, "componentType": 5121},
+                "values": {"bufferView": index, "byteOffset": 4}
+            });
+        }
+    }
+    root["buffers"][0]["byteLength"] = json!(start + 68);
+    let doc = Document::from_json(serde_json::from_value(root)?)?;
+    let bytes = bin.to_mut();
+    bytes.truncate(length as usize);
+    bytes.resize(start + 68, 0);
+    Ok(doc)
+}
+
 pub fn decode(
     bytes: &[u8],
     s: f32,
     clip: usize,
-    geometry: bool,
+    contents: Contents,
     vrm_file: bool,
-) -> Result<(Pmx, Motion, Images)> {
+) -> Result<(Pmx, Motion, MeshExtras)> {
+    let geometry = contents == Contents::Geometry;
     let glb = gltf::binary::Glb::from_slice(bytes)?;
     let mut raw: Value = serde_json::from_slice(&glb.json)?;
     let aliases = vrm::aliases(&mut raw, vrm_file)?;
-    let doc = Document::from_json(serde_json::from_value(raw.clone())?)?;
-    let bin = glb.bin.context("GLBのBINがありません")?;
+    let mut bin = glb.bin.context("GLBのBINがありません")?;
+    let doc = document(&raw, &mut bin)?;
     let buffer = doc.buffers().next().context("バッファなし")?;
     ensure!(
         doc.buffers().len() == 1
@@ -177,7 +247,7 @@ pub fn decode(
     }
     verify(&model)?;
     let mut names = vec![];
-    let mut images = vec![];
+    let mut extras = MeshExtras::default();
     let count = mesh
         .primitives()
         .next()
@@ -199,8 +269,25 @@ pub fn decode(
             offsets: Offsets::Vertex(vec![]),
         });
     }
-    let mut motion = if geometry {
-        read_mesh(&mesh, bin, transform, s, &mut model, &mut images)?;
+    if contents != Contents::Animation {
+        let mut original_joints = HashMap::new();
+        for (&node, &index) in &mapping {
+            if let Some(id) = raw["nodes"][node]["extras"]["mdsBone"].as_u64() {
+                ensure!(
+                    original_joints.insert(id, index as i32).is_none(),
+                    "重複する元ボーン番号"
+                );
+            }
+        }
+        read_mesh(
+            &mesh,
+            bin,
+            transform,
+            s,
+            &mut model,
+            &mut extras,
+            &original_joints,
+        )?;
         model.frames.push(DisplayFrame {
             name: text("Root"),
             name_en: text("Root"),
@@ -219,7 +306,8 @@ pub fn decode(
             special: 0,
             entries: (1..model.bones.len()).map(|i| (0, i as i32)).collect(),
         });
-
+    }
+    let mut motion = if geometry {
         Motion::default()
     } else {
         if doc.animations().len() > 1 {
@@ -230,6 +318,40 @@ pub fn decode(
             .animations()
             .nth(clip)
             .context("指定アニメーションなし")?;
+        let mut cameras = doc.nodes().filter(|n| {
+            n.camera().is_some() && !raw["nodes"][n.index()]["extras"]["mdsCameraV1"].is_null()
+        });
+        let cam_id = cameras.next().map(|n| n.index());
+        ensure!(
+            cameras.next().is_none(),
+            "MMD カメラは 1 台のみ対応しています"
+        );
+        if let Some(id) = cam_id {
+            ensure!(!mapping.contains_key(&id), "カメラとジョイントが同一です");
+            // extras が残ったまま投影方式だけ変更された場合も透視に戻さない。
+            let index = raw["nodes"][id]["camera"]
+                .as_u64()
+                .context("カメラの参照が不正です")? as usize;
+            let camera = &raw["cameras"][index];
+            ensure!(
+                camera["type"] == "perspective" && camera["perspective"].is_object(),
+                "MMD カメラは透視投影のみ対応しています"
+            );
+            // Blender が付ける変換なしの Armature 親は透過的に扱う。
+            let mut ancestor = parent[id];
+            while let Some(p) = ancestor {
+                ensure!(
+                    locals[p].abs_diff_eq(Mat4::IDENTITY, 1e-6)
+                        && !anim.channels().any(|c| c.target().node().index() == p),
+                    "カメラの親変換をベイクしてください"
+                );
+                ancestor = parent[p];
+            }
+            ensure!(
+                raw["nodes"][id]["extras"]["mdsCameraV1"].is_string(),
+                "不正なカメラ情報"
+            );
+        }
         let mut tr = HashMap::new();
         let mut rot = HashMap::new();
         let mut budget = 0;
@@ -301,7 +423,8 @@ pub fn decode(
                     );
                 }
                 out => {
-                    if !mapping.contains_key(&id) {
+                    let is_camera = Some(id) == cam_id;
+                    if !is_camera && !mapping.contains_key(&id) {
                         eprintln!("ボーン外のノード {id} をスキップ");
                         continue;
                     }
@@ -319,9 +442,12 @@ pub fn decode(
                             ensure!(values.len() == k, "位置キー数");
                             let mut keys = vec![];
                             for (i, v) in values.enumerate() {
-                                let p =
+                                let p = if is_camera {
+                                    reflect(Vec3::from(v)) / s
+                                } else {
                                     reflect(parent_transform.transform_vector3(Vec3::from(v) - l))
-                                        / s;
+                                        / s
+                                };
                                 ensure!(p.is_finite(), "不正な位置");
                                 for f in intervals(i) {
                                     keys.push((f, p))
@@ -333,9 +459,13 @@ pub fn decode(
                             let mut keys = vec![];
                             for (i, q) in values.into_f32().enumerate() {
                                 ensure!(i < k, "回転キー数");
-                                let q = mirror(norm(
-                                    pr * Quat::from_array(q) * r.inverse() * pr.inverse(),
-                                )?);
+                                let q = if is_camera {
+                                    mirror(norm(Quat::from_array(q))?)
+                                } else {
+                                    mirror(norm(
+                                        pr * Quat::from_array(q) * r.inverse() * pr.inverse(),
+                                    )?)
+                                };
                                 for f in intervals(i) {
                                     keys.push((f, q))
                                 }
@@ -347,6 +477,18 @@ pub fn decode(
                     }
                 }
             }
+        }
+        if let Some(id) = cam_id.filter(|id| tr.contains_key(id) || rot.contains_key(id)) {
+            let (_, r, l) = locals[id].to_scale_rotation_translation();
+            let positions = tr.remove(&id).unwrap_or_else(|| vec![(0, reflect(l) / s)]);
+            let rotations = rot.remove(&id).unwrap_or_else(|| vec![(0, mirror(r))]);
+            let optics = raw["nodes"][id]["extras"]["mdsCameraV1"]
+                .as_str()
+                .context("カメラ情報なし")?;
+            t.camera = camera::rebuild(optics, &positions, &rotations)?;
+            t.camera_controls = raw["nodes"][id]["extras"]["mdsCameraKeysV1"]
+                .as_str()
+                .map(String::from);
         }
         for (&id, &idx) in &mapping {
             if !tr.contains_key(&id) && !rot.contains_key(&id) {
@@ -377,6 +519,9 @@ pub fn decode(
         .filter(|e| e.get("mdsPmx").is_some());
     let meta = sources.next().unwrap_or(&Value::Null);
     ensure!(sources.next().is_none(), "複数の元モデル識別子があります");
+    if !geometry && meta["mdsPmx"].is_string() {
+        motion.target = mesh.name().map(String::from);
+    }
     motion.source = meta[if geometry { "mdsPmx" } else { "mdsVmd" }]
         .as_str()
         .map(String::from);
@@ -386,8 +531,47 @@ pub fn decode(
             "出力時と同じ --scale {scale} を指定してください"
         );
     }
-    Ok((model, motion, images))
+    Ok((model, motion, extras))
 }
+/// ベイク済みの局所姿勢を再生するための専用 PMX。通常の原本復元とは分離する。
+pub(super) fn replay_rig(model: &mut Pmx) -> Result<()> {
+    verify(model)?;
+    ensure!(
+        model.morphs.iter().all(|m| m.kind != 10),
+        "剛体を参照するインパルスモーフがあるため FK 専用に変換できません"
+    );
+    // 剛体がない PMX では、空のジョイント表が trailing に含まれる場合がある。
+    let empty_counts = usize::from(model.joints.is_none()) + usize::from(model.version >= 2.1);
+    ensure!(
+        model.trailing.len().is_multiple_of(4)
+            && model.trailing.len() <= 4 * empty_counts
+            && model.trailing.iter().all(|&x| x == 0),
+        "ソフトボディまたは未対応の末尾データを含む PMX は FK 専用に変換できません"
+    );
+    for i in 0..model.bones.len() {
+        let mut depth = 0;
+        let mut parent = model.bones[i].parent;
+        while parent != -1 {
+            depth += 1;
+            parent = model.bones[parent as usize].parent;
+        }
+        let bone = &mut model.bones[i];
+        bone.layer = depth;
+        // 接続先の方式のみ残す。非表示ボーンのキーは MMD で無視されるため、
+        // 補助ボーンでも回転・移動・表示・操作のすべてを有効にする。
+        bone.flags = (bone.flags & 1) | 0x1e;
+    }
+    model.rigids.clear();
+    model.joints = Some(Vec::new());
+    model.trailing = if model.version >= 2.1 {
+        vec![0; 4]
+    } else {
+        Vec::new()
+    };
+    eprintln!("FK 再生用の複製。全ボーンを表示し、IK・付与・軸制限・物理を無効化しました");
+    Ok(())
+}
+
 fn bone(n: &str, v: Vec3, parent: i32) -> Bone {
     Bone {
         name: text(n),
@@ -406,13 +590,126 @@ fn bone(n: &str, v: Vec3, parent: i32) -> Bone {
         ik: Ik::default(),
     }
 }
+// glTF 側の JOINTS_0 / WEIGHTS_0 が変更された頂点に、変更前の
+// SDEF 設定を上書きしない。ボーンの並べ替えは mdsBone で解決する。
+fn restore_sdef(
+    p: &gltf::Primitive,
+    bin: &[u8],
+    matrix: Mat4,
+    scale: f32,
+    joints: &HashMap<u64, i32>,
+    vertices: &mut [Vertex],
+) -> Result<()> {
+    use gltf::accessor::{DataType, Dimensions, Iter};
+    let count = vertices.len();
+    let attribute = |name: &str| p.get(&Semantic::Extras(name.to_owned()));
+    if attribute("MDS_SDEF").is_none() {
+        return Ok(());
+    }
+    let read = |name: &str| -> Result<_> {
+        let a = attribute(name).context("SDEF の頂点属性が不足しています")?;
+        ensure!(
+            a.count() == count
+                && a.data_type() == DataType::F32
+                && a.dimensions() == Dimensions::Vec3,
+            "不正な SDEF 属性 {name}"
+        );
+        Iter::<[f32; 3]>::new(a, |_| Some(bin)).context("SDEF のデータを読み取れません")
+    };
+    let mut coords = [
+        read("MDS_SDEF_C")?,
+        read("MDS_SDEF_R0")?,
+        read("MDS_SDEF_R1")?,
+    ];
+    let mut skipped = 0;
+    for (v, tag) in vertices.iter_mut().zip(read("MDS_SDEF")?) {
+        let mut points = [[0.; 3]; 3];
+        for (out, src) in points.iter_mut().zip(&mut coords) {
+            let x = src.next().context("SDEF の頂点が不足しています")?;
+            let pt = reflect(matrix.transform_point3(x.into())) / scale;
+            ensure!(pt.is_finite(), "SDEF の座標異常");
+            *out = pt.to_array();
+        }
+        if tag == [0.; 3] {
+            continue;
+        }
+        let [a, b, w] = tag;
+        ensure!(
+            [a, b]
+                .iter()
+                .all(|x| (1.0..=65535.).contains(x) && x.fract() == 0.)
+                && (0.0..=1.).contains(&w),
+            "SDEF のボーン番号またはウェイトが不正です"
+        );
+        let (Some(&i), Some(&j)) = (joints.get(&(a as u64 - 1)), joints.get(&(b as u64 - 1)))
+        else {
+            skipped += 1;
+            continue;
+        };
+        let weight = |id| {
+            v.bones
+                .iter()
+                .zip(v.weights)
+                .filter(|(n, _)| **n == id)
+                .map(|(_, w)| w)
+                .sum::<f32>()
+        };
+        let matches = if i == j {
+            (weight(i) - 1.).abs() < 1e-5
+        } else {
+            (weight(i) - w).abs() < 1e-5 && (weight(j) - (1. - w)).abs() < 1e-5
+        };
+        if !matches {
+            skipped += 1;
+            continue;
+        }
+        v.weight_kind = 3;
+        v.bones = [i, j, 0, 0];
+        v.weights = [w, 0., 0., 0.];
+        v.sdef = points;
+    }
+    if skipped != 0 {
+        eprintln!(
+            "対応するボーンやウェイトが一致しない {skipped} 頂点は線形スキニングで保持します"
+        );
+    }
+    Ok(())
+}
+
+/// glTF 側のボーン割り当てと各ウェイトの比率はそのまま使い、PMX の総和だけを戻す。
+fn restore_bdef_sums(p: &gltf::Primitive, bin: &[u8], vertices: &mut [Vertex]) -> Result<()> {
+    use gltf::accessor::{DataType, Dimensions, Iter};
+    let Some(a) = p.get(&Semantic::Extras("MDS_BDEF_SUM".into())) else {
+        return Ok(());
+    };
+    ensure!(
+        a.count() == vertices.len()
+            && a.data_type() == DataType::F32
+            && a.dimensions() == Dimensions::Vec3,
+        "BDEF4 の総和属性が不正です"
+    );
+    let sums = Iter::<[f32; 3]>::new(a, |_| Some(bin)).context("BDEF4 の総和を読み取れません")?;
+    for (v, [sum, y, z]) in vertices.iter_mut().zip(sums) {
+        ensure!(
+            sum.is_finite() && sum > 0. && y == 0. && z == 0.,
+            "BDEF4 のウェイト総和が不正です"
+        );
+        if sum != 1. {
+            ensure!(v.weight_kind == 2, "BDEF4 の総和と変形方式が一致しません");
+            v.weights = v.weights.map(|w| w * sum);
+        }
+    }
+    Ok(())
+}
+
 fn read_mesh(
     mesh: &gltf::Mesh,
     bin: &[u8],
     matrix: Mat4,
     s: f32,
     m: &mut Pmx,
-    images: &mut Images,
+    extras: &mut MeshExtras,
+    original_joints: &HashMap<u64, i32>,
 ) -> Result<()> {
     let mut cache = HashMap::new();
     ensure!(
@@ -440,6 +737,27 @@ fn read_mesh(
             let base = m.vertices.len();
             let num = positions.len();
             ensure!(base + num <= 1_000_000, "頂点数上限");
+            if let Some(a) = p.get(&Semantic::Extras("MDS_VERTEX".into())) {
+                use gltf::accessor::{DataType, Dimensions, Iter};
+                ensure!(
+                    a.count() == num
+                        && a.data_type() == DataType::F32
+                        && a.dimensions() == Dimensions::Vec3,
+                    "元頂点番号の属性が不正です"
+                );
+                let ids =
+                    Iter::<[f32; 3]>::new(a, |_| Some(bin)).context("元頂点番号の読取失敗")?;
+                for [id, y, z] in ids {
+                    // 新規追加した頂点は新規 PMX には書き出せるが、元 PMX の頂点には対応しない。
+                    let valid = (1.0..=16_777_216.0).contains(&id)
+                        && id.fract() == 0.
+                        && y == 0.
+                        && z == 0.;
+                    extras
+                        .source_ids
+                        .push(if valid { id as usize - 1 } else { usize::MAX });
+                }
+            }
             let mut normals = rd.read_normals();
             let mut uv = rd.read_tex_coords(0).map(|a| a.into_f32());
             let mut js = rd.read_joints(0).map(|a| a.into_u16());
@@ -483,6 +801,8 @@ fn read_mesh(
                 }
                 m.vertices.push(vertex);
             }
+            restore_sdef(&p, bin, matrix, s, original_joints, &mut m.vertices[base..])?;
+            restore_bdef_sums(&p, bin, &mut m.vertices[base..])?;
             for (morph, (d, _, _)) in m.morphs.iter_mut().zip(rd.read_morph_targets()) {
                 if let (Some(values), Offsets::Vertex(dest)) = (d, &mut morph.offsets) {
                     ensure!(values.len() == num, "モーフ数不一致");
@@ -536,7 +856,7 @@ fn read_mesh(
             texture = if let Some(i) = m.textures.iter().position(|t| t.text == name) {
                 i as i32
             } else {
-                images.push((name.clone(), data.to_vec()));
+                extras.images.push((name.clone(), data.to_vec()));
                 m.textures.push(text(&name));
                 m.textures.len() as i32 - 1
             };
@@ -564,31 +884,114 @@ fn read_mesh(
     Ok(())
 }
 
+/// 面の並べ替えと三角形の開始頂点だけを無視する。面の向きと枚数は残す。
+fn faces(indices: &[i32]) -> Vec<[i32; 3]> {
+    let mut result: Vec<_> = indices
+        .chunks_exact(3)
+        .map(|t| {
+            let (a, b, c) = (t[0], t[1], t[2]);
+            [a, b, c].min([b, c, a]).min([c, a, b])
+        })
+        .collect();
+    result.sort_unstable();
+    result
+}
+
+fn positions(original: &Pmx, edited: &Pmx, ids: &[usize]) -> Result<Vec<Vec3>> {
+    if ids.is_empty() {
+        // 旧版は対応表を持たないので、並びまで一致する場合だけ受け付ける。
+        ensure!(
+            original.indices == edited.indices && original.vertices.len() == edited.vertices.len(),
+            "頂点分割または面構成の変更を検出しました。元頂点番号が必要です"
+        );
+        return Ok(edited
+            .vertices
+            .iter()
+            .map(|v| Vec3::from(v.position))
+            .collect());
+    }
+    ensure!(
+        ids.len() == edited.vertices.len(),
+        "元頂点番号が一部欠けています"
+    );
+    let mut matched = vec![None; original.vertices.len()];
+    for (&id, v) in ids.iter().zip(&edited.vertices) {
+        let slot = matched
+            .get_mut(id)
+            .context("元頂点番号が PMX の範囲外です")?;
+        let p = Vec3::from(v.position);
+        let first = slot.get_or_insert(p);
+        ensure!(
+            first.abs_diff_eq(p, 1e-5),
+            "元頂点 {id} の分割先で位置が一致しません"
+        );
+    }
+    let remapped: Vec<i32> = edited
+        .indices
+        .iter()
+        .map(|&i| {
+            ids.get(i as usize)
+                .map(|&v| v as i32)
+                .context("面の頂点番号が範囲外です")
+        })
+        .collect::<Result<_>>()?;
+    ensure!(
+        remapped.len() == original.indices.len()
+            && remapped.len().is_multiple_of(3)
+            && (remapped == original.indices || faces(&remapped) == faces(&original.indices)),
+        "面構成または向きの変更を検出しました"
+    );
+    // Blender はどの三角形からも参照されない頂点を省くことがある。
+    // 全ての面を元の番号で照合した後なので、未対応なのは孤立頂点だけ。
+    let unused = matched.iter().filter(|p| p.is_none()).count();
+    if unused > 0 {
+        eprintln!("面から参照されない {unused} 頂点は元PMXの位置を保持しました");
+    }
+    Ok(matched
+        .into_iter()
+        .zip(&original.vertices)
+        .map(|(p, v)| p.unwrap_or_else(|| v.position.into()))
+        .collect())
+}
+
 /// 元モデルの物理、特殊ウェイト、材質などを保ち、同じ面構成の位置編集だけを反映する。
-pub fn restore(mut original: Pmx, edited: &Pmx, hash: Option<String>) -> Result<Pmx> {
+pub fn restore(
+    mut original: Pmx,
+    edited: &Pmx,
+    hash: Option<String>,
+    ids: &[usize],
+) -> Result<Pmx> {
     ensure!(
         hash.context("元PMXのハッシュが失われています")? == fingerprint(&original.write()?),
         "元PMXのハッシュ不一致"
     );
-    ensure!(
-        original.indices == edited.indices && original.vertices.len() == edited.vertices.len(),
-        "頂点分割または面構成の変更を検出しました"
-    );
+    let bones: HashMap<_, _> = edited.bones.iter().map(|b| (&b.name.text, b)).collect();
+    fn parent<'a>(m: &'a Pmx, b: &Bone) -> Option<&'a str> {
+        m.bones.get(b.parent as usize).map(|p| p.name.text.as_str())
+    }
     ensure!(
         original.bones.len() == edited.bones.len()
             && original
                 .bones
                 .iter()
-                .zip(&edited.bones)
-                .all(|(a, b)| a.name.text == b.name.text
-                    && a.parent == b.parent
-                    && Vec3::from(a.position).abs_diff_eq(b.position.into(), 1e-4)),
+                .all(|a| bones.get(&a.name.text).is_some_and(|b| {
+                    parent(&original, a) == parent(edited, b)
+                        && Vec3::from(a.position).abs_diff_eq(b.position.into(), 1e-4)
+                })),
         "骨格の変更を検出しました"
     );
     let mut changed = 0;
-    for (a, b) in original.vertices.iter_mut().zip(&edited.vertices) {
-        if !Vec3::from(a.position).abs_diff_eq(b.position.into(), 1e-5) {
-            a.position = b.position;
+    let update = positions(&original, edited, ids)?;
+    for (a, b) in original.vertices.iter_mut().zip(update) {
+        // 1 軸だけの編集で、他の軸に座標変換の丸め誤差を書き戻さない。
+        let mut moved = false;
+        for (old, new) in a.position.iter_mut().zip(b.to_array()) {
+            if (*old - new).abs() > 1e-5 {
+                *old = new;
+                moved = true;
+            }
+        }
+        if moved {
             changed += 1;
         }
     }

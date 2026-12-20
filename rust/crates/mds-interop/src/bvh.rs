@@ -158,9 +158,11 @@ pub fn decode(source: &str, s: f32) -> Result<Motion> {
     let count = p.word()?.parse::<usize>()?;
     p.expect("Frame")?;
     p.expect("Time:")?;
-    let dt = p.num()? as f64;
+    // 単精度で読んでから拡張すると、1/30 秒の丸め誤差が曲の終盤で
+    // 隣接フレームの混入を招き、未編集のトラックまで再生成される。
+    let dt = p.word()?.parse::<f64>()?;
     ensure!(
-        dt > 0. && count > 0 && count <= LIMIT / p.joints.len(),
+        dt.is_finite() && dt > 0. && count > 0 && count <= LIMIT / p.joints.len(),
         "BVHサンプル数異常"
     );
     let end = ((count - 1) as f64 * dt * 30.).round();

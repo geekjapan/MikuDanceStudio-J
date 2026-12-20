@@ -61,6 +61,33 @@ impl Writer {
         Ok(i)
     }
 }
+/// sRGB のベースカラーに重複して付く標準プロファイルだけを外す。
+/// IDAT の再圧縮を避け、別の ICC プロファイルや作者情報などは維持する。
+pub(super) fn embedded_png(bytes: &mut Vec<u8>) -> bool {
+    let mut offset = 8;
+    while let Some(header) = bytes.get(offset..offset + 8) {
+        let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        let Some(end) = (offset + 12)
+            .checked_add(size)
+            .filter(|&i| i <= bytes.len())
+        else {
+            break;
+        };
+        match &header[4..] {
+            b"IDAT" | b"IEND" => break,
+            b"iCCP" => {
+                if !bytes[offset + 8..end - 4].starts_with(b"sRGB IEC61966-2.1\0\0") {
+                    break;
+                }
+                bytes.drain(offset..end);
+                return true;
+            }
+            _ => offset = end,
+        }
+    }
+    false
+}
+
 fn texture(dir: &Path, name: &str) -> Result<(Vec<u8>, &'static str)> {
     let file = dir.join(name.replace('\\', "/")).canonicalize()?;
     ensure!(
@@ -71,8 +98,11 @@ fn texture(dir: &Path, name: &str) -> Result<(Vec<u8>, &'static str)> {
             ),
         "許可されないテクスチャ参照"
     );
-    let bytes = load(&file)?;
+    let mut bytes = load(&file)?;
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if embedded_png(&mut bytes) {
+            eprintln!("{name} の埋め込み用 PNG から標準 sRGB の iCCP を除きました。画素と元画像は変更していません");
+        }
         return Ok((bytes, "image/png"));
     }
     if bytes.starts_with(&[255, 216]) {
@@ -92,6 +122,7 @@ pub fn encode(
     let mut w = Writer::default();
     let n = m.vertices.len();
     ensure!(n > 0, "空のモデル");
+    ensure!(n <= 1 << 24, "頂点の識別番号が単精度で表せません");
     let p = |v: [f32; 3]| reflect(v.into()) * s;
     let mut nodes = Vec::new();
     let mut roots = vec![m.bones.len()];
@@ -126,20 +157,41 @@ pub fn encode(
     let uv = w.floats(m.vertices.iter().map(|v| v.uv), false)?;
     let mut js = vec![];
     let mut ws = vec![];
-    let mut approx = 0;
+    let mut sdef = 0;
+    let mut qdef = 0;
+    let mut merged = 0;
+    let mut rescaled = 0;
     for v in &m.vertices {
-        let mut a = match v.weight_kind {
-            0 => [1., 0., 0., 0.],
-            1 | 3 => [v.weights[0], 1. - v.weights[0], 0., 0.],
-            _ => v.weights,
-        };
-        if v.weight_kind >= 3 {
-            approx += 1
+        let mut a = skin_weights(v);
+        if v.weight_kind == 3 {
+            ensure!(
+                v.bones[..2].iter().all(|&b| (b as usize) < m.bones.len()),
+                "SDEF のボーン範囲外"
+            );
+            sdef += 1;
+        } else if v.weight_kind == 4 {
+            qdef += 1;
         }
         let sum: f32 = a.iter().sum();
         ensure!(sum.is_finite() && sum > 0., "ウェイト総和が不正");
+        ensure!(a.iter().all(|&x| x >= 0.), "負のウェイト");
+        if v.weight_kind == 2 && (sum - 1.).abs() > 1e-6 {
+            rescaled += 1;
+        }
+        // JOINTS_0 の重複を避ける。SDEF の元の 2 本と比率は _MDS_SDEF に残る。
+        let mut combined = false;
+        for i in 1..4 {
+            if a[i] == 0. {
+                continue;
+            }
+            if let Some(j) = (0..i).find(|&j| a[j] > 0. && v.bones[j] == v.bones[i]) {
+                a[j] += a[i];
+                a[i] = 0.;
+                combined = true;
+            }
+        }
+        merged += usize::from(combined);
         for (j, x) in a.iter_mut().enumerate() {
-            ensure!(*x >= 0., "負のウェイト");
             *x /= sum;
             let k = if *x > 0. { v.bones[j] as usize } else { 0 };
             ensure!(k < m.bones.len(), "ウェイトのボーン範囲外");
@@ -147,11 +199,66 @@ pub fn encode(
         }
         ws.push(a);
     }
-    if approx > 0 {
-        eprintln!("SDEF/QDEF {approx} 頂点を線形スキニングで近似")
+    if qdef > 0 {
+        eprintln!("QDEF {qdef} 頂点を線形スキニングで近似")
     }
     let joints = w.access(&js, n, "VEC4", 5123);
     let weights = w.floats(ws.into_iter(), false)?;
+    // 材質ごとの頂点分割やウェイトの並べ替えがあっても C、R0、R1 と
+    // 2 本のボーンの対応が失われないよう、頂点属性として保持する。
+    // 材質境界で分割される頂点に 1 始まりの番号を付ける。Blender 4.5 の
+    // インポーターは異なる幅の追加属性を混ぜると失敗するので VEC3 に揃える。
+    let ids = w.floats((1..=n).map(|i| [i as f32, 0., 0.]), false)?;
+    let mut attributes = vec![("_MDS_VERTEX", ids)];
+    if merged > 0 {
+        eprintln!("同じボーンのウェイトを {merged} 頂点で合算しました");
+    }
+    if rescaled > 0 {
+        // glTF には正規化した値を渡し、BDEF4 の変形後の倍率を別に残す。
+        let totals = w.floats(
+            m.vertices.iter().map(|v| {
+                let sum = v.weights.iter().sum::<f32>();
+                if v.weight_kind == 2 && (sum - 1.).abs() > 1e-6 {
+                    [sum, 0., 0.]
+                } else {
+                    [1., 0., 0.]
+                }
+            }),
+            false,
+        )?;
+        attributes.push(("_MDS_BDEF_SUM", totals));
+        eprintln!("BDEF4 のウェイト総和を {rescaled} 頂点で追加属性に保存しました");
+    }
+    if sdef != 0 {
+        let tag = w.floats(
+            m.vertices.iter().map(|v| {
+                if v.weight_kind == 3 {
+                    [v.bones[0] as f32 + 1., v.bones[1] as f32 + 1., v.weights[0]]
+                } else {
+                    [0.; 3]
+                }
+            }),
+            false,
+        )?;
+        attributes.push(("_MDS_SDEF", tag));
+        for (i, key) in ["_MDS_SDEF_C", "_MDS_SDEF_R0", "_MDS_SDEF_R1"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = w.floats(
+                m.vertices.iter().map(|v| {
+                    if v.weight_kind == 3 {
+                        p(v.sdef[i]).to_array()
+                    } else {
+                        [0.; 3]
+                    }
+                }),
+                false,
+            )?;
+            attributes.push((key, id));
+        }
+        eprintln!("SDEF {sdef} 頂点を追加属性に保存。非対応ビューアでは線形スキニングで近似します");
+    }
     let mut names = vec![];
     let mut targets = vec![];
     for a in &m.morphs {
@@ -200,6 +307,9 @@ pub fn encode(
             .flat_map(i32::to_le_bytes)
             .collect::<Vec<_>>();
         let mut primitive = json!({"indices":w.access(&bytes,ix.len(),"SCALAR",5125),"material":mats.len(),"attributes":{"POSITION":pos,"NORMAL":normal,"TEXCOORD_0":uv,"JOINTS_0":joints,"WEIGHTS_0":weights}});
+        for &(key, id) in &attributes {
+            primitive["attributes"][key] = json!(id);
+        }
         if !targets.is_empty() {
             primitive["targets"] = json!(targets);
         }
@@ -299,6 +409,57 @@ pub fn encode(
             false,
         )?;
         channel(mesh_node, "weights", time, output);
+    }
+    if let Some(first) = motion.camera.first() {
+        let id = doc["nodes"].as_array().unwrap().len();
+        let values = motion
+            .camera
+            .iter()
+            .map(|p| [p.distance, p.fov])
+            .collect::<Vec<_>>();
+        let lens = serde_json::to_string(&values)?;
+        doc["cameras"] = json!([{"type":"perspective","name":"MMD Camera","perspective":{"yfov":first.fov.to_radians(),"znear":0.01}}]);
+        doc["nodes"].as_array_mut().unwrap().push(json!({
+            "name":"MMD Camera","camera":0,
+            "translation":(reflect(first.lens)*s).to_array(),
+            "rotation":mirror(first.rotation).to_array(),
+            "extras":{"mdsCameraV1":lens}
+        }));
+        if let Some(controls) = &motion.camera_controls {
+            doc["nodes"][id]["extras"]["mdsCameraKeysV1"] = json!(controls);
+        }
+        doc["scenes"][0]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(id));
+        let time = w.floats((0..values.len()).map(|i| [i as f32 / 30.]), true)?;
+        channel(
+            id,
+            "translation",
+            time,
+            w.floats(
+                motion
+                    .camera
+                    .iter()
+                    .map(|k| (reflect(k.lens) * s).to_array()),
+                false,
+            )?,
+        );
+        let mut last = Quat::IDENTITY;
+        channel(
+            id,
+            "rotation",
+            time,
+            w.floats(
+                motion.camera.iter().map(|k| {
+                    let q = mirror(k.rotation);
+                    last = if last.dot(q) < 0. { -q } else { q };
+                    last.to_array()
+                }),
+                false,
+            )?,
+        );
+        eprintln!("カメラの位置・回転を収録。画角アニメーションと中心までの距離は extras.mdsCameraV1 に保存します");
     }
     if !channels.is_empty() {
         doc["animations"] = json!([{"name":"Motion","channels":channels,"samplers":samplers}]);

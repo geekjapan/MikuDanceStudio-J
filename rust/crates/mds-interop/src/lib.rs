@@ -15,13 +15,24 @@ use std::{
     path::Path,
 };
 mod bvh;
+mod camera;
 mod container;
 mod export;
 mod import;
 mod motion;
+mod recording;
+mod reduce;
+mod texture;
 mod vrm;
+use import::Contents;
 use motion::*;
-const HELP:&str="mds-interop INPUT OUTPUT [--motion FILE.vmd] [--model FILE.pmx] [--original FILE.vmd|FILE.pmx] [--scale 0.08] [--bake FILE.pmm --end FRAME] [--author NAME] [--clip INDEX]";
+const HELP: &str = concat!(
+    "mds-interop INPUT OUTPUT [--motion FILE.vmd] [--model FILE.pmx] ",
+    "[--original FILE.vmd|FILE.pmx] [--scale 0.08] [--png-depth 8] ",
+    "[--bake FILE.pmm --end FRAME [--settle-steps COUNT | --recording FILE.timed]] ",
+    "[--author NAME] [--clip INDEX] [--rig fk] [--frames FIRST-LAST] [--tracks model|camera] ",
+    "[--position-mm MM --rotation-deg DEG] [--bone-keys MAX] [--keep-frames FIRST-LAST] [--joint-weight WEIGHT] [--joint-mm MM] [--interpolation linear|bezier]"
+);
 fn fingerprint(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
@@ -85,6 +96,15 @@ fn parent_pos(m: &Pmx, b: &Bone) -> Vec3 {
         .get(b.parent as usize)
         .map_or(Vec3::ZERO, |p| p.position.into())
 }
+// PMX の BDEF1 はウェイトを省略し、BDEF2 と SDEF は最初の値だけを記録する。
+fn skin_weights(v: &Vertex) -> [f32; 4] {
+    match v.weight_kind {
+        0 => [1., 0., 0., 0.],
+        1 | 3 => [v.weights[0], 1. - v.weights[0], 0., 0.],
+        _ => v.weights,
+    }
+}
+
 fn verify(m: &Pmx) -> Result<()> {
     ensure!(
         !m.bones.is_empty() && m.bones.len() <= 65535,
@@ -134,9 +154,22 @@ pub fn run(args: &[String]) -> Result<()> {
                 "--motion"
                     | "--model"
                     | "--original"
+                    | "--png-depth"
                     | "--scale"
                     | "--bake"
                     | "--end"
+                    | "--settle-steps"
+                    | "--recording"
+                    | "--frames"
+                    | "--tracks"
+                    | "--rig"
+                    | "--position-mm"
+                    | "--rotation-deg"
+                    | "--bone-keys"
+                    | "--keep-frames"
+                    | "--joint-weight"
+                    | "--joint-mm"
+                    | "--interpolation"
                     | "--author"
                     | "--clip"
             ) && opts.insert(k, pair[1].as_str()).is_none(),
@@ -152,19 +185,124 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut data = load(src)?;
     let a = suffix(src);
     let b = suffix(dst);
+    let png8 = get("--png-depth").is_some();
+    if a == "pmx" && b == "pmx" {
+        ensure!(
+            png8 && opts.len() == 1,
+            "PMX から PMX への変換は --png-depth 8 専用です"
+        );
+    }
     for &key in opts.keys() {
         let valid = match key {
             "--motion" => a == "pmx" && b != "vrm",
             "--model" => a == "vmd",
             "--original" => b == "vmd" || b == "pmx",
+            "--png-depth" => b == "pmx" && get(key) == Some("8"),
             "--author" => b == "vrm",
             "--bake" => a == "pmx" && b != "vrm",
-            "--end" => get("--bake").is_some(),
+            "--end" | "--settle-steps" | "--recording" => get("--bake").is_some(),
             "--clip" => a != "bvh" && b == "vmd",
+            "--rig" => b == "pmx" && get("--original").is_some() && get("--rig") == Some("fk"),
+            "--bone-keys" | "--keep-frames" => {
+                matches!(a.as_str(), "glb" | "gltf" | "vrm")
+                    && b == "vmd"
+                    && get("--original").is_none()
+                    && get("--tracks") != Some("camera")
+            }
+            "--frames" | "--tracks" | "--position-mm" | "--rotation-deg" => {
+                b == "vmd" && get("--original").is_none()
+            }
             _ => true,
         };
         ensure!(valid, "この変換には {key} を指定できません");
     }
+    let reduction = match (get("--position-mm"), get("--rotation-deg")) {
+        (None, None) => None,
+        (Some(mm), Some(deg)) => Some(reduce::Tolerance::new(mm.parse()?, deg.parse()?, scale)?),
+        _ => bail!("--position-mm と --rotation-deg は両方指定してください"),
+    };
+    let budget = get("--bone-keys").map(str::parse::<usize>).transpose()?;
+    if get("--joint-mm").is_some() || get("--joint-weight").is_some() {
+        ensure!(
+            budget.is_some() && reduction.is_some(),
+            "--joint-mm と --joint-weight の使用には --bone-keys、--position-mm、--rotation-deg が必要です"
+        );
+    }
+    let reduction = match (reduction, get("--joint-mm")) {
+        (Some(tol), Some(mm)) => Some(tol.with_joints(mm.parse()?, scale)?),
+        _ => reduction,
+    };
+    let reduction = match (reduction, get("--interpolation")) {
+        (_, None) => reduction,
+        (Some(mut tol), Some(mode @ ("linear" | "bezier"))) if budget.is_some() => {
+            tol.bezier = mode == "bezier";
+            Some(tol)
+        }
+        _ => bail!(
+            "--interpolation は --bone-keys、--position-mm、--rotation-deg とともに linear または bezier で指定してください"
+        ),
+    };
+    let reduction = match (reduction, get("--keep-frames")) {
+        (_, None) => reduction,
+        (Some(tol), Some(range)) if budget.is_some() => Some(tol.with_kept_frames(range)?),
+        _ => bail!("--keep-frames には --bone-keys、--position-mm、--rotation-deg が必要です"),
+    };
+    let joint_weight = if let Some(value) = get("--joint-weight") {
+        let weight: f32 = value.parse()?;
+        ensure!(
+            weight.is_finite() && weight >= 0.,
+            "--joint-weight は 0 以上の有限値を指定してください"
+        );
+        weight
+    } else {
+        0.
+    };
+    if let Some(n) = budget {
+        ensure!(
+            (1..=600000).contains(&n),
+            "--bone-keys は 1〜600000 で指定してください"
+        );
+    }
+    let write_vmd = |mut motion: Motion, skin: Option<&Pmx>| -> Result<_> {
+        if let Some(frames) = get("--frames") {
+            let (first, last) = frames
+                .split_once('-')
+                .context("--frames には 開始-終了 を指定してください")?;
+            motion.trim(first.parse()?, last.parse()?)?;
+        }
+        match get("--tracks") {
+            Some("camera") => {
+                ensure!(
+                    reduction.is_none(),
+                    "カメラのみの出力にはボーンの許容差を指定できません"
+                );
+                ensure!(!motion.camera.is_empty(), "カメラのトラックがありません");
+                motion.bones.clear();
+                motion.morphs.clear();
+            }
+            Some("model") => {
+                ensure!(
+                    !motion.bones.is_empty() || !motion.morphs.is_empty(),
+                    "モデルのトラックがありません"
+                );
+                motion.camera.clear();
+                motion.camera_controls = None;
+            }
+            Some(_) => bail!("--tracks には model または camera を指定してください"),
+            None => {}
+        }
+        if let Some(n) = budget {
+            let model = skin.context("スキンが必要です")?;
+            let curves = if let Some(tolerance) = reduction {
+                reduce::constrained::fit(&mut motion, model, n, tolerance, joint_weight)?
+            } else {
+                reduce::fit(&mut motion, model, n)?;
+                Default::default()
+            };
+            return motion::encode_reduced(motion, curves);
+        }
+        to_vmd(motion, get("--original"), reduction)
+    };
     if a == "gltf" {
         data = container::pack(src, &data)?;
     }
@@ -175,6 +313,13 @@ pub fn run(args: &[String]) -> Result<()> {
         Ok(m)
     };
     let out = match (a.as_str(), b.as_str()) {
+        ("pmx", "pmx") => {
+            ensure!(
+                directory(src).canonicalize()? == directory(dst).canonicalize()?,
+                "相対テクスチャ維持のため元PMXと同じフォルダに保存してください"
+            );
+            texture::pmx(read_pmx(&data)?, dst, None, true)?
+        }
         ("pmx" | "vmd", "glb" | "gltf" | "vrm" | "bvh") => {
             let model = if a == "pmx" {
                 src
@@ -195,10 +340,17 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             let mut motion = if let Some(scene) = get("--bake") {
                 ensure!(v.is_none(), "--bake と VMD は同時指定できません");
+                ensure!(
+                    get("--recording").is_none() || get("--settle-steps").is_none(),
+                    "記録済みの姿勢には --settle-steps を指定できません"
+                );
                 bake(
                     &m,
                     Path::new(scene),
                     get("--end").context("--end が必要です")?.parse()?,
+                    get("--settle-steps").unwrap_or("0").parse()?,
+                    get("--recording").map(Path::new),
+                    b != "bvh",
                 )?
             } else if let Some(v) = &v {
                 from_vmd(&m, v)?
@@ -206,6 +358,16 @@ pub fn run(args: &[String]) -> Result<()> {
                 Motion::default()
             };
             if let Some(v) = v {
+                if matches!(b.as_str(), "glb" | "gltf") {
+                    motion.camera = camera::sample(&v)?;
+                    motion.camera_controls = camera::controls(&v)?;
+                } else if v.cameras.as_ref().is_some_and(|x| !x.is_empty()) {
+                    ensure!(
+                        !motion.bones.is_empty() || !motion.morphs.is_empty(),
+                        "カメラの交換には GLB または glTF が必要です"
+                    );
+                    eprintln!("{} はカメラを収録しません", b);
+                }
                 motion.source = Some(fingerprint(&v.write()?));
             }
             if b == "bvh" {
@@ -224,11 +386,17 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
         ("glb" | "gltf" | "vrm", "pmx" | "vmd") => {
-            let (model, motion, images) = import::decode(
+            let (model, motion, extras) = import::decode(
                 &data,
                 scale,
                 get("--clip").unwrap_or("0").parse()?,
-                b == "pmx",
+                if b == "pmx" {
+                    Contents::Geometry
+                } else if budget.is_some() {
+                    Contents::SkinnedAnimation
+                } else {
+                    Contents::Animation
+                },
                 a == "vrm",
             )?;
             if b == "pmx" {
@@ -240,30 +408,23 @@ pub fn run(args: &[String]) -> Result<()> {
                             || directory(path).canonicalize()? == directory(dst).canonicalize()?,
                         "相対テクスチャ維持のため元PMXと同じフォルダに保存してください"
                     );
-                    let restored = import::restore(original, &model, motion.source)?;
-                    return save(dst, &restored.write()?);
-                }
-                eprintln!(
-                    "新規PMXはBDEFと頂点モーフを使用。元のIK・物理・特殊材質は復元されません"
-                );
-                let bytes = model.write()?;
-                for (name, buf) in images {
-                    let p = dst.with_file_name(name);
-                    if p.exists() {
-                        ensure!(load(&p)? == buf, "テクスチャ名が衝突しました")
-                    } else {
-                        save(&p, &buf)?
+                    let mut restored =
+                        import::restore(original, &model, motion.source, &extras.source_ids)?;
+                    if get("--rig") == Some("fk") {
+                        import::replay_rig(&mut restored)?;
                     }
+                    return save(dst, &texture::pmx(restored, dst, None, png8)?);
                 }
-                bytes
+                let sdef = model.vertices.iter().filter(|v| v.weight_kind == 3).count();
+                eprintln!(
+                    "新規PMXに SDEF {sdef} 頂点を復元。元のIK・物理・特殊材質は復元されません"
+                );
+                texture::pmx(model, dst, Some(extras.images), png8)?
             } else {
-                to_vmd(motion, get("--original"))?
+                write_vmd(motion, Some(&model))?
             }
         }
-        ("bvh", "vmd") => to_vmd(
-            bvh::decode(std::str::from_utf8(&data)?, scale)?,
-            get("--original"),
-        )?,
+        ("bvh", "vmd") => write_vmd(bvh::decode(std::str::from_utf8(&data)?, scale)?, None)?,
         _ => bail!("{HELP}"),
     };
     if b == "gltf" {

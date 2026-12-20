@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "project": "demo-01",
+  "base_revision": "rev-07",
+  "shot": "chorus-01",
+  "intent": "サビでカメラを寄せて発光を20%弱める。横と縦で比較する",
+  "fps": 30,
+  "frame_range": [900, 1200],
+  "locked": ["motion", "morphs", "audio", "physics", "cuts"],
+  "preview": {"sizes": [[960,540],[540,960]], "max_gpu_seconds": 600},
+  "variants": [
+    {"id":"A", "operations":[
+      {"op":"camera.distance.multiply", "target":"cam-main", "range":[900,1200], "factor":0.9, "ease_frames":12},
+      {"op":"effect.bloom.multiply", "target":"fx-glow", "range":[900,1200], "factor":0.8, "ease_frames":12}
+    ]},
+    {"id":"B", "operations":[
+      {"op":"camera.distance.multiply", "target":"cam-main", "range":[900,1200], "factor":0.8, "ease_frames":12},
+      {"op":"effect.bloom.multiply", "target":"fx-glow", "range":[900,1200], "factor":0.8, "ease_frames":12}
+    ]}
+  ]
+}

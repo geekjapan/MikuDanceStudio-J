@@ -1,15 +1,23 @@
-# MikuDanceStudio
+# MikuDanceStudio-J
 
-MikuMikuDance v9.32 的行为级移植（C++ / Win32 / DirectX 9），准备开源。
+MikuMikuDance 9.32 の動作を目標にした Rust 製のデスクトップアニメーションエディター。ワークスペースは `rust/`、アプリは `rust/crates/mds-app/` にある。編集画面には egui、描画には wgpu、物理演算には Rust に移植した Bullet 2.75 を使う。
 
-## 提交规范（强制）
+## ビルドと検証
 
-- **禁止**在 commit message 中添加 `Co-Authored-By: Claude`（或任何 AI 署名/尾注）。
-  历史上的此类尾注已于 2026-09 全部移除；未来的提交同样不得添加。
+- `rust/` で `cargo build --release --locked -p mds-app` を実行する。Windows は `target/release/mds-app.exe`、Linux と macOS は `target/release/mds-app` を起動する。依存関係は [README](README.md#ソースからのビルド) を参照。
+- PMM の別名保存、表示言語、PNG 連番、MME の動作は [画面と書き出しの検証手順](.claude/skills/verify-mikudancestudio/SKILL.md) を参照。比較基準と残る差は [Rust 版の比較試験](docs/RUST_TEST_PARITY.md) と [MME の比較試験](docs/RUST_MME_TEST_PARITY.md) にある。
 
-## 代码检索工具
+## 使用言語
 
-- **Serena**：`.serena/project.yml`（clangd/cpp）。MCP 以项目目录为 cwd 启动即可。
-- **CodeGraph**：索引在 `.codegraph/`（数据库不入库）。新克隆先 `codegraph init .`，改动后 `codegraph sync .`。
-- **Graphify**：`graphify-out/graph.json` 与 `GRAPH_REPORT.md` 入库。仅用本地 AST 更新，不调用 LLM：
-  `graphify extract . --code-only && graphify cluster-only . --no-label --no-viz`。
+ユーザーへの回答・進捗報告と、このリポジトリで新規作成するスキル・検証手順は日本語で書く。コマンド、識別子、画面上のラベル、ログの引用には原文を使う。
+
+## コミット規約（必須）
+
+- コミットメッセージに `Co-Authored-By: Claude` を含む AI の署名やトレーラーを付けない。過去の該当トレーラーは 2026 年 9 月にすべて削除済み。
+
+## コード検索ツール
+
+- **Serena** の MCP はリポジトリのルートで起動する。`.serena/project.yml` の言語サーバー設定は現在 `cpp`。Rust の参照を追うには `rust-analyzer` や `rg` を使う。
+- **CodeGraph** の索引は `.codegraph/` に置く。データベースはコミットしない。クローン直後に `codegraph init .`、変更後に `codegraph sync .` を実行する。
+- **Graphify** の `graphify-out/graph.json` と `GRAPH_REPORT.md` はリポジトリで管理する。更新にはローカルの AST のみを使い、LLM を呼び出さない。
+  `graphify extract . --code-only && graphify cluster-only . --no-label --no-viz`

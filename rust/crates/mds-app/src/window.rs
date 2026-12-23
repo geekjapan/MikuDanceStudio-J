@@ -1,10 +1,12 @@
-//! The window shell on eframe: each pass runs every area's `pass`, the key chords, one
-//! [`Editor::pump`], then draws the areas where [`ui::AREAS`] places them. The labels are
-//! Japanese, so the window installs one CJK font of the system ([`CJK_FONTS`]) at start, and it
-//! opens the sound output there (`mds_app::audio::open_device`).
+//! The window shell on eframe: each pass answers a request to close ([`ui::file::Closing`]), runs
+//! every area's `pass`, the key chords, one [`Editor::pump`], then draws the areas where
+//! [`ui::AREAS`] places them. While the window is hidden only the first of these runs. The labels
+//! are Japanese, so the window installs one CJK font of the system ([`CJK_FONTS`]) at start, and
+//! it opens the sound output there (`mds_app::audio::open_device`).
 
 use eframe::{egui, egui_wgpu};
 use mds_app::editor::Editor;
+use mds_app::file::Prompt;
 use mds_app::ui::view::window::WindowConfig;
 use mds_app::ui::{self, Ctx, Place, AREAS};
 use mds_app::viewport::WindowViewport;
@@ -75,6 +77,7 @@ pub fn run(pmm: Option<PathBuf>, virtual_kinect: bool) -> Result<(), String> {
                 editor,
                 clock: Instant::now(),
                 screenshot,
+                closing: Default::default(),
             }))
         }),
     )
@@ -144,6 +147,7 @@ struct App {
     clock: Instant,
     status: String,
     screenshot: Option<Screenshot>,
+    closing: ui::file::Closing,
 }
 
 /// `MDS_APP_SCREENSHOT=<png>`: play from the start; after [`Screenshot::AFTER_MS`], with
@@ -220,6 +224,18 @@ impl eframe::App for App {
             std::thread::sleep(Duration::from_millis(wait));
         }
         ui::split_tab_input(ctx, raw);
+    }
+
+    fn logic(&mut self, egui: &egui::Context, _frame: &mut eframe::Frame) {
+        let ctx = Ctx {
+            editor: &mut self.editor,
+            now_ms: self.clock.elapsed().as_millis() as u64,
+            egui: Some(egui.clone()),
+            viewport: Some(&mut self.viewport),
+            status: &mut self.status,
+        };
+        self.closing
+            .logic(&ctx, |ctx| ui::file::confirm(ctx, Prompt::Quit));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

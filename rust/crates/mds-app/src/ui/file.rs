@@ -148,10 +148,6 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             ctx.run("key:Esc@recording");
         }
     }
-    if ui.input(|i| i.viewport().close_requested()) && !confirm(ctx, Prompt::Quit) {
-        ui.ctx()
-            .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-    }
     let dropped: Vec<PathBuf> = ui.input(|i| {
         i.raw
             .dropped_files
@@ -165,6 +161,78 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
         && !super::mme_dialog::handles_drop(ui.ctx())
     {
         drop_files(ctx, &dropped);
+    }
+}
+
+// ---- closing the window ----
+
+/// What a request to close the window leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Close {
+    Quit,
+    Ask,
+    /// Bring the hidden window back, then ask.
+    Restore,
+}
+
+/// `hidden`: the window is minimized or another one covers it.
+pub fn on_close(ctx: &Ctx, hidden: bool) -> Close {
+    match confirmation(ctx, Prompt::Quit) {
+        None => Close::Quit,
+        Some(_) if hidden => Close::Restore,
+        Some(_) => Close::Ask,
+    }
+}
+
+/// `WM_CLOSE`. It runs from `App::logic`, because eframe does not run `App::ui`, and so not
+/// [`pass`], while the window is hidden.
+#[derive(Default)]
+pub struct Closing {
+    /// When the hidden window was told to come back (`Ctx::now_ms`).
+    restoring: Option<u64>,
+}
+
+impl Closing {
+    /// A window manager may refuse to raise the window; the question then comes without it.
+    pub const RESTORE_MS: u64 = 1000;
+
+    /// `ask` puts [`Prompt::Quit`] to the user: `true` closes the window.
+    pub fn logic(&mut self, ctx: &Ctx, ask: impl FnOnce(&Ctx) -> bool) {
+        let Some(egui) = &ctx.egui else { return };
+        // Wayland never reports a hidden window and cannot bring one back, so it asks at once.
+        let (requested, hidden) = egui.input(|i| {
+            let window = i.viewport();
+            (window.close_requested(), window.visible() == Some(false))
+        });
+        let left = self
+            .restoring
+            .map(|since| (since + Self::RESTORE_MS).saturating_sub(ctx.now_ms));
+        if !requested {
+            match left {
+                Some(left) if hidden && left > 0 => {
+                    egui.request_repaint_after(std::time::Duration::from_millis(left));
+                }
+                // The next pass asks, once this one has painted the window.
+                Some(_) => egui.send_viewport_cmd(egui::ViewportCommand::Close),
+                None => {}
+            }
+            return;
+        }
+        match on_close(ctx, hidden && left != Some(0)) {
+            Close::Quit => {}
+            Close::Ask => {
+                self.restoring = None;
+                if !ask(ctx) {
+                    egui.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+            }
+            Close::Restore => {
+                self.restoring.get_or_insert(ctx.now_ms);
+                egui.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                egui.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                egui.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
     }
 }
 
@@ -358,7 +426,7 @@ pub fn confirmation(ctx: &Ctx, prompt: Prompt) -> Option<(&'static str, &'static
 }
 
 /// The OK/Cancel box of `prompt`; `true` when there is none or OK was chosen.
-fn confirm(ctx: &Ctx, prompt: Prompt) -> bool {
+pub fn confirm(ctx: &Ctx, prompt: Prompt) -> bool {
     match confirmation(ctx, prompt) {
         Some((caption, text)) => ask(ctx, caption, text),
         None => true,
@@ -523,7 +591,7 @@ fn save_as(ctx: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// Exit (menu 200): closing the window, which asks [`Prompt::Quit`] in [`pass`].
+/// Exit (menu 200): closing the window, which asks [`Prompt::Quit`] in [`Closing`].
 fn exit(ctx: &mut Ctx) -> Result<(), String> {
     if let Some(egui) = &ctx.egui {
         egui.send_viewport_cmd(egui::ViewportCommand::Close);

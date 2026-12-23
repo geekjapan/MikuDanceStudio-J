@@ -1,0 +1,4 @@
+mocap.set
+mocap.start
+mocap.record
+mocap.stop

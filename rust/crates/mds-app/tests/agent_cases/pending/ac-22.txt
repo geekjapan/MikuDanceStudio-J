@@ -1,0 +1,10 @@
+effect.list
+effect.set
+effect.assign
+effect.reload
+effect.load_mapping
+effect.save_mapping
+effect.log
+effect.source
+effect.inspect
+effect.save_settings

@@ -36,7 +36,15 @@ pub(crate) fn wide_len(p: &Path) -> usize {
 /// A PMM and the model files it names; model paths resolve against `dir` as
 /// [`read_model`] does. Rejects a negative current frame, as `SceneSession::Load` does.
 pub fn load(data: &[u8], dir: &Path) -> Result<Document, String> {
-    let doc = Document::load(data, |p| read_model(dir, p).ok()).map_err(|e| e.to_string())?;
+    load_with(data, |p| read_model(dir, p).ok())
+}
+
+/// [`load`] with the model files from `model`.
+pub(crate) fn load_with(
+    data: &[u8],
+    model: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<Document, String> {
+    let doc = Document::load(data, model).map_err(|e| e.to_string())?;
     if doc.pmm.timeline.current_frame < 0 {
         return Err("negative current frame".into());
     }

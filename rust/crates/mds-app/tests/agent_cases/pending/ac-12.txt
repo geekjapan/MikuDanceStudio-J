@@ -1,0 +1,7 @@
+model.load
+model.delete
+motion.load
+accessory.load
+accessory.delete
+background.set
+audio.set

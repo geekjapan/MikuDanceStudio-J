@@ -8,6 +8,10 @@ use mds_render::{Gpu, ShadowMapSize};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--agent") {
+        return mds_app::agent::cli::main(&args[1..]);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("--interop") => mds_interop::run(&args[1..]).map_err(|e| format!("{e:#}")),
@@ -27,7 +31,7 @@ fn main() -> ExitCode {
             frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels4096))
         }
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [--virtual-kinect] [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096|--mds-mme-dump} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>... | --mds-script <script> <out-dir>".into())
+            Err("usage: mds-app [--virtual-kinect] [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096|--mds-mme-dump} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>... | --mds-script <script> <out-dir> | --agent {read|help|run|mcp|api} ...".into())
         }
         pmm => window::run(pmm.map(Into::into), false),
     };

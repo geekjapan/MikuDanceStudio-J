@@ -1,8 +1,8 @@
 //! PMM の読み込みで使うファイルの探索。旧版が作業ディレクトリを変更する箇所は
 //! 実行ファイルの親を明示し、ほかのウィンドウや並行読み込みの基準を変えない。
 
-use mds_formats::path::{is_file, resolve_ci, resolve_path_ci, search};
-use std::path::{Path, PathBuf};
+use mds_formats::path::{is_file, resolve_ci, resolve_path_ci, search, unrecorded};
+use std::path::{Component, Path, PathBuf};
 
 /// PMM 内の文字列を変えず、モデル・アクセサリ・背景・音声が実際にある場所を返す。
 pub fn resolve(project: &Path, stored: &str) -> PathBuf {
@@ -38,6 +38,18 @@ fn direct(base: &Path, stored: &str) -> Option<PathBuf> {
         .or_else(|| paths.iter().find_map(|p| resolve_path_ci(p)))
 }
 
+/// 実行ファイルの下を探す。読取りを断られても、ファイルがなければ記録に残さない。`..` などで
+/// 外へ出る名前は、あっても残さない。外のファイルの有無が、PMM を書いた相手に伝わるため。
+fn beside_program(app: &Path, stored: &str) -> Option<PathBuf> {
+    unrecorded(|| direct(app, stored)).or_else(|| {
+        let native = PathBuf::from(stored.replace('\\', std::path::MAIN_SEPARATOR_STR));
+        let below = |part| matches!(part, Component::Normal(_) | Component::CurDir);
+        let file = app.join(&native);
+        let there = native.components().all(below) && file.is_file();
+        (there && is_file(&file)).then_some(file)
+    })
+}
+
 fn project_userfile(project: &Path, suffix: &str) -> Option<PathBuf> {
     // PathToProjectDir は PMM パスの最初の UserFile より前だけを残す。
     let dir = if project.as_os_str().is_empty() {
@@ -60,7 +72,7 @@ fn find(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool) -
     let suffix = stored.find("UserFile").map(|i| &stored[i..]);
     if let Some(suffix) = suffix {
         if let Some(file) = app
-            .and_then(|root| direct(root, suffix))
+            .and_then(|root| beside_program(root, suffix))
             .or_else(|| project_userfile(project, suffix))
         {
             return Some(file);
@@ -75,7 +87,7 @@ fn find(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool) -
             return Some(file);
         }
     } else if !drive {
-        if let Some(file) = app.and_then(|root| direct(root, stored)) {
+        if let Some(file) = app.and_then(|root| beside_program(root, stored)) {
             return Some(if keep_relative { stored.into() } else { file });
         }
     }
@@ -88,7 +100,8 @@ fn find(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool) -
             Some("vac" | "VAC") => Some("Accessory"),
             _ => None,
         };
-        if let Some(file) = folder.and_then(|d| direct(&app.join("UserFile").join(d), name)) {
+        if let Some(file) = folder.and_then(|d| beside_program(&app.join("UserFile").join(d), name))
+        {
             return Some(file);
         }
     }
@@ -106,6 +119,7 @@ fn find(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mds_formats::path::Access;
     use std::fs;
 
     fn put(root: &Path, name: &str) -> PathBuf {
@@ -167,6 +181,32 @@ mod tests {
             effect_source(&project, r"sub\chain.pmx", Some(&app)),
             Path::new(r"sub\chain.pmx")
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_beside_the_program_counts_only_for_a_file_below_it() {
+        let dir = std::env::temp_dir().join(format!("mds-beside-{}", std::process::id()));
+        let (app, project) = (dir.join("home/app"), dir.join("project"));
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let access = Access::within([&project]).unwrap();
+        let refused = |name: &str| -> Vec<PathBuf> {
+            let find = || locate(&project, name, Some(&app), false);
+            assert!(!access.enter(find).exists());
+            let refused = access.take_refused().into_iter();
+            refused.map(|r| r.path).collect()
+        };
+        assert!(refused(r"sub\a.pmd").is_empty());
+        let sub = put(&app, "sub/a.pmd");
+        assert_eq!(refused(r"sub\a.pmd"), [sub]);
+        let model = put(&app, "UserFile/Model/b.pmd");
+        assert_eq!(refused(r"C:\Old\b.pmd"), [model]);
+        // Above the program, whether there is a file or not, only the one beside the project counts.
+        let beside = [dir.join("c.pmd")];
+        assert_eq!(refused(r"..\c.pmd"), beside);
+        put(&dir, "home/c.pmd");
+        assert_eq!(refused(r"..\c.pmd"), beside);
         fs::remove_dir_all(dir).unwrap();
     }
 }

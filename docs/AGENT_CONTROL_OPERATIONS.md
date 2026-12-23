@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。実装はまだない。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help` は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -29,8 +29,12 @@
 | `render` | `Render` = `{frames?:[Frame]（最大 9、省略時は現在）, from?:Frame=0, camera?:ShotCamera=track, size?:int[64..1536]=768, physics?:from_start\|preroll\|settled\|none=from_start, effects?:bool=true, display?:{hide_models?:bool, transparent_models?:bool, wireframe?:bool, rigid_bodies?:bool}, locate?:[{model?:Model, bone:Bone}]}` |
 | `export` | `ops:[{op, …}]` |
 | `job` | `job?:str, wait_s?:int[0..25]=0, cancel?:bool=false, keep_partial?:bool=false` |
-| `help` | `ops?:[str], search?:str`。操作の引数、書式、使える状態を返す |
+| `help` | `ops?:[str], search?:str`。操作の引数、書式、使える状態を返す。長くなるときは、入りきらない操作を名前と説明だけで返して警告する |
 
+- `read` の応答は `{ok, base, results:[…]}`。範囲外で読まなかったファイル（`blocked`）と警告（`warnings`）は、それが起きた読取りの結果に、あるときだけ付く。`blocked` はフォルダーごとの 1 件を先にして 10 件（合わせて 800 文字）までで、残りがあれば全部の件数を警告で知らせる。
+- 1 回の応答は 40,000 文字まで。一覧は途中で切って `next` を返す。まとめた読取りは、前の結果が残した分を使う。一覧でない部分も入りきらないときは `LIMIT` で、分けて読む。
+- 応答のパスは文字列。UTF-8 でない名前（Linux で開いた Shift_JIS のフォルダーなど）は、読めない所を `�` で示す。その文字列を引数にしても開けないので、`--project` とカレントフォルダーで渡す。
+- PMM のモデルが許可フォルダーの外にあると、場面は開かず、`PATH_DENIED` の `detail` にそのパスを返す。許可フォルダーの中にモデルがないだけなら `FILE` で、`detail` は PMM に書かれた名前になる。古い版（0001）の PMM は最初に読めないモデルで解析が止まるので、`detail` もその 1 件だけになる。
 - `read` の応答は `base` を返す。`edit` に渡すと、その時点まで読んだものとして競合を調べる。別の画面の `base` は `CONFLICT` になる。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
 - 現在フレームに未登録の値があるとき、そのフレームは移動せずに `settled` で描き、応答に書く。
@@ -78,7 +82,7 @@ CLI の `--agent run` だけが受ける。`--project` を開き、上から順�
 
 ```
 project.get()
-→ {revision:int, base:str, path:str|null, unsaved:bool, unsaved_model_files:[Model], mode:model|camera, frame:Frame, last_frame:Frame, render_size:[int,int], models:[{model:Model,name:str,file:str,missing:bool}], accessories:[{accessory:Acc,name:str}], playing:bool, job:{job:str,state:running|done|failed|cancelled,done:int,total:int}|null, can:Can, gui:GuiState|null}
+→ {revision:int, base:str, path:str|null, unsaved:bool, unsaved_model_files:[Model], mode:model|camera, frame:Frame, last_frame:Frame, render_size:[int,int], models:[{model:Model,name:str,file:str,missing:bool}], accessories:[{accessory:Acc,name:str}], playing:bool, job:{job:str,state:running|done|failed|cancelled,done:int,total:int}|null, can:Can, gui:GuiState|null, blocked?:[str]}
 ```
 
 注記: 引数はない。background、audio、display、playback の現在値は scene.get の parts で読む。window.set と app.set の現在値だけは読む操作がないので、GUI 接続時に gui へ同じ項目名で入れる。unsaved_model_files は EditState.enhanced_model_dirty(mds-doc/src/lib.rs:903)で、Editor.modified とは別の未保存。last_frame は timeline.last_registered_frame で、末尾のキーを消しても下がらない。ctl:555(現在フレームを入力欄へ写す)は frame が代わり。 base は「この時点まで読んだ」ことを示す文字列。読取りの応答は必ず返し、1 回ごとに接続する CLI は次の edit に渡す。
@@ -277,11 +281,11 @@ model.save(path:WritePath, model?:Model, overwrite?:bool=false)
 モデル 1 体の状態(表示、IK、外部親、描画順、欠損)と、求めれば英名、トゥーン、表示枠を返す。読取り、いつでも、AC-10。
 
 ```
-model.get(model?:Model, include?:[ik|outside_parents|english|toons|groups]=[ik,outside_parents])
-→ {model:Model, name:str, name_en:str, path:str, format:pmd|pmx|null, missing:bool, bones:int, morphs:int, visible:bool, shadow:bool, additive:bool, edge_thickness:real, draw_index:int, calculate_index:int, last_frame:Frame, ik?:[IkSwitch], outside_parents?:[{bone:Bone|root, parent:OutsideParent}], english?:EnglishNames, toons?:[ToonFile], groups?:[{group:str, name:str, bones:int}], file_dirty:bool}
+model.get(model?:Model, include?:[ik|outside_parents|english|toons|groups]=[ik,outside_parents], limit?:int[1..500]=100, cursor?:str)
+→ {model:Model, name:str, name_en:str, path:str, format:pmd|pmx|null, missing:bool, bones:int, morphs:int, visible:bool, shadow:bool, additive:bool, edge_thickness:real, draw_index:int, calculate_index:int, last_frame:Frame, ik?:[IkSwitch], outside_parents?:[{bone:Bone|root, parent:OutsideParent}], english?:EnglishNames, toons?:[ToonFile], groups?:[{group:str, name:str, bones:int}], file_dirty:bool, next?:str}
 ```
 
-注記: IK の一覧は ctl:443 の代わり(mds-app/src/ui/model_panel.rs:293)。outside_parents は "root" と、種別が移動か IK のボーンだけ(mds-pose/src/model.rs:752)。english は mds-doc/src/pmd_edit.rs:69、モデル英名は PMM 側の値が正。file_dirty は mds-doc/src/lib.rs の enhanced_model_dirty で、model.save しないと消える編集があることを示す(文書に 1 つしかなくモデル別ではない)。ik、outside_parents、english、toons は model.set、outside_parent.set、model.edit_file にそのまま渡せる形。groups の group は "#番号"。ファイル欠損時は missing:true で、IK 名などは返せる分だけ返す。comment は求めたときだけ返す
+注記: IK の一覧は ctl:443 の代わり(mds-app/src/ui/model_panel.rs:293)。outside_parents は、今どこかに付いているものだけ。付けられるのは "root" と、種別が移動か IK のボーン(mds-pose/src/model.rs:752、bone.list の outside_parent)。path は解決した絶対パスで、file.inspect に渡せる。english は mds-doc/src/pmd_edit.rs:69、モデル英名は PMM 側の値が正。file_dirty は mds-doc/src/lib.rs の enhanced_model_dirty で、model.save しないと消える編集があることを示す(文書に 1 つしかなくモデル別ではない)。ik、outside_parents、english、toons は model.set、outside_parent.set、model.edit_file にそのまま渡せる形。groups の group は "#番号"。ファイル欠損時は missing:true で、IK 名などは返せる分だけ返す。limit は english の bones、morphs、groups と、表示枠の groups を合わせて数える。comment は最初の 1 回だけ、8,000 文字まで。切ったときは TRUNCATED を警告するので、model.edit_file に渡さない
 
 | GUI の行 | 引数 |
 |---|---|
@@ -437,10 +441,10 @@ motion.load(path:ReadPath, model?:Model|camera, at_frame?:Frame=0, allow_name_mi
 
 ```
 bone.list(model?:Model, names?:[str], only?:edited|keyed|movable|ik|physics|outside_parent, detail?:bool=false, limit?:int[1..500]=100, cursor?:str)
-→ {model:Model, bones:[{index:int, name:str, name_en?:str, pmm_name?:str, parent:int|null, movable:bool, ik:bool, physics:bool, visible:bool, group:str|null, rest_position?:Vec3, fixed_axis?:Vec3, local_axes?:[Vec3], append?:{bone:Bone, ratio:real, rotation:bool, translation:bool}, outside_parent?:bool, can_be_parent?:bool}], total:int, next?:str}
+→ {model:Model, bones:[{index:int, name:str, track:Track, name_en?:str, pmm_name?:str, parent:int|null, movable:bool, ik:bool, physics:bool, visible:bool, group:str|null, rest_position?:Vec3, fixed_axis?:Vec3, local_axes?:[Vec3], append?:{bone:Bone, ratio:real, rotation:bool, translation:bool}, outside_parent?:bool, can_be_parent?:bool}], total:int, next?:str}
 ```
 
-注記: names は * を使える。PMM 側の名前は 19 バイトで切れるので、違うときだけ pmm_name を付ける。edited は未登録の変更があるボーン(bone_pose.flags[1])、physics は計算対象の剛体が付くボーン(mds-pose/src/model.rs:365)。構造は mds-app/src/ui/viewport.rs:281 の rig と同じ元から読むが、選択中以外のモデルも読む。rest_position 以降は detail:true のときだけ。outside_parent は外部親を受けられるボーン(種別が移動か IK)、can_be_parent は外部親やカメラの親に選べるボーン(種別 7 と 9 以外: mds-app/src/ui/bone_panel.rs:205)。姿勢の値は pose.get
+注記: names は * を使える。PMM 側の名前は 19 バイトで切れるので、違うときだけ pmm_name を付ける。track はそのまま keys.get などの tracks に渡せる形で、同名があるとき、名前が @ や # で始まるか * を含むとき、名前が空か root のときは "bone:#番号" になる。edited は現在値が現在フレームのキーの評価値と 0.0001 より違うボーンで、`@unregistered` と同じ(bone_pose.flags[1] はフレームを移っても残るので使わない)、physics は計算対象の剛体が付くボーン(mds-pose/src/model.rs:365)。構造は mds-app/src/ui/viewport.rs:281 の rig と同じ元から読むが、選択中以外のモデルも読む。rest_position 以降は detail:true のときだけ。outside_parent は外部親を受けられるボーン(種別が移動か IK)、can_be_parent は外部親やカメラの親に選べるボーン(種別 7 と 9 以外: mds-app/src/ui/bone_panel.rs:205)。姿勢の値は pose.get
 
 ### `pose.save`
 
@@ -589,10 +593,10 @@ pose.load(path:ReadPath, model?:Model, frame?:Frame)
 
 ```
 morph.list(model?:Model, names?:[str], category?:eyebrow|eye|lip|other, nonzero?:bool=false, limit?:int[1..500]=100, cursor?:str)
-→ {model:Model, morphs:[{index:int, name:str, name_en?:str, category:base|eyebrow|eye|lip|other, kind:group|vertex|bone|uv|extra_uv|material|flip|impulse, value:real, keyed:bool}], total:int, next?:str}
+→ {model:Model, morphs:[{index:int, name:str, track:Track, name_en?:str, category:base|eyebrow|eye|lip|other, kind:group|vertex|bone|uv|extra_uv|material|flip|impulse, value:real, keyed:bool}], total:int, next?:str}
 ```
 
-注記: category は画面の 4 区分(パネル 1..4: mds-app/src/ui/morph_panel.rs:82)。0 は base で、PMD の #0 はどの区分にも出ず編集できない。kind は PMX の種類で PMD は vertex。uv は種類 3、extra_uv は 4〜7。GUI のリップ関係のメニューは category ではなく kind を見る(morph.shift_lips を参照)
+注記: category は画面の 4 区分(パネル 1..4: mds-app/src/ui/morph_panel.rs:82)。0 は base で、PMD の #0 はどの区分にも出ず編集できない。track の形は bone.list と同じ。kind は PMX の種類で PMD は vertex。uv は種類 3、extra_uv は 4〜7。GUI のリップ関係のメニューは category ではなく kind を見る(morph.shift_lips を参照)
 
 ### `morph.set`
 
@@ -668,7 +672,7 @@ morph.shift_lips(frames:int[-9999999..9999999], pick?:category|kind_uv=category,
 
 ```
 physics.get(include?:[settings|bodies|joints|live]=[settings], model?:Model, names?:[str], limit?:int[1..500]=100, cursor?:str)
-→ {settings?:{mode:off|always|on_off|trace, playback_on_off:bool, floor:bool, floor_effective:bool, gravity:Gravity, gravity_live:Gravity, settle_pending:bool, engine:str}, bodies?:[BodyEdit], joints?:[JointEdit], live?:[{body:Body, position:Vec3, rotation_quat:Quat}], total?:int, next?:str}
+→ {settings?:{mode:off|always|on_off|trace, playback_on_off:bool, floor:bool, floor_effective:bool, gravity:Gravity, gravity_live:Gravity, settle_pending:bool, engine:str}, bodies?:[BodyState], joints?:[JointState], live?:[{body:Body, position:Vec3, rotation_quat:Quat}], total?:int, next?:str}
 ```
 
 注記: model は bodies、joints、live のときだけ要り、settings だけなら渡すと誤り。bodies と joints には do と copy_from と at_bone は付かず、ほかの項目は全部入る。body と joint は "#番号"。model.edit_file にそのまま渡せる形(mds-doc/src/pmd_edit.rs:139)。名前は Shift-JIS 19 バイトに切れたもの。live は世界座標(mds-physics/src/lib.rs:613)で、形状番号が 2 を超える剛体は返らない。floor と floor_effective は PMM を開いた直後に食い違うことがある(同 :546)。gravity は文書の値、gravity_live は計算中の値。物理を進めない
@@ -719,7 +723,7 @@ keys.get(model?:Model, select:Select, curves?:nonlinear|all|none=nonlinear, quat
 → {tracks:[{track:Track, model?:Model, keys:[KeyValue]}], matched:int, next?:str}
 ```
 
-注記: 返した track と keys は keys.set にそのまま送れる。curves=nonlinear は linear の軸を省く。別のキーへ上書きで写すときは all を使う(省いた軸は既存キーの曲線が残るため)。quat=true は rotation_deg の代わりに rotation_quat を返す(X=±90 度付近で往復の誤差を避ける)。移動できないボーンの position、剛体のないボーンの physics は返さない。並びは系列、フレームの順で、limit はキー件数。値つきの走査は今は private(chain, rust/crates/mds-app/src/ui/timeline.rs:273)なので mds-doc に作る。符号の直し: カメラ X 回転と距離は反転、親ありカメラの Z は反転(rust/crates/mds-app/src/ui/camera_panel.rs:300-320)、ボーンの Y・Z 回転は反転(同 331-353)、アクセサリはそのまま。CameraKey.eye は位置、target は回転(ラジアン)、perspective=1 は平行投影、allocated は選択印。
+注記: 返した track と keys は keys.set にそのまま送れる。curves=nonlinear は linear の軸を省く。別のキーへ上書きで写すときは all を使う(省いた軸は既存キーの曲線が残るため)。quat=true は rotation_deg の代わりに rotation_quat を返す(X=±90 度付近で往復の誤差を避ける)。移動できないボーンの position、剛体のないボーンの physics は返さない。外部親は付いているものだけを返し、curves=all なら null も含めて全部返す。physics の絞り込みは剛体付きボーンのキーだけを残す。並びは系列、フレームの順で、limit はキー件数。走査は KeyPool::track(rust/crates/mds-formats/src/key_pool.rs)。符号の直し: カメラ X 回転と距離は反転、親ありカメラの Z は反転(rust/crates/mds-app/src/ui/camera_panel.rs:300-320)、ボーンの Y・Z 回転は反転(同 331-353)、アクセサリはそのまま。CameraKey.eye は位置、target は回転(ラジアン)、perspective=1 は平行投影、allocated は選択印。
 
 ### `keys.set`
 
@@ -950,7 +954,7 @@ track.list(model?:Model, tracks?:[Track|TrackGlob], empty?:bool=false, limit?:in
 → {tracks:[{track:Track, index?:int, model?:Model, keys:int, first:int|null, last:int, selected?:int, physics_on?:int}], pools:[{pool:str, model?:Model, used:int, capacity:int}], next?:str}
 ```
 
-注記: model の省略は全モデルと場面の系列(ここだけ AMBIGUOUS にしない)。元は keys_of(rust/crates/mds-app/src/ui/timeline.rs:293)だが、選択中モデルしか読めないので mds-doc に移して全モデル対応にする。empty=false は先頭キーだけの系列を省く。先頭キー 1 個は「未登録」と区別できない。first は先頭キーを除いた最初のフレームで、先頭キーだけなら null。容量はボーン 600,000、表情 20,000、表示 1,000、場面の各系列とアクセサリ 1 個ごとに 10,000(rust/crates/mds-formats/src/key_pool.rs:18-22)。先頭キーも容量に数える。
+注記: model の省略は全モデルと場面の系列(ここだけ AMBIGUOUS にしない)。tracks に名前を書くと、それを持つモデルの分を返し、どのモデルにもなければ NOT_FOUND。元は keys_in(rust/crates/mds-app/src/ui/timeline.rs)。pools は最初の頁だけに付く。モデルが 20 体を超えるときは先頭の 20 体分だけで、警告が付く。empty=false は先頭キーだけの系列を省く。先頭キー 1 個は「未登録」と区別できない。first は先頭キーを除いた最初のフレームで、先頭キーだけなら null。容量はボーン 600,000、表情 20,000、表示 1,000、場面の各系列とアクセサリ 1 個ごとに 10,000(rust/crates/mds-formats/src/key_pool.rs:18-22)。先頭キーも容量に数える。
 
 ### `selection.get`
 
@@ -1703,10 +1707,11 @@ interop.convert(input:ReadPath, output:WritePath, scale?:real[0.000001..1000]=0.
 | `AccessoryPath` | ReadPath。拡張子は .x か .vac |
 | `AccessoryValue` | {position:Vec3, rotation_deg:Vec3, scale:real, opacity:real[0..1], visible:bool, shadow:bool, parent:BoneAt\|null}。additive と name は含まない |
 | `AudioState` | {file:str\|null, missing:bool, seconds:real\|null, channels:int\|null, sample_rate:int\|null, bits:int\|null, muted:bool, play_on_seek:bool, volume:int} |
-| `Backdrop` | {file:str, visible:bool, missing:bool, size:[int,int], scale:real, offset:[int,int]} |
+| `Backdrop` | {file:str, visible:bool, missing:bool, size:[int,int]\|null, scale:real, offset:[int,int]} — size は読めないファイルで null |
 | `BackgroundState` | {movie:Backdrop\|null, picture:Backdrop\|null, black:bool, screen_capture:"off"\|"full"\|"crop_4_3"\|"background_movie"} |
 | `Body` | str — "#3" か剛体名。番号は呼出し前の一覧(physics.get)のもの。同名が 2 つ以上なら番号だけ。同じ呼出しで追加した剛体は、一意な name を付けて名前で指す |
 | `BodyEdit` | {do?:update\|add\|delete=update, body?:Body, copy_from?:Body, name?:str, bone?:Bone\|null, shape?:sphere\|box\|capsule, size?:[real[0.1..]\|null], position?:Vec3Part, rotation_deg?:Vec3Part, mode?:bone\|physics\|physics_aligned, mass?:real[0..], group?:int[1..16], no_collide_groups?:[int[1..16]], linear_damping?:real, angular_damping?:real, restitution?:real, friction?:real} — body は update と delete で必須、add では誤り。delete はほかの項目を受けない。copy_from は関連ボーン、mode、質量、減衰、位置、回転、大きさ、形状を写し(名前、グループ、衝突しないグループ、反発、摩擦は写さない)、その後に個別の項目を上書きする。size は sphere=[半径]、box=[幅,高さ,奥行]\(各辺の半分)、capsule=[半径,円柱部の高さ]。position は関連ボーンからの相対。rotation_deg は符号反転なし。mode は Bone追従 / 物理演算 / 物理演算+Bone位置合せ |
+| `BodyState` | BodyEdit の do と copy_from を除いた全項目。bone は、ないとき null |
 | `BoneAt` | {model:Model, bone?:Bone="#0"}。bone は表示名か番号。同名が複数なら AMBIGUOUS |
 | `BoneCurves` | {x?:Curve, y?:Curve, z?:Curve, rotation?:Curve}。省いた軸は、既存キーなら変えず、新規キーなら linear。 |
 | `BoneKey` | {frame:Frame, position?:Vec3, rotation_deg?:Vec3, rotation_quat?:Quat, physics?:bool, curve?:Curve\|BoneCurves}。position は初期位置からの移動(MMD 単位)。curve に Curve を一つ渡すと 4 軸全部に使う。rotation_deg は画面の X,Y,Z 度で、Rz·Rx·Ry に合成する。rotation_quat(x,y,z,w の内部値で、VMD と同じ)と同時に渡せない。physics は true が物理 ON(X 印)で、剛体付きボーンだけ。 |
@@ -1741,6 +1746,7 @@ interop.convert(input:ReadPath, output:WritePath, scale?:real[0.000001..1000]=0.
 | `JobResult` | 元の操作の返り値(video.record、interop.convert、mocap.record、時間のかかった render) |
 | `Joint` | str — "#3" かジョイント名。規則は Body と同じ |
 | `JointEdit` | {do?:update\|add\|delete=update, joint?:Joint, copy_from?:Joint, name?:str, body_a?:Body, body_b?:Body, position?:Vec3Part, at_bone?:Bone, rotation_deg?:Vec3Part, move_min?:Vec3Part, move_max?:Vec3Part, rotation_min_deg?:Vec3Part, rotation_max_deg?:Vec3Part, spring_move?:Vec3Part, spring_rotation?:Vec3Part} — joint は update と delete で必須、add では誤り。delete はほかの項目を受けない。copy_from は名前以外を全部写す。position はモデル座標の絶対位置。at_bone はそのボーンの初期位置を position に入れる(position と同時は誤り)。rotation_deg は符号反転なし。角度制限の y は -90 より大きく 90 より小さい。ばねは 0 で無効 |
+| `JointState` | JointEdit の do、copy_from、at_bone を除いた全項目 |
 | `KeyCount` | {frame:Frame, added:int, replaced:int} |
 | `KeyEdit` | {matched:int, added:int, replaced:int, removed:int, changed:bool, tracks:[{track:Track, model?:Model, keys:int}], skipped?:[{track:Track, reason:not_applicable\|no_match}], last_frame:int}。tracks は先頭 20 件まで。not_applicable はその操作が効かない系列、no_match は写し先に同名がない系列。last_frame は場面に残るキーの最大フレーム。 |
 | `KeyValue` | BoneKey\|MorphKey\|DisplayKey\|CameraKey\|LightKey\|ShadowKey\|GravityKey\|AccessoryKey。系列の種類で決まる。別の種類の項目は BAD_ARGS。keys.get の応答と keys.set の入力は同じ形。 |

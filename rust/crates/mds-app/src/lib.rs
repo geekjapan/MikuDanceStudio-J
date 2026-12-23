@@ -24,8 +24,10 @@
 //!   through `mds-mmert`.
 //! * [`audio`]: the WAV played along with playback and frame moves (`src/media/wave_audio.cpp`,
 //!   `src/app/subsystem_init.cpp`), out through cpal with the `audio` feature.
+//! * [`agent`]: `--agent`, the editor for programs: the command line, MCP and the API.
 
 pub mod actions;
+pub mod agent;
 pub mod audio;
 mod camera_track;
 pub mod dump;

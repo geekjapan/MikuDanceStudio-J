@@ -79,11 +79,11 @@ pub struct Live {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Gravity {
-    magnitude: f32,
-    noise: i32,
-    direction: [f32; 3],
-    noise_enabled: bool,
+pub struct Gravity {
+    pub magnitude: f32,
+    pub noise: i32,
+    pub direction: [f32; 3],
+    pub noise_enabled: bool,
 }
 
 /// The pose, which a blend out of physics takes from the bodies and so is not the document's,
@@ -136,6 +136,8 @@ pub struct PhysicsScene {
     /// `g_CatchupDtBudget`: what the main step of `PhysicsFrame` steps.
     budget: f32,
     gravity: Gravity,
+    /// The world starts with the ground.
+    floor: bool,
     gravity_noise_timer: f32,
     rand: MsvcRand,
     #[cfg(test)]
@@ -233,6 +235,7 @@ impl PhysicsScene {
                 direction: p.gravity_direction,
                 noise_enabled: p.gravity_noise_enabled == 1,
             },
+            floor: true,
             gravity_noise_timer: 0.0,
             rand: MsvcRand(1),
             #[cfg(test)]
@@ -641,7 +644,19 @@ impl PhysicsScene {
     pub fn set_floor_visible(&mut self, on: bool) -> Result<(), String> {
         self.world
             .set_floor(on)
-            .map_err(|e| format!("floor: {e:?}"))
+            .map_err(|e| format!("floor: {e:?}"))?;
+        self.floor = on;
+        Ok(())
+    }
+
+    /// Whether the ground holds bodies up.
+    pub fn floor(&self) -> bool {
+        self.floor
+    }
+
+    /// The gravity the world was given, without its noise.
+    pub fn gravity(&self) -> Gravity {
+        self.gravity
     }
 
     /// The physics reset menu 268 (`MDS_CMD_RESET_PHYSICS_BODIES`,

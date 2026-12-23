@@ -102,7 +102,7 @@ codex mcp add mmd -- /opt/mds/mds-app --agent mcp --read-root /mmd --write-root 
 | 14 | 26（25） |
 
 - **`main` から同時に始められる**: 00、01、04、08、09。
-- **並行する PR が同じファイルに触れる所**: `agent/ops/mod.rs` への 1 行と `agent_coverage.rs` の未対応表のほか、次の組だけにする。後からマージする方が、先の版に載せ直す。
+- **並行する PR が同じファイルに触れる所**: `agent/ops/mod.rs` と `app/tests/agent_cases/mod.rs` への 1、2 行のほか、次の組だけにする。後からマージする方が、先の版に載せ直す。
   - 00 と 07: `window.rs`、00 と 12: `ui/file.rs`、04 と 08: `mme.rs`
   - 02 と 03: `ci.yml`、15 と 20、17 と 20: `ui/dialog.rs`
 - **早く試せる区切り**: AC-10 で読取り、AC-13 で「読み込み、見て、保存」が使える。
@@ -312,7 +312,7 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 
 `inventory.tsv` は旧 C++ 版の機能の一覧で、行数も固定されている。そのため、画面だけの新しい設定を GUI に足しても、このゲートは気づかない。`Command` を足したときは E が止める。
 
-途中の PR は、未対応の行と欄を `PENDING` に置く。増やすこと、対応済みの行を残すことは失敗にする。AC-25 で表ごと消す。`inventory.tsv` は SHA-256 で固定されているため変えない。
+途中の PR は、未対応の操作を `app/tests/agent_cases/pending/ac-NN.txt` に置く（以下 `PENDING`）。行と欄は、一覧の表から操作をたどって決まる。増やすこと、対応済みの行を残すことは失敗にする。AC-25 で表ごと消す。`inventory.tsv` は SHA-256 で固定されているため変えない。
 
 ## 4. 各 PR の内容
 
@@ -432,13 +432,15 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 
 ### AC-10 ★ 画面なしのセッション、読取り 14 操作、CLI・MCP・API の結線、網羅ゲート
 
-- [ ] 依存: AC-02、AC-08。
-- [ ] ファイル: 新規 `agent/{mod,session,handles,cli}.rs`、新規 `agent/read/*.rs`、新規 `app/tests/agent_coverage.rs`、新規 `app/tests/agent_cases/*.rs`、`app/src/main.rs`（分岐 1 つ）、`app/src/ui/timeline.rs`（キーの走査の切り出し）
-- [ ] 変更: `Session::call` と操作表を作り、一覧の AC-10 の操作をつなぐ。新規の場面は必ず `NewScene` を通す。`Editor::empty()` のままだとモデルが黒く写る [実測]。`pose.get` は `edited`、`keyed`、`displayed` を区別し、読むために物理を進めない。
-- [ ] 見える結果: エージェントが PMM の中身を調べられる。
-- [ ] 単体: ゲート A〜I を `PENDING` 付きで動かす。全操作の Schema と書式を、1 つの `Types` を共有して作る（既定値の誤り、条件の語の誤り、別の型との同名があると、そこで試験が止まる）。同名と 19 バイトで切れた名前。この PR には編集がないので、版は開くたびに 1 つ進むだけにする。
-- [ ] 実地: `swing600.pmm` の複製を CLI、MCP、API で読み、結果が同じで、複製の SHA-256 が変わらない。Claude Code と Codex で各 1 回読む。`run` に読取りを 2 段書き、結果が 2 行出る。
-- [ ] 性能: 起動から最初の結果まで 2 秒超、`project.get` の応答が 2,000 文字超、600 ボーン・6 万キーで 1 応答 40,000 文字超なら不合格。
+- [x] 依存: AC-02、AC-08。
+- [x] ファイル: 新規 `agent/{mod,session,handles,lines,values,cli}.rs`、新規 `agent/read/*.rs`、新規 `app/tests/agent_coverage.rs`、新規 `app/tests/agent_cases/*.rs`、`app/src/main.rs`（分岐 1 つ）、`mds-formats/src/key_pool.rs` と `app/src/ui/timeline.rs`（キーの走査の切り出し）、`app/src/ui/camera_panel.rs`、`app/src/mme.rs`、`mds-scene/src/frame.rs`、`mds-physics/src/lib.rs`（どれも読取りの公開だけ）、`app/src/file.rs`（モデルの読み方を渡せる `load_with`）、`app/src/scene/asset.rs`（実行ファイルの隣で断られた候補の記録）、`app/{Cargo.toml,src/lib.rs}`、`rust/Cargo.lock`
+- [x] 変更: `Session::call` と操作表を作り、一覧の AC-10 の操作をつなぐ。新規の場面は必ず `NewScene` を通す。`Editor::empty()` のままだとモデルが黒く写る [実測]。`pose.get` は `edited`、`keyed`、`displayed` を区別し、読むために物理を進めない。
+- [x] 見える結果: エージェントが PMM の中身を調べられる。
+- [x] 単体: ゲート A〜I を `PENDING` 付きで動かす。全操作の Schema と書式を、1 つの `Types` を共有して作る（既定値の誤り、条件の語の誤り、別の型との同名があると、そこで試験が止まる）。同名と 19 バイトで切れた名前。この PR には編集がないので、版は開くたびに 1 つ進むだけにする。カメラとボーンの値は、全フレームで画面の数値欄（`camera_panel::readout_text`）と比べる。符号、絞り込み、フレームの指定、許可範囲を 1 か所ずつ壊すと落ちる。
+- [x] 実地: `swing600.pmm` の複製を CLI、MCP、API で読み、結果が同じで、複製の SHA-256 が変わらない。Claude Code と Codex で各 1 回読む。`run` に読取りを 2 段書き、結果が 2 行出る。
+- [x] 性能: 起動から最初の結果まで 2 秒超、`project.get` の応答が 2,000 文字超、600 ボーン・6 万キーで 1 応答 40,000 文字超なら不合格。
+- 足し方: 読取りは `agent/read/` に 1 ファイルと `FAMILIES` の 1 行。事例は `app/tests/agent_cases/acNN.rs` に 1 ファイルと `mod.rs` の 2 行。未対応表は `agent_cases/pending/ac-NN.txt` に PR ごとに 1 ファイルあり、その PR が操作を全部足して消す。
+- まだ受けない引数: `--write-root`、`--allow-*`、`--out`、`--live`。使う操作を足す PR（AC-11、AC-13、AC-21）で足す。それまでは使い方の誤りとして終了コード 2 で断る。
 
 ### AC-11 編集と書出しの実行部、`project.*`、`history.*`
 

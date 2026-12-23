@@ -556,7 +556,8 @@ pub fn evaluate_scene_frame(scene: &Pmm, frame: u32) -> Option<ScenePose> {
     Some(result)
 }
 
-fn evaluate_model(model: &Model, frame: u32) -> Option<ModelPose> {
+/// The pose that the keys of `model` give at `frame`. `None` when a track cannot be evaluated.
+pub fn evaluate_model(model: &Model, frame: u32) -> Option<ModelPose> {
     let frame_f = f64::from(frame);
     let bone_track = Track::new(&model.bone_keys);
     let bones = bone_count(model);

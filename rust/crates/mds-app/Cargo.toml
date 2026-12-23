@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# What the command line, MCP and the API of `--agent` have in common.
+mds-agent = { path = "../mds-agent" }
 mds-interop = { path = "../mds-interop" }
 mds-accessory = { path = "../mds-accessory" }
 mds-doc = { path = "../mds-doc" }
@@ -31,6 +33,7 @@ mds-scene = { path = "../mds-scene" }
 mds-vsq = { path = "../mds-vsq" }
 # Shift-JIS for the names the physics model dialog writes.
 encoding_rs = "0.8"
+serde_json = "1"
 sha2 = "0.11"
 # The window: eframe on wgpu without its default backends (no GL, no WebGPU), so Cargo.lock keeps
 # the one wgpu 30.0.1 and feature set of mds-render.

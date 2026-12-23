@@ -519,7 +519,7 @@ impl Mme {
         Ok(())
     }
 
-    fn compiler(&self) -> Result<Vkd3d, String> {
+    pub(crate) fn compiler(&self) -> Result<Vkd3d, String> {
         match &self.vkd3d {
             Some(p) => Vkd3d::open(p),
             None => Vkd3d::load(),

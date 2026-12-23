@@ -500,3 +500,136 @@ fn the_objects_of_an_effect_scene_reach_nothing_outside() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The frame without effects and the frame with them. A renderer keeps the textures of a mesh it
+/// has drawn, so each frame has a new one.
+fn drawn(editor: &Editor) -> [Vec<u8>; 2] {
+    let gpu = mds_render::Gpu::new().unwrap().unwrap();
+    let plain = editor.with_stage([64, 36], &[[0.0; 2]], |frame, stage| {
+        mds_render::render_frame_with(&gpu, frame, stage)
+    });
+    [plain.unwrap().unwrap(), draw(editor).unwrap()]
+}
+
+/// A mesh of the person whose texture is outside, deleted and loaded again by an agent. The
+/// effects of the objects are the same before and after.
+#[test]
+fn a_restored_accessory_has_its_textures_back() {
+    if !ready() {
+        return;
+    }
+    let (dir, _) = scene("restore-accessory", |fx| fx);
+    let accessory = fixtures().join("accessory");
+    let image = fixtures().join("golden2/background.png");
+    std::fs::copy(image, dir.join("out/mesh.png")).unwrap();
+    let mesh = std::fs::read_to_string(accessory.join("cube.x")).unwrap();
+    let mesh = mesh.replace("cube.bmp", "../out/mesh.png");
+    std::fs::write(dir.join("in/mesh.x"), &mesh).unwrap();
+    let access = Access::within([dir.join("in")]).unwrap();
+    let mut editor = open(&dir, &Access::default());
+    let load = || mds_doc::Command::LoadAccessory {
+        path: "\\mesh.x".into(),
+        data: mesh.clone().into_bytes(),
+    };
+    let last = editor.mme.assignments.len();
+    let no_effect = |editor: &mut Editor| {
+        access.enter(|| editor.mme.assignments[last].assign(-1, String::new()));
+    };
+    editor.apply(load()).unwrap();
+    no_effect(&mut editor);
+    let (before, there) = (editor.snapshot(), drawn(&editor));
+    let slot = editor.doc.pmm.accessories[0].slot;
+    editor
+        .apply(mds_doc::Command::DeleteAccessory(slot))
+        .unwrap();
+    access.enter(|| editor.apply(load())).unwrap();
+    no_effect(&mut editor);
+    let agents = drawn(&editor);
+    assert!(agents[0] != there[0] && agents[1] != there[1]);
+    editor.restore(before).unwrap();
+    let back = drawn(&editor);
+    assert!(back[0] == there[0], "without effects");
+    assert!(back[1] == there[1], "with effects");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The file of a model stays the same one when only its path is set, there and back.
+#[test]
+fn a_restored_model_has_its_textures_back() {
+    if !ready() {
+        return;
+    }
+    let (dir, _) = scene("restore-model", |fx| fx);
+    for (name, color) in [
+        ("out/own.png", [250, 200, 40]),
+        ("out/toon.png", [90, 20, 20]),
+    ] {
+        let file = std::fs::File::create(dir.join(name)).unwrap();
+        let mut image = png::Encoder::new(file, 4, 4);
+        image.set_color(png::ColorType::Rgb);
+        let mut image = image.write_header().unwrap();
+        image.write_image_data(&color.repeat(16)).unwrap();
+    }
+    let bytes = std::fs::read(fixtures().join("script3/inputs/lips.pmd")).unwrap();
+    let mut pmd = mds_formats::pmd::Pmd::read(&bytes).unwrap();
+    for material in &mut pmd.materials {
+        let name = b"..\\out\\own.png";
+        material.toon = 0;
+        material.texture.raw.fill(0);
+        material.texture.raw[..name.len()].copy_from_slice(name);
+    }
+    let data = mds_formats::pmd::Pmd::write(&pmd).unwrap();
+    std::fs::write(dir.join("in/own.pmd"), &data).unwrap();
+    let access = Access::within([dir.join("in")]).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    // The person's model, or an agent's in which the person named a toon.
+    for person in [true, false] {
+        for around in [true, false] {
+            let mut editor = open(&dir, &Access::default());
+            let load = mds_doc::Command::LoadModel {
+                path: path("in/own.pmd"),
+                data: data.clone(),
+            };
+            let owner = if person {
+                Access::default()
+            } else {
+                access.clone()
+            };
+            owner.enter(|| editor.apply(load)).unwrap();
+            let slot = editor.doc.pmm.models.last().unwrap().slot;
+            let put = |place: &str| mds_doc::Command::SetModelPath {
+                slot,
+                path: path(place),
+            };
+            if !person {
+                editor.apply(mds_doc::Command::SelectModel(slot)).unwrap();
+                let names = vec!["..\\out\\toon.png".into(); 10];
+                editor
+                    .apply(mds_doc::Command::SetToonFileNames(names))
+                    .unwrap();
+                // The window takes the new names with a new mesh.
+                editor.apply(put("in/elsewhere.pmd")).unwrap();
+                editor.apply(put("in/own.pmd")).unwrap();
+            }
+            let (before, there) = (editor.snapshot(), drawn(&editor));
+            let places: &[&str] = match around {
+                true => &["in/elsewhere.pmd", "in/own.pmd"],
+                false => &["in/own.pmd"],
+            };
+            for place in places {
+                access.enter(|| editor.apply(put(place))).unwrap();
+            }
+            editor.reload_textures();
+            editor.mme.unload();
+            let agents = drawn(&editor);
+            let case = format!("person {person}, around {around}");
+            assert!(agents[0] != there[0], "{case}, agent, without effects");
+            assert!(agents[1] != there[1], "{case}, agent, with effects");
+            editor.restore(before).unwrap();
+            let back = drawn(&editor);
+            assert!(back[0] == there[0], "{case}, without effects");
+            assert!(back[1] == there[1], "{case}, with effects");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -59,4 +59,15 @@ impl AssetAccess {
         let own = self.textures.get(&(model, name.to_string()));
         own.unwrap_or_else(|| self.of(Asset::Model(model)))
     }
+
+    /// Whether the files the model in `slot` names are read under the same access in both.
+    pub fn same_model(&self, other: &AssetAccess, slot: u8) -> bool {
+        fn named(a: &AssetAccess, slot: u8) -> impl Iterator<Item = (&(u8, String), &Access)> {
+            a.textures
+                .iter()
+                .filter(move |((model, _), _)| *model == slot)
+        }
+        let model = Asset::Model(slot);
+        self.of(model) == other.of(model) && named(self, slot).eq(named(other, slot))
+    }
 }

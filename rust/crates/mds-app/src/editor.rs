@@ -670,17 +670,16 @@ impl Editor {
     }
 
     /// Back to `to`, and the window's side with it. The physics world stays unless a model came,
-    /// went or was edited in its file. The new world is built first, so a model that no longer
-    /// loads leaves everything as it was.
+    /// went, was edited in its file or reads its textures under another access. The new world is
+    /// built first, so a model that no longer loads leaves everything as it was.
     pub fn restore(&mut self, to: Snapshot) -> Result<(), String> {
         let (was, now) = (Files::of(&self.doc), Files::of(&to.doc));
+        let mut files = self.doc.models.iter().zip(&to.doc.models);
+        let (access, back) = (&self.doc.edit.access, &to.doc.edit.access);
+        let mut models = self.doc.pmm.models.iter();
         let same_models = was.models == now.models
-            && self
-                .doc
-                .models
-                .iter()
-                .zip(&to.doc.models)
-                .all(|(a, b)| a.shares(b));
+            && files.all(|(a, b)| a.shares(b))
+            && models.all(|m| access.same_model(back, m.slot));
         let models = match same_models {
             true => None,
             false => Some((scene::meshes(&to.doc, &self.dir)?, self.new_world(&to.doc)?)),
@@ -714,6 +713,8 @@ impl Editor {
         }
         if now.accessories != was.accessories {
             self.assets.accessories = Assets::load_accessories(&self.doc, &self.dir);
+            // The effects draw meshes of their own.
+            self.mme.unload();
         }
         // A background that failed to load has cleared the one on screen, whatever the document
         // says.

@@ -1,6 +1,6 @@
 [package]
 name = "mds-agent"
-description = "Checked arguments, JSON Schema and errors of the agent interface"
+description = "Checked arguments, JSON Schema, errors and the local connection of the agent interface"
 license = "MIT"
 version.workspace = true
 edition.workspace = true
@@ -8,4 +8,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+getrandom = "0.3"
 serde_json = "1"
+sha2 = "0.11"

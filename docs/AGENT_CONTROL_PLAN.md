@@ -234,6 +234,8 @@ fn on<R>(&mut self, at: At, f: impl FnOnce(&mut Document) -> Result<R, OpError>)
 ### 3.6 接続と許可
 
 - `127.0.0.1` の空きポートで待つ TCP。HTTP は使わない。起動ごとに 256 bit の鍵を作り、利用者専用フォルダーのファイル（Unix は 0700 と 0600、Windows は `%LOCALAPPDATA%` の ACL）に置く。鍵は送らず、双方の乱数を含む HMAC-SHA-256 で互いに証明する。
+- 接続先ファイルの場所は、Linux が `~/.local/state`、macOS が `~/Library/Application Support`、Windows が `%LOCALAPPDATA%` の下の `MikuDanceStudio-J/sessions`。`XDG_RUNTIME_DIR` や `XDG_STATE_HOME` は使わない。Codex 0.180.0 は MCP の子に渡さず [実測]、画面と別の場所を探すことになるためである。
+- 画面は、動いている間、接続先ファイルと対の `.lock` を OS のロックで押さえる。強制終了で残ったファイルは、一覧を作るときにロックがなければ消す。つながらないことを理由に消すと、通信を禁じた環境のエージェントが、動いている画面のファイルを消してしまう。
 - 待ち受けは `--agent-listen` で起動したときだけ。通常の起動ではポートを開かない。
 - 読み書きは `--read-root` と `--write-root` の中だけ。省略時はカレントフォルダー。PMX のテクスチャや FX の `#include` のような間接参照にも同じ検査をかけ、範囲外は読まずに `blocked` で返す。
 - 既定は新規作成だけ。同じセッションが作って変わっていないファイルは `overwrite:true` で置き換えられる。それ以外は起動時の `--allow-overwrite` も要り、置換前に `<名前>.bak-<時刻>` を残す。
@@ -346,10 +348,10 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 ### AC-03 起動中の画面へのローカル接続と相互認証
 
 - [ ] 依存: AC-01。
-- [ ] ファイル: 新規 `mds-agent/src/{net,endpoint}.rs`、新規 `mds-agent/tests/net.rs`、`.github/workflows/ci.yml`（`rust-build` に 1 行）
+- [ ] ファイル: 新規 `mds-agent/src/{net,endpoint}.rs`、新規 `mds-agent/tests/net.rs`、`mds-agent/{Cargo.toml,src/lib.rs}`、`rust/Cargo.lock`、`.github/workflows/ci.yml`（`rust-build` に 1 行）
 - [ ] 変更: 3.6 の接続。証明前の接続枠は 32、証明後は 8。期限は接続から証明までの合計で 2 秒。
 - [ ] 見える結果: 接続先ファイルを読める同じ利用者だけがつながる。
-- [ ] 単体: 誤った証明、証明の送り返し、HTTP、10 MB の最初の行、無言、半閉じ、8 並列、偽のサーバー。**記録した通信を両方向で再送しても通らない**（試作の試験はこれを検出できなかった）。
+- [ ] 単体: 誤った証明、証明の送り返し、HTTP、10 MB の最初の行、無言、半閉じ、8 並列、偽のサーバー。**記録した通信を両方向で再送しても通らない**（試作の試験はこれを検出できなかった）。127.0.0.1 以外で待たない。証明前の 33 本目をすぐ切る。改行を含む要求と 4 MiB を超える要求は、送る前に断る。接続先ファイルの権限、開いていたフォルダーの修正、強制終了の残りの削除。
 - [ ] 実地: 4 環境の CI で通る。別の OS 利用者から接続先ファイルを読めない。Windows の権限は 6 節の手順で確かめる。
 - [ ] 性能: 100 B の往復の p95 が 1 ms 超で不合格（試作は 0.07 ms）。
 
@@ -537,9 +539,10 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 ### AC-21 ★ 起動中の画面への接続
 
 - [ ] 依存: AC-00、AC-03、AC-17、AC-18、AC-19、AC-20。
-- [ ] ファイル: `app/src/{window,main}.rs`、新規 `agent/live.rs`、新規 `agent/ops/window.rs`、`app/src/ui/{dialog,edit,mme}.rs`（開いているフォームの公開）、`app/src/ui/{view,help}.rs`、OS の確認画面を開く 13 か所
+- [ ] ファイル: `mds-agent/{src,tests}/net.rs`、`app/src/{window,main}.rs`、新規 `agent/live.rs`、新規 `agent/ops/window.rs`、`app/src/ui/{dialog,edit,mme}.rs`（開いているフォームの公開）、`app/src/ui/{view,help}.rs`、OS の確認画面を開く 13 か所
 - [ ] 変更: `--agent-listen`、`--live`、`sessions`、`window.set`、`app.set`。`App::logic` で 1 回 8 ms まで処理する。隠れている間も、エージェントのジョブと再生を進める。状態欄に「AI 接続中」、直前の操作、「AI の変更を戻す」「切断」を出す。
 - [ ] 変更の細部:
+  - `net.rs` の `serve` に、接続の識別、1 接続内の並行な受付、外からの切断を足す。AC-03 の `serve` は接続を区別せず、1 接続につき 1 件ずつ答える。
   - 「隠れている」は、前の `logic` の後に `ui` が来なかったことでも判定する。Wayland と Windows は遮蔽を通知しない [コード]。
   - 押したまま隠れたボタンだけを、次に離すまで無視する。フォーカスを失っただけなら、ドラッグ中とみなして待つ。
   - 同じ接続の読取りは、先に送った編集を追い越さない。`job` の中断だけは追い越す。

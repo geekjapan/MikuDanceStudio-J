@@ -4,12 +4,13 @@
 
 use crate::link::{
     attach, full, links, locate, rebuild_interpolation, reset_interpolation, scan_free, slot, Link,
-    Spot,
+    Order, Spot,
 };
 use crate::{BoneExtra, Error, Extra, Result, Rig, Tracks};
 use mds_formats::key_pool::KeyPool;
 use mds_formats::pmm::BoneKey;
 use mds_math::{Quat, Vec3};
+use std::collections::HashMap;
 
 /// A bone key as the clipboard or a VMD record carries it
 /// (the 0x54-byte parse buffer).
@@ -171,8 +172,10 @@ enum Put {
 
 /// Finds or makes the record for `frame` on the track of `head`. `alloc`
 /// finds the free record; the pool is unchanged when it finds none.
+#[allow(clippy::too_many_arguments)]
 fn put<K: Link>(
     pool: &mut KeyPool<K>,
+    order: &mut Order,
     rig: &Rig,
     name: &'static str,
     head: u32,
@@ -180,7 +183,10 @@ fn put<K: Link>(
     alloc: impl FnOnce(&KeyPool<K>) -> Option<u32>,
     mut capture: impl FnMut(&KeyPool<K>, u32),
 ) -> Result<Put> {
-    let spot = locate(pool, head, frame)?;
+    let spot = match order.find(pool, head, frame) {
+        Some(spot) => spot,
+        None => locate(pool, head, frame)?,
+    };
     if let Spot::Exact(i) = spot {
         capture(pool, i);
         return Ok(Put::Exact(i));
@@ -195,7 +201,7 @@ fn put<K: Link>(
         Spot::Exact(_) => unreachable!(),
     }
     capture(pool, fresh);
-    attach(pool, rig, spot, fresh, frame)?;
+    attach(pool, rig, order, head, spot, fresh, frame)?;
     Ok(match spot {
         Spot::After(_) => Put::Append(fresh),
         _ => Put::Insert(fresh),
@@ -231,12 +237,35 @@ impl Tracks {
         target: BoneTarget,
         capture: impl FnMut(&KeyPool<BoneKey>, u32),
     ) -> Result<()> {
+        let named = |want: &[u8]| rig.bones.iter().position(|b| cstr(&b.name) == want);
+        let order = &mut Order::default();
+        self.bone_key(
+            rig,
+            order,
+            named,
+            extra,
+            clip,
+            frame_offset,
+            target,
+            capture,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bone_key(
+        &mut self,
+        rig: &Rig,
+        order: &mut Order,
+        named: impl FnOnce(&[u8]) -> Option<usize>,
+        extra: &Extra,
+        clip: &BoneClip,
+        frame_offset: i32,
+        target: BoneTarget,
+        capture: impl FnMut(&KeyPool<BoneKey>, u32),
+    ) -> Result<()> {
         let frame = (frame_offset as u32).wrapping_add(clip.frame);
         let bone = match target {
-            BoneTarget::Named | BoneTarget::Vmd => {
-                let want = cstr(&clip.name);
-                rig.bones.iter().position(|b| cstr(&b.name) == want)
-            }
+            BoneTarget::Named | BoneTarget::Vmd => named(cstr(&clip.name)),
             BoneTarget::Selected(-1) => None,
             BoneTarget::Selected(i) => Some(
                 usize::try_from(i)
@@ -263,6 +292,7 @@ impl Tracks {
         let cursor = &mut self.search_cursor;
         let placed = put(
             &mut self.bone,
+            order,
             rig,
             "bone",
             bone as u32,
@@ -300,14 +330,26 @@ impl Tracks {
         clip: &MorphClip,
         frame_offset: i32,
     ) -> Result<()> {
+        let named = |want: &[u8]| rig.morphs.iter().position(|m| cstr(&m.name) == want);
+        self.morph_key(rig, &mut Order::default(), named, clip, frame_offset)
+    }
+
+    fn morph_key(
+        &mut self,
+        rig: &Rig,
+        order: &mut Order,
+        named: impl FnOnce(&[u8]) -> Option<usize>,
+        clip: &MorphClip,
+        frame_offset: i32,
+    ) -> Result<()> {
         let frame = (frame_offset as u32).wrapping_add(clip.frame);
-        let want = cstr(&clip.name);
-        let Some(morph) = rig.morphs.iter().position(|m| cstr(&m.name) == want) else {
+        let Some(morph) = named(cstr(&clip.name)) else {
             return Ok(());
         };
         let cursor = &mut self.search_cursor;
         let placed = put(
             &mut self.morph,
+            order,
             rig,
             "morph",
             morph as u32,
@@ -332,10 +374,21 @@ impl Tracks {
         clip: &DisplayClip,
         frame_offset: i32,
     ) -> Result<()> {
+        self.display_key(rig, &mut Order::default(), clip, frame_offset)
+    }
+
+    fn display_key(
+        &mut self,
+        rig: &Rig,
+        order: &mut Order,
+        clip: &DisplayClip,
+        frame_offset: i32,
+    ) -> Result<()> {
         let frame = (frame_offset.wrapping_add(clip.frame)) as u32;
         let cursor = &mut self.search_cursor;
         let placed = put(
             &mut self.display,
+            order,
             rig,
             "display",
             0,
@@ -387,6 +440,7 @@ impl Tracks {
         let value = rig.morphs.get(morph as usize).ok_or(Error::Corrupt)?.value;
         let placed = put(
             &mut self.morph,
+            &mut Order::default(),
             rig,
             "morph",
             morph as u32,
@@ -409,6 +463,7 @@ impl Tracks {
     pub fn register_display_current(&mut self, rig: &Rig, frame: u32) -> Result<()> {
         let placed = put(
             &mut self.display,
+            &mut Order::default(),
             rig,
             "display",
             0,
@@ -488,6 +543,7 @@ impl Tracks {
         let cursor = &mut self.search_cursor;
         let placed = put(
             &mut self.bone,
+            &mut Order::default(),
             rig,
             "bone",
             bone as u32,
@@ -607,6 +663,75 @@ impl Tracks {
         }
         Ok(())
     }
+}
+
+/// Registers the keys of a file, each as the function of [`Tracks`] of the same name does, without
+/// a walk along the track and a look at every name for each.
+pub struct Batch<'a> {
+    /// Its cursor may be reset between the lists. Its pools take keys only through this.
+    pub tracks: &'a mut Tracks,
+    rig: &'a Rig,
+    bones: HashMap<&'a [u8], usize>,
+    morphs: HashMap<&'a [u8], usize>,
+    bone: Order,
+    morph: Order,
+    display: Order,
+}
+
+impl<'a> Batch<'a> {
+    pub fn new(tracks: &'a mut Tracks, rig: &'a Rig) -> Batch<'a> {
+        Batch {
+            bones: first_named(rig.bones.iter().map(|b| &b.name)),
+            morphs: first_named(rig.morphs.iter().map(|m| &m.name)),
+            bone: Order::of(&tracks.bone),
+            morph: Order::of(&tracks.morph),
+            display: Order::of(&tracks.display),
+            tracks,
+            rig,
+        }
+    }
+
+    pub fn register_bone_key_recording(
+        &mut self,
+        extra: &Extra,
+        clip: &BoneClip,
+        frame_offset: i32,
+        target: BoneTarget,
+        capture: impl FnMut(&KeyPool<BoneKey>, u32),
+    ) -> Result<()> {
+        let (rig, order) = (self.rig, &mut self.bone);
+        let named = |want: &[u8]| self.bones.get(want).copied();
+        self.tracks.bone_key(
+            rig,
+            order,
+            named,
+            extra,
+            clip,
+            frame_offset,
+            target,
+            capture,
+        )
+    }
+
+    pub fn register_morph_key(&mut self, clip: &MorphClip, frame_offset: i32) -> Result<()> {
+        let named = |want: &[u8]| self.morphs.get(want).copied();
+        self.tracks
+            .morph_key(self.rig, &mut self.morph, named, clip, frame_offset)
+    }
+
+    pub fn register_display_key(&mut self, clip: &DisplayClip, frame_offset: i32) -> Result<()> {
+        self.tracks
+            .display_key(self.rig, &mut self.display, clip, frame_offset)
+    }
+}
+
+/// The index of the first one of each name.
+fn first_named<'a>(names: impl Iterator<Item = &'a Vec<u8>>) -> HashMap<&'a [u8], usize> {
+    let mut first = HashMap::new();
+    for (i, name) in names.enumerate() {
+        first.entry(cstr(name)).or_insert(i);
+    }
+    first
 }
 
 fn ik_entry(v: &mut Vec<u8>, i: usize) -> &mut u8 {

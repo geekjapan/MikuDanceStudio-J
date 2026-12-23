@@ -8,6 +8,7 @@
 //! whether an exact hit bumps `lastRegisteredFrame` (none does).
 
 use crate::Error;
+use mds_edit::{Order, Spot};
 use mds_formats::key_pool::{Key, KeyPool};
 use mds_formats::pmm::{AccessoryKey, CameraKey, GravityKey, LightKey, Pmm, SelfShadowKey};
 
@@ -84,14 +85,46 @@ pub(crate) fn insert<K: GlobalKey>(
     clear_next: bool,
     fill: impl FnOnce(&mut K),
 ) -> Result<Placed, Error> {
-    let cur = walk(pool, 0, frame)?;
+    insert_in(&mut Batch::default(), pool, frame, clear_next, fill)
+}
+
+/// What the registration of many keys in one pool knows from the keys before, so that none walks
+/// the track and the free records from the beginning. The default knows nothing.
+#[derive(Default)]
+struct Batch {
+    order: Order,
+    /// No record below it is free.
+    free: u32,
+}
+
+impl Batch {
+    fn of<K: Key>(pool: &KeyPool<K>) -> Batch {
+        Batch {
+            order: Order::of(pool),
+            free: 0,
+        }
+    }
+}
+
+fn insert_in<K: GlobalKey>(
+    batch: &mut Batch,
+    pool: &mut KeyPool<K>,
+    frame: u32,
+    clear_next: bool,
+    fill: impl FnOnce(&mut K),
+) -> Result<Placed, Error> {
+    let spot = batch.order.find(pool, 0, frame);
+    let cur = match spot {
+        Some(Spot::Exact(i) | Spot::Before(i) | Spot::After(i)) => i,
+        None => walk(pool, 0, frame)?,
+    };
     let (cur_frame, cur_prev, _) = links(pool, cur);
     if cur_frame == frame {
         fill(slot(pool, cur)?);
         return Ok(Placed::Exact);
     }
     let fresh = pool
-        .allocate_from_cursor(&mut 0)
+        .allocate_from_cursor(&mut batch.free)
         .ok_or(Error::Edit(mds_edit::Error::Full {
             pool: "global",
             limit: pool.capacity(),
@@ -112,6 +145,9 @@ pub(crate) fn insert<K: GlobalKey>(
     let k = slot(pool, fresh)?;
     *k.links_mut()[0] = frame;
     fill(k);
+    if let Some(spot) = spot {
+        batch.order.attached(pool, spot, 0, fresh);
+    }
     Ok(Placed::New)
 }
 
@@ -346,7 +382,11 @@ pub struct AccessoryClip {
 
 /// `RegisterCameraKey` (VA 0x00410AA0) at absolute `frame`.
 fn paste_camera(pmm: &mut Pmm, c: &CameraClip, frame: u32) -> Result<(), Error> {
-    let placed = insert(&mut pmm.camera, frame, true, |k| {
+    camera_key(&mut Batch::default(), pmm, c, frame)
+}
+
+fn camera_key(batch: &mut Batch, pmm: &mut Pmm, c: &CameraClip, frame: u32) -> Result<(), Error> {
+    let placed = insert_in(batch, &mut pmm.camera, frame, true, |k| {
         k.distance = c.distance;
         k.eye = c.eye;
         k.target = c.target;
@@ -363,7 +403,11 @@ fn paste_camera(pmm: &mut Pmm, c: &CameraClip, frame: u32) -> Result<(), Error> 
 
 /// `RegisterLightKey` (VA 0x00411900).
 fn paste_light(pmm: &mut Pmm, c: &LightClip, frame: u32) -> Result<(), Error> {
-    let placed = insert(&mut pmm.light, frame, true, |k| {
+    light_key(&mut Batch::default(), pmm, c, frame)
+}
+
+fn light_key(batch: &mut Batch, pmm: &mut Pmm, c: &LightClip, frame: u32) -> Result<(), Error> {
+    let placed = insert_in(batch, &mut pmm.light, frame, true, |k| {
         k.direction = c.direction;
         k.color = c.color;
         k.selected = 1;
@@ -673,6 +717,7 @@ pub(crate) fn delete_selected(pmm: &mut Pmm) -> Result<(), Error> {
 pub(crate) fn load_vmd(pmm: &mut Pmm, vmd: &mds_formats::vmd::Vmd) -> Result<(), Error> {
     let v1 = vmd.header.starts_with(b"Vocaloid Motion Data file\0");
     let mut first = Ok(());
+    let mut batch = Batch::of(&pmm.camera);
     for k in vmd.cameras.iter().flatten() {
         let mut interpolation = [[0; 6]; 4];
         for (n, row) in [0, 2, 1, 3].into_iter().enumerate() {
@@ -691,24 +736,26 @@ pub(crate) fn load_vmd(pmm: &mut Pmm, vmd: &mds_formats::vmd::Vmd) -> Result<(),
             perspective: if v1 { 0 } else { u8::from(k.perspective != 0) },
             fov: if v1 { 45 } else { k.fov as i32 },
         };
-        if let Err(e) = paste_camera(pmm, &clip, k.frame) {
+        if let Err(e) = camera_key(&mut batch, pmm, &clip, k.frame) {
             first = first.and(Err(e));
             break;
         }
     }
+    let mut batch = Batch::of(&pmm.light);
     for k in vmd.lights.iter().flatten() {
         let clip = LightClip {
             frame: 0,
             color: k.color,
             direction: k.direction,
         };
-        if let Err(e) = paste_light(pmm, &clip, k.frame) {
+        if let Err(e) = light_key(&mut batch, pmm, &clip, k.frame) {
             first = first.and(Err(e));
             break;
         }
     }
+    let mut batch = Batch::of(&pmm.self_shadow);
     for k in vmd.shadows.iter().flatten() {
-        let r = insert(&mut pmm.self_shadow, k.frame, true, |s| {
+        let r = insert_in(&mut batch, &mut pmm.self_shadow, k.frame, true, |s| {
             s.mode = k.mode;
             s.distance = k.distance;
             s.selected = 1;

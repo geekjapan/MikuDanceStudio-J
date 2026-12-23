@@ -8,8 +8,8 @@ use crate::history::{snapshot, Entry, History, PoseSnapshot};
 use crate::snapshot::Shared;
 use crate::{Error, ModelFile};
 use mds_edit::{
-    BoneClip, BoneExtra, BoneInfo, BoneTarget, DisplayClip, Extra, IkChain, MorphClip, MorphInfo,
-    Rig, Selector, Tracks,
+    Batch, BoneClip, BoneExtra, BoneInfo, BoneTarget, DisplayClip, Extra, IkChain, MorphClip,
+    MorphInfo, Rig, Selector, Tracks,
 };
 use mds_formats::key_pool::{Key, KeyPool};
 use mds_formats::pmm::{self, BoneKey};
@@ -577,7 +577,7 @@ fn cstr(s: &[u8]) -> &[u8] {
 /// (`RegisterBoneKey`), morph key (`RegisterMorphKeyFromRecord`) and IK key
 /// (`RegisterDisplayKeyFromRecord`) of the file offset by `frame`, each list
 /// stopping at its first failure. The caller checks the model name. `data`
-/// is the file `vmd` was read from, for the IK section ([`load_vmd_ik`]).
+/// is the file `vmd` was read from, for the IK section ([`vmd_ik`]).
 pub fn load_vmd(
     m: &mut pmm::Model,
     s: &Skeleton,
@@ -610,7 +610,8 @@ pub fn load_vmd(
     let mut first = Ok(());
     with_tracks(m, &mut e.search_cursor, |t| {
         t.clear_marks();
-        t.reset_bone_cursor(&rig);
+        let mut t = Batch::new(t, &rig);
+        t.tracks.reset_bone_cursor(&rig);
         for k in &vmd.bones {
             let c = &k.interpolation;
             // Byte 0 of each 4-byte cell; channel 0 holds the physics marker
@@ -630,7 +631,6 @@ pub fn load_vmd(
                 interpolation,
             };
             let r = t.register_bone_key_recording(
-                &rig,
                 &extra,
                 &clip,
                 frame as i32,
@@ -641,18 +641,28 @@ pub fn load_vmd(
                 break;
             }
         }
-        t.reset_morph_cursor(&rig);
+        t.tracks.reset_morph_cursor(&rig);
         for k in &vmd.morphs {
             let clip = MorphClip {
                 name: name(&k.name.raw),
                 frame: k.frame,
                 value: if k.value.is_finite() { k.value } else { 0.0 },
             };
-            if first_err(&mut first, t.register_morph_key(&rig, &clip, frame as i32)) {
+            if first_err(&mut first, t.register_morph_key(&clip, frame as i32)) {
                 break;
             }
         }
-        load_vmd_ik(t, &rig, &mut first, vmd, data, frame as i32);
+        // Without an IK section the cursor stays where the lists before left it.
+        if let Some(clips) = vmd_ik(vmd, data) {
+            t.tracks.reset_display_cursor();
+            if first.is_ok() {
+                for clip in clips {
+                    if first_err(&mut first, t.register_display_key(&clip, frame as i32)) {
+                        break;
+                    }
+                }
+            }
+        }
         Ok::<_, Error>(())
     })?;
     fill_keys(&mut e.history, touched);
@@ -677,15 +687,9 @@ impl Stream<'_> {
 /// takes the IK count from inside the first camera record and parses the
 /// records after it from there. Short reads keep the bytes of the buffer;
 /// the visible and IK flags are tested on a 16-bit `word` whose high byte
-/// the last bone key's physics marker left.
-fn load_vmd_ik(
-    t: &mut Tracks,
-    rig: &Rig,
-    first: &mut Result<(), Error>,
-    vmd: &mds_formats::vmd::Vmd,
-    data: &[u8],
-    frame_offset: i32,
-) {
+/// the last bone key's physics marker left. `None` when the file ends before
+/// the IK count.
+fn vmd_ik(vmd: &mds_formats::vmd::Vmd, data: &[u8]) -> Option<Vec<DisplayClip>> {
     let name_len = if vmd.is_v2() { 20 } else { 10 };
     let start = 30 + name_len + 4 + vmd.bones.len() * 111 + 4 + vmd.morphs.len() * 23;
     let mut s = Stream(data.get(start..).unwrap_or(&[]));
@@ -699,9 +703,9 @@ fn load_vmd_ik(
         s.read(&mut count);
     }
     if s.read(&mut count) == 0 {
-        return;
+        return None;
     }
-    t.reset_display_cursor();
+    let mut clips = Vec::new();
     // ponytail: the record buffer starts zeroed (the C++ holds the last
     // morph name there) and short entry reads see zeros (uninitialized heap
     // in the C++); both only matter for a file that ends inside a record.
@@ -732,16 +736,14 @@ fn load_vmd_ik(
             }
             ik.push((cstr(&entry).to_vec(), u8::from(word != 0)));
         }
-        let clip = DisplayClip {
+        clips.push(DisplayClip {
             frame: i32::from_le_bytes(rec[0..4].try_into().unwrap()),
             visible,
             ik,
             selectors: Vec::new(),
-        };
-        if first.is_ok() {
-            first_err(first, t.register_display_key(rig, &clip, frame_offset));
-        }
+        });
     }
+    Some(clips)
 }
 
 /// `DeleteMarkedModelKeys` (VA 0x004A09E0): with any bone key marked, an

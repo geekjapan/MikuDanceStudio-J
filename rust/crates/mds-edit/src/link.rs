@@ -4,6 +4,7 @@
 use crate::{Error, Result, Rig};
 use mds_formats::key_pool::{Key, KeyPool};
 use mds_formats::pmm::{BoneKey, DisplayKey, MorphKey};
+use std::collections::{BTreeMap, HashMap};
 
 /// A key whose links and mark the editor writes. `allocated` is the mark
 /// of "selected key" (the C++ `allocated` byte).
@@ -179,7 +180,7 @@ pub(crate) fn links<K: Key>(pool: &KeyPool<K>, index: u32) -> Result<(u32, u32, 
 
 /// Where a key of some frame goes on a track.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Spot {
+pub enum Spot {
     /// A key at that frame exists.
     Exact(u32),
     /// Past the last key of the track.
@@ -219,12 +220,63 @@ pub(crate) fn locate<K: Key>(pool: &KeyPool<K>, head: u32, frame: u32) -> Result
     })
 }
 
+/// Where the keys of the tracks of a pool are by frame, so that a registration of many does not
+/// walk the track for each: that grows with the square of its length. The default knows nothing.
+#[derive(Default)]
+pub struct Order(
+    /// Of the tracks asked for so far, by head. `None` when the links do not agree: then where a
+    /// key goes depends on the way there.
+    Option<HashMap<u32, BTreeMap<u32, u32>>>,
+);
+
+impl Order {
+    pub fn of<K: Key>(pool: &KeyPool<K>) -> Order {
+        Order(pool.validate_tracks().is_ok().then(HashMap::new))
+    }
+
+    /// Where a key of `frame` goes on the track of `head`; `None` if only a walk can tell.
+    pub fn find<K: Key>(&mut self, pool: &KeyPool<K>, head: u32, frame: u32) -> Option<Spot> {
+        let tracks = self.0.as_mut()?;
+        let track = tracks.entry(head).or_insert_with(|| {
+            let mut track = BTreeMap::new();
+            let mut at = Some(head);
+            while let Some((i, key)) = at.and_then(|i| Some((i, pool.get(i)?))) {
+                track.insert(key.frame(), i);
+                at = Some(key.next()).filter(|&next| next != 0);
+            }
+            track
+        });
+        if let Some((&found, &i)) = track.range(frame..).next() {
+            return Some(match found == frame {
+                true => Spot::Exact(i),
+                false => Spot::Before(i),
+            });
+        }
+        track.last_key_value().map(|(_, &i)| Spot::After(i))
+    }
+
+    /// To be told of every key that comes in: `fresh` is at the place that [`Order::find`] gave.
+    pub fn attached<K: Key>(&mut self, pool: &KeyPool<K>, spot: Spot, head: u32, fresh: u32) {
+        let key = pool.get(fresh);
+        // The record can bring a link of its own past the end of the track.
+        if matches!(spot, Spot::After(_)) && key.is_some_and(|k| k.next() != 0) {
+            self.0 = None;
+        }
+        let track = self.0.as_mut().and_then(|tracks| tracks.get_mut(&head));
+        if let (Some(track), Some(key)) = (track, key) {
+            track.insert(key.frame(), fresh);
+        }
+    }
+}
+
 /// Links the free record `fresh` in at `spot` and gives it `frame`. The
 /// other fields of `fresh` stay as they are, as in the C++. For `After`,
 /// `fresh.next` is not written: a free record's `next` is 0.
 pub(crate) fn attach<K: Link>(
     pool: &mut KeyPool<K>,
     rig: &Rig,
+    order: &mut Order,
+    head: u32,
     spot: Spot,
     fresh: u32,
     frame: u32,
@@ -244,6 +296,7 @@ pub(crate) fn attach<K: Link>(
         }
     }
     slot(pool, rig, fresh)?.set_frame(frame);
+    order.attached(pool, spot, head, fresh);
     Ok(())
 }
 

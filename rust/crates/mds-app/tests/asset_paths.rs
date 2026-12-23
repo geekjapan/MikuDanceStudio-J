@@ -265,7 +265,7 @@ fn material_paths_keep_symlink_parent_semantics() {
         data: std::fs::read(fixtures().join("chain8.pmx")).unwrap(),
     })
     .unwrap();
-    doc.models[0] = ModelFile::Pmx(Box::new(pmx));
+    doc.models[0] = ModelFile::Pmx(pmx.into());
     std::fs::write(dir.join("models/chain8.pmx"), b"model").unwrap();
     let mut assets = scene::Assets::load(&doc, &dir).unwrap();
     assert!(assets.reload_textures(&doc, &dir).is_empty());

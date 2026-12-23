@@ -426,7 +426,7 @@ fn the_english_bone_combo_selects_the_bone() {
         let ModelFile::Pmd(p) = &mut rig.editor.doc.models[0] else {
             panic!("not a PMD")
         };
-        p.bones[2].kind = kind;
+        std::sync::Arc::make_mut(p).bones[2].kind = kind;
         rig.with(|c| dialog::names_select(c, 0, 2)).unwrap();
         assert_eq!(selection(&rig), (-1, vec![]), "kind {kind}");
         rig.with(|c| dialog::names_select(c, 0, 1)).unwrap();
@@ -596,6 +596,7 @@ fn deleting_pmx_rows_keeps_the_metadata_of_the_surviving_records() {
     let ModelFile::Pmx(p) = &mut rig.editor.doc.models[0] else {
         unreachable!()
     };
+    let p = std::sync::Arc::make_mut(p);
     for (i, r) in p.rigids.iter_mut().enumerate() {
         r.name_en.text = format!("Body{i}");
         r.name_en.raw = r

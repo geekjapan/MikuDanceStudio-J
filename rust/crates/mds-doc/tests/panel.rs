@@ -262,6 +262,7 @@ fn reset_bone_pose_follows_the_three_cases() {
         let mds_doc::ModelFile::Pmx(pmx) = &mut d.models[0] else {
             panic!()
         };
+        let pmx = std::sync::Arc::make_mut(pmx);
         pmx.bones[8].parent = -1;
         pmx.bones[8].position
     };
@@ -712,6 +713,7 @@ fn resetting_an_unparented_bone_keeps_the_x64_rounding_steps() {
     let mds_doc::ModelFile::Pmx(pmx) = &mut d.models[0] else {
         panic!()
     };
+    let pmx = std::sync::Arc::make_mut(pmx);
     pmx.bones[1].parent = -1;
     pmx.bones[1].position = [0.1, 0.2, 0.3];
     let b = &mut d.pmm.models[0].bone_pose;

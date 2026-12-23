@@ -6,6 +6,7 @@ use crate::{not, Document, Error, ModelFile, PhysicsField};
 use mds_formats::pmd::{English, Extension, Joint, Physics, Pmd, Rigid};
 use mds_formats::pmx;
 use mds_formats::text::{decode_sjis, FixedSjis, PmxText};
+use std::sync::Arc;
 
 /// pmd_load.cpp 538, 610。旧形式でも英名編集と拡張モデル保存に
 /// 日本語名、既定トゥーン、空の物理テーブルを用意する。
@@ -201,8 +202,23 @@ fn edited_name(old: Option<&PmxText>, name: FixedSjis<20>, encoding: u8) -> PmxT
     }
 }
 
+/// What the loaders of both formats refuse: an unbound body takes bone zero.
+fn check_physics(bones: usize, rigids: &[Rigid], joints: &[Joint]) -> Result<(), Error> {
+    if rigids.iter().any(|r| r.bone.max(0) as usize >= bones) {
+        return Err(not("no such rigid body bone"));
+    }
+    let missing = |i: u32| i as usize >= rigids.len();
+    if joints
+        .iter()
+        .any(|j| missing(j.rigid_a) || missing(j.rigid_b))
+    {
+        return Err(not("joint references a missing rigid body"));
+    }
+    Ok(())
+}
+
 fn commit_pmx_physics(
-    p: &mut pmx::Pmx,
+    p: &mut Arc<pmx::Pmx>,
     rigids: Vec<Rigid>,
     joints: Vec<Joint>,
     sources: Option<&[Vec<usize>; 2]>,
@@ -211,6 +227,7 @@ fn commit_pmx_physics(
         Some(ids) => ids[list].get(index).copied(),
         None => Some(index),
     };
+    check_physics(p.bones.len(), &rigids, &joints)?;
     let enc = p.globals[0];
     let mut bodies = Vec::with_capacity(rigids.len());
     for (i, r) in rigids.into_iter().enumerate() {
@@ -239,9 +256,6 @@ fn commit_pmx_physics(
     }
     let mut constraints = Vec::with_capacity(joints.len());
     for (i, j) in joints.into_iter().enumerate() {
-        if j.rigid_a as usize >= bodies.len() || j.rigid_b as usize >= bodies.len() {
-            return Err(not("joint references a missing rigid body"));
-        }
         let old = source(1, i).and_then(|index| p.joints.as_ref()?.get(index));
         constraints.push(pmx::Joint {
             name: edited_name(old.map(|j| &j.name), j.name, enc),
@@ -261,6 +275,7 @@ fn commit_pmx_physics(
             spring_rotation: j.spring_rotation,
         });
     }
+    let p = Arc::make_mut(p);
     // A newly added body may need a wider signed PMX rigid index.
     if bodies.len() > 32768 {
         p.globals[7] = 4;
@@ -293,10 +308,55 @@ impl Document {
     pub(crate) fn selected_pmd(&mut self) -> Result<(usize, &mut Pmd), Error> {
         let i = self.active_model()?;
         match &mut self.models[i] {
-            ModelFile::Pmd(p) => Ok((i, p)),
+            ModelFile::Pmd(p) => Ok((i, Arc::make_mut(p))),
             _ => Err(not(
                 "an edit of the PMD writer on a model that is not a PMD",
             )),
+        }
+    }
+
+    /// The selected PMD, to read: what a failed edit leaves shared with the document's copies.
+    pub(crate) fn read_selected_pmd(&self) -> Result<&Pmd, Error> {
+        match &self.models[self.active_model()?] {
+            ModelFile::Pmd(p) => Ok(p),
+            _ => Err(not(
+                "an edit of the PMD writer on a model that is not a PMD",
+            )),
+        }
+    }
+
+    /// Whether the selected model has the text `name` names.
+    fn check_english_name(&self, name: EnglishName) -> Result<(), Error> {
+        let has = |list: usize, n: u32, error| match (n as usize) < list {
+            true => Ok(()),
+            false => Err(not(error)),
+        };
+        if let ModelFile::Pmx(p) = &self.models[self.active_model()?] {
+            return match name {
+                EnglishName::Model | EnglishName::Comment => Ok(()),
+                EnglishName::Bone(n) => has(p.bones.len(), n, "no such bone"),
+                EnglishName::Morph(n) => {
+                    if n == 0 || !p.frames.iter().flat_map(|f| &f.entries).any(|e| e.0 != 0) {
+                        return Err(not("no editable morph"));
+                    }
+                    has(p.morphs.len(), n, "no such morph")
+                }
+                EnglishName::Group(n) => {
+                    has(p.frames.len().saturating_sub(2), n, "no such bone group")
+                }
+            };
+        }
+        let e = self.read_selected_pmd()?.extension.as_ref();
+        let e = e
+            .and_then(|x| x.english.as_ref())
+            .ok_or(not("a PMD without English names"))?;
+        match name {
+            EnglishName::Model | EnglishName::Comment => Ok(()),
+            EnglishName::Bone(n) => has(e.bone_names.len(), n, "no such bone"),
+            // The base morph has no English name.
+            EnglishName::Morph(0) => Err(not("no such morph")),
+            EnglishName::Morph(n) => has(e.morph_names.len(), n - 1, "no such morph"),
+            EnglishName::Group(n) => has(e.group_names.len(), n, "no such bone group"),
         }
     }
 
@@ -304,6 +364,7 @@ impl Document {
     /// model name. Other changes stay with the loaded model.
     pub(crate) fn set_english_name(&mut self, name: EnglishName, text: &str) -> Result<(), Error> {
         let i = self.active_model()?;
+        self.check_english_name(name)?;
         let limit = match name {
             EnglishName::Comment => 255,
             EnglishName::Group(_) => 49,
@@ -314,34 +375,13 @@ impl Document {
             raw.retain(|&b| b != b'\r');
         }
         if let ModelFile::Pmx(p) = &mut self.models[i] {
+            let p = Arc::make_mut(p);
             let target = match name {
                 EnglishName::Model => &mut p.name_en,
                 EnglishName::Comment => &mut p.comment_en,
-                EnglishName::Bone(n) => {
-                    &mut p
-                        .bones
-                        .get_mut(n as usize)
-                        .ok_or(not("no such bone"))?
-                        .name_en
-                }
-                EnglishName::Morph(n) => {
-                    if n == 0 || !p.frames.iter().flat_map(|f| &f.entries).any(|e| e.0 != 0) {
-                        return Err(not("no editable morph"));
-                    }
-                    &mut p
-                        .morphs
-                        .get_mut(n as usize)
-                        .ok_or(not("no such morph"))?
-                        .name_en
-                }
-                EnglishName::Group(n) => {
-                    &mut p
-                        .frames
-                        .get_mut(2..)
-                        .and_then(|groups| groups.get_mut(n as usize))
-                        .ok_or(not("no such bone group"))?
-                        .name_en
-                }
+                EnglishName::Bone(n) => &mut p.bones[n as usize].name_en,
+                EnglishName::Morph(n) => &mut p.morphs[n as usize].name_en,
+                EnglishName::Group(n) => &mut p.frames[n as usize + 2].name_en,
             };
             if target.text != text {
                 *target = pmx_text(decode_sjis(&raw), p.globals[0]);
@@ -356,24 +396,9 @@ impl Document {
             match name {
                 EnglishName::Model => strcpy(&mut e.name, &raw)?,
                 EnglishName::Comment => strcpy(&mut e.comment, &raw)?,
-                EnglishName::Bone(n) => strcpy(
-                    e.bone_names
-                        .get_mut(n as usize)
-                        .ok_or(not("no such bone"))?,
-                    &raw,
-                )?,
-                EnglishName::Morph(n) => strcpy(
-                    n.checked_sub(1)
-                        .and_then(|n| e.morph_names.get_mut(n as usize))
-                        .ok_or(not("no such morph"))?,
-                    &raw,
-                )?,
-                EnglishName::Group(n) => strcpy(
-                    e.group_names
-                        .get_mut(n as usize)
-                        .ok_or(not("no such bone group"))?,
-                    &raw,
-                )?,
+                EnglishName::Bone(n) => strcpy(&mut e.bone_names[n as usize], &raw)?,
+                EnglishName::Morph(n) => strcpy(&mut e.morph_names[n as usize - 1], &raw)?,
+                EnglishName::Group(n) => strcpy(&mut e.group_names[n as usize], &raw)?,
             }
         }
         if name == EnglishName::Model {
@@ -384,16 +409,19 @@ impl Document {
 
     /// [`crate::Command::SetToonFileNames`].
     pub(crate) fn set_toon_file_names(&mut self, names: &[String; 10]) -> Result<(), Error> {
-        let (_, pmd) = self.selected_pmd()?;
-        let x = pmd
-            .extension
-            .as_mut()
-            .ok_or(not("a PMD without the toon section"))?;
-        for (i, (name, slot)) in names.iter().zip(&mut x.toon_textures).enumerate() {
+        let x = self.read_selected_pmd()?.extension.as_ref();
+        let mut toons = x
+            .ok_or(not("a PMD without the toon section"))?
+            .toon_textures
+            .clone();
+        for (i, (name, slot)) in names.iter().zip(&mut toons).enumerate() {
             if *name == format!("toon{:02}.bmp", i + 1) {
                 continue;
             }
             strcpy(slot, &cut(name, 255))?;
+        }
+        if let Some(x) = &mut self.selected_pmd()?.1.extension {
+            x.toon_textures = toons;
         }
         Ok(())
     }
@@ -411,14 +439,16 @@ impl Document {
                 commit_pmx_physics(p, rigids, joints, self.edit.physics_sources.as_ref())?
             }
             ModelFile::Pmd(p) => {
-                let x = p
-                    .extension
-                    .as_mut()
-                    .ok_or(not("a PMD without the toon section"))?;
-                x.physics = Some(mds_formats::pmd::Physics {
-                    rigids,
-                    joints: Some(joints),
-                });
+                if p.extension.is_none() {
+                    return Err(not("a PMD without the toon section"));
+                }
+                check_physics(p.bones.len(), &rigids, &joints)?;
+                if let Some(x) = &mut Arc::make_mut(p).extension {
+                    x.physics = Some(mds_formats::pmd::Physics {
+                        rigids,
+                        joints: Some(joints),
+                    });
+                }
             }
             ModelFile::Missing => return Err(not("the model file is missing")),
         }

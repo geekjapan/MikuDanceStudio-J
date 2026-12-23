@@ -129,6 +129,7 @@ mod readout;
 mod refresh;
 pub mod save;
 pub mod script;
+pub mod snapshot;
 mod timeline;
 pub mod vmd_save;
 
@@ -144,6 +145,7 @@ use mds_formats::pmm::Pmm;
 use mds_formats::pmx::Pmx;
 use model::{ModelEdit, Skeleton};
 use std::fmt;
+use std::sync::Arc;
 
 /// The self-shadow key mode the C++ resets to on a device with
 /// post-processing (`postProcessEnabled`), which this port assumes.
@@ -184,11 +186,11 @@ impl From<mds_edit::Error> for Error {
     }
 }
 
-/// The file a PMM model path names.
+/// The file a PMM model path names, shared by the copies of a document until one edits it.
 #[derive(Clone, Debug)]
 pub enum ModelFile {
-    Pmx(Box<Pmx>),
-    Pmd(Box<Pmd>),
+    Pmx(Arc<Pmx>),
+    Pmd(Arc<Pmd>),
     Missing,
 }
 
@@ -1220,8 +1222,8 @@ impl Document {
         path: &str,
         write: impl FnOnce(Vec<u8>) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        let result = write(pose_file::encode_pmd(self.read_selected_pmd()?)?)?;
         let (i, pmd) = self.selected_pmd()?;
-        let result = write(pose_file::encode_pmd(pmd)?)?;
         pose_file::apply_base_morph(pmd);
         let slot = self.pmm.models[i].slot;
         self.apply(Command::SetModelPath {
@@ -2416,9 +2418,9 @@ fn parse_model(path: &str, data: &[u8]) -> Result<ModelFile, Error> {
     Ok(if data.starts_with(b"Pmd") {
         let mut pmd = Pmd::read(data).map_err(format)?;
         pmd_edit::prepare_extensions(&mut pmd);
-        ModelFile::Pmd(Box::new(pmd))
+        ModelFile::Pmd(Arc::new(pmd))
     } else {
-        ModelFile::Pmx(Box::new(Pmx::read(data).map_err(format)?))
+        ModelFile::Pmx(Arc::new(Pmx::read(data).map_err(format)?))
     })
 }
 

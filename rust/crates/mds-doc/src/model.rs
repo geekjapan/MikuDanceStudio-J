@@ -5,6 +5,7 @@
 //! step touches (`AppendBoneKeyToUndo`), and the frame bookkeeping.
 
 use crate::history::{snapshot, Entry, History, PoseSnapshot};
+use crate::snapshot::Shared;
 use crate::{Error, ModelFile};
 use mds_edit::{
     BoneClip, BoneExtra, BoneInfo, BoneTarget, DisplayClip, Extra, IkChain, MorphClip, MorphInfo,
@@ -201,7 +202,7 @@ fn first_err(first: &mut Result<(), Error>, r: Result<(), mds_edit::Error>) -> b
 #[derive(Clone, Debug, Default)]
 pub struct ModelEdit {
     pub search_cursor: u32,
-    pub history: History,
+    pub history: Shared<History>,
     /// `BoneRecord::ikBackup` per bone, `(rotation, translation)`: the pose
     /// the last physics step left, which the frame loop (not the document)
     /// computes. `None` until a frame loop reports one; the registrars then

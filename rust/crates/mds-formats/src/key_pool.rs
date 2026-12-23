@@ -10,9 +10,11 @@
 //! gaps that freed keys leave.
 //!
 //! Storage is sparse (heads, then the occupied records sorted by index), so
-//! a 600000-record bone pool costs only its keys.
+//! a 600000-record bone pool costs only its keys. Clones share the storage until one of them
+//! is written.
 
 use crate::io::{Reader, Result, Writer};
+use std::sync::Arc;
 
 /// Pool capacities of the C++ port (x64 layout; x86 files fit inside).
 pub const BONE_KEY_CAPACITY: u32 = 600_000;
@@ -22,7 +24,7 @@ pub const DISPLAY_KEY_CAPACITY: u32 = 1_000;
 pub const GLOBAL_KEY_CAPACITY: u32 = 10_000;
 
 /// A pool record: a frame and the raw links of its track.
-pub trait Key {
+pub trait Key: Clone {
     fn frame(&self) -> u32;
     fn previous(&self) -> u32;
     fn next(&self) -> u32;
@@ -31,10 +33,21 @@ pub trait Key {
 #[derive(Clone, Debug)]
 pub struct KeyPool<K> {
     capacity: u32,
-    heads: Vec<K>,
+    heads: Arc<Vec<K>>,
     /// Occupied non-head records, strictly increasing index in
     /// `heads.len()..capacity`.
-    records: Vec<(u32, K)>,
+    records: Arc<Vec<(u32, K)>>,
+}
+
+/// The storage to write, copied first when a clone shares it. The copy has room to grow: at the
+/// exact length, the key that a registration inserts next would move all of it a second time.
+fn own<T: Clone>(shared: &mut Arc<Vec<T>>) -> &mut Vec<T> {
+    if Arc::get_mut(shared).is_none() {
+        let mut copy = Vec::with_capacity(shared.len() + shared.len() / 8 + 4);
+        copy.extend_from_slice(shared);
+        *shared = Arc::new(copy);
+    }
+    Arc::get_mut(shared).expect("just made")
 }
 
 impl<K: Key> KeyPool<K> {
@@ -42,8 +55,8 @@ impl<K: Key> KeyPool<K> {
     pub fn new(capacity: u32, heads: Vec<K>) -> Option<Self> {
         (heads.len() <= capacity as usize).then_some(KeyPool {
             capacity,
-            heads,
-            records: Vec::new(),
+            heads: heads.into(),
+            records: Arc::default(),
         })
     }
 
@@ -54,7 +67,7 @@ impl<K: Key> KeyPool<K> {
         &self.heads
     }
     pub fn heads_mut(&mut self) -> &mut [K] {
-        &mut self.heads
+        own(&mut self.heads)
     }
     /// The non-head records as `(pool index, key)`, in index order.
     pub fn records(&self) -> &[(u32, K)] {
@@ -64,9 +77,9 @@ impl<K: Key> KeyPool<K> {
     /// 先頭キーと格納済みの追加レコードをプール番号順に返す。
     /// キーだけを変更でき、欠番は飛ばす。
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut K> {
-        self.heads
+        own(&mut self.heads)
             .iter_mut()
-            .chain(self.records.iter_mut().map(|(_, key)| key))
+            .chain(own(&mut self.records).iter_mut().map(|(_, key)| key))
     }
 
     fn first_free(&self) -> u32 {
@@ -86,10 +99,10 @@ impl<K: Key> KeyPool<K> {
 
     pub fn get_mut(&mut self, index: u32) -> Option<&mut K> {
         if index < self.first_free() {
-            return self.heads.get_mut(index as usize);
+            return self.heads_mut().get_mut(index as usize);
         }
         let p = self.position(index).ok()?;
-        Some(&mut self.records[p].1)
+        Some(&mut own(&mut self.records)[p].1)
     }
 
     /// Puts `key` at a non-head `index`, returning the record it replaces.
@@ -99,9 +112,12 @@ impl<K: Key> KeyPool<K> {
             return None;
         }
         Some(match self.position(index) {
-            Ok(p) => Some(std::mem::replace(&mut self.records[p].1, key)),
+            Ok(p) => {
+                let records = own(&mut self.records);
+                Some(std::mem::replace(&mut records[p].1, key))
+            }
             Err(p) => {
-                self.records.insert(p, (index, key));
+                own(&mut self.records).insert(p, (index, key));
                 None
             }
         })
@@ -111,7 +127,7 @@ impl<K: Key> KeyPool<K> {
     /// is the caller's job, as in the C++ delete.
     pub fn remove(&mut self, index: u32) -> Option<K> {
         let p = self.position(index).ok()?;
-        Some(self.records.remove(p).1)
+        Some(own(&mut self.records).remove(p).1)
     }
 
     /// The free-record scan of `kfa::AllocateFromCursor`
@@ -215,8 +231,8 @@ impl<K: Key> KeyPool<K> {
         })?;
         Ok(KeyPool {
             capacity,
-            heads,
-            records,
+            heads: heads.into(),
+            records: records.into(),
         })
     }
 
@@ -231,7 +247,7 @@ impl<K: Key> KeyPool<K> {
         if self.heads.len() != heads {
             return Err(w.invalid("track head count differs from the table"));
         }
-        for k in &self.heads {
+        for k in self.heads.iter() {
             item(w, k)?;
         }
         let live = || self.records.iter().filter(|(_, k)| k.frame() != 0);
@@ -285,6 +301,28 @@ mod tests {
             p.records(),
             [(2, K(12, 0, 4)), (4, K(13, 2, 0)), (5, K(14, 0, 0))]
         );
+    }
+
+    #[test]
+    fn a_write_to_a_clone_leaves_the_other_pool_as_it_was() {
+        let writes: [fn(&mut KeyPool<K>); 6] = [
+            |p| p.heads_mut()[1].2 = 9,
+            |p| p.values_mut().for_each(|k| k.0 += 1),
+            |p| p.get_mut(0).unwrap().2 = 9,
+            |p| p.get_mut(3).unwrap().0 = 9,
+            |p| assert!(p.insert(6, K(7, 0, 0)).unwrap().is_none()),
+            |p| assert!(p.remove(4).is_some()),
+        ];
+        let before = pool();
+        let all = |p: &KeyPool<K>| (p.heads().to_vec(), p.records().to_vec());
+        for write in writes {
+            let kept = before.clone();
+            let mut written = before.clone();
+            assert!(std::ptr::eq(kept.records(), written.records()));
+            write(&mut written);
+            assert_ne!(all(&written), all(&kept));
+            assert_eq!(all(&kept), all(&pool()));
+        }
     }
 
     #[test]

@@ -414,6 +414,7 @@ fn camera_parent_labels_follow_the_model_language_and_pmd_fallback() {
     let ModelFile::Pmd(pmd) = &mut c.editor.doc.models[0] else {
         panic!()
     };
+    let pmd = std::sync::Arc::make_mut(pmd);
     pmd.extension.as_mut().unwrap().english = None;
     assert!(labels(&mut c, true).contains(&jp));
     bone_panel::set_camera_parent_model(&mut c, 0).unwrap();

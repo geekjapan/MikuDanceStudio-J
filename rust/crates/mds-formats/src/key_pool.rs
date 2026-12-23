@@ -136,6 +136,16 @@ impl<K: Key> KeyPool<K> {
         self.position(index).ok().map(|p| &self.records[p].1)
     }
 
+    /// The keys of the track that starts at `head`, in its order. A broken link ends it.
+    pub fn track(&self, head: u32) -> impl Iterator<Item = &K> {
+        let mut at = Some(head);
+        (0..self.capacity).map_while(move |_| {
+            let key = self.get(at?)?;
+            at = Some(key.next()).filter(|&next| next != 0);
+            Some(key)
+        })
+    }
+
     pub fn get_mut(&mut self, index: u32) -> Option<&mut K> {
         if index < self.first_free() {
             return self.heads_mut().get_mut(index as usize);
@@ -351,6 +361,18 @@ mod tests {
             |_, _| false,
             |i, _, _| panic!("{i} is shared"),
         );
+    }
+
+    #[test]
+    fn a_track_ends_at_its_last_key_a_broken_link_or_the_size_of_the_pool() {
+        let frames = |p: &KeyPool<K>, head| p.track(head).map(|k| k.0).collect::<Vec<_>>();
+        let mut p = pool();
+        assert_eq!(frames(&p, 0), [0, 10, 20]);
+        assert_eq!(frames(&p, 1), [0, 5]);
+        p.remove(4);
+        assert_eq!(frames(&p, 0), [0, 10]);
+        p.get_mut(3).unwrap().2 = 3;
+        assert_eq!(frames(&p, 1).len(), 8);
     }
 
     #[test]

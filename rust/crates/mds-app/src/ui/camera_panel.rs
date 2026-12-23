@@ -61,7 +61,7 @@ pub fn actions() -> &'static [Action] {
 const PI_LIT: f64 = 3.141592025756836;
 
 /// `3.141592f` (0x40490FD8) of the readout, as a double (`dbl_52B768`).
-const PI_READOUT: f64 = f32::from_bits(0x4049_0fd8) as f64;
+pub(crate) const PI_READOUT: f64 = f32::from_bits(0x4049_0fd8) as f64;
 
 /// `atof`: the longest numeric prefix of `text`, else 0.
 pub(super) fn atof(text: &str) -> f64 {
@@ -328,7 +328,7 @@ pub fn readout_text(ctx: &Ctx, field: usize) -> String {
 
 /// The degrees `(x, y, z)` that `PostViewRefresh` derives from a bone's rotation quaternion
 /// (`ui_view_refresh.cpp:200` to `:260`).
-fn euler_degrees(q: [f32; 4]) -> [f32; 3] {
+pub(crate) fn euler_degrees(q: [f32; 4]) -> [f32; 3] {
     let m = Mat4::rotation_quaternion(Quat(q)).0;
     let d = f64::from;
     let pi = PI_READOUT;

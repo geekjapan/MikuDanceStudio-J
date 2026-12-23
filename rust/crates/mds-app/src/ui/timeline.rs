@@ -248,12 +248,12 @@ pub fn scopes(doc: &Document) -> Vec<String> {
 
 // ---- the document, read -----------------------------------------------------------------
 
-fn camera_mode(doc: &Document) -> bool {
+pub(crate) fn camera_mode(doc: &Document) -> bool {
     doc.pmm.settings.options[0] != 0
 }
 
 /// The index in `pmm.models` of the model in the selected slot.
-fn active(doc: &Document) -> Option<usize> {
+pub(crate) fn active(doc: &Document) -> Option<usize> {
     let slot = doc.pmm.selected_model_slot;
     doc.pmm.models.iter().position(|m| m.slot == slot)
 }
@@ -275,23 +275,18 @@ fn chain<K: PoolKey>(
     head: u32,
     marked: impl Fn(&K) -> bool,
 ) -> Vec<(u32, bool)> {
-    let mut out = Vec::new();
-    let mut i = head;
-    for _ in 0..pool.capacity() {
-        let Some(k) = pool.get(i) else { break };
-        out.push((k.frame(), marked(k)));
-        i = k.next();
-        if i == 0 {
-            break;
-        }
-    }
-    out
+    pool.track(head).map(|k| (k.frame(), marked(k))).collect()
 }
 
 /// The keys of a track in frame order, as `(frame, marked)`. The head record is the key at
 /// frame 0 that every track has.
 pub fn keys_of(doc: &Document, track: Track) -> Vec<(u32, bool)> {
-    let model = active(doc).map(|i| &doc.pmm.models[i]);
+    keys_in(doc, active(doc), track)
+}
+
+/// [`keys_of`] for a track of the model at `model` in `pmm.models`.
+pub(crate) fn keys_in(doc: &Document, model: Option<usize>, track: Track) -> Vec<(u32, bool)> {
+    let model = model.map(|i| &doc.pmm.models[i]);
     let p = &doc.pmm;
     match track {
         Track::Bone(b) => {
@@ -316,7 +311,7 @@ pub fn keys_of(doc: &Document, track: Track) -> Vec<(u32, bool)> {
 }
 
 /// The tracks that `ClearKeySelection` clears in the camera-mode half of the document.
-fn global_tracks(doc: &Document) -> Vec<Track> {
+pub(crate) fn global_tracks(doc: &Document) -> Vec<Track> {
     let mut v: Vec<Track> = [
         GlobalTrack::Camera,
         GlobalTrack::Light,
@@ -460,7 +455,7 @@ fn facial(doc: &Document, i: usize) -> bool {
 /// `group_flags` (`DisplayGroups`, `pmx_load.cpp:1421`), or all of them in one group when the
 /// file has none that fits the PMM. The first two PMX frames (the root and the facial frame) are
 /// no flag groups; neither is the fallback group.
-fn bone_groups(doc: &Document, i: usize) -> Vec<(String, Vec<u32>, Option<u8>)> {
+pub(crate) fn bone_groups(doc: &Document, i: usize) -> Vec<(String, Vec<u32>, Option<u8>)> {
     let count = doc.pmm.models[i].bone_names.len();
     let mut groups = Vec::new();
     if let ModelFile::Pmx(p) = &doc.models[i] {
@@ -487,7 +482,7 @@ fn bone_groups(doc: &Document, i: usize) -> Vec<(String, Vec<u32>, Option<u8>)> 
 }
 
 /// The panel (lane) 0 to 3 of morph `n`, or `None` for a morph that no lane lists.
-fn morph_lane(doc: &Document, i: usize, n: u32) -> Option<u8> {
+pub(crate) fn morph_lane(doc: &Document, i: usize, n: u32) -> Option<u8> {
     let panel = match &doc.models[i] {
         ModelFile::Pmx(p) => p.morphs.get(n as usize)?.panel,
         ModelFile::Pmd(p) => p.morphs.get(n as usize)?.panel,

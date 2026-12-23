@@ -1,9 +1,9 @@
 //! LoadSceneFile がモデルの確認で中断したら、次の pass で選択を受け取る。
 //! すべてのモデルが確定するまで編集中の Editor を差し替えない。
 use super::{adopt, drop_files, english, pick, read, Ctx, Dialog, Editor};
-use crate::scene::{read_model, PmxIssue};
+use crate::file::Opening;
 use crate::ui::dialog::{self, LoadChoice, Prompt};
-use mds_doc::{Document, ModelFile, ProjectAsset, ProjectModel};
+use mds_doc::{ModelFile, ProjectModel};
 use std::path::{Path, PathBuf};
 
 const MODEL: Dialog = Dialog {
@@ -17,8 +17,7 @@ const MODEL: Dialog = Dialog {
 
 #[derive(Clone)]
 struct Pending {
-    path: PathBuf,
-    doc: Document,
+    opening: Opening,
     index: usize,
     candidate: Option<ProjectModel>,
     remaining: Vec<PathBuf>,
@@ -65,22 +64,9 @@ pub(super) fn open(ctx: &mut Ctx, path: &Path, remaining: &[PathBuf]) -> Result<
     if ctx.egui.is_none() {
         return adopt(ctx, path, Editor::open(path)?);
     }
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let doc = Document::load_for_model_dialogs(
-        &read(path)?,
-        |name| read_model(dir, name).ok(),
-        |asset| match asset {
-            ProjectAsset::MissingLegacyModel(raw) => Ok(locate_legacy(ctx, raw)),
-            ProjectAsset::Accessory(_) => Ok(None),
-        },
-    )
-    .map_err(|e| format!("{}: {e}", path.display()))?;
-    if doc.pmm.timeline.current_frame < 0 {
-        return Err(format!("{}: negative current frame", path.display()));
-    }
+    let opening = Opening::read(path, &read(path)?, |_, name, _| locate_legacy(ctx, name))?;
     let load = Pending {
-        path: path.to_owned(),
-        doc,
+        opening,
         index: 0,
         candidate: None,
         remaining: Vec::new(),
@@ -109,31 +95,15 @@ pub(super) fn resume(ctx: &mut Ctx) {
 }
 
 impl Pending {
-    fn read_model(&self, path: Option<&Path>, en: bool) -> Result<ProjectModel, String> {
-        let m = &self.doc.pmm.models[self.index];
-        let data = match path {
-            Some(p) => read(p)?,
-            None => read_model(self.path.parent().unwrap_or(Path::new(".")), &m.path.text)?,
-        };
-        let name = path.map(|p| p.to_string_lossy());
-        let model = ProjectModel::read(m, name.as_deref(), &data).map_err(|e| e.to_string())?;
-        if let ModelFile::Pmx(p) = model.file() {
-            if let Some(issue) = PmxIssue::check(p.version, p.globals[0]) {
-                return Err(issue.message(en).into());
-            }
-        }
-        Ok(model)
-    }
-
     fn advance(
         mut self,
         ctx: &mut Ctx,
         mut choice: Option<LoadChoice>,
         remaining: &[PathBuf],
     ) -> Result<(), String> {
-        while let Some(m) = self.doc.pmm.models.get(self.index) {
+        while let Some(m) = self.opening.doc.pmm.models.get(self.index) {
             // v1 の PMD はファイル解析時に確定している。
-            if !matches!(self.doc.models[self.index], ModelFile::Missing) {
+            if !matches!(self.opening.doc.models[self.index], ModelFile::Missing) {
                 self.index += 1;
                 continue;
             }
@@ -142,7 +112,8 @@ impl Pending {
                 Some(LoadChoice::Abort) => return Ok(()),
                 Some(LoadChoice::Skip) => {
                     self.candidate = None;
-                    self.doc.skip_pmm_model(m.slot).map_err(|e| e.to_string())?;
+                    let (slot, doc) = (m.slot, &mut self.opening.doc);
+                    doc.skip_pmm_model(slot).map_err(|e| e.to_string())?;
                     continue;
                 }
                 Some(LoadChoice::Fit) => self.candidate.take(),
@@ -151,23 +122,27 @@ impl Pending {
                         return Ok(());
                     };
                     let en = english(ctx);
-                    Some(self.read_model(Some(&path), en).map_err(|_| {
-                        let (caption, text) = if en {
-                            ("open file", "Cannot open the model file")
-                        } else {
-                            ("ファイル読込", "モデルファイル読み込み失敗")
-                        };
-                        super::notice(ctx.viewport.is_some(), caption, text)
-                    })?)
+                    Some(
+                        self.opening
+                            .model(self.index, Some(&path), en)
+                            .map_err(|_| {
+                                let (caption, text) = if en {
+                                    ("open file", "Cannot open the model file")
+                                } else {
+                                    ("ファイル読込", "モデルファイル読み込み失敗")
+                                };
+                                super::notice(ctx.viewport.is_some(), caption, text)
+                            })?,
+                    )
                 }
-                None => self.read_model(None, english(ctx)).ok(),
+                None => self.opening.model(self.index, None, english(ctx)).ok(),
             };
             let model_name = &m.name.text;
             let source_name = &m.name_en.text;
             let prompt = match candidate {
                 Some(model) if answer == Some(LoadChoice::Fit) || model.matches(m) => {
                     model
-                        .install(&mut self.doc, self.index)
+                        .install(&mut self.opening.doc, self.index)
                         .map_err(|e| e.to_string())?;
                     self.index += 1;
                     continue;
@@ -191,7 +166,7 @@ impl Pending {
             egui.data_mut(|d| d.insert_temp(key(), Some(Box::new(self))));
             return Ok(());
         }
-        let fresh = Editor::open_document(&self.path, self.doc, true)?;
-        adopt(ctx, &self.path, fresh)
+        let path = self.opening.path.clone();
+        adopt(ctx, &path, self.opening.open()?)
     }
 }

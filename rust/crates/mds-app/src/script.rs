@@ -33,8 +33,8 @@ impl Session {
         asset: mds_doc::ProjectAsset<'_>,
     ) -> Result<Option<String>, mds_doc::Error> {
         let name = match asset {
-            mds_doc::ProjectAsset::MissingLegacyModel(raw) => {
-                let name = mds_formats::text::decode_sjis(raw);
+            mds_doc::ProjectAsset::MissingLegacyModel { name, .. } => {
+                let name = mds_formats::text::decode_sjis(name);
                 if self.english {
                     self.messages.push((
                         "open file".into(),

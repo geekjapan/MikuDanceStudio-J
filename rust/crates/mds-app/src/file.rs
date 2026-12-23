@@ -3,8 +3,9 @@
 //! prompts of the C++ (`CmdResetState`, `CmdOpenScene` and `CmdSaveScene` in
 //! `src/window/command_impl.cpp`, `WM_CLOSE` in `src/window/wndproc.cpp`).
 
-use crate::scene::read_model;
-use mds_doc::Document;
+use crate::editor::Editor;
+use crate::scene::{read_model, PmxIssue};
+use mds_doc::{Document, ModelFile, ProjectAsset, ProjectModel};
 use std::collections::HashMap;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -55,6 +56,73 @@ pub fn read(path: &Path) -> Result<Document, String> {
     let data = mds_formats::path::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     load(&data, path.parent().unwrap_or(Path::new(".")))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A PMM on its way into the application (`LoadSceneFile`), whose models are not found yet. What
+/// becomes of one that is missing or has other bones is for the caller: the window asks the
+/// person ([`crate::ui::file`]), and an agent says it beforehand.
+#[derive(Clone)]
+pub(crate) struct Opening {
+    pub path: PathBuf,
+    /// Its models are [`ModelFile::Missing`] until [`Opening::model`] is installed, but for those
+    /// of a PMM 0001, which cannot be read without them.
+    pub doc: Document,
+}
+
+impl Opening {
+    /// `legacy` gets the slot, the name and the stored path of a model that a PMM 0001 lacks, and
+    /// returns the file to use instead.
+    pub fn read(
+        path: &Path,
+        data: &[u8],
+        mut legacy: impl FnMut(u8, &[u8; 20], &str) -> Option<String>,
+    ) -> Result<Opening, String> {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let doc = Document::load_for_model_dialogs(
+            data,
+            |name| read_model(dir, name).ok(),
+            |asset| match asset {
+                ProjectAsset::MissingLegacyModel { slot, name, path } => {
+                    Ok(legacy(slot, name, path))
+                }
+                ProjectAsset::Accessory(_) => Ok(None),
+            },
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+        if doc.pmm.timeline.current_frame < 0 {
+            return Err(format!("{}: negative current frame", path.display()));
+        }
+        Ok(Opening {
+            path: path.to_owned(),
+            doc,
+        })
+    }
+
+    /// The model at `index` from its own file, or from `file`.
+    pub fn model(
+        &self,
+        index: usize,
+        file: Option<&Path>,
+        english: bool,
+    ) -> Result<ProjectModel, String> {
+        let m = &self.doc.pmm.models[index];
+        let data = match file {
+            Some(p) => mds_formats::path::read(p).map_err(|e| format!("{}: {e}", p.display()))?,
+            None => read_model(self.path.parent().unwrap_or(Path::new(".")), &m.path.text)?,
+        };
+        let name = file.map(|p| p.to_string_lossy());
+        let model = ProjectModel::read(m, name.as_deref(), &data).map_err(|e| e.to_string())?;
+        if let ModelFile::Pmx(p) = model.file() {
+            if let Some(issue) = PmxIssue::check(p.version, p.globals[0]) {
+                return Err(issue.message(english).into());
+            }
+        }
+        Ok(model)
+    }
+
+    pub fn open(self) -> Result<Editor, String> {
+        Editor::open_document(&self.path, self.doc, true)
+    }
 }
 
 /// `SaveSceneFile` (`src/io/pmm_save.cpp`) without the `.emm` beside it.

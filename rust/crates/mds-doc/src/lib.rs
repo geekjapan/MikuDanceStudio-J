@@ -997,7 +997,12 @@ pub(crate) fn not(what: &'static str) -> Error {
 
 /// プロジェクト読込中のモデル選択とアクセサリ選択。ファイルに現れる順に処理する。
 pub enum ProjectAsset<'a> {
-    MissingLegacyModel(&'a [u8; 20]),
+    MissingLegacyModel {
+        slot: u8,
+        name: &'a [u8; 20],
+        /// The file as the project names it.
+        path: &'a str,
+    },
     Accessory(&'a mds_formats::pmm::Accessory),
 }
 
@@ -1037,7 +1042,12 @@ impl Document {
                 if let Some(pmd) = read(&path.text).and_then(|bytes| Pmd::read(&bytes).ok()) {
                     return Some(pmd);
                 }
-                let path = match replacement(ProjectAsset::MissingLegacyModel(name)) {
+                let missing = ProjectAsset::MissingLegacyModel {
+                    slot,
+                    name,
+                    path: &path.text,
+                };
+                let path = match replacement(missing) {
                     Ok(Some(path)) => path,
                     Ok(None) => return None,
                     Err(error) => {

@@ -4,6 +4,7 @@
 //! * [`editor`]: the open document, and the meshes, physics world, view camera and playback
 //!   cursor derived from it; one pump per window pass, as the C++ `FrameDriver` runs
 //!   `PlaybackCatchup` and `PhysicsFrame`.
+//! * `edit`: what the window and an agent do to a scene in the same way.
 //! * [`transact`]: an edit by an agent on that document, apart from the person's selection and
 //!   frame, whole or not at all.
 //! * [`file`]: reading and writing PMM files through the document, and the
@@ -31,6 +32,7 @@ pub mod agent;
 pub mod audio;
 mod camera_track;
 pub mod dump;
+mod edit;
 pub mod editor;
 pub mod file;
 pub mod mme;

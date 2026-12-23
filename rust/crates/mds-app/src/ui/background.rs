@@ -26,6 +26,7 @@
 
 use super::{help, Ctx};
 use crate::actions::{self, Action};
+use crate::edit::load;
 use mds_doc::{Command, ViewOption};
 use rfd::FileDialog;
 use std::path::Path;
@@ -199,22 +200,12 @@ fn load_picture(ctx: &mut Ctx) -> Result<(), String> {
 /// `LoadAviFile` of the file at `path`, then `SceneModified`: the C++ sets it whatever the
 /// loader did. (Here a load that could not start, for the missing viewport, leaves it alone.)
 pub fn load_movie_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let data = read(path)?;
-    let cmd = Command::LoadBackgroundMovie {
-        path: stored(path),
-        data,
-    };
-    attempt(ctx, cmd)
+    attempt(ctx, load::movie(path)?)
 }
 
 /// `LoadBackgroundPicture` of the file at `path`, then `SceneModified`.
 pub fn load_picture_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let data = read(path)?;
-    let cmd = Command::LoadBackgroundPicture {
-        path: stored(path),
-        data,
-    };
-    attempt(ctx, cmd)
+    attempt(ctx, load::picture(path)?)
 }
 
 /// The command marks the scene on success; a file the loader refuses fails the command, which
@@ -225,13 +216,4 @@ fn attempt(ctx: &mut Ctx, cmd: Command) -> Result<(), String> {
         ctx.editor.modified = true;
     }
     r
-}
-
-/// The document keeps the path with backslashes, as the C++ dialogs return it.
-fn stored(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\")
-}
-
-fn read(path: &Path) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }

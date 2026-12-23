@@ -318,10 +318,15 @@ fn leave_fullscreen(ctx: &mut Ctx) -> Result<(), String> {
 /// Slider 534 at `position`: `FrameNormalization = 100 - position`
 /// (`ui_scroll_mouse.cpp:108`).
 pub fn set_frame_volume(ctx: &mut Ctx, position: u8) -> Result<(), String> {
-    let level = 100 - position.min(100);
-    update(ctx, |o| o.frame_normalization = level)?;
-    crate::audio::set_volume(level);
+    let egui = ctx.egui.as_ref().ok_or("no window")?;
+    set_volume(egui, ctx.editor, 100 - position.min(100));
     Ok(())
+}
+
+/// `FrameNormalization`, 0 to 100.
+pub(crate) fn set_volume(egui: &egui::Context, editor: &Editor, level: u8) {
+    with(egui, editor, |o| o.frame_normalization = level);
+    crate::audio::set_volume(level);
 }
 
 /// `(id, label_ja, label_en)` of the menu rows, mnemonics dropped.

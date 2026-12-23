@@ -30,6 +30,7 @@ mod project;
 use super::dialog::AviSettings;
 use super::{button, Ctx};
 use crate::actions::{Action, Mode};
+use crate::edit::load;
 use crate::editor::Editor;
 use crate::file::Prompt;
 use mds_doc::Command;
@@ -531,7 +532,7 @@ fn model_failure_matches_the_pmx_dialogs() {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
-    mds_formats::path::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    Ok(load::read(path)?)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -765,7 +766,7 @@ fn load_wave(ctx: &mut Ctx) -> Result<(), String> {
 
 /// `LoadWaveFile`, then `SceneModified`; the editor plays it from then on ([`crate::audio`]).
 pub fn load_wave_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let data = std::fs::read(path).map_err(|_| {
+    let command = load::wave(path).map_err(|_| {
         ctx.editor.wave_read_failed();
         if english(ctx) {
             "open wave: Cannot find Wave file!!"
@@ -773,10 +774,7 @@ pub fn load_wave_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
             "WAVE読込: WAVEファイルが見つかりません"
         }
     })?;
-    ctx.editor.apply(Command::LoadWave {
-        path: path.to_string_lossy().into_owned(),
-        data,
-    })
+    ctx.editor.apply(command)
 }
 
 // ---- picture output, folders ----
@@ -920,20 +918,9 @@ pub fn drop_files(ctx: &mut Ctx, paths: &[PathBuf]) {
     }
 }
 
-/// `LoadAccessoryFile` of a `.vac` (`ui_dropfiles.cpp:211`): the mesh it names is the file of
-/// that name beside it (`LoadAccessoryObject`, `src/render/accessory.cpp:461`).
+/// `LoadAccessoryFile` of a `.vac` ([`load::vac`]).
 pub fn load_vac_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let vac = read(path)?;
-    let name = mds_formats::text::decode_sjis(&mds_doc::vac_mesh_name(&vac));
-    let mesh = path.with_file_name(name.replace('\\', "/"));
-    let resolved = mds_formats::path::resolve_path_ci(&mesh).unwrap_or_else(|| mesh.clone());
-    let stored = |p: &Path| p.to_string_lossy().replace('/', "\\");
-    ctx.editor.apply(Command::LoadVac {
-        path: stored(path),
-        vac,
-        mesh_path: stored(&mesh),
-        mesh: read(&resolved)?,
-    })
+    ctx.editor.apply(load::vac(path)?)
 }
 
 /// An effect file dropped on the window: the effect of the selected model in model mode, of the
@@ -961,13 +948,7 @@ fn assign_effect(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `LoadAccessoryFile` of a `.x`. The document takes the accessory's name from what follows the
-/// last backslash of its path, so a path with `/` separators is handed over with `\`; the
-/// editor finds the file again either way.
+/// `LoadAccessoryFile` of a `.x` ([`load::accessory`]).
 pub fn load_accessory_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let stored = path.to_string_lossy().replace('/', "\\");
-    ctx.editor.apply(Command::LoadAccessory {
-        path: stored,
-        data: read(path)?,
-    })
+    ctx.editor.apply(load::accessory(path)?)
 }

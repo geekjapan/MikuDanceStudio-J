@@ -14,6 +14,7 @@
 
 use super::{button, Ctx};
 use crate::actions::Action;
+use crate::edit::load;
 use mds_doc::{Command, GlobalTrack};
 use mds_formats::pmm::Accessory;
 use std::path::Path;
@@ -128,15 +129,12 @@ fn load(ctx: &mut Ctx) -> Result<(), String> {
     else {
         return Ok(());
     };
-    // The loader takes the name after the last backslash, and the C++ stores the dialog's
-    // Windows path; a path of another system gets the same separator.
-    let pmm_path = path.to_string_lossy().replace('/', "\\");
-    load_file(ctx, &pmm_path, &path)
+    load_file(ctx, &load::stored(&path), &path)
 }
 
 /// `LoadAccessoryFile` of the file `path`, recorded in the scene as `pmm_path`.
 pub fn load_file(ctx: &mut Ctx, pmm_path: &str, path: &Path) -> Result<(), String> {
-    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = load::read(path)?;
     apply(
         ctx,
         Command::LoadAccessory {

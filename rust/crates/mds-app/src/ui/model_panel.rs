@@ -218,7 +218,7 @@ fn load_dialog(ctx: &mut Ctx) -> Result<(), String> {
         return Ok(());
     };
     super::file::remember_model(&path);
-    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = crate::edit::load::read(&path)?;
     load(ctx, &path.to_string_lossy(), data)
 }
 

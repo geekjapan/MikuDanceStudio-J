@@ -209,6 +209,9 @@ pub struct ModelEdit {
     /// computes. `None` until a frame loop reports one; the registrars then
     /// read [`NO_PHYSICS_POSE`].
     pub physics_pose: Option<Vec<([f32; 4], [f32; 3])>>,
+    /// Another one each time that the pose on screen comes from the keys again, and with it goes
+    /// what is not registered. An undo brings the one before back.
+    pub(crate) visit: u64,
     /// Made with the model and shared by its copies in other documents: tells it from another
     /// one that comes into its slot ([`crate::Document::same_model`]).
     pub(crate) identity: Arc<()>,

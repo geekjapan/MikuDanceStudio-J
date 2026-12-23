@@ -6,10 +6,14 @@
 //! only the content that differs comes back into the document of the person. The values on screen
 //! that followed their keys follow the edited keys; the others stay.
 //!
-//! What a step leaves on the bench without registering a key from it goes away with the bench.
+//! What such a step leaves on the bench without registering a key from it goes away with the bench.
+//! A step that names no frame is for the values on screen themselves ([`Bench::here`]): what it
+//! changes of them stays.
 
 use crate::history::{snapshot, Entry};
+use crate::model::ModelEdit;
 use crate::scope::{self, Content, Scope};
+use crate::value::Value;
 use crate::{not, refresh, Command, Document, Error, OutsideParent};
 use mds_formats::key_pool::KeyPool;
 use mds_formats::pmm;
@@ -29,12 +33,23 @@ pub enum Target {
 
 /// A command that an edit may run on a [`Bench`].
 #[derive(Clone, Debug)]
-pub struct Edit(Command);
+pub struct Edit {
+    command: Command,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// It writes a value on screen, which goes away unless a key is registered from it.
+    Value,
+    /// It writes keys, and then the values on screen come from the keys again.
+    Keys,
+    Other,
+}
 
 impl Edit {
     /// Refuses the commands that move the person's view, that belong to an open dialog or a drag,
-    /// that replace the project, and those whose effect no key and no saved setting of a
-    /// [`Scope`] holds.
+    /// and those that replace the project.
     pub fn new(command: Command) -> Result<Edit, Error> {
         use Command::*;
         match command {
@@ -68,12 +83,8 @@ impl Edit {
             | RedoButton
             | DeleteKey => Err(not("the command belongs to a dialog or a control")),
             NewScene => Err(not("the command replaces the project")),
-            // Kept by no scope.
-            SetAutoInterpolation(_)
-            | SetPhysicsCheckbox(_)
-            | SetPlayback { .. }
-            | SetFollowCamera(_) => Err(not("an edit does not keep this setting")),
-            // Values that a registration of the same step takes.
+            // Values on screen: they stay after `Bench::here`, and a registration of the same step
+            // takes them.
             SetBonePose { .. }
             | DragBonePose { .. }
             | BoneReadoutEdit { .. }
@@ -97,9 +108,34 @@ impl Edit {
             | SetAccessory { .. }
             | AccessoryEdit { .. }
             | SetAccessoryParentModel(_)
-            | SetAccessoryParentBone(_)
+            | SetAccessoryParentBone(_) => Ok(Edit {
+                command,
+                kind: Kind::Value,
+            }),
+            Paste
+            | PasteMirrored
+            | PasteToSelectedBone
+            | DeleteSelectedKeys
+            | MoveSelectedKeys(_)
+            | LoadMotion(_)
+            | FrameLine { .. }
+            | CenterPositionBias(_)
+            | RemoveUnusedKeys
+            | RegisterAllMorphFrames
+            | ShiftLipFrames(_)
+            | DeleteLipFrames
+            | DeleteEyeFrames
+            | DeleteEyebrowFrames
+            | MultiplyCamera(_)
+            | MultiplyBone(_)
+            | MultiplyMorph { .. }
+            | SetKeyPhysics { .. }
+            | ScaleFrames(_) => Ok(Edit {
+                command,
+                kind: Kind::Keys,
+            }),
             // The bones and keys that the next commands of the step act on.
-            | SelectBones(_)
+            SelectBones(_)
             | SelectAllBones
             | SelectUnregisteredBones
             | ClearBoneMarks
@@ -112,31 +148,12 @@ impl Edit {
             | RegisterMorphKey(_)
             | RegisterDisplayKey
             | RegisterGlobalKeys(_)
-            | RegisterAllMorphFrames
             | RegisterBlinks { .. }
             | RegisterOutsideParents(_)
             | ApplyOutsideParent { .. }
             | Copy
-            | Paste
-            | PasteMirrored
-            | PasteToSelectedBone
-            | DeleteSelectedKeys
-            | MoveSelectedKeys(_)
             | Undo
             | Redo
-            | LoadMotion(_)
-            | FrameLine { .. }
-            | CenterPositionBias(_)
-            | RemoveUnusedKeys
-            | ShiftLipFrames(_)
-            | DeleteLipFrames
-            | DeleteEyeFrames
-            | DeleteEyebrowFrames
-            | MultiplyCamera(_)
-            | MultiplyBone(_)
-            | MultiplyMorph { .. }
-            | SetKeyPhysics { .. }
-            | ScaleFrames(_)
             | CopyInterpolationCurve { .. }
             | PasteInterpolationCurve { .. }
             | ResetInterpolationCurves { .. }
@@ -170,7 +187,14 @@ impl Edit {
             | SetViewOption { .. }
             | SetCaptureMode(_)
             | SetPhysicsMode(_)
-            | SetFloorVisible(_) => Ok(Edit(command)),
+            | SetFloorVisible(_)
+            | SetPlayback { .. }
+            | SetFollowCamera(_)
+            | SetAutoInterpolation(_)
+            | SetPhysicsCheckbox(_) => Ok(Edit {
+                command,
+                kind: Kind::Other,
+            }),
         }
     }
 }
@@ -182,8 +206,20 @@ const NOTHING: u8 = 255;
 /// frame of the person.
 pub struct Bench {
     before: Document,
+    /// The document of the person with what the edit did up to the last [`Bench::fold`].
+    screen: Document,
     doc: Document,
+    /// The steps write the values on screen ([`Bench::here`]).
+    here: bool,
+    /// The bench before the first step since the last [`Bench::at`] that wrote a value.
+    unwritten: Option<Document>,
+    /// The values on screen that the edit wrote.
+    written: BTreeSet<Value>,
+    /// Deleted since the last fold, and before it.
+    leaving: Vec<Scope>,
     deleted: Vec<Scope>,
+    /// What a deletion changed, also where the edit tied it again as it was before.
+    loose: Vec<Scope>,
     loaded: Vec<Media>,
     /// The slots of the models from before the edit that the steps named, also where there is none.
     named: BTreeSet<u8>,
@@ -231,11 +267,16 @@ impl Bench {
         e.physics_sources = None;
         e.outside_parent_applied = false;
         let frame = before.pmm.timeline.current_frame.max(0) as u32;
-        let before = before.clone();
         let mut bench = Bench {
-            before,
+            before: before.clone(),
+            screen: before.clone(),
             doc,
+            here: false,
+            unwritten: None,
+            written: BTreeSet::new(),
+            leaving: Vec::new(),
             deleted: Vec::new(),
+            loose: Vec::new(),
             loaded: Vec::new(),
             named: BTreeSet::new(),
         };
@@ -262,17 +303,67 @@ impl Bench {
     /// Goes to `target` at `frame`: its values are those of the keys there, and no bone and no
     /// key is selected. The bones that the person posed keep their "edited" mark, as in a seek.
     pub fn at(&mut self, target: Target, frame: u32) -> Result<(), Error> {
+        self.leave()?;
+        self.unwritten = None;
+        self.turn(target)?;
+        let doc = &mut self.doc;
+        doc.pmm.timeline.current_frame = i32::try_from(frame).map_err(|_| not("no such frame"))?;
+        if doc.camera_mode() {
+            doc.refresh_global_tracks();
+            return Ok(());
+        }
+        let i = doc.active_model()?;
+        doc.seek(i);
+        Ok(())
+    }
+
+    /// Goes to `target` on the screen of the person, with no bone and no key selected: the values
+    /// are those that the person sees, with what the edit did to them so far. What the next steps
+    /// change of them stays, also when a later step changes keys: then only the values that were
+    /// those of the keys follow. `None` is where the person stands, with their mode and selection.
+    pub fn here(&mut self, target: Option<Target>) -> Result<(), Error> {
+        self.fold()?;
+        self.here = true;
+        let (doc, screen) = (&mut self.doc, &self.screen);
+        doc.put_values(screen);
+        let (p, q) = (&mut doc.pmm, &screen.pmm);
+        p.timeline.current_frame = q.timeline.current_frame;
+        if let Some(target) = target {
+            return self.turn(target);
+        }
+        p.settings.options[0] = q.settings.options[0];
+        p.selected_model_slot = q.selected_model_slot;
+        p.selected_accessory_slot = q.selected_accessory_slot;
+        if let (Some(i), Some(j)) = (doc.active(), screen.active()) {
+            let (m, was) = (&mut doc.pmm.models[i], &screen.pmm.models[j]);
+            m.selection.selected_bone = was.selection.selected_bone;
+            for (b, was) in m.bone_pose.iter_mut().zip(&was.bone_pose) {
+                b.flags[2] = was.flags[2];
+            }
+        }
+        Ok(())
+    }
+
+    /// The mode and the selection of `target`.
+    fn turn(&mut self, target: Target) -> Result<(), Error> {
         if let Target::Model(slot) = target {
             self.name(slot);
         }
         let doc = &mut self.doc;
         let p = &mut doc.pmm;
+        // An undo goes back to the frame of its step, and that is no longer where the edit is.
+        for m in doc.edit.models.iter_mut().filter(|m| m.history.pushed > 0) {
+            m.history = Default::default();
+        }
         // What the person has selected is nothing to the edit.
         (p.selected_model_slot, p.selected_accessory_slot) = (NOTHING, NOTHING);
         match target {
             Target::Model(slot) => {
-                scope::model(p, slot).ok_or(not("no model in that slot"))?;
+                let i = scope::model(p, slot).ok_or(not("no model in that slot"))?;
                 p.selected_model_slot = slot;
+                let m = &mut p.models[i];
+                m.bone_pose.iter_mut().for_each(|b| b.flags[2] = 0);
+                m.selection.selected_bone = -1;
             }
             Target::Accessory(slot) => {
                 scope::accessory(p, slot).ok_or(not("no accessory in that slot"))?;
@@ -281,21 +372,45 @@ impl Bench {
             Target::Scene => {}
         }
         p.settings.options[0] = u8::from(!matches!(target, Target::Model(_)));
-        p.timeline.current_frame = i32::try_from(frame).map_err(|_| not("no such frame"))?;
         doc.clear_marks();
-        if doc.camera_mode() {
-            doc.refresh_global_tracks();
-            return Ok(());
-        }
-        let i = doc.active_model()?;
-        doc.seek(i);
-        let m = &mut doc.pmm.models[i];
-        m.bone_pose.iter_mut().for_each(|b| b.flags[2] = 0);
-        m.selection.selected_bone = -1;
         Ok(())
     }
 
-    pub fn apply(&mut self, Edit(command): Edit) -> Result<(), Error> {
+    /// The steps after are not for the values on screen.
+    fn leave(&mut self) -> Result<(), Error> {
+        if self.here {
+            self.fold()?;
+            self.here = false;
+        }
+        Ok(())
+    }
+
+    /// The values that the steps since the last [`Bench::at`] wrote and registered no key from.
+    /// They go away with the bench, so whoever asked for them is to be told.
+    pub fn dropped(&self) -> Vec<Value> {
+        let Some(before) = self.unwritten.as_ref().filter(|_| !self.here) else {
+            return Vec::new();
+        };
+        let mut values = self.doc.changed_values(before);
+        let slots: Vec<u8> = values.iter().filter_map(|v| v.model()).collect();
+        let (keyed, scene) = (self.doc.by_keys(&slots), self.doc.scene_by_keys());
+        values.retain(|v| {
+            let of = if v.model().is_some() { &keyed } else { &scene };
+            !of.has(&self.doc, *v)
+        });
+        values
+    }
+
+    pub fn apply(&mut self, Edit { command, kind }: Edit) -> Result<(), Error> {
+        if self.here && matches!(command, Command::Undo | Command::Redo) {
+            return Err(not("an edit does not undo what is on screen"));
+        }
+        let keys = self.here && kind == Kind::Keys;
+        if keys && !self.doc.changed_values(&self.screen).is_empty() {
+            self.fold()?;
+        } else if !self.here && kind == Kind::Value && self.unwritten.is_none() {
+            self.unwritten = Some(self.doc.clone());
+        }
         let mut parent = |parent: &OutsideParent| {
             if let OutsideParent::Bone { model, .. } = parent {
                 self.name(*model);
@@ -312,15 +427,32 @@ impl Bench {
         let doc = &mut self.doc;
         match command {
             // A rigid-body bone registers what the physics left on it. The world stands at the
-            // frame of the person, so here that is the pose on the bench.
+            // frame of the person, so elsewhere that is the pose on the bench, and here it is for
+            // a bone that this edit posed.
             Command::RegisterBoneKeys => {
                 let i = doc.active_model()?;
-                let pose = doc.pmm.models[i].bone_pose.iter();
-                let pose = pose.map(|b| (b.rotation, b.translation)).collect();
+                let m = &doc.pmm.models[i];
+                let was = scope::model(&self.before.pmm, m.slot);
+                let was = was.filter(|_| self.here && doc.same_model(&self.before, m.slot));
+                let left = was.and_then(|j| {
+                    let left = self.before.edit.models[j].physics_pose.as_ref()?;
+                    Some(left.iter().zip(&self.before.pmm.models[j].bone_pose))
+                });
+                let pose = m.bone_pose.iter().map(|b| (b.rotation, b.translation));
+                let mut pose: Vec<_> = pose.collect();
+                for ((pose, b), (left, was)) in pose
+                    .iter_mut()
+                    .zip(&m.bone_pose)
+                    .zip(left.into_iter().flatten())
+                {
+                    if same_place(b, was) {
+                        *pose = *left;
+                    }
+                }
                 doc.edit.models[i].physics_pose = Some(pose);
             }
             // Reads the pose of another model.
-            Command::ApplyOutsideParent { .. } => {
+            Command::ApplyOutsideParent { .. } if !self.here => {
                 let i = doc.active_model()?;
                 (0..doc.models.len())
                     .filter(|&other| other != i)
@@ -340,108 +472,79 @@ impl Bench {
             _ => None,
         };
         doc.apply(command)?;
-        self.deleted.extend(deleted);
+        self.leaving.extend(deleted);
         self.loaded.extend(loaded);
+        if keys {
+            // The values that no key holds are not gone for it, and the others follow the keys.
+            self.here = false;
+            self.fold()?;
+            self.here = true;
+            self.doc.put_values(&self.screen);
+        }
         Ok(())
     }
 
     /// Adds the model of the file `data`, stored as `path`. Returns its slot; the steps after go
     /// there with [`Bench::at`].
     pub fn load_model(&mut self, path: String, data: Vec<u8>) -> Result<u8, Error> {
+        self.leave()?;
         self.doc.pmm.settings.options[0] = 0;
         self.doc.apply(Command::LoadModel { path, data })?;
         Ok(self.doc.pmm.selected_model_slot)
     }
 
-    /// The document of the person with the content of the bench: one step to undo on every model
-    /// whose bone keys changed.
-    pub fn finish(self) -> Result<(Document, Changes), Error> {
-        self.merge(Document::push_edit)
-    }
-
-    /// `now` with the content of `scopes` as `then`, an earlier state of it, has it: what takes
-    /// the edits of these scopes back. The values on screen that no key holds stay as they are.
-    /// `rings` are the models on whose undo rings those edits were: these are left with the
-    /// person's own steps.
-    pub fn take_back(
-        now: &Document,
-        then: &Document,
-        scopes: &[Scope],
-        rings: &[u8],
-    ) -> Result<(Document, Changes), Error> {
-        let mut bench = Bench::new(now)?;
-        for scope in scopes {
-            let command = match *scope {
-                Scope::Model(slot) if !then.same_model(now, slot) => {
-                    scope::model(&now.pmm, slot).map(|_| Command::DeleteModel(slot))
-                }
-                Scope::Accessory(slot) => {
-                    let of = |p| scope::accessory(p, slot).map(|i| &p.accessories[i].path);
-                    let (is, was) = (of(&now.pmm), of(&then.pmm));
-                    (is.is_some() && is != was).then_some(Command::DeleteAccessory(slot))
-                }
-                _ => None,
-            };
-            if let Some(command) = command {
-                bench.apply(Edit(command))?;
-            }
-        }
-        bench.doc.put(scopes, then);
-        if now.changed(then).iter().all(|s| scopes.contains(s)) {
-            // Nobody changed anything else, so what no scope holds goes back too.
-            bench.doc.pmm.timeline.last_registered_frame = then.pmm.timeline.last_registered_frame;
-            let (e, was) = (&mut bench.doc.edit, &then.edit);
+    /// The content of `scopes` as `then` has it, and with `alone` also what no scope holds.
+    pub(crate) fn put(&mut self, scopes: &[Scope], then: &Document, alone: bool) {
+        let doc = &mut self.doc;
+        doc.put(scopes, then);
+        if alone {
+            doc.pmm.timeline.last_registered_frame = then.pmm.timeline.last_registered_frame;
+            let (e, was) = (&mut doc.edit, &then.edit);
             e.enhanced_model_dirty = was.enhanced_model_dirty;
             e.rand = was.rand;
             e.blink_phase = was.blink_phase;
         }
-        bench.merge(|doc, _| {
-            for (i, j) in doc.kept(then) {
-                let slot = doc.pmm.models[i].slot;
-                if !doc.same_model(then, slot) {
-                    // Another one came into the slot, which is not for these edits.
-                    continue;
-                }
-                let was = &then.edit.models[j].history;
-                let ring = &mut doc.edit.models[i].history;
-                if !now.same_model(then, slot) {
-                    *ring = was.clone();
-                } else if rings.contains(&slot) {
-                    **ring = ring.rebased(was);
-                }
-            }
-        })
     }
 
-    /// `undo` writes the undo rings of the new document. It gets the one before too, without the
-    /// objects that the edit deleted.
-    fn merge(
-        self,
-        undo: impl FnOnce(&mut Document, &Document),
-    ) -> Result<(Document, Changes), Error> {
-        let Bench {
-            before,
-            doc: bench,
-            mut deleted,
-            loaded,
-            mut named,
-        } = self;
-        let mut scopes = bench.changed(&before);
+    /// The document to write values on screen into directly, after [`Bench::here`].
+    pub(crate) fn doc_mut(&mut self) -> &mut Document {
+        &mut self.doc
+    }
+
+    /// The document of the person with the content of the bench and the values that the steps wrote
+    /// on screen: one step to undo on every model whose bone keys or pose the edit changed.
+    pub fn finish(self) -> Result<(Document, Changes), Error> {
+        self.merge(Document::push_edit)
+    }
+
+    /// Brings the content of the bench into `screen`, and the values that the steps wrote if they
+    /// were for the screen.
+    fn fold(&mut self) -> Result<(), Error> {
+        let bench = &self.doc;
+        let values = match self.here {
+            true => bench.changed_values(&self.screen),
+            false => Vec::new(),
+        };
+        let mut scopes = bench.changed(&self.screen);
+        let mut deleted = std::mem::take(&mut self.leaving);
         // The person's document without what went: whatever is in a slot of it now is new there.
-        let mut left = Cow::Borrowed(&before);
+        let mut left = Cow::Borrowed(&self.screen);
         if !deleted.is_empty() {
             left.to_mut().delete(&mut deleted)?;
             // What the edit tied again as it was before is still loose here.
-            scopes.extend(bench.changed(&left));
+            let loose = bench.changed(&left);
+            scopes.extend(&loose);
+            self.loose.extend(loose);
         }
         scopes.extend(&deleted);
-        if !loaded.is_empty() {
+        if !self.loaded.is_empty() {
+            // The same file may come with another access.
             scopes.push(Scope::Media);
         }
         scopes.sort_unstable();
         scopes.dedup();
         let mut doc = Document::clone(&left);
-        doc.put(&scopes, &bench);
+        doc.put(&scopes, bench);
         doc.pmm.timeline.last_registered_frame = bench.pmm.timeline.last_registered_frame;
         let (e, from) = (&mut doc.edit, &bench.edit);
         e.enhanced_model_dirty = from.enhanced_model_dirty;
@@ -449,7 +552,57 @@ impl Bench {
         e.blink_phase = from.blink_phase;
         doc.marks_from(&left);
         doc.follow_keys(&left, &scopes);
-        undo(&mut doc, &left);
+        for value in &values {
+            doc.put_value(*value, bench);
+        }
+        self.written.extend(values);
+        self.deleted.extend(deleted);
+        self.screen = doc;
+        Ok(())
+    }
+
+    /// `undo` writes the undo rings of the new document. It gets the one before too, and the
+    /// values that the steps wrote.
+    pub(crate) fn merge(
+        mut self,
+        undo: impl FnOnce(&mut Document, &Document, &[Value]),
+    ) -> Result<(Document, Changes), Error> {
+        self.fold()?;
+        let Bench {
+            before,
+            screen: mut doc,
+            written,
+            mut deleted,
+            loose,
+            loaded,
+            mut named,
+            ..
+        } = self;
+        // One that the edit itself brought is nothing to anyone else.
+        let known = |doc: &Document, scope: &Scope| match *scope {
+            Scope::Model(slot) => scope::model(&doc.pmm, slot).is_some(),
+            Scope::Accessory(slot) => scope::accessory(&doc.pmm, slot).is_some(),
+            _ => true,
+        };
+        deleted.retain(|scope| known(&before, scope));
+        let written = written.into_iter().filter(|v| {
+            let there = |slot| doc.same_model(&before, slot);
+            v.model().is_none_or(there) && !doc.same_value(&before, *v, true)
+        });
+        let written: Vec<Value> = written.collect();
+        let mut scopes = doc.changed(&before);
+        scopes.extend(loose);
+        scopes.extend(&deleted);
+        scopes.extend(written.iter().map(|v| Scope::Shown(*v)));
+        if !loaded.is_empty() {
+            scopes.push(Scope::Media);
+        }
+        scopes.retain(|scope| known(&before, scope) || known(&doc, scope));
+        scopes.sort_unstable();
+        scopes.dedup();
+        deleted.sort_unstable();
+        deleted.dedup();
+        undo(&mut doc, &before, &written);
         for scope in &scopes {
             let was = scope::parents(&before.pmm, *scope);
             named.extend(scope::parents(&doc.pmm, *scope).difference(&was));
@@ -526,16 +679,8 @@ fn take_marks<K: Content>(pool: &mut KeyPool<K>, before: &KeyPool<K>) {
 }
 
 impl Document {
-    /// The models whose undo rings an edit wrote that led here from `before`.
-    pub fn rings_written(&self, before: &Document) -> Vec<u8> {
-        let pushed = |doc: &Document, i: usize| doc.edit.models[i].history.pushed;
-        let kept = self.kept(before).into_iter();
-        let written = kept.filter(|(i, j)| pushed(self, *i) != pushed(before, *j));
-        written.map(|(i, _)| self.pmm.models[i].slot).collect()
-    }
-
     /// The models that are in both documents, by their index in each.
-    fn kept(&self, before: &Document) -> Vec<(usize, usize)> {
+    pub(crate) fn kept(&self, before: &Document) -> Vec<(usize, usize)> {
         let models = self.pmm.models.iter().enumerate();
         models
             .filter_map(|(i, m)| Some((i, scope::model(&before.pmm, m.slot)?)))
@@ -707,7 +852,7 @@ impl Document {
     }
 
     /// In model mode without camera follow the camera, the light and so on follow no key.
-    fn follows_global_keys(&self) -> bool {
+    pub(crate) fn follows_global_keys(&self) -> bool {
         self.camera_mode() || self.pmm.appearance.follow_camera != 0
     }
 
@@ -760,21 +905,43 @@ impl Document {
         Ok(())
     }
 
-    fn push_edit(&mut self, before: &Document) {
+    fn push_edit(&mut self, before: &Document, written: &[Value]) {
         for (i, j) in self.kept(before) {
             let (m, was) = (&self.pmm.models[i], &before.pmm.models[j]);
+            if !self.same_model(before, m.slot) {
+                continue;
+            }
             let mut keys = Vec::new();
             m.bone_keys
                 .differing(&was.bone_keys, Content::same, |i, _, was| {
                     keys.push((i, was.cloned()));
                 });
-            if !keys.is_empty() {
-                self.edit.models[i].history.push(Entry::BoneKeys {
-                    frame: before.frame(),
-                    pose: snapshot(was, 0..was.bone_pose.len()),
-                    keys,
-                });
+            let bones = 0..was.bone_pose.len();
+            let (frame, pose) = (before.frame(), || snapshot(was, bones.clone()));
+            let posed = |v: &Value| matches!(v, Value::Bone(slot, _) if *slot == m.slot);
+            let posed = written.iter().any(posed).then(|| Entry::Pose {
+                frame,
+                pose: pose(),
+                after: snapshot(m, bones.clone()),
+            });
+            if posed.is_none() && keys.is_empty() {
+                continue;
             }
+            let ModelEdit { history, visit, .. } = &mut self.edit.models[i];
+            let since = history.pushed;
+            let Some(posed) = posed else {
+                let pose = pose();
+                history.push(Entry::BoneKeys { frame, pose, keys });
+                history.stamp(since, *visit, frame);
+                continue;
+            };
+            if !keys.is_empty() {
+                // Undone and redone with the pose, as one.
+                let pose = pose();
+                history.push(Entry::ChainedBoneKeys { frame, pose, keys });
+            }
+            history.push(posed);
+            history.stamp(since, *visit, frame);
         }
     }
 }
@@ -802,7 +969,6 @@ mod tests {
             SetTimelineStart(1),
             UndoButton,
             CloseGravityDialog,
-            SetFollowCamera(true),
         ];
         for command in refused {
             let name = format!("{command:?}");
@@ -813,6 +979,7 @@ mod tests {
             DeleteSelectedKeys,
             Undo,
             SetPhysicsMode(1),
+            SetFollowCamera(true),
         ] {
             let name = format!("{command:?}");
             assert!(Edit::new(command).is_ok(), "{name}");

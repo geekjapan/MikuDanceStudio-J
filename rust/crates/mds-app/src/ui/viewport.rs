@@ -1391,6 +1391,8 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 if child.input(|i| !i.events.is_empty()) {
                     ctx.editor.message();
                 }
+                // The pass of the main window asked for this before the button went down here.
+                ctx.editor.held |= child.input(|i| i.pointer.any_down());
             }
             egui::CentralPanel::default().show(child, |ui| picture(ui, ctx));
         });

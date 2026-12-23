@@ -6,6 +6,10 @@
 //! * [`window`]: an edit between two passes of the window, and the one step to undo it.
 //! * [`physics`]: the hair of the models an edit does not touch, and of those it does.
 //! * [`objects`]: models, accessories and media that come, go and take the place of another.
+//! * [`shown`]: what an edit leaves on screen without a key, and who is in its way there.
+//! * [`orders`]: what the person and the agents do between such an edit and the way back.
+//! * [`random`]: many orders of all of that.
+//! * [`rings`]: what the person can still undo and redo after the way back.
 //! * [`revision`]: who changed what since an agent last looked, and the way back.
 //! * [`counting`]: no command of the window changes the content uncounted.
 
@@ -18,11 +22,15 @@ use std::sync::OnceLock;
 
 mod counting;
 mod objects;
+mod orders;
 mod parity;
 mod physics;
+mod random;
 mod revision;
+mod rings;
 mod rollback;
 mod scene;
+mod shown;
 mod window;
 
 const TURN: [f32; 4] = [0.0, 0.38268343, 0.0, 0.9238795];

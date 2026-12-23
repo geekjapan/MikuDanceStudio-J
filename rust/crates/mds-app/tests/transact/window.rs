@@ -1,13 +1,18 @@
 //! A person works in the window, pass by pass, while an agent edits another model.
 
 use super::parity::content;
-use super::scene::{large_edit, Person, CHAIN, HAIR, IK, LIPS};
+use super::scene::{large_edit, Person, CHAIN, FACE, HAIR, IK, LIPS};
+use super::shown::{bone, key_at, keys_bone, poses};
 use super::{apply, bones, key, run, spread, Agent as _};
-use egui::{Event, Key, Modifiers, Pos2, Rect};
+use egui::{pos2, vec2, Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportId};
 use mds_app::editor::Editor;
+use mds_app::transact::{Refused, Tx};
+use mds_app::ui::viewport::{tool_at, Hit};
 use mds_app::ui::{self, Ctx, Place, AREAS};
 use mds_doc::retarget::Target;
 use mds_doc::{Command as C, Document};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// An editor in the window passes of `window.rs`, without a GPU.
 struct Rig {
@@ -15,6 +20,9 @@ struct Rig {
     egui: egui::Context,
     now_ms: u64,
     status: String,
+    height: f32,
+    /// What the pointer does in the separate window with the picture, once it is open.
+    separate: Option<Rc<RefCell<Vec<Event>>>>,
 }
 
 impl Rig {
@@ -24,20 +32,69 @@ impl Rig {
             egui: egui::Context::default(),
             now_ms: 2000,
             status: String::new(),
+            height: 1000.0,
+            separate: None,
         };
         rig.passes(3);
         rig
     }
 
-    fn pass(&mut self, events: Vec<Event>) {
+    /// The picture goes into a window of its own, where the pointer is from now on.
+    fn separate(&mut self) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        self.separate = Some(events.clone());
+        self.egui.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(move |egui, mut window| {
+            let size = vec2(1200.0, 900.0);
+            let input = egui::RawInput {
+                viewport_id: window.ids.this,
+                viewports: [(window.ids.this, Default::default())]
+                    .into_iter()
+                    .collect(),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events: events.take(),
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = egui.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
+            output.textures_delta.clear();
+        });
+        let mut ctx = Ctx {
+            editor: &mut self.editor,
+            now_ms: self.now_ms,
+            egui: Some(self.egui.clone()),
+            viewport: None,
+            status: &mut self.status,
+        };
+        mds_app::actions::run(&mut ctx, "menu:280").unwrap();
+        self.passes(3);
+    }
+
+    fn pass(&mut self, mut events: Vec<Event>) {
         self.now_ms += 33;
+        let mut viewports = egui::RawInput::default().viewports;
+        if let Some(separate) = &self.separate {
+            let keys = |e: &mut Event| matches!(e, Event::Key { .. });
+            let keys: Vec<Event> = events.extract_if(.., keys).collect();
+            separate.replace(std::mem::replace(&mut events, keys));
+            // As the window library tells of those that are open.
+            viewports.insert(
+                ViewportId::from_hash_of("separate-view"),
+                Default::default(),
+            );
+        }
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_max(Pos2::ZERO, Pos2::new(1600.0, 1000.0))),
+            viewports,
+            screen_rect: Some(Rect::from_min_max(
+                Pos2::ZERO,
+                Pos2::new(1600.0, self.height),
+            )),
             events,
             focused: true,
             ..Default::default()
         };
         let mut output = self.egui.clone().run_ui(input, |ui| {
+            self.editor.held = ui::button_down(ui.ctx());
             let mut c = Ctx {
                 editor: &mut self.editor,
                 now_ms: self.now_ms,
@@ -50,13 +107,24 @@ impl Rig {
             }
             ui::keys(ui, &mut c);
             c.editor.pump(c.now_ms).unwrap();
-            for area in &AREAS {
-                match area.place {
-                    Place::Side => area.show_side(ui, &mut c),
-                    Place::Bottom => (area.show)(ui, &mut c),
-                    Place::Menu(_) | Place::Viewport | Place::Dialog => {}
+            let of = |place| AREAS.iter().filter(move |a| a.place == place);
+            egui::Panel::bottom("bottom").show(ui, |ui| {
+                for area in of(Place::Bottom) {
+                    ui.horizontal(|ui| (area.show)(ui, &mut c));
                 }
-            }
+            });
+            egui::Panel::right("side").show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for area in of(Place::Side) {
+                        area.show_side(ui, &mut c);
+                    }
+                });
+            });
+            egui::CentralPanel::default().show(ui, |ui| {
+                for area in of(Place::Viewport) {
+                    (area.show)(ui, &mut c);
+                }
+            });
         });
         output.textures_delta.clear();
     }
@@ -78,6 +146,48 @@ impl Rig {
                 modifiers,
             }]);
         }
+    }
+}
+
+impl Rig {
+    fn pointer(&mut self, pos: Pos2) {
+        self.pass(vec![Event::PointerMoved(pos)]);
+    }
+
+    fn button(&mut self, pos: Pos2, pressed: bool) {
+        self.pass(vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    /// Where the picture has a tool that turns the selected bone.
+    fn turn_tool(&self) -> Pos2 {
+        let doc = &self.editor.doc;
+        let v = doc.edit.viewport.unwrap();
+        let hit = Hit {
+            size: [v.hide_left - v.hide_right, v.hide_bottom - v.hide_top],
+            camera_mode: false,
+            playing: false,
+            edit_mode: doc.pmm.timeline.edit_mode,
+            center: None,
+            dragging: false,
+        };
+        let spots = (0..hit.size[1]).flat_map(|y| (0..hit.size[0]).map(move |x| (x, y)));
+        let mut spots = spots.filter(|(x, y)| tool_at(&hit, *x, *y) == 10);
+        let (x, y) = spots.next().unwrap();
+        pos2((v.hide_right + x) as f32, (v.hide_top + y) as f32)
+    }
+
+    /// What the pointer can drag, but for the picture.
+    fn sliders(&self) -> Vec<Rect> {
+        self.egui.viewport(|v| {
+            let widgets = v.prev_pass.widgets.layers().flat_map(|(_, all)| all);
+            let sliders = widgets.filter(|w| w.sense.senses_drag() && w.rect.height() < 30.0);
+            sliders.map(|w| w.rect).collect()
+        })
     }
 }
 
@@ -187,6 +297,168 @@ fn only_the_edits_of_the_agent_go_back_between_window_passes() {
         let keys = |rig: &Rig| bone_keys(&rig.editor.doc, slot);
         assert_eq!(keys(&rig), keys(&twin));
     }
+}
+
+/// The person is at the hair, with bones of it posed and not registered.
+#[test]
+fn a_pose_on_screen_stays_while_the_person_is_at_another_model() {
+    let mut rig = Rig::new(Person::Unregistered.editor());
+    rig.passes(5);
+    let person = view(&rig.editor.doc);
+    assert_eq!(rig.editor.doc.pmm.selected_model_slot, HAIR);
+    let (at_first, keys) = (bone(&rig.editor, IK, 1), bone_keys(&rig.editor.doc, IK));
+    let shown = |rig: &Rig| bones(&rig.editor);
+    let before = shown(&rig);
+    rig.editor.edit(|tx| poses(tx, IK, 1, 9.0)).unwrap();
+    rig.passes(5);
+    assert_eq!(bone(&rig.editor, IK, 1), (9.0, true));
+    assert!(spread(&shown(&rig), &before) > 1.0);
+    assert_eq!(view(&rig.editor.doc), person);
+    assert_eq!(bone_keys(&rig.editor.doc, IK), keys);
+
+    apply(&mut rig.editor, [C::SelectModel(IK)]);
+    rig.passes(2);
+    for (key, there) in [
+        (Key::Z, at_first),
+        (Key::X, (9.0, true)),
+        (Key::Z, at_first),
+    ] {
+        rig.chord(key);
+        assert_eq!(bone(&rig.editor, IK, 1), there, "{key:?}");
+        assert_eq!(bone_keys(&rig.editor.doc, IK), keys);
+        assert_eq!(rig.editor.current_frame(), 30);
+    }
+    apply(
+        &mut rig.editor,
+        [C::SelectModel(HAIR), C::SelectBones(vec![1, 2])],
+    );
+    rig.passes(2);
+    assert_eq!(view(&rig.editor.doc), person);
+    assert_eq!(rig.status, "");
+}
+
+#[test]
+fn a_drag_of_a_bone_is_over_before_an_agent_edits() {
+    a_drag_is_over_before_an_agent_edits(Rig::new(Person::Model.with_history()));
+}
+
+/// The buttons there are told to that window alone.
+#[test]
+fn a_drag_in_the_separate_window_is_over_before_an_agent_edits() {
+    let mut rig = Rig::new(Person::Model.with_history());
+    rig.separate();
+    a_drag_is_over_before_an_agent_edits(rig);
+}
+
+fn a_drag_is_over_before_an_agent_edits(mut rig: Rig) {
+    apply(
+        &mut rig.editor,
+        [C::SelectModel(IK), C::SelectBones(vec![1])],
+    );
+    rig.passes(3);
+    let mut agent = rig.editor.connect();
+    let edit = |tx: &mut Tx| {
+        poses(tx, CHAIN, 1, 9.0)?;
+        keys_bone(tx, IK, 1, 45, 3.0)
+    };
+    let pose = |rig: &Rig| {
+        let b = &rig.editor.doc.pmm.models[usize::from(IK)].bone_pose[1];
+        (b.translation, b.rotation, b.flags)
+    };
+    let before = pose(&rig);
+    let tool = rig.turn_tool();
+    rig.pointer(tool);
+    rig.button(tool, true);
+    let r = rig.editor.transact(&mut agent, edit);
+    assert_eq!(r, Err(Refused::Busy));
+    // So does the next pass before it comes to the picture.
+    assert!(ui::button_down(&rig.egui));
+    let mut last = before.1;
+    for up in [20.0, 40.0] {
+        rig.pointer(tool - vec2(0.0, up));
+        assert_ne!(pose(&rig).1, last);
+        last = pose(&rig).1;
+        let r = rig.editor.transact(&mut agent, edit);
+        assert_eq!(r, Err(Refused::Busy));
+    }
+    rig.button(tool - vec2(0.0, 40.0), false);
+    // The main window learns of the other one in its next pass.
+    rig.passes(1);
+    rig.editor.transact(&mut agent, edit).unwrap();
+    let dragged = pose(&rig);
+    assert_eq!(dragged.1, last);
+    assert_eq!(key_at(&rig.editor, IK, 1, 45), Some(3.0));
+
+    // First the edit, then the whole drag.
+    rig.chord(Key::Z);
+    assert_eq!(
+        (pose(&rig), key_at(&rig.editor, IK, 1, 45)),
+        (dragged, None)
+    );
+    rig.chord(Key::Z);
+    assert_eq!(pose(&rig), before);
+    assert_eq!(rig.status, "");
+}
+
+/// A slider writes the morph as it goes, and no step to undo.
+#[test]
+fn a_morph_that_the_person_slides_is_not_edited() {
+    let morphs = |rig: &Rig| {
+        rig.editor.doc.pmm.models[usize::from(FACE)]
+            .morph_pose
+            .clone()
+    };
+    let at = || {
+        let mut rig = Rig::new(Person::Model.editor());
+        // The panel is open and need not be scrolled to.
+        rig.editor.doc.pmm.settings.options[5] = 1;
+        rig.height = 3000.0;
+        apply(&mut rig.editor, [C::SelectModel(FACE)]);
+        rig.passes(3);
+        rig
+    };
+    let slide = |rig: &mut Rig, from: Pos2, by: f32| {
+        rig.pointer(from);
+        rig.button(from, true);
+        rig.pointer(from + vec2(by, 0.0));
+    };
+    let start = morphs(&at());
+    let changed = |rig: &Rig| {
+        let pairs = morphs(rig).into_iter().zip(&start).enumerate();
+        let changed = pairs.filter(|(_, (a, b))| a != *b).map(|(n, _)| n as u32);
+        changed.collect::<Vec<_>>()
+    };
+    let sliders = at().sliders();
+    let mut tried = sliders.iter().map(|slider| {
+        let (mut rig, center) = (at(), slider.center());
+        slide(&mut rig, center, 10.0);
+        (rig, center)
+    });
+    let slider = tried.find(|(rig, _)| changed(rig).len() == 1);
+    let (mut rig, slider) = slider.expect("a slider of the morph panel");
+    let mut agent = rig.editor.connect();
+    let morph = changed(&rig)[0];
+    let other = (1..4).find(|n| *n != morph).unwrap();
+    let set = |morph| {
+        move |tx: &mut Tx| {
+            tx.here(Some(Target::Model(FACE)))?;
+            run(tx, [C::SetMorph { morph, value: 0.05 }])
+        }
+    };
+    assert_eq!(
+        rig.editor.transact(&mut agent, set(other)),
+        Err(Refused::Busy)
+    );
+    let end = slider + vec2(20.0, 0.0);
+    rig.pointer(end);
+    rig.button(end, false);
+    let slid = morphs(&rig)[morph as usize];
+    rig.editor.transact(&mut agent, set(other)).unwrap();
+    let r = rig.editor.transact(&mut agent, set(morph));
+    assert!(matches!(r, Err(Refused::Conflict(_))), "{r:?}");
+    assert_eq!(morphs(&rig)[morph as usize], slid);
+    assert_eq!(morphs(&rig)[other as usize], 0.05);
+    assert_eq!(rig.status, "");
 }
 
 #[test]

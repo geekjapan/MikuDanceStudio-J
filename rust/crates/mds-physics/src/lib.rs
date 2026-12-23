@@ -86,6 +86,17 @@ pub struct Gravity {
     pub noise_enabled: bool,
 }
 
+impl Gravity {
+    pub fn of(p: &mds_formats::pmm::Physics) -> Gravity {
+        Gravity {
+            magnitude: p.gravity_magnitude,
+            noise: p.gravity_noise,
+            direction: p.gravity_direction,
+            noise_enabled: p.gravity_noise_enabled == 1,
+        }
+    }
+}
+
 /// The pose, which a blend out of physics takes from the bodies and so is not the document's,
 /// `physicsDisabled`, `ikBackup`, and that blend.
 #[derive(Clone, Copy)]
@@ -214,7 +225,6 @@ impl PhysicsScene {
                 .step(0.0)
                 .map_err(|e| format!("startup step: {e:?}"))?;
         }
-        let p = &pmm.physics;
         let mut this = PhysicsScene {
             bodies: vec![Vec::new(); scene.models.len()],
             joints: vec![Vec::new(); scene.models.len()],
@@ -229,12 +239,7 @@ impl PhysicsScene {
             playing: false,
             delta_time: 0.0,
             budget: 0.0,
-            gravity: Gravity {
-                magnitude: p.gravity_magnitude,
-                noise: p.gravity_noise,
-                direction: p.gravity_direction,
-                noise_enabled: p.gravity_noise_enabled == 1,
-            },
+            gravity: Gravity::of(&pmm.physics),
             floor: true,
             gravity_noise_timer: 0.0,
             rand: MsvcRand(1),
@@ -707,11 +712,16 @@ impl PhysicsScene {
     /// The gravity [`live`](Self::live) gave.
     pub fn take_back_gravity(&mut self, to: &Live) -> Result<(), String> {
         if self.gravity != to.gravity {
-            // With the noise on, a frame gives the world a gravity only every half second.
-            self.gravity = to.gravity;
-            self.steady_gravity()?;
+            self.change_gravity(to.gravity)?;
         }
         Ok(())
+    }
+
+    /// Another gravity for the world as it stands.
+    pub fn change_gravity(&mut self, gravity: Gravity) -> Result<(), String> {
+        self.gravity = gravity;
+        // With the noise on, a frame gives the world a gravity only every half second.
+        self.steady_gravity()
     }
 
     /// The bones and bodies [`live`](Self::live) gave for the same models. The pose the last step

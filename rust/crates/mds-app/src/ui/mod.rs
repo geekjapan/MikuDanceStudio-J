@@ -400,6 +400,16 @@ fn panel_tab(ui: &egui::Ui, shift: Option<bool>) {
     });
 }
 
+/// Whether a mouse button is down in the main window or in the separate one with the picture, whose
+/// input is its own.
+pub fn button_down(egui: &egui::Context) -> bool {
+    let id = view::window::viewport_id();
+    let down = |i: &egui::InputState| i.pointer.any_down();
+    // To ask for the input of a window that is not there would make one.
+    let separate = egui.input(|i| i.raw.viewports.contains_key(&id));
+    egui.input(down) || separate && egui.input_for(id, down)
+}
+
 /// Runs the action of every key press of this pass (see the module doc).
 pub fn keys(ui: &mut egui::Ui, ctx: &mut Ctx) {
     if !keyboard_active(ui.ctx()) {

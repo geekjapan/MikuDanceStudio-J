@@ -241,6 +241,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Set every pass: opening a scene builds a new document.
         self.editor.doc.edit.max_texture_size = Some(self.max_texture_size);
+        self.editor.held = ui::button_down(ui.ctx());
         let mut ctx = Ctx {
             editor: &mut self.editor,
             now_ms: self.clock.elapsed().as_millis() as u64,

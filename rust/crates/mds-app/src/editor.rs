@@ -133,8 +133,8 @@ pub struct Editor {
     /// Window-only self-shadow controls, kept across scene loads.
     pub shadow_map: ShadowMapSize,
     pub shadow_map_display: bool,
-    /// The play panel. The PMM stores it in `timeline`, but the document has no command for it yet,
-    /// so it is not saved.
+    /// The play panel. The PMM stores it in `timeline`, where the panel does not write it, so a
+    /// change is not saved. It goes there when an agent looks at the scene ([`crate::revision`]).
     pub options: Options,
     pub playback: Option<Playback>,
     pub recording: Option<Recording>,
@@ -158,6 +158,8 @@ pub struct Editor {
     /// leaves the ground alone (`pmm_load_v2.cpp:2366` only sets its deactivation time), so each
     /// new world here gets the last menu state again. On at start-up (`app_defaults.cpp:173`).
     pub(crate) floor: bool,
+    /// The person holds a mouse button. The window sets it every pass.
+    pub held: bool,
     /// What the agents that edit this scene go by ([`crate::revision`]).
     pub(crate) revisions: Revisions,
 }
@@ -232,6 +234,7 @@ impl Editor {
             low_power: false,
             message_seen: 1,
             floor: true,
+            held: false,
             revisions: Revisions::default(),
         })
     }
@@ -282,6 +285,7 @@ impl Editor {
         fresh.frame_rate = self.frame_rate;
         fresh.low_power = self.low_power;
         fresh.message_seen = self.message_seen;
+        fresh.held = self.held;
         fresh.floor = self.floor;
         fresh.shadow_map = self.shadow_map;
         fresh.shadow_map_display = self.shadow_map_display;
@@ -427,6 +431,7 @@ impl Editor {
         let new_scene = cmd == NewScene;
         let bodies = matches!(cmd, SetPhysicsModel { .. });
         let follow = matches!(cmd, ClickFrame(_));
+        let play_panel = matches!(cmd, SetPlayback { .. });
         let (physics_mode, floor) = match cmd {
             SetPhysicsMode(m) => (Some(m), None),
             SetFloorVisible(on) => (None, Some(on)),
@@ -456,6 +461,9 @@ impl Editor {
             _ => {}
         })
         .map_err(describe)?;
+        if play_panel {
+            self.options = Options::of(&self.doc.pmm.timeline);
+        }
         if let Some(m) = physics_mode {
             // `ModelKinematicSync` of every model (`command_view_menu.cpp:1048` to `:1110`).
             self.physics.set_physics_mode(m)?;

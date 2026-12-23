@@ -1,6 +1,7 @@
 //! The content of a document by scope: what a save keeps and an edit changes, apart from what a
 //! person only looks at (the frame, the selection, the marks of keys, values no key holds yet).
 
+use crate::value::Value;
 use crate::{Asset, Document};
 use mds_formats::key_pool::{Key, KeyPool};
 use mds_formats::pmm::{self, *};
@@ -24,9 +25,16 @@ pub enum Scope {
     /// The scene settings without keys: the picture size, the physics mode, the floor, the
     /// colors and the display switches.
     Settings,
+    /// The play panel and camera follow.
+    Playback,
+    /// The check boxes that the registrars read: automatic interpolation and physics. No save keeps
+    /// them.
+    KeyOptions,
     /// Which effects the models and accessories have. The document does not hold them, so
     /// [`Document::changed`] never tells of it; the application does.
     Effects,
+    /// A value on screen, which is no content: [`Document::changed_values`] tells of it.
+    Shown(Value),
 }
 
 /// A key apart from its mark, which shows it selected on the timeline.
@@ -72,7 +80,7 @@ content! {
     AccessoryKey { opacity_visible, parent_model, parent_bone, shadow; scale; position, rotation } selected
 }
 
-fn same_pool<K: Content>(a: &KeyPool<K>, b: &KeyPool<K>) -> bool {
+pub(crate) fn same_pool<K: Content>(a: &KeyPool<K>, b: &KeyPool<K>) -> bool {
     let mut same = true;
     a.differing(b, K::same, |_, _, _| same = false);
     same
@@ -128,6 +136,15 @@ fn settings(p: &Pmm) -> impl PartialEq {
         (a.outline_color, a.black_background, a.floor_visible),
         (f.playback_mode, f.projected_shadow_blend),
         f.projected_shadow_ambient.to_bits(),
+    )
+}
+
+fn playback(p: &Pmm) -> impl PartialEq {
+    let t = &p.timeline;
+    (
+        (t.playback_loop, t.return_to_start, t.start_at_current),
+        (t.play_start_frame, t.play_stop_frame),
+        p.appearance.follow_camera,
     )
 }
 
@@ -236,6 +253,9 @@ impl Document {
         }
         compare(media(p) == media(q), Scope::Media);
         compare(settings(p) == settings(q), Scope::Settings);
+        compare(playback(p) == playback(q), Scope::Playback);
+        let options = |doc: &Document| (doc.edit.auto_interpolation, doc.edit.physics_checkbox);
+        compare(options(self) == options(other), Scope::KeyOptions);
         out
     }
 
@@ -246,7 +266,7 @@ impl Document {
         let q = &from.pmm;
         for scope in scopes {
             match *scope {
-                Scope::Objects | Scope::Effects => {}
+                Scope::Objects | Scope::Effects | Scope::Shown(_) => {}
                 Scope::Model(slot) => self.put_model(slot, from),
                 Scope::Camera => self.pmm.camera = q.camera.clone(),
                 Scope::Light => self.pmm.light = q.light.clone(),
@@ -290,6 +310,19 @@ impl Document {
                     p.appearance.outline_color = q.appearance.outline_color;
                     p.appearance.black_background = q.appearance.black_background;
                     p.appearance.floor_visible = q.appearance.floor_visible;
+                }
+                Scope::Playback => {
+                    let (t, u) = (&mut self.pmm.timeline, &q.timeline);
+                    t.playback_loop = u.playback_loop;
+                    t.return_to_start = u.return_to_start;
+                    t.start_at_current = u.start_at_current;
+                    t.play_start_frame = u.play_start_frame;
+                    t.play_stop_frame = u.play_stop_frame;
+                    self.pmm.appearance.follow_camera = q.appearance.follow_camera;
+                }
+                Scope::KeyOptions => {
+                    self.edit.auto_interpolation = from.edit.auto_interpolation;
+                    self.edit.physics_checkbox = from.edit.physics_checkbox;
                 }
             }
         }

@@ -10,6 +10,7 @@
 
 use mds_formats::key_pool::KeyPool;
 use mds_formats::pmm::{BoneKey, Model};
+use std::collections::BTreeMap;
 
 /// Ring depth.
 pub const SLOTS: usize = 30;
@@ -47,6 +48,76 @@ pub enum Entry {
     /// `SnapshotPoseBeforeFrameChange` (VA 0x004A0080): every bone's pose and
     /// the frame at the time of the snapshot.
     BonePoseWithFrame { frame: u32, pose: Vec<PoseSnapshot> },
+    /// A pose edit of an agent, which may come from another frame, model or mode than the person
+    /// is in: every bone's pose before and after it, and the frame it shows.
+    Pose {
+        frame: u32,
+        pose: Vec<PoseSnapshot>,
+        after: Vec<PoseSnapshot>,
+    },
+}
+
+impl Entry {
+    /// Whether it holds a pose and no key record.
+    pub(crate) fn poses(&self) -> bool {
+        matches!(
+            self,
+            Entry::BonePose(_) | Entry::BonePoseWithFrame { .. } | Entry::Pose { .. }
+        )
+    }
+
+    fn pose_mut(&mut self) -> impl Iterator<Item = &mut PoseSnapshot> {
+        let (pose, after) = match self {
+            Entry::Empty => (None, None),
+            Entry::BonePose(pose)
+            | Entry::BonePoseWithFrame { pose, .. }
+            | Entry::BoneKeys { pose, .. }
+            | Entry::ChainedBoneKeys { pose, .. } => (Some(pose), None),
+            Entry::Pose { pose, after, .. } => (Some(pose), Some(after)),
+        };
+        pose.into_iter().chain(after).flatten()
+    }
+}
+
+/// Edits that were taken back, as the ring of one model may still know them.
+#[derive(Clone, Debug)]
+pub(crate) struct Gone {
+    pub(crate) numbers: Vec<u64>,
+    /// The entries that others made while the keys of the edits were there. Those that hold keys
+    /// hang on them.
+    pub(crate) stale: Vec<u64>,
+    /// By the bone.
+    pub(crate) poses: BTreeMap<u32, Vec<Left>>,
+    /// The number of the last entry when they were taken back.
+    pub(crate) until: u64,
+}
+
+/// A pose that an edit left on a bone.
+#[derive(Clone, Debug)]
+pub(crate) struct Left {
+    /// The number of the last entry before the edit.
+    pub(crate) since: u64,
+    /// Where the person was.
+    pub(crate) visit: u64,
+    pub(crate) frame: u32,
+    pub(crate) pose: PoseSnapshot,
+    /// What stands there without the edit. The "edited" mark is the one from before, which stays
+    /// when the pose goes to the keys.
+    pub(crate) stands: PoseSnapshot,
+    /// The same at the next visit of the frame, if the keys bring `pose` again.
+    pub(crate) again: Option<PoseSnapshot>,
+}
+
+/// What else is known of the entry in a slot.
+#[derive(Clone, Copy, Debug, Default)]
+struct Mark {
+    /// Tells the entries since a copy of the ring from those before. 0 once something else was
+    /// pushed where the entry was undone.
+    number: u64,
+    /// [`crate::model::ModelEdit::visit`] and the frame when it was pushed. The frame in the entry
+    /// may be the one that the person went to.
+    visit: u64,
+    frame: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -64,9 +135,7 @@ pub struct History {
     /// Undo and redo can then update just one button, so keep both states.
     pub undo_button: bool,
     pub redo_button: bool,
-    /// The number of the entry in each slot, which tells the entries since a copy of the ring
-    /// from those before. 0 once something else was pushed where the entry was undone.
-    numbers: [u64; SLOTS],
+    marks: [Mark; SLOTS],
     /// The last number given.
     pub(crate) pushed: u64,
 }
@@ -113,6 +182,154 @@ fn restore_keys(pool: &mut KeyPool<BoneKey>, keys: &[(u32, Option<BoneKey>)]) {
     }
 }
 
+/// An entry of a ring.
+#[derive(Clone, Copy)]
+struct Step<'a> {
+    ring: &'a History,
+    slot: usize,
+    undone: bool,
+    /// Its keys are records that go.
+    stale: bool,
+}
+
+impl Step<'_> {
+    fn number(&self) -> u64 {
+        self.ring.marks[self.slot].number
+    }
+
+    fn keys(&self) -> bool {
+        !self.ring.undo[self.slot].poses()
+    }
+}
+
+fn find<'a>(steps: &[Step<'a>], number: u64) -> Option<Step<'a>> {
+    steps.iter().find(|s| s.number() == number).copied()
+}
+
+/// What the ring of a model would hold if some edits had never been, told from the rings before
+/// and after each of them. An edit pushes the oldest entries out of the ring, and drops those that
+/// were undone; what others did between two of the edits goes on from there.
+///
+/// No entry may be missing between two that stay: the keys of the older one would come among
+/// records that they do not know. When it is not known what is missing, the older ones go.
+pub(crate) struct Without<'a> {
+    /// The entries of the edits.
+    gone: &'a [u64],
+    /// Those of others that hang on the keys of edits that were taken back before.
+    stale: &'a [u64],
+    /// Oldest first.
+    steps: Vec<Step<'a>>,
+    last: Option<&'a History>,
+    /// The numbers from between the edits whose keys go, also of entries that were never seen.
+    went: Vec<u64>,
+}
+
+impl<'a> Without<'a> {
+    pub(crate) fn new(gone: &'a [u64], stale: &'a [u64]) -> Without<'a> {
+        Without {
+            gone,
+            stale,
+            steps: Vec::new(),
+            last: None,
+            went: Vec::new(),
+        }
+    }
+
+    /// The edit left `ring`.
+    pub(crate) fn edited(&mut self, ring: &'a History) {
+        match self.last {
+            Some(_) => self.last = Some(ring),
+            None => self.others(ring, false),
+        }
+    }
+
+    /// The others came to `ring`. `stale`: what they changed in the keys since the last edit is
+    /// nothing in all, and goes.
+    pub(crate) fn others(&mut self, ring: &'a History, stale: bool) {
+        let now = ring.steps();
+        let mut came = now.clone();
+        came.retain(|s| {
+            let known = find(&self.steps, s.number()).is_some();
+            !known && !self.gone.contains(&s.number())
+        });
+        for s in &mut came {
+            s.stale = s.keys() && self.stale.contains(&s.number());
+        }
+        let Some(last) = self.last.replace(ring) else {
+            self.steps = came;
+            return;
+        };
+        let was = last.steps();
+        came.retain(|s| find(&was, s.number()).is_none());
+        if stale {
+            for s in came.iter_mut().filter(|s| s.number() > last.pushed) {
+                s.stale = s.keys();
+            }
+            self.went.extend(last.pushed + 1..=ring.pushed);
+        }
+        // A step drops all that were undone, and pushes out the oldest of a full ring. So of the
+        // entries that are no longer there, those before one that is were pushed out.
+        let left = |s: &&Step| find(&now, s.number()).is_some();
+        let oldest = was.iter().find(left).map(Step::number);
+        let pushed = came.iter().any(|s| s.number() > last.pushed);
+        if oldest.is_none() && ring.pushed - last.pushed >= SLOTS as u64 {
+            // Either may have happened to all of them.
+            self.steps.clear();
+        }
+        let mut again = false;
+        self.steps.retain_mut(|s| {
+            let number = s.number();
+            if let Some(now) = find(&now, number) {
+                *s = Step {
+                    stale: s.stale,
+                    ..now
+                };
+                return true;
+            }
+            if find(&was, number).is_none() {
+                // The edits had taken it out.
+                return !(pushed && s.undone);
+            }
+            let out = oldest.is_some_and(|n| number < n);
+            again |= !out && !s.undone && s.keys();
+            s.undone &= !out;
+            out
+        });
+        if again && came.iter().any(|s| s.stale) {
+            // The keys of a step that was undone came again with others that go.
+            self.steps.clear();
+        }
+        self.steps.extend(came);
+        self.steps.sort_by_key(Step::number);
+    }
+
+    /// The ring, and the numbers of others whose keys went.
+    pub(crate) fn ring(mut self) -> (History, Vec<u64>) {
+        self.steps.retain(|s| !s.stale);
+        // What the edits had taken out may come after a step that was undone since.
+        let first = self.steps.iter().position(|s| s.undone);
+        let first = first.unwrap_or(self.steps.len());
+        let mut n = 0;
+        self.steps.retain(|s| {
+            n += 1;
+            n <= first || s.undone
+        });
+        let undone = self.steps.len() - first;
+        let mut out = History::default();
+        for Step { ring, slot, .. } in &self.steps {
+            out.push(ring.undo[*slot].clone());
+            out.redo[out.cursor] = ring.redo[*slot].clone();
+            out.marks[out.cursor] = ring.marks[*slot];
+        }
+        if undone > 0 {
+            out.cursor = (out.cursor + SLOTS - undone) % SLOTS;
+            out.set_undo(undone < self.steps.len().min(SLOTS));
+            out.set_redo(true);
+        }
+        (out, self.went)
+    }
+}
+
 impl History {
     fn set_undo(&mut self, enabled: bool) {
         self.undo_dirty = enabled;
@@ -127,14 +344,14 @@ impl History {
     /// AdvanceUndo updates the ring. The caller controls the buttons.
     pub(crate) fn advance(&mut self, entry: Entry) {
         while self.latest != self.cursor {
-            self.numbers[self.latest] = 0;
+            self.marks[self.latest].number = 0;
             self.latest = (self.latest + SLOTS - 1) % SLOTS;
         }
         self.cursor = (self.cursor + 1) % SLOTS;
         self.latest = self.cursor;
         self.undo[self.cursor] = entry;
         self.pushed += 1;
-        self.numbers[self.cursor] = self.pushed;
+        self.marks[self.cursor].number = self.pushed;
         self.undo_dirty = true;
         self.redo_dirty = false;
     }
@@ -150,31 +367,79 @@ impl History {
         self.sync_buttons();
     }
 
-    /// The ring for a model whose bone keys are again those of `then`, an earlier state of this
-    /// ring: what it held, and the poses since. The key entries since name records that are gone.
-    pub(crate) fn rebased(&self, then: &History) -> History {
-        let mut out = then.clone();
+    /// The entries after the number `since` were pushed at this visit and frame.
+    pub(crate) fn stamp(&mut self, since: u64, visit: u64, frame: u32) {
+        for mark in self.marks.iter_mut().filter(|m| m.number > since) {
+            (mark.visit, mark.frame) = (visit, frame);
+        }
+    }
+
+    /// Of which visit the pose is after an undo or redo. `None` for none that an entry knows.
+    pub(crate) fn visit(&self, undo: bool) -> Option<u64> {
+        if undo {
+            return Some(self.marks[(self.cursor + 1) % SLOTS].visit);
+        }
+        let entry = &self.undo[self.cursor];
+        let posed = matches!(entry, Entry::BonePose(_) | Entry::Pose { .. });
+        posed.then_some(self.marks[self.cursor].visit)
+    }
+
+    /// The entries from the oldest to the newest.
+    fn steps(&self) -> Vec<Step<'_>> {
         let back = |slot: usize| (self.latest + SLOTS - slot) % SLOTS;
-        let mut undone = 0;
-        for slot in (1..=SLOTS).map(|n| (self.latest + n) % SLOTS) {
-            let entry = &self.undo[slot];
-            let pose = matches!(entry, Entry::BonePose(_) | Entry::BonePoseWithFrame { .. });
-            if self.numbers[slot] <= then.pushed || !pose {
+        // A full ring that is undone to its end stands where it stood before.
+        let none = self.cursor == self.latest && !self.undo_dirty && self.redo_dirty;
+        let slots = (1..=SLOTS).map(|n| (self.latest + n) % SLOTS);
+        let slots = slots.filter(|slot| {
+            self.marks[*slot].number != 0 && !matches!(self.undo[*slot], Entry::Empty)
+        });
+        let step = |slot| Step {
+            ring: self,
+            slot,
+            undone: none || back(slot) < back(self.cursor),
+            stale: false,
+        };
+        slots.map(step).collect()
+    }
+
+    /// The entries that stay hold whole poses, also what edits taken back left on them.
+    pub(crate) fn mend(&mut self, gone: &Gone) {
+        for slot in 0..SLOTS {
+            let Mark {
+                number,
+                visit,
+                frame,
+            } = self.marks[slot];
+            if number > gone.until {
                 continue;
             }
-            out.push(entry.clone());
-            out.redo[out.cursor] = self.redo[slot].clone();
-            out.numbers[out.cursor] = self.numbers[slot];
-            undone += usize::from(back(slot) < back(self.cursor));
+            // The other way from there leads to the pose of another visit.
+            let left = matches!(self.undo[slot], Entry::BonePoseWithFrame { .. });
+            let redo = (!left).then(|| self.redo[slot].pose_mut());
+            let undo = self.undo[slot].pose_mut();
+            for p in undo.chain(redo.into_iter().flatten()) {
+                let of = gone.poses.get(&p.bone).into_iter().flatten();
+                let mut of = of.filter(|left| {
+                    let same = left.pose.translation == p.translation;
+                    number > left.since && same && left.pose.rotation == p.rotation
+                });
+                let stands = of.find_map(|left| {
+                    let stands = match visit == left.visit {
+                        true => Some(&left.stands),
+                        false => left.again.as_ref().filter(|_| frame == left.frame),
+                    };
+                    Some((left, stands?))
+                });
+                if let Some((left, stands)) = stands {
+                    let marked = p.edited == left.pose.edited;
+                    let edited = if marked { stands.edited } else { p.edited };
+                    *p = PoseSnapshot {
+                        edited,
+                        ..stands.clone()
+                    };
+                }
+            }
         }
-        if undone > 0 {
-            out.cursor = (out.cursor + SLOTS - undone) % SLOTS;
-            out.set_undo(!matches!(out.undo[out.cursor], Entry::Empty));
-            out.set_redo(true);
-        }
-        // A number more than any before, so that this counts as a change of the ring.
-        out.pushed = self.pushed + 1;
-        out
     }
 
     /// 削除後の SeekModelFrame が作る姿勢は、古い側の枠だけが上書きされた後の
@@ -220,6 +485,15 @@ impl History {
                 Entry::BonePoseWithFrame { frame: f, pose } => {
                     frame = Some(*f);
                     Entry::BonePose(apply_pose(m, pose))
+                }
+                Entry::Pose {
+                    frame: f,
+                    pose,
+                    after,
+                } => {
+                    frame = Some(*f);
+                    apply_pose(m, pose);
+                    Entry::BonePose(after.clone())
                 }
                 Entry::BoneKeys {
                     frame: f,
@@ -270,6 +544,9 @@ impl History {
                 }
                 Entry::BonePose(pose) => {
                     apply_pose(m, pose);
+                    if let Entry::Pose { frame: f, .. } = &self.undo[c] {
+                        frame = Some(*f);
+                    }
                 }
                 Entry::BoneKeys { keys, .. } => {
                     restore_keys(&mut m.bone_keys, keys);
@@ -280,7 +557,9 @@ impl History {
                         _ => None,
                     };
                 }
-                Entry::BonePoseWithFrame { .. } | Entry::ChainedBoneKeys { .. } => {
+                Entry::BonePoseWithFrame { .. }
+                | Entry::Pose { .. }
+                | Entry::ChainedBoneKeys { .. } => {
                     unreachable!("redo holds only poses and keys")
                 }
             }

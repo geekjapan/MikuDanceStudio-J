@@ -133,7 +133,9 @@ pub mod save;
 pub mod scope;
 pub mod script;
 pub mod snapshot;
+pub mod take_back;
 mod timeline;
+pub mod value;
 pub mod vmd_save;
 
 pub use accessory::vac_mesh_name;
@@ -956,9 +958,16 @@ pub struct EditState {
     pub outside_parent_applied: bool,
     /// What the files of the scene may read: not limited, except for what an agent loaded.
     pub access: AssetAccess,
+    /// The last [`ModelEdit::visit`] given.
+    pub(crate) visits: u64,
 }
 
 impl EditState {
+    fn next_visit(&mut self) -> u64 {
+        self.visits += 1;
+        self.visits
+    }
+
     /// The check boxes as the application starts: "auto interpolation"
     /// (530, `checkPhysicsFrame` in `window_init.cpp` without a config) and
     /// physics (499, which `ui_init.cpp` checks).
@@ -1366,10 +1375,7 @@ impl Document {
         // current one.
         let visible = ((self.pmm.settings.panel_width - 84) / 26) as u32;
         self.pmm.timeline.start_frame = frame.saturating_sub(visible) as i32;
-        let mode = self.pmm.physics.playback_mode;
-        for (m, f) in self.pmm.models.iter_mut().zip(&self.models) {
-            refresh::seek_model(m, f, frame, mode);
-        }
+        (0..self.models.len()).for_each(|i| self.seek(i));
         self.refresh_frame_context(pose)
     }
 
@@ -1387,8 +1393,7 @@ impl Document {
                 refresh::accessory(a, frame);
             }
         } else if let Some(i) = self.active() {
-            let mode = self.pmm.physics.playback_mode;
-            refresh::seek_model(&mut self.pmm.models[i], &self.models[i], frame, mode);
+            self.seek(i);
         }
     }
 
@@ -1423,7 +1428,18 @@ impl Document {
             c => self.paste_runs(c).unwrap_or(false),
         };
         self.edit.reported = None;
+        let frame = self.frame();
+        let models = self.edit.models.iter();
+        let rings: Vec<_> = models.map(|e| (e.history.pushed, e.visit)).collect();
         let r = self.apply_inner(cmd, pose);
+        // An entry holds what the command found. One that loads or deletes a model pushes none.
+        if rings.len() == self.edit.models.len() {
+            for (e, (pushed, visit)) in self.edit.models.iter_mut().zip(rings) {
+                if e.history.pushed > pushed {
+                    e.history.stamp(pushed, visit, frame);
+                }
+            }
+        }
         if r.is_ok() && settles {
             self.edit.physics_reset_pending = true;
         }
@@ -1570,9 +1586,7 @@ impl Document {
                     self.pmm.timeline.current_frame = frame as i32;
                 }
                 let frame = self.frame();
-                for (m, file) in self.pmm.models.iter_mut().zip(&self.models) {
-                    refresh::seek_model(m, file, frame, self.pmm.physics.playback_mode);
-                }
+                (0..self.models.len()).for_each(|i| self.seek(i));
                 self.pmm.appearance.camera_parent_model = -1;
                 if self.camera_mode() || self.pmm.appearance.follow_camera != 0 {
                     self.pmm.camera_state[3..5].fill(0.0);
@@ -1936,9 +1950,12 @@ impl Document {
                 if let Some(f) = to {
                     self.pmm.timeline.current_frame = f as i32;
                 }
+                let visit = self.edit.models[i].history.visit(undo);
+                self.edit.models[i].visit = visit.unwrap_or_else(|| self.edit.next_visit());
                 // `RedoKeyframeEdit` seeks unless the entry it redid is a pose.
                 let h = &self.edit.models[i].history;
-                if !undo && !matches!(h.undo[h.cursor], history::Entry::BonePose(_)) {
+                use history::Entry::{BonePose, Pose};
+                if !undo && !matches!(h.undo[h.cursor], BonePose(_) | Pose { .. }) {
                     self.refresh_context();
                 }
             }
@@ -1959,8 +1976,7 @@ impl Document {
                         frame,
                     );
                     self.bump_last_registered(i);
-                    let mode = self.pmm.physics.playback_mode;
-                    refresh::seek_model(&mut self.pmm.models[i], &self.models[i], frame, mode);
+                    self.seek(i);
                     return r;
                 }
                 let r = global::load_vmd(&mut self.pmm, &vmd);

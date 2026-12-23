@@ -57,6 +57,17 @@ impl Options {
             stop_frame: timeline.play_stop_frame,
         }
     }
+
+    /// Writes them where [`Options::of`] reads them. Bytes that say the same stay as they are.
+    pub fn store(&self, timeline: &mut mds_formats::pmm::Timeline) {
+        if *self != Options::of(timeline) {
+            timeline.playback_loop = u8::from(self.looped);
+            timeline.return_to_start = u8::from(self.stop_at_playhead);
+            timeline.start_at_current = u8::from(self.from_current);
+            timeline.play_start_frame = self.start_frame;
+            timeline.play_stop_frame = self.stop_frame;
+        }
+    }
 }
 
 /// A running playback.

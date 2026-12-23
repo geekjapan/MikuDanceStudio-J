@@ -91,6 +91,7 @@ impl Document {
     pub(crate) fn seek(&mut self, i: usize) {
         let (frame, mode) = (self.frame(), self.pmm.physics.playback_mode);
         refresh::seek_model(&mut self.pmm.models[i], &self.models[i], frame, mode);
+        self.edit.models[i].visit = self.edit.next_visit();
     }
 
     /// Pushes [`marked_undo`] of model `i`.

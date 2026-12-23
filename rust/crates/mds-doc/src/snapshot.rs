@@ -125,6 +125,7 @@ fn ring_bytes(ring: &History) -> usize {
     let entry = |e: &Entry| match e {
         Entry::Empty => 0,
         Entry::BonePose(pose) | Entry::BonePoseWithFrame { pose, .. } => size_of_val(&pose[..]),
+        Entry::Pose { pose, after, .. } => size_of_val(&pose[..]) + size_of_val(&after[..]),
         Entry::BoneKeys { pose, keys, .. } | Entry::ChainedBoneKeys { pose, keys, .. } => {
             size_of_val(&pose[..]) + size_of_val(&keys[..])
         }

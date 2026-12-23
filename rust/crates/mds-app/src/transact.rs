@@ -3,7 +3,8 @@
 //!
 //! The steps run on a copy of the document ([`Bench`]), so a step that fails or panics leaves
 //! nothing behind. The person keeps the selection, the frame, the clipboards and the values not
-//! registered yet, and gets one step to undo on each model whose bone keys changed.
+//! registered yet, unless a step writes those very values ([`Tx::here`]), and gets one step to undo
+//! on each model whose bone keys or pose changed.
 //!
 //! The physics world stays, unlike in a model load of the window. The bodies of a model are built
 //! again only when what the pose and the physics read from its file changed, and only a model
@@ -15,12 +16,15 @@
 use crate::audio;
 use crate::editor::{Editor, Files};
 use crate::mme::Mapping;
+use crate::playback::Options;
 use crate::revision::{Conn, Past};
 use crate::scene::{self, read_model, Assets, BackgroundMovie};
 use mds_doc::retarget::{Bench, Changes, Edit, Media, Target};
 use mds_doc::scope::Scope;
+use mds_doc::value::Value;
 use mds_doc::{Asset, Document, ModelFile};
 use mds_media::wav::Wave;
+use mds_physics::Gravity;
 use mds_pose::model::Model;
 use mds_render::{AccessoryMesh, Image, Mesh};
 use std::collections::BTreeMap;
@@ -31,7 +35,8 @@ use std::sync::Arc;
 /// Why [`Editor::transact`] left everything as it was.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// Playing or recording.
+    /// Playing or recording, or the person holds a mouse button: a drag writes the document pass by
+    /// pass and is one step to undo.
     Busy,
     /// Someone else changed these since the agent last read them. A model in the list may be there
     /// only because another one came into its slot.
@@ -55,6 +60,19 @@ impl Tx<'_> {
     /// The next steps act on `target` at `frame`, with no bone and no key selected.
     pub fn at(&mut self, target: Target, frame: u32) -> Result<(), String> {
         self.bench.at(target, frame).map_err(|e| e.to_string())
+    }
+
+    /// The next steps act on what is on screen of `target` now, with no bone and no key selected,
+    /// and what they change of it stays. `None`: in the person's own mode and selection. A step
+    /// that changes keys leaves what no key holds yet as it is, unlike that button of the window.
+    pub fn here(&mut self, target: Option<Target>) -> Result<(), String> {
+        self.bench.here(target).map_err(|e| e.to_string())
+    }
+
+    /// The values on screen that the steps since the last [`Tx::at`] set and registered no key
+    /// from, so that nothing of them stays. They need not be of its target.
+    pub fn dropped(&self) -> Vec<Value> {
+        self.bench.dropped()
     }
 
     pub fn apply(&mut self, edit: Edit) -> Result<(), String> {
@@ -180,7 +198,7 @@ impl Editor {
         conn: &mut Conn,
         steps: impl FnOnce(&mut Tx) -> Result<R, String>,
     ) -> Result<R, Refused> {
-        if self.playing() {
+        if self.playing() || self.held {
             return Err(Refused::Busy);
         }
         self.observe();
@@ -261,7 +279,9 @@ impl Editor {
         mapping: Mapping,
     ) -> Result<(), String> {
         let before = std::mem::replace(&mut self.doc, doc);
-        self.modified = true;
+        self.options = Options::of(&self.doc.pmm.timeline);
+        // No save keeps the check boxes.
+        self.modified |= changes.scopes.iter().any(|s| *s != Scope::KeyOptions);
         let objects =
             !built.gone.is_empty() || !built.meshes.is_empty() || built.accessories.is_some();
         for slot in &built.gone {
@@ -329,6 +349,10 @@ impl Editor {
         if floor != before.pmm.appearance.floor_visible {
             self.floor = floor != 0;
             self.physics.set_floor_visible(self.floor)?;
+        }
+        let gravity = Gravity::of(&self.doc.pmm.physics);
+        if gravity != Gravity::of(&before.pmm.physics) {
+            self.physics.change_gravity(gravity)?;
         }
         let mut next = 0;
         while let Some(&slot) = moved.get(next) {

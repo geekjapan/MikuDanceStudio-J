@@ -140,20 +140,30 @@ impl Scene {
     /// The per-model morph and pose pass in calculation order
     /// (`OrderedMorphPhysicsPass`, the two passes of `PhysicsFrame`).
     pub fn ordered_pass(&mut self, after: u8, physics_mode: i32) {
+        self.ordered_pass_with(after, |_| physics_mode)
+    }
+
+    /// [`ordered_pass`](Self::ordered_pass) with the physics mode of each model, by its slot.
+    pub fn ordered_pass_with(&mut self, after: u8, physics_mode: impl Fn(u8) -> i32) {
         for order in 0..SLOT_COUNT {
             for i in 0..self.models.len() {
                 if usize::from(self.models[i].order) != order {
                     continue;
                 }
-                let (before, rest) = self.models.split_at_mut(i);
-                let (model, after_models) = rest.split_first_mut().unwrap();
-                pose::apply_morphs(model);
-                let others = Others {
-                    models: [before, after_models],
-                };
-                pose::set_physics_mode(model, after, &others, physics_mode);
+                self.pose_model(i, after, physics_mode(self.models[i].slot));
             }
         }
+    }
+
+    /// The part of [`ordered_pass`](Self::ordered_pass) for the model at index `i`.
+    pub fn pose_model(&mut self, i: usize, after: u8, physics_mode: i32) {
+        let (before, rest) = self.models.split_at_mut(i);
+        let (model, after_models) = rest.split_first_mut().unwrap();
+        pose::apply_morphs(model);
+        let others = Others {
+            models: [before, after_models],
+        };
+        pose::set_physics_mode(model, after, &others, physics_mode);
     }
 
     /// The frame-step target of the next pass at 30 fps: the pass count

@@ -828,15 +828,22 @@ impl Model {
             selector.linked_model = pose[2];
             selector.linked_bone = pose[3];
         }
+        // Pmm::read を直接使うシーンも読み込み時点で表示フラグを解釈する。
+        self.visible = u8::from(source.selection.load_complete == 1);
+        self.order = source.display_order;
+        self.apply_keys(source);
+        Ok(())
+    }
+
+    /// The keys of `source` alone, whose tables [`Model::apply_pmm`] has taken before: the pose
+    /// stays, and with it what the physics does with the bones.
+    pub fn apply_keys(&mut self, source: &pmm::Model) {
         self.bone_keys = source.bone_keys.clone();
         self.morph_keys = source.morph_keys.clone();
         self.display_keys = source.display_keys.clone();
-        // Pmm::read を直接使うシーンも読み込み時点で表示フラグを解釈する。
-        self.visible = u8::from(source.selection.load_complete == 1);
         for key in self.display_keys.values_mut() {
             key.visible = u8::from(key.visible == 1);
         }
-        self.order = source.display_order;
         let bones = self.bones.len();
         let morphs = self.morphs.len();
         self.bone_cursors = Cursors {
@@ -847,7 +854,6 @@ impl Model {
             index: vec![0; morphs],
             active: vec![false; morphs],
         };
-        Ok(())
     }
 }
 

@@ -4,6 +4,8 @@
 //! * [`editor`]: the open document, and the meshes, physics world, view camera and playback
 //!   cursor derived from it; one pump per window pass, as the C++ `FrameDriver` runs
 //!   `PlaybackCatchup` and `PhysicsFrame`.
+//! * [`transact`]: an edit by an agent on that document, apart from the person's selection and
+//!   frame, whole or not at all.
 //! * [`file`]: reading and writing PMM files through the document, and the
 //!   unsaved-changes prompts (`src/window/command_impl.cpp`, `src/window/wndproc.cpp`).
 //! * [`actions`]: the action table, keyed by the ids of `tools/ui_inventory/inventory.tsv`.
@@ -35,5 +37,6 @@ pub mod playback;
 pub mod record;
 pub mod scene;
 pub mod script;
+pub mod transact;
 pub mod ui;
 pub mod viewport;

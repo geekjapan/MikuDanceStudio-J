@@ -118,7 +118,7 @@ pub struct Accessory {
     pub state: AccessoryState,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AccessoryState {
     /// `(100 - opacity * 100) * 2`, plus 1 when visible.
     pub opacity_visible: u8,

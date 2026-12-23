@@ -1,0 +1,706 @@
+//! An edit that acts on another model, mode or frame than the person at the window looks at.
+//!
+//! The person's own way there, `SelectModel` and a seek, throws away the camera, the light and the
+//! poses that are not registered yet. So the commands run on a [`Bench`]: a copy of the document
+//! that stands where the edit wants to be, with empty clipboards and undo rings. When it is done,
+//! only the content that differs comes back into the document of the person. The values on screen
+//! that followed their keys follow the edited keys; the others stay.
+//!
+//! What a step leaves on the bench without registering a key from it goes away with the bench.
+
+use crate::history::{snapshot, Entry};
+use crate::scope::{self, Content, Scope};
+use crate::{not, refresh, Command, Document, Error};
+use mds_formats::key_pool::KeyPool;
+use mds_formats::pmm;
+use std::borrow::Cow;
+
+/// What the next commands of an edit act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Model mode with the model in this slot.
+    Model(u8),
+    /// Camera mode.
+    Scene,
+    /// Camera mode with the accessory in this slot.
+    Accessory(u8),
+}
+
+/// A command that an edit may run on a [`Bench`].
+#[derive(Clone, Debug)]
+pub struct Edit(Command);
+
+impl Edit {
+    /// Refuses the commands that move the person's view, that belong to an open dialog or a drag,
+    /// that replace the project, and those whose effect no key and no saved setting of a
+    /// [`Scope`] holds.
+    pub fn new(command: Command) -> Result<Edit, Error> {
+        use Command::*;
+        match command {
+            // Where the edit acts is `Bench::at`, and a model comes through `Bench::load_model`.
+            SelectModel(_)
+            | SelectCameraMode
+            | SelectAccessory(_)
+            | SetFrame(_)
+            | StepFrame { .. }
+            | ClickFrame(_)
+            | LoadModel { .. } => Err(not("the edit names its model, mode and frame itself")),
+            // The person's view.
+            FinishPlayback { .. }
+            | ResetViewPreset { .. }
+            | NumpadViewPreset(_)
+            | SetViewOffset(_)
+            | SetCameraReference(_)
+            | SelectMorphLane { .. }
+            | SetPanelExpanded { .. }
+            | ToggleDisplayGroup(_)
+            | SetEditMode(_)
+            | SetTimelineStart(_)
+            | SetTrackListScroll(_) => Err(not("the command moves the person's view")),
+            // A part of what a dialog, a drag, a button or a key of the window does.
+            CloseGravityDialog
+            | CloseOutsideParentDialog
+            | EditPhysicsRecord { .. }
+            | RegisterKinectCapture { .. }
+            | BeginBoneEdit
+            | UndoButton
+            | RedoButton
+            | DeleteKey => Err(not("the command belongs to a dialog or a control")),
+            NewScene => Err(not("the command replaces the project")),
+            // Kept by no scope.
+            SetAutoInterpolation(_)
+            | SetPhysicsCheckbox(_)
+            | SetPlayback { .. }
+            | SetFollowCamera(_) => Err(not("an edit does not keep this setting")),
+            // Values that a registration of the same step takes.
+            SetBonePose { .. }
+            | DragBonePose { .. }
+            | BoneReadoutEdit { .. }
+            | ZeroBoneRotationAxis { .. }
+            | ResetBonePose
+            | CopyBonePose
+            | PasteBonePose { .. }
+            | LoadPose(_)
+            | SetMorph { .. }
+            | ResetMorphs
+            | SetIkEnabled { .. }
+            | SetCamera { .. }
+            | SetCameraFromMenu { .. }
+            | SetCameraParentModel(_)
+            | SetCameraParentBone(_)
+            | SetLight { .. }
+            | SetSelfShadow { .. }
+            | SetSelfShadowSlider(_)
+            | SetGravityChannel(..)
+            | SetGravity { .. }
+            | SetAccessory { .. }
+            | AccessoryEdit { .. }
+            | SetAccessoryParentModel(_)
+            | SetAccessoryParentBone(_)
+            // The bones and keys that the next commands of the step act on.
+            | SelectBones(_)
+            | SelectAllBones
+            | SelectUnregisteredBones
+            | ClearBoneMarks
+            | ClearKeySelection
+            | SelectKeys { .. }
+            | ReplaceKeySelection { .. }
+            | SelectAll(_)
+            // Keys.
+            | RegisterBoneKeys
+            | RegisterMorphKey(_)
+            | RegisterDisplayKey
+            | RegisterGlobalKeys(_)
+            | RegisterAllMorphFrames
+            | RegisterBlinks { .. }
+            | RegisterOutsideParents(_)
+            | ApplyOutsideParent { .. }
+            | Copy
+            | Paste
+            | PasteMirrored
+            | PasteToSelectedBone
+            | DeleteSelectedKeys
+            | MoveSelectedKeys(_)
+            | Undo
+            | Redo
+            | LoadMotion(_)
+            | FrameLine { .. }
+            | CenterPositionBias(_)
+            | RemoveUnusedKeys
+            | ShiftLipFrames(_)
+            | DeleteLipFrames
+            | DeleteEyeFrames
+            | DeleteEyebrowFrames
+            | MultiplyCamera(_)
+            | MultiplyBone(_)
+            | MultiplyMorph { .. }
+            | SetKeyPhysics { .. }
+            | ScaleFrames(_)
+            | CopyInterpolationCurve { .. }
+            | PasteInterpolationCurve { .. }
+            | ResetInterpolationCurves { .. }
+            | SetKeyInterpolation { .. }
+            // Models, accessories and files.
+            | DeleteModel(_)
+            | SetModelFlag { .. }
+            | SetEdgeScale(_)
+            | SetEnglishName { .. }
+            | SetToonFileNames(_)
+            | SetPhysicsModel { .. }
+            | SetModelPath { .. }
+            | SetModelDrawOrder(_)
+            | SetModelCalcOrder(_)
+            | LoadAccessory { .. }
+            | LoadVac { .. }
+            | DeleteAccessory(_)
+            | SetAccessoryAdditive(_)
+            | SetAccessoryOrder(_)
+            | RenameAccessory { .. }
+            | SetAccessoryRenderSplit(_)
+            | LoadWave { .. }
+            | LoadBackgroundMovie { .. }
+            | LoadBackgroundPicture { .. }
+            | ShowBackgroundMovie(_)
+            | ShowBackgroundPicture(_)
+            // Scene settings.
+            | SetRenderSize { .. }
+            | SetOutlineColor(_)
+            | SetFpsLimit(_)
+            | SetViewOption { .. }
+            | SetCaptureMode(_)
+            | SetPhysicsMode(_)
+            | SetFloorVisible(_) => Ok(Edit(command)),
+        }
+    }
+}
+
+/// The slot of no model and no accessory: `LoadModelFile` and `LoadAccessoryFile` give 0 to 254.
+const NOTHING: u8 = 255;
+
+/// The copy of a document that the steps of one edit work on. They start in camera mode at the
+/// frame of the person.
+pub struct Bench {
+    before: Document,
+    doc: Document,
+    deleted: Vec<Scope>,
+    loaded: Vec<Media>,
+}
+
+/// A file of the scene that its document names but does not hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Media {
+    Wave,
+    Movie,
+    Picture,
+}
+
+/// What an edit did to a document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub scopes: Vec<Scope>,
+    /// The models that stay and show other values than before.
+    pub shown: Vec<u8>,
+    /// Those of them whose bones moved.
+    pub moved: Vec<u8>,
+    /// The models and accessories that went. Another one may have come into the slot since, even
+    /// of the same path and with the same bones.
+    pub deleted: Vec<Scope>,
+    /// The files that were loaded. One may have the path of the one before and another content.
+    pub loaded: Vec<Media>,
+}
+
+impl Bench {
+    pub fn new(before: &Document) -> Result<Bench, Error> {
+        let mut doc = before.clone();
+        let e = &mut doc.edit;
+        for m in &mut e.models {
+            m.history = Default::default();
+        }
+        e.model_clipboard = Default::default();
+        e.global_clipboard = Default::default();
+        e.bone_pose_clipboard = Default::default();
+        e.curve_clipboard = Default::default();
+        // The physics dialog of the person is open on its own rows.
+        e.physics_scratch = None;
+        e.physics_sources = None;
+        e.outside_parent_applied = false;
+        let frame = before.pmm.timeline.current_frame.max(0) as u32;
+        let before = before.clone();
+        let mut bench = Bench {
+            before,
+            doc,
+            deleted: Vec::new(),
+            loaded: Vec::new(),
+        };
+        bench.at(Target::Scene, frame)?;
+        Ok(bench)
+    }
+
+    /// The bench as the steps so far left it.
+    pub fn doc(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Goes to `target` at `frame`: its values are those of the keys there, and no bone and no
+    /// key is selected. The bones that the person posed keep their "edited" mark, as in a seek.
+    pub fn at(&mut self, target: Target, frame: u32) -> Result<(), Error> {
+        let doc = &mut self.doc;
+        let p = &mut doc.pmm;
+        // What the person has selected is nothing to the edit.
+        (p.selected_model_slot, p.selected_accessory_slot) = (NOTHING, NOTHING);
+        match target {
+            Target::Model(slot) => {
+                scope::model(p, slot).ok_or(not("no model in that slot"))?;
+                p.selected_model_slot = slot;
+            }
+            Target::Accessory(slot) => {
+                scope::accessory(p, slot).ok_or(not("no accessory in that slot"))?;
+                p.selected_accessory_slot = slot;
+            }
+            Target::Scene => {}
+        }
+        p.settings.options[0] = u8::from(!matches!(target, Target::Model(_)));
+        p.timeline.current_frame = i32::try_from(frame).map_err(|_| not("no such frame"))?;
+        doc.clear_marks();
+        if doc.camera_mode() {
+            doc.refresh_global_tracks();
+            return Ok(());
+        }
+        let i = doc.active_model()?;
+        doc.seek(i);
+        let m = &mut doc.pmm.models[i];
+        m.bone_pose.iter_mut().for_each(|b| b.flags[2] = 0);
+        m.selection.selected_bone = -1;
+        Ok(())
+    }
+
+    pub fn apply(&mut self, Edit(command): Edit) -> Result<(), Error> {
+        let doc = &mut self.doc;
+        match command {
+            // A rigid-body bone registers what the physics left on it. The world stands at the
+            // frame of the person, so here that is the pose on the bench.
+            Command::RegisterBoneKeys => {
+                let i = doc.active_model()?;
+                let pose = doc.pmm.models[i].bone_pose.iter();
+                let pose = pose.map(|b| (b.rotation, b.translation)).collect();
+                doc.edit.models[i].physics_pose = Some(pose);
+            }
+            // Reads the pose of another model.
+            Command::ApplyOutsideParent { .. } => {
+                let i = doc.active_model()?;
+                (0..doc.models.len())
+                    .filter(|&other| other != i)
+                    .for_each(|other| doc.seek(other));
+            }
+            _ => {}
+        }
+        let deleted = match command {
+            Command::DeleteModel(slot) => Some(Scope::Model(slot)),
+            Command::DeleteAccessory(slot) => Some(Scope::Accessory(slot)),
+            _ => None,
+        };
+        let loaded = match command {
+            Command::LoadWave { .. } => Some(Media::Wave),
+            Command::LoadBackgroundMovie { .. } => Some(Media::Movie),
+            Command::LoadBackgroundPicture { .. } => Some(Media::Picture),
+            _ => None,
+        };
+        doc.apply(command)?;
+        self.deleted.extend(deleted);
+        self.loaded.extend(loaded);
+        Ok(())
+    }
+
+    /// Adds the model of the file `data`, stored as `path`. Returns its slot; the steps after go
+    /// there with [`Bench::at`].
+    pub fn load_model(&mut self, path: String, data: Vec<u8>) -> Result<u8, Error> {
+        self.doc.pmm.settings.options[0] = 0;
+        self.doc.apply(Command::LoadModel { path, data })?;
+        Ok(self.doc.pmm.selected_model_slot)
+    }
+
+    /// The document of the person with the content of the bench: one step to undo on every model
+    /// whose bone keys changed.
+    pub fn finish(self) -> Result<(Document, Changes), Error> {
+        let Bench {
+            before,
+            doc: bench,
+            mut deleted,
+            loaded,
+        } = self;
+        let mut scopes = bench.changed(&before);
+        // The person's document without what went: whatever is in a slot of it now is new there.
+        let mut left = Cow::Borrowed(&before);
+        if !deleted.is_empty() {
+            left.to_mut().delete(&mut deleted)?;
+            // What the edit tied again as it was before is still loose here.
+            scopes.extend(bench.changed(&left));
+        }
+        scopes.extend(&deleted);
+        if !loaded.is_empty() {
+            scopes.push(Scope::Media);
+        }
+        scopes.sort_unstable();
+        scopes.dedup();
+        let mut doc = Document::clone(&left);
+        doc.put(&scopes, &bench);
+        doc.pmm.timeline.last_registered_frame = bench.pmm.timeline.last_registered_frame;
+        let (e, from) = (&mut doc.edit, &bench.edit);
+        e.enhanced_model_dirty = from.enhanced_model_dirty;
+        e.rand = from.rand;
+        e.blink_phase = from.blink_phase;
+        doc.marks_from(&left);
+        doc.follow_keys(&left, &scopes);
+        doc.push_edit(&left);
+        let (mut shown, mut moved) = (Vec::new(), Vec::new());
+        // Against what is on screen, where a model may still hang on one that went.
+        for (i, j) in doc.kept(&before) {
+            let (m, was) = (&doc.pmm.models[i], &before.pmm.models[j]);
+            if deleted.contains(&Scope::Model(m.slot)) {
+                continue;
+            }
+            let bones = m.bone_pose.iter().zip(&was.bone_pose);
+            let stands = bones
+                .clone()
+                .all(|(a, b)| same_place(a, b) && a.flags[0] == b.flags[0])
+                && (&m.ik_pose, &m.selector_pose) == (&was.ik_pose, &was.selector_pose);
+            if !stands {
+                moved.push(m.slot);
+            }
+            if !stands
+                || m.morph_pose != was.morph_pose
+                || m.selection.load_complete != was.selection.load_complete
+            {
+                shown.push(m.slot);
+            }
+        }
+        let changes = Changes {
+            scopes,
+            shown,
+            moved,
+            deleted,
+            loaded,
+        };
+        Ok((doc, changes))
+    }
+}
+
+fn same_place(a: &pmm::BonePose, b: &pmm::BonePose) -> bool {
+    a.translation == b.translation && a.rotation == b.rotation
+}
+
+fn clear_marks<K: Content>(pool: &mut KeyPool<K>) {
+    let heads = (0..).zip(pool.heads());
+    let marked: Vec<u32> = heads
+        .chain(pool.records().iter().map(|(i, k)| (*i, k)))
+        .filter(|(_, k)| k.mark() != 0)
+        .map(|(i, _)| i)
+        .collect();
+    // Leaves a pool without a mark shared.
+    for i in marked {
+        pool.get_mut(i).expect("listed above").set_mark(0);
+    }
+}
+
+/// A key that stands where `before` has one of the same frame takes the mark of that one. A key
+/// of the edit has none.
+fn take_marks<K: Content>(pool: &mut KeyPool<K>, before: &KeyPool<K>) {
+    let same = |a: &K, b: &K| a.mark() == b.mark() && a.frame() == b.frame();
+    let mut marks = Vec::new();
+    pool.differing(before, same, |i, now, was| {
+        if let Some(now) = now {
+            let was = was.filter(|was| was.frame() == now.frame());
+            marks.push((i, was.map_or(0, K::mark)));
+        }
+    });
+    for (i, mark) in marks {
+        pool.get_mut(i).expect("listed above").set_mark(mark);
+    }
+}
+
+impl Document {
+    /// The models that are in both documents, by their index in each.
+    fn kept(&self, before: &Document) -> Vec<(usize, usize)> {
+        let models = self.pmm.models.iter().enumerate();
+        models
+            .filter_map(|(i, m)| Some((i, scope::model(&before.pmm, m.slot)?)))
+            .collect()
+    }
+
+    /// The marks of the keys that the commands of the current mode act on.
+    fn clear_marks(&mut self) {
+        let (camera_mode, slot) = (self.camera_mode(), self.pmm.selected_model_slot);
+        let p = &mut self.pmm;
+        if !camera_mode {
+            for m in p.models.iter_mut().filter(|m| m.slot == slot) {
+                clear_marks(&mut m.bone_keys);
+                clear_marks(&mut m.morph_keys);
+                clear_marks(&mut m.display_keys);
+            }
+            return;
+        }
+        clear_marks(&mut p.camera);
+        clear_marks(&mut p.light);
+        clear_marks(&mut p.self_shadow);
+        clear_marks(&mut p.gravity);
+        for a in &mut p.accessories {
+            clear_marks(&mut a.keys);
+        }
+    }
+
+    fn marks_from(&mut self, before: &Document) {
+        for (i, j) in self.kept(before) {
+            let (m, was) = (&mut self.pmm.models[i], &before.pmm.models[j]);
+            take_marks(&mut m.bone_keys, &was.bone_keys);
+            take_marks(&mut m.morph_keys, &was.morph_keys);
+            take_marks(&mut m.display_keys, &was.display_keys);
+        }
+        let (p, was) = (&mut self.pmm, &before.pmm);
+        take_marks(&mut p.camera, &was.camera);
+        take_marks(&mut p.light, &was.light);
+        take_marks(&mut p.self_shadow, &was.self_shadow);
+        take_marks(&mut p.gravity, &was.gravity);
+        for a in &mut p.accessories {
+            if let Some(j) = scope::accessory(was, a.slot) {
+                take_marks(&mut a.keys, &was.accessories[j].keys);
+            }
+        }
+    }
+
+    /// The model `i` as its keys show it at the current frame.
+    fn keyed_model(&self, i: usize) -> pmm::Model {
+        let mut m = self.pmm.models[i].clone();
+        let mode = self.pmm.physics.playback_mode;
+        refresh::seek_model(&mut m, &self.models[i], self.frame(), mode);
+        m
+    }
+
+    /// The values on screen that were those of the keys of `before` become those of the keys now.
+    /// The others are not registered yet and stay, as they do when a person registers a key. They
+    /// are told by their value: the "edited" mark of a bone outlives a change of frame.
+    fn follow_keys(&mut self, before: &Document, scopes: &[Scope]) {
+        let kept = self.kept(before);
+        for i in 0..self.pmm.models.len() {
+            if !scopes.contains(&Scope::Model(self.pmm.models[i].slot)) {
+                continue;
+            }
+            let now = self.keyed_model(i);
+            let m = &mut self.pmm.models[i];
+            let Some(&(_, j)) = kept.iter().find(|k| k.0 == i) else {
+                // A new model, as it stands after a load.
+                *m = now;
+                for (n, b) in m.bone_pose.iter_mut().enumerate() {
+                    b.flags[1..].copy_from_slice(&[0, u8::from(n == 0)]);
+                }
+                m.selection.selected_bone = 0;
+                continue;
+            };
+            let was = before.keyed_model(j);
+            for ((b, was), now) in m
+                .bone_pose
+                .iter_mut()
+                .zip(&was.bone_pose)
+                .zip(now.bone_pose)
+            {
+                if same_place(b, was) {
+                    (b.translation, b.rotation) = (now.translation, now.rotation);
+                    b.flags[0] = now.flags[0];
+                }
+            }
+            for ((v, was), now) in m
+                .morph_pose
+                .iter_mut()
+                .zip(was.morph_pose)
+                .zip(now.morph_pose)
+            {
+                if *v == was {
+                    *v = now;
+                }
+            }
+            for ((v, was), now) in m.ik_pose.iter_mut().zip(was.ik_pose).zip(now.ik_pose) {
+                if *v == was {
+                    *v = now;
+                }
+            }
+            let selectors = m.selector_pose.iter_mut().zip(was.selector_pose);
+            for ((v, was), now) in selectors.zip(now.selector_pose) {
+                // The parent alone: a deleted one leaves the first two, the frames of its keys.
+                if v[2..] == was[2..] {
+                    *v = now;
+                }
+            }
+            let visible = &mut m.selection.load_complete;
+            if *visible == was.selection.load_complete {
+                *visible = now.selection.load_complete;
+            }
+        }
+        let frame = self.frame();
+        for a in &mut self.pmm.accessories {
+            if scope::accessory(&before.pmm, a.slot).is_none() {
+                refresh::accessory(a, frame);
+            }
+        }
+        if !self.follows_global_keys() {
+            return;
+        }
+        let mut keyed = before.clone();
+        keyed.refresh_global_tracks();
+        let (was, k) = (&before.pmm, &keyed.pmm);
+        let p = &mut self.pmm;
+        let camera = |p: &pmm::Pmm| {
+            let a = &p.appearance;
+            (
+                (p.camera_state, p.camera_perspective, p.settings.camera_fov),
+                (a.camera_parent_model, a.camera_parent_bone),
+            )
+        };
+        // In camera mode the view of a camera on a parent writes the first three over the next
+        // three (`prepare_camera_frame`), and so over the distance of the key. In model mode it
+        // is moved again after the keys and never compares equal: there it stays until the next
+        // change of frame.
+        let mut on_parent = k.clone();
+        if before.camera_mode() {
+            on_parent.camera_state.copy_within(..3, 3);
+        }
+        if [k, &on_parent].iter().any(|k| camera(k) == camera(was)) {
+            refresh::camera(p);
+        }
+        if was.light_state == k.light_state {
+            refresh::light(p);
+        }
+        if (was.physics_interval, before.edit.self_shadow_mode)
+            == (k.physics_interval, keyed.edit.self_shadow_mode)
+        {
+            refresh::self_shadow(p, &mut self.edit.self_shadow_mode);
+        }
+        let gravity = |p: &pmm::Pmm| {
+            let g = &p.physics;
+            (
+                (g.gravity_magnitude, g.gravity_direction),
+                (g.gravity_noise, g.gravity_noise_enabled),
+            )
+        };
+        if gravity(was) == gravity(k) {
+            refresh::gravity(p);
+        }
+        let on_keys = before.accessories_on_keys();
+        for a in &mut p.accessories {
+            if on_keys.contains(&a.slot) {
+                refresh::accessory(a, frame);
+            }
+        }
+    }
+
+    /// In model mode without camera follow the camera, the light and so on follow no key.
+    fn follows_global_keys(&self) -> bool {
+        self.camera_mode() || self.pmm.appearance.follow_camera != 0
+    }
+
+    /// The accessories that stand where their keys have them.
+    fn accessories_on_keys(&self) -> Vec<u8> {
+        if !self.follows_global_keys() {
+            return Vec::new();
+        }
+        let on_keys = |a: &&pmm::Accessory| {
+            let mut keyed = (*a).clone();
+            refresh::accessory(&mut keyed, self.frame());
+            keyed.state == a.state
+        };
+        let accessories = self.pmm.accessories.iter().filter(on_keys);
+        accessories.map(|a| a.slot).collect()
+    }
+
+    /// Deletes what an edit deleted, and leaves what the person had selected or tied to it as the
+    /// delete buttons of the window do. Takes out of `deleted` what was not here.
+    fn delete(&mut self, deleted: &mut Vec<Scope>) -> Result<(), Error> {
+        let on_keys = self.accessories_on_keys();
+        let mut found = Vec::new();
+        for scope in std::mem::take(deleted) {
+            match scope {
+                Scope::Model(slot) if scope::model(&self.pmm, slot).is_some() => {
+                    self.detach_model(slot)?;
+                    if self.pmm.selected_model_slot == slot {
+                        self.apply(Command::SelectCameraMode)?;
+                    }
+                }
+                Scope::Accessory(slot) if scope::accessory(&self.pmm, slot).is_some() => {
+                    let selected = self.pmm.selected_accessory_slot;
+                    self.delete_accessory(slot)?;
+                    if selected != slot {
+                        self.pmm.selected_accessory_slot = selected;
+                    }
+                }
+                _ => continue,
+            }
+            found.push(scope);
+        }
+        *deleted = found;
+        // A key loses its visible flag with its parent, and the values on screen do not.
+        let frame = self.frame();
+        for a in &mut self.pmm.accessories {
+            if on_keys.contains(&a.slot) {
+                refresh::accessory(a, frame);
+            }
+        }
+        Ok(())
+    }
+
+    fn push_edit(&mut self, before: &Document) {
+        for (i, j) in self.kept(before) {
+            let (m, was) = (&self.pmm.models[i], &before.pmm.models[j]);
+            let mut keys = Vec::new();
+            m.bone_keys
+                .differing(&was.bone_keys, Content::same, |i, _, was| {
+                    keys.push((i, was.cloned()));
+                });
+            if !keys.is_empty() {
+                self.edit.models[i].history.push(Entry::BoneKeys {
+                    frame: before.frame(),
+                    pose: snapshot(was, 0..was.bone_pose.len()),
+                    keys,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_takes_no_command_that_moves_the_person_or_replaces_the_project() {
+        use Command::*;
+        let refused = [
+            SelectModel(0),
+            SelectCameraMode,
+            SelectAccessory(0),
+            SetFrame(1),
+            ClickFrame(1),
+            LoadModel {
+                path: String::new(),
+                data: Vec::new(),
+            },
+            NewScene,
+            SetEditMode(1),
+            SetViewOffset([0.0; 2]),
+            SetTimelineStart(1),
+            UndoButton,
+            CloseGravityDialog,
+            SetFollowCamera(true),
+        ];
+        for command in refused {
+            let name = format!("{command:?}");
+            assert!(Edit::new(command).is_err(), "{name}");
+        }
+        for command in [
+            RegisterBoneKeys,
+            DeleteSelectedKeys,
+            Undo,
+            SetPhysicsMode(1),
+        ] {
+            let name = format!("{command:?}");
+            assert!(Edit::new(command).is_ok(), "{name}");
+        }
+    }
+}

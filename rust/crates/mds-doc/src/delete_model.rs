@@ -35,7 +35,8 @@ impl Document {
         Ok(())
     }
 
-    fn detach_model(&mut self, slot: u8) -> Result<(), Error> {
+    /// Takes the model out, and what is tied to it off it.
+    pub(crate) fn detach_model(&mut self, slot: u8) -> Result<(), Error> {
         let i = self
             .pmm
             .models

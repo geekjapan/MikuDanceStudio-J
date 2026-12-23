@@ -112,8 +112,15 @@ pub struct PhysicsScene {
     /// Per model (scene order), per rigid body: the Bullet body, None for
     /// shapes the loaders do not build.
     bodies: Vec<Vec<Option<BodyHandle>>>,
+    /// Per model (scene order), the ids of its joints in the solver.
+    joints: Vec<Vec<i32>>,
+    /// The id of the next joint.
+    next_joint: i32,
     /// `PhysicsResetPending`: the next `PhysicsFrame` settles.
     settle: bool,
+    /// The slots of the models that alone settle in the next `PhysicsFrame`
+    /// ([`reset_models`](Self::reset_models)).
+    settle_slots: Vec<u8>,
     /// `physicsBodiesMoved`: never set by the trace.
     moved: bool,
     /// `PlaybackActive`.
@@ -208,11 +215,14 @@ impl PhysicsScene {
         let p = &pmm.physics;
         let mut this = PhysicsScene {
             bodies: vec![Vec::new(); scene.models.len()],
+            joints: vec![Vec::new(); scene.models.len()],
+            next_joint: 0,
             saved_mode: scene.physics_mode,
             always_on_off: false,
             scene,
             world,
             settle: false,
+            settle_slots: Vec::new(),
             moved: false,
             playing: false,
             delta_time: 0.0,
@@ -229,7 +239,6 @@ impl PhysicsScene {
             log: Default::default(),
         };
         // The loaders build bodies and joints model by model in PMM order.
-        let mut uid = 0;
         for source in &pmm.models {
             let m = this
                 .scene
@@ -237,7 +246,7 @@ impl PhysicsScene {
                 .iter()
                 .position(|m| m.slot == source.slot)
                 .ok_or("model slot lost")?;
-            this.bodies[m] = this.create_bodies(m, &mut uid)?;
+            this.create_bodies(m)?;
         }
         // The load's success tail (pmm_load_v2.cpp, pmm_load_v1.cpp) hands the
         // PMM gravity to the world: no zero-direction nudge here, and the D3DX
@@ -252,13 +261,9 @@ impl PhysicsScene {
     }
 
     /// `CreateRigidBody` per rigid body, then `CreatePhysJoint` per joint.
-    fn create_bodies(
-        &mut self,
-        m: usize,
-        uid: &mut i32,
-    ) -> Result<Vec<Option<BodyHandle>>, String> {
+    fn create_bodies(&mut self, m: usize) -> Result<(), String> {
         let model = &self.scene.models[m];
-        let mut bodies = Vec::with_capacity(model.rigids.len());
+        let bodies = &mut self.bodies[m];
         for r in &model.rigids {
             if r.shape > 2 {
                 bodies.push(None);
@@ -305,11 +310,47 @@ impl PhysicsScene {
                 disable_collisions: false,
             };
             self.world
-                .create_joint(desc, *uid)
+                .create_joint(desc, self.next_joint)
                 .map_err(|e| format!("joint: {e:?}"))?;
-            *uid += 1;
+            self.joints[m].push(self.next_joint);
+            self.next_joint += 1;
         }
-        Ok(bodies)
+        Ok(())
+    }
+
+    /// Adds a model to the running world, as `LoadModelFile` does. The bodies of the others stay
+    /// as they are. Those of the new one start at its bones: from where the file has them they
+    /// would push whatever stands there in the next step.
+    pub fn add_model(&mut self, model: Model) -> Result<(), String> {
+        let slot = model.slot;
+        let m = self.scene.models.partition_point(|m| m.slot < slot);
+        self.scene.models.insert(m, model);
+        self.bodies.insert(m, Vec::new());
+        self.joints.insert(m, Vec::new());
+        self.create_bodies(m)?;
+        self.scene.pose_model(m, 0, 0);
+        self.kinematic_sync(m)?;
+        self.dynamic_reseat(m)?;
+        self.reset_models(&[slot]);
+        Ok(())
+    }
+
+    /// Takes a model out of the running world, as `ModelDispose` does: its joints, then its
+    /// bodies.
+    pub fn remove_model(&mut self, slot: u8) -> Result<(), String> {
+        let mut models = self.scene.models.iter();
+        let m = models.position(|m| m.slot == slot).ok_or("no such model")?;
+        for joint in self.joints.remove(m) {
+            self.world.remove_joint_by_uid(joint);
+        }
+        for body in self.bodies.remove(m).into_iter().flatten() {
+            self.world
+                .remove_body(body)
+                .map_err(|e| format!("remove body: {e:?}"))?;
+        }
+        self.scene.models.remove(m);
+        self.settle_slots.retain(|s| *s != slot);
+        Ok(())
     }
 
     /// Hands the `CF_KINEMATIC_OBJECT` flags that `NotifyBonePhysicsMode`
@@ -388,6 +429,22 @@ impl PhysicsScene {
                 r.bone
             };
             let mat = follow_matrix(model, r, bone);
+            self.world
+                .reseat(body, bullet_transform(mat))
+                .map_err(|e| format!("reseat: {e:?}"))?;
+        }
+        Ok(())
+    }
+
+    /// The bodies that follow bones jump to the bone pose, which otherwise only a step does.
+    fn kinematic_reseat(&mut self, m: usize) -> Result<(), String> {
+        let model = &self.scene.models[m];
+        for (r, &body) in model.rigids.iter().zip(&self.bodies[m]) {
+            let Some(body) = body else { continue };
+            if r.mode != 0 {
+                continue;
+            }
+            let mat = follow_matrix(model, r, r.bone);
             self.world
                 .reseat(body, bullet_transform(mat))
                 .map_err(|e| format!("reseat: {e:?}"))?;
@@ -593,9 +650,20 @@ impl PhysicsScene {
         self.settle = true;
     }
 
+    /// [`reset`](Self::reset) for these models only: their bodies jump to the bones and stop in
+    /// the next `PhysicsFrame`, after its own step. The three more steps of the whole reset would
+    /// move the bodies of every model.
+    pub fn reset_models(&mut self, slots: &[u8]) {
+        for slot in slots {
+            if !self.settle_slots.contains(slot) {
+                self.settle_slots.push(*slot);
+            }
+        }
+    }
+
     /// A settle is due: the bodies are not yet where the models are.
     pub fn settling(&self) -> bool {
-        self.settle
+        self.settle || !self.settle_slots.is_empty()
     }
 
     pub fn live(&self) -> Live {
@@ -686,7 +754,24 @@ impl PhysicsScene {
             }
         }
         let pose_mode = if self.settle { 0 } else { count };
-        self.pose(0, pose_mode);
+        // They wait while the physics is off.
+        let settling = match count > 0 {
+            true => std::mem::take(&mut self.settle_slots),
+            false => Vec::new(),
+        };
+        self.note(Op::Pose(0, pose_mode));
+        self.scene
+            .ordered_pass_with(0, |slot| match settling.contains(&slot) {
+                true => 0,
+                false => pose_mode,
+            });
+        // The whole settle covers them.
+        let alone: Vec<usize> = match self.settle {
+            true => Vec::new(),
+            false => (0..self.bodies.len())
+                .filter(|&m| settling.contains(&self.scene.models[m].slot))
+                .collect(),
+        };
         let run =
             count == 1 || count == 2 || (count == 3 && (self.moved || self.settle || self.playing));
         if run {
@@ -703,8 +788,19 @@ impl PhysicsScene {
                 }
                 self.settle = false;
             }
+            // After the step: in it the bodies that follow bones jump to the new pose, and would
+            // hand their speed through the joints to bodies that stand there already.
+            alone.iter().try_for_each(|&m| self.dynamic_reseat(m))?;
             self.readback_all()?;
             self.moved = false;
+        } else {
+            // Stopped in mode 3 the world stands still. The readback pulls a body back to the one
+            // that its joint holds it to.
+            for &m in &alone {
+                self.kinematic_reseat(m)?;
+                self.dynamic_reseat(m)?;
+                readback(&mut self.world, &mut self.scene.models[m], &self.bodies[m])?;
+            }
         }
         self.pose(1, count);
         Ok(())
@@ -1107,6 +1203,43 @@ mod tests {
         s.tick(0.02).unwrap();
         assert_eq!(ops(&s), [Pose(0, 0), Pose(1, 0)]);
         assert!(s.settle);
+    }
+
+    #[test]
+    fn a_reset_of_one_model_steps_the_others_once_and_waits_for_the_physics() {
+        let mut s = open(2);
+        s.tick(0.0).unwrap();
+        ops(&s);
+        s.scene.physics_mode = 0;
+        s.reset_models(&[0]);
+        s.tick(0.02).unwrap();
+        assert!(s.settling());
+        ops(&s);
+        s.scene.physics_mode = 2;
+        s.tick(0.02).unwrap();
+        // No step more than without the request, unlike in a settle of all.
+        assert_eq!(ops(&s), world_pass(2, 0.02, false));
+        assert!(!s.settling());
+    }
+
+    #[test]
+    fn a_removed_model_takes_its_bodies_and_joints_and_can_come_back() {
+        let mut s = open(2);
+        s.tick(0.0).unwrap();
+        let (bodies, joints) = (s.world.body_count(), s.world.joint_uids().len());
+        let (own_bodies, own_joints) = (s.bodies[0].len(), s.joints[0].len());
+        assert!(own_bodies > 0 && own_joints > 0);
+        let model = s.scene.models[0].clone();
+        s.remove_model(0).unwrap();
+        assert_eq!(s.world.body_count(), bodies - own_bodies);
+        assert_eq!(s.world.joint_uids().len(), joints - own_joints);
+        assert!(s.remove_model(0).is_err());
+        s.tick(0.02).unwrap();
+        s.add_model(model).unwrap();
+        assert_eq!(s.world.body_count(), bodies);
+        assert_eq!(s.world.joint_uids().len(), joints);
+        assert!(s.settling());
+        s.tick(0.02).unwrap();
     }
 
     #[test]

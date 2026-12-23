@@ -1,0 +1,331 @@
+//! [`Editor::transact`]: an edit of any number of steps by someone other than the person at the
+//! window, whole or not at all.
+//!
+//! The steps run on a copy of the document ([`Bench`]), so a step that fails or panics leaves
+//! nothing behind. The person keeps the selection, the frame, the clipboards and the values not
+//! registered yet, and gets one step to undo on each model whose bone keys changed.
+//!
+//! The physics world stays, unlike in a model load of the window. The bodies of a model are built
+//! again only when what the pose and the physics read from its file changed, and only a model
+//! whose pose on screen moved settles, with the models that hang on it. The hair of the others
+//! goes on as if nothing had happened.
+
+use crate::audio;
+use crate::editor::{Editor, Files};
+use crate::scene::{self, read_model, Assets, BackgroundMovie};
+use mds_doc::retarget::{Bench, Changes, Edit, Media, Target};
+use mds_doc::scope::Scope;
+use mds_doc::{Asset, Document, ModelFile};
+use mds_media::wav::Wave;
+use mds_pose::model::Model;
+use mds_render::{AccessoryMesh, Image, Mesh};
+use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::Arc;
+
+/// Why [`Editor::transact`] left everything as it was.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Playing or recording.
+    Busy,
+    Failed(String),
+    Panicked(String),
+}
+
+/// What the steps of an edit work through.
+pub struct Tx<'a> {
+    bench: Bench,
+    dir: &'a Path,
+}
+
+impl Tx<'_> {
+    /// The document as the steps so far left it.
+    pub fn doc(&self) -> &Document {
+        self.bench.doc()
+    }
+
+    /// The next steps act on `target` at `frame`, with no bone and no key selected.
+    pub fn at(&mut self, target: Target, frame: u32) -> Result<(), String> {
+        self.bench.at(target, frame).map_err(|e| e.to_string())
+    }
+
+    pub fn apply(&mut self, edit: Edit) -> Result<(), String> {
+        self.bench.apply(edit).map_err(|e| e.to_string())
+    }
+
+    /// Adds the model at `path`, stored as given as [`Editor::load_model`] does. Returns its slot.
+    pub fn load_model(&mut self, path: &Path) -> Result<u8, String> {
+        let path = path.to_string_lossy().into_owned();
+        let data = read_model(self.dir, &path)?;
+        let slot = self.bench.load_model(path, data);
+        slot.map_err(|e| e.to_string())
+    }
+}
+
+/// The window's side of an edit, built before anything of the editor changes: what can fail does
+/// so here.
+#[derive(Default)]
+struct Built {
+    /// The models that leave the physics world, and those that come.
+    gone: Vec<u8>,
+    new: Vec<Model>,
+    meshes: Vec<(u8, Mesh)>,
+    accessories: Option<Vec<Option<AccessoryMesh>>>,
+    /// The outer `None` when it stays.
+    wave: Option<Option<Arc<Wave>>>,
+    movie: Option<Option<BackgroundMovie>>,
+    picture: Option<Option<Arc<Image>>>,
+}
+
+impl Built {
+    fn new(
+        before: &Document,
+        after: &Document,
+        changes: &Changes,
+        dir: &Path,
+    ) -> Result<Built, String> {
+        let mut built = Built::default();
+        let access = &after.edit.access;
+        let at = |doc: &Document, slot| doc.pmm.models.iter().position(|m| m.slot == slot);
+        for scope in &changes.scopes {
+            let Scope::Model(slot) = *scope else {
+                continue;
+            };
+            let old = at(before, slot);
+            let Some(new) = at(after, slot) else {
+                built.gone.push(slot);
+                continue;
+            };
+            let (file, m) = (&after.models[new], &after.pmm.models[new]);
+            if let Some(old) = old {
+                let was = &before.models[old];
+                if was.shares(file) && before.pmm.models[old].path == m.path {
+                    continue;
+                }
+                if changes.deleted.contains(scope) || !same_bodies(slot, was, file) {
+                    built.gone.push(slot);
+                }
+            }
+            built
+                .meshes
+                .push((slot, scene::model_mesh(file, m, dir, access)?));
+            if old.is_none() || built.gone.contains(&slot) {
+                let mut model = pose_model(slot, file)?;
+                model.apply_pmm(m)?;
+                built.new.push(model);
+            }
+        }
+        let (was, now) = (Files::of(before), Files::of(after));
+        let replaced = |s: &Scope| matches!(s, Scope::Accessory(_));
+        if was.accessories != now.accessories || changes.deleted.iter().any(replaced) {
+            built.accessories = Some(Assets::load_accessories(after, dir));
+        }
+        // A file loaded again may be another one under the same path. One that the edit does not
+        // name stays as it is, also when it can no longer be read.
+        let loaded = |media| changes.loaded.contains(&media);
+        let (wave, new) = (&before.pmm.wave, &after.pmm.wave);
+        if loaded(Media::Wave) || (wave.enabled, &wave.path) != (new.enabled, &new.path) {
+            built.wave = Some(match new.enabled {
+                0 => None,
+                _ => {
+                    let load = || Wave::load(scene::resolve(dir, &new.path.text));
+                    let wave = access.of(Asset::Wave).enter(load);
+                    Some(Arc::new(
+                        wave.map_err(|e| format!("{}: {e}", new.path.text))?,
+                    ))
+                }
+            });
+        }
+        if loaded(Media::Movie) || was.movie != now.movie {
+            built.movie = Some(scene::movie(after, dir));
+        }
+        if loaded(Media::Picture) || was.picture != now.picture {
+            built.picture = Some(scene::picture(after, dir));
+        }
+        Ok(built)
+    }
+}
+
+fn pose_model(slot: u8, file: &ModelFile) -> Result<Model, String> {
+    match file {
+        ModelFile::Pmd(p) => Model::from_pmd(slot, p),
+        ModelFile::Pmx(p) => Model::from_pmx(slot, p),
+        ModelFile::Missing => Err("model file not found".into()),
+    }
+}
+
+/// Whether the pose and the physics read the same from both files: they read no English name, no
+/// material and no vertex. A [`Model`] has no equality of its own.
+fn same_bodies(slot: u8, a: &ModelFile, b: &ModelFile) -> bool {
+    match (pose_model(slot, a), pose_model(slot, b)) {
+        (Ok(a), Ok(b)) => format!("{a:?}") == format!("{b:?}"),
+        _ => false,
+    }
+}
+
+impl Editor {
+    /// Runs `steps` as one edit. On any [`Refused`] the document, the physics world and the
+    /// window are as they were.
+    pub fn transact<R>(
+        &mut self,
+        steps: impl FnOnce(&mut Tx) -> Result<R, String>,
+    ) -> Result<R, Refused> {
+        if self.playing() {
+            return Err(Refused::Busy);
+        }
+        let done = guarded(|| {
+            let bench = Bench::new(&self.doc).map_err(|e| e.to_string())?;
+            let mut tx = Tx {
+                bench,
+                dir: &self.dir,
+            };
+            let r = steps(&mut tx)?;
+            let (doc, changes) = tx.bench.finish().map_err(|e| e.to_string())?;
+            let built = Built::new(&self.doc, &doc, &changes, &self.dir)?;
+            Ok((r, doc, changes, built))
+        });
+        let (r, doc, changes, built) = done?;
+        if !changes.scopes.is_empty() {
+            self.commit(doc, &changes, built)?;
+        }
+        Ok(r)
+    }
+
+    /// Nothing here should fail any more. If it does, the restore may build the physics world
+    /// again, and then all hair starts anew.
+    fn commit(&mut self, doc: Document, changes: &Changes, built: Built) -> Result<(), Refused> {
+        let before = self.snapshot();
+        guarded(|| self.install(doc, changes, built)).or_else(|e| {
+            self.restore(before).map_err(Refused::Failed)?;
+            Err(e)
+        })
+    }
+
+    fn install(&mut self, doc: Document, changes: &Changes, built: Built) -> Result<(), String> {
+        let before = std::mem::replace(&mut self.doc, doc);
+        self.modified = true;
+        let objects =
+            !built.gone.is_empty() || !built.meshes.is_empty() || built.accessories.is_some();
+        for slot in &built.gone {
+            self.physics.remove_model(*slot)?;
+        }
+        let mut moved = changes.moved.clone();
+        for model in built.new {
+            // Those that hang on a new one settle with it, also when they are tied as before. One
+            // whose bodies alone are new stands where it stood.
+            if changes.deleted.contains(&Scope::Model(model.slot)) {
+                moved.push(model.slot);
+            }
+            self.physics.add_model(model)?;
+        }
+        if !built.gone.is_empty() || !built.meshes.is_empty() {
+            let slots = before.pmm.models.iter().map(|m| m.slot);
+            let old = std::mem::take(&mut self.assets.meshes);
+            let mut meshes: BTreeMap<u8, Mesh> = slots.zip(old).collect();
+            meshes.extend(built.meshes);
+            for m in &self.doc.pmm.models {
+                let mesh = meshes.remove(&m.slot).ok_or("a model without a mesh")?;
+                self.assets.meshes.push(mesh);
+            }
+        }
+        for source in &self.doc.pmm.models {
+            let models = &mut self.physics.scene.models;
+            let Some(m) = models.iter_mut().find(|m| m.slot == source.slot) else {
+                continue;
+            };
+            m.order = source.display_order;
+            if changes.shown.contains(&source.slot) {
+                m.apply_pmm(source)?;
+            } else if changes.scopes.contains(&Scope::Model(source.slot)) {
+                // The bones that the physics moves are not where the document has them.
+                m.apply_keys(source);
+            }
+        }
+        if let Some(accessories) = built.accessories {
+            self.assets.accessories = accessories;
+        }
+        if let Some(movie) = built.movie {
+            self.assets.movie = movie;
+        }
+        if let Some(picture) = built.picture {
+            self.assets.picture = picture;
+        }
+        if let Some(wave) = built.wave {
+            audio::stop();
+            self.wave = wave;
+        }
+        if objects {
+            self.mme.objects_changed(&self.doc);
+        }
+        self.assets.set_edge_scales(&self.doc);
+        let mode = self.doc.pmm.physics.playback_mode;
+        if mode != before.pmm.physics.playback_mode {
+            self.physics.set_physics_mode(mode)?;
+            if mode != 0 {
+                self.physics.reset();
+            }
+        }
+        let floor = self.doc.pmm.appearance.floor_visible;
+        if floor != before.pmm.appearance.floor_visible {
+            self.floor = floor != 0;
+            self.physics.set_floor_visible(self.floor)?;
+        }
+        let mut next = 0;
+        while let Some(&slot) = moved.get(next) {
+            next += 1;
+            for m in &self.physics.scene.models {
+                let mut selectors = m.selectors.iter();
+                if selectors.any(|s| s.linked_model == i32::from(slot)) && !moved.contains(&m.slot)
+                {
+                    moved.push(m.slot);
+                }
+            }
+        }
+        self.physics.reset_models(&moved);
+        self.refresh_camera();
+        Ok(())
+    }
+}
+
+/// `f` with a panic as [`Refused::Panicked`].
+fn guarded<R>(f: impl FnOnce() -> Result<R, String>) -> Result<R, Refused> {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(r) => r.map_err(Refused::Failed),
+        Err(p) => {
+            let text = p.downcast_ref::<String>().map(String::as_str);
+            let text = text.or_else(|| p.downcast_ref::<&str>().copied());
+            Err(Refused::Panicked(text.unwrap_or("a panic").into()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A failure in the middle of the commit, which no document is known to cause.
+    #[test]
+    fn a_commit_that_fails_brings_everything_back() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/rust");
+        let mut e = Editor::open(&dir.join("swing600.pmm")).unwrap();
+        e.pump(0).unwrap();
+        let (doc, bytes) = (format!("{:?}", e.doc), e.doc.save().unwrap());
+        let mut bench = Bench::new(&e.doc).unwrap();
+        let path = "chain8.pmx".to_string();
+        let data = read_model(&dir, &path).unwrap();
+        bench.load_model(path, data).unwrap();
+        let (new, changes) = bench.finish().unwrap();
+        let mut built = Built::new(&e.doc, &new, &changes, &dir).unwrap();
+        built.meshes[0].0 = 99;
+        let r = e.commit(new, &changes, built);
+        assert_eq!(r, Err(Refused::Failed("a model without a mesh".into())));
+        assert_eq!(format!("{:?}", e.doc), doc);
+        assert_eq!(e.doc.save().unwrap(), bytes);
+        assert!(!e.modified);
+        assert_eq!(e.physics.scene.models.len(), e.doc.pmm.models.len());
+        assert_eq!(e.assets.meshes.len(), e.doc.pmm.models.len());
+        e.pump(33).unwrap();
+    }
+}

@@ -1,6 +1,8 @@
 //! CPU-only asset loading through the same paths as the editor and frame dump.
 use mds_app::editor::Editor;
+use mds_app::transact::Refused;
 use mds_app::{file, mme, scene};
+use mds_doc::retarget::{Edit, Target};
 use mds_doc::{Command, Document, ModelFile};
 use mds_formats::path::{Access, Reason};
 use std::path::{Path, PathBuf};
@@ -520,6 +522,19 @@ fn each_model_keeps_the_access_it_was_loaded_with() {
         "only the person's model finds it: {errors:?}"
     );
     assert_eq!(outside(&access), ["texture.png"]);
+    // Nor does one that an edit puts in the place of the person's.
+    let mut other = Editor::open(&pmm).unwrap();
+    let slot = other.doc.pmm.models[0].slot;
+    let replace = access.enter(|| {
+        other.transact(|tx| {
+            tx.apply(Edit::new(Command::DeleteModel(slot)).unwrap())?;
+            tx.load_model("model.pmx".as_ref())
+        })
+    });
+    assert_eq!(replace, Ok(slot));
+    assert_eq!(outside(&access), ["texture.png"]);
+    assert_eq!(other.reload_textures(), []);
+    assert_eq!(outside(&access), ["texture.png"]);
     // Saving the agent's model elsewhere or deleting the person's does not free it.
     let slots: Vec<u8> = editor.doc.pmm.models.iter().map(|m| m.slot).collect();
     editor.apply(Command::DeleteModel(slots[0])).unwrap();
@@ -600,20 +615,22 @@ fn a_path_with_backslashes_is_found_in_the_folders_and_refused_outside() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The files an agent adds to a person's scene are the agent's for every later read.
-#[test]
-fn what_an_agent_adds_to_a_persons_scene_keeps_its_access() {
-    let dir = scratch("access-added");
-    reaching_project(&dir);
+/// [`reaching_project`] with more files in `out`, and a mesh in `in` whose texture is there.
+fn reaching_assets(dir: &Path) {
+    reaching_project(dir);
     let (inside, out) = (dir.join("in"), dir.join("out"));
     let movies = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mds-media/tests/fixtures/bgmovie");
     std::fs::copy(movies.join("mjpeg.avi"), out.join("movie.avi")).unwrap();
     let mesh = std::fs::read_to_string(fixtures().join("accessory/cube.x")).unwrap();
     let mesh = mesh.replace("cube.bmp", "../out/texture.png");
     std::fs::write(inside.join("mesh.x"), &mesh).unwrap();
+}
+
+/// Loads the asset `name` of [`reaching_assets`].
+fn load_asset(dir: &Path, name: &str) -> Command {
     let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
     let path = |name: &str| stored(&dir.join(name));
-    let load = |name: &str| match name {
+    match name {
         "mesh.x" => Command::LoadAccessory {
             path: path("in/mesh.x"),
             data: read("in/mesh.x"),
@@ -637,7 +654,16 @@ fn what_an_agent_adds_to_a_persons_scene_keeps_its_access() {
             data: read("out/tone.wav"),
         },
         _ => unreachable!(),
-    };
+    }
+}
+
+/// The files an agent adds to a person's scene are the agent's for every later read.
+#[test]
+fn what_an_agent_adds_to_a_persons_scene_keeps_its_access() {
+    let dir = scratch("access-added");
+    reaching_assets(&dir);
+    let inside = dir.join("in");
+    let load = |name: &str| load_asset(&dir, name);
     let agent = Access::within([&inside]).unwrap();
     for (name, refused, stays) in [
         ("mesh.x", "texture.png", false),
@@ -697,6 +723,65 @@ fn what_an_agent_adds_to_a_persons_scene_keeps_its_access() {
             assert_eq!(names(access), expected, "{name} in a new scene");
         }
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The same for an edit beside the person, whose own file of that name was there before.
+#[test]
+fn what_an_edit_of_an_agent_brings_keeps_its_access() {
+    let dir = scratch("access-edit");
+    reaching_assets(&dir);
+    let inside = dir.join("in");
+    let agent = Access::within([&inside]).unwrap();
+    let names = |access: &Access| {
+        let mut names = outside(access);
+        names.dedup();
+        names
+    };
+    let edit = |c: Command| Edit::new(c).unwrap();
+    let person = |name: &str| {
+        let mut editor = Editor::empty();
+        editor.doc.edit.viewport = Some(mds_app::viewport::media_viewport([0, 0, 640, 480]));
+        editor.apply(load_asset(&dir, name)).unwrap();
+        editor
+    };
+    let seen = |e: &Editor| {
+        e.with_stage([64, 48], &[[0.0; 2]], |_, s| {
+            (s.accessories.len(), s.movie.is_some(), s.picture.is_some())
+        })
+        .unwrap()
+    };
+    for (name, refused, left) in [
+        // Its texture alone is outside.
+        ("mesh.x", "texture.png", (1, false, false)),
+        ("cube.x", "cube.x", (0, false, false)),
+        ("movie.avi", "movie.avi", (0, false, false)),
+        ("picture.png", "picture.png", (0, false, false)),
+    ] {
+        let mut editor = person(name);
+        assert_ne!(seen(&editor), (0, false, false), "{name}");
+        let replace = agent.enter(|| {
+            editor.transact(|tx| {
+                if !tx.doc().pmm.accessories.is_empty() {
+                    tx.apply(edit(Command::DeleteAccessory(0)))?;
+                }
+                tx.apply(edit(load_asset(&dir, name)))
+            })
+        });
+        assert_eq!(replace, Ok(()), "{name}");
+        assert_eq!(names(&agent), [refused], "{name}");
+        assert_eq!(seen(&editor), left, "{name}");
+        // The person opens it again later.
+        Editor::new(editor.doc.clone(), Some(inside.join("scene.pmm"))).unwrap();
+        assert_eq!(names(&agent), [refused], "{name} again");
+    }
+    // Without its sound the edit is not whole.
+    let mut editor = person("tone.wav");
+    let wave = agent.enter(|| editor.transact(|tx| tx.apply(edit(load_asset(&dir, "tone.wav")))));
+    assert!(matches!(wave, Err(Refused::Failed(_))), "{wave:?}");
+    assert_eq!(names(&agent), ["tone.wav"]);
+    Editor::new(editor.doc.clone(), Some(inside.join("scene.pmm"))).unwrap();
+    assert!(outside(&agent).is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -797,6 +882,19 @@ fn a_file_name_an_agent_puts_in_a_persons_model_has_the_agents_access() {
     // The agent's name is the agent's, the rest of the model stays the person's.
     access.enter(|| doc.apply(toons("toon.bmp"))).unwrap();
     assert_eq!(read(&doc), ["own.bmp"]);
+    assert_eq!(outside(&access), ["toon.bmp"]);
+    // So it is when the edit runs beside the person.
+    let mut editor = Editor::new(person.clone(), Some(dir.join("scene.pmm"))).unwrap();
+    let slot = person.pmm.models[0].slot;
+    let named = access.enter(|| {
+        editor.transact(|tx| {
+            tx.at(Target::Model(slot), 0)?;
+            tx.apply(Edit::new(toons("toon.bmp")).unwrap())
+        })
+    });
+    assert_eq!(named, Ok(()));
+    assert_eq!(outside(&access), ["toon.bmp"]);
+    assert_eq!(read(&editor.doc), ["own.bmp"]);
     assert_eq!(outside(&access), ["toon.bmp"]);
     // A name the model has already shows the agent nothing new.
     access.enter(|| doc.apply(toons("own.bmp"))).unwrap();

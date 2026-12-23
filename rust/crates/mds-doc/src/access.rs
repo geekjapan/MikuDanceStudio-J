@@ -51,6 +51,19 @@ impl AssetAccess {
         self.textures.insert((model, texture), Access::current());
     }
 
+    /// `asset` comes from a copy of this document, `from`, with what it was loaded under there.
+    pub(crate) fn take(&mut self, asset: Asset, from: &AssetAccess) {
+        match from.loaded.get(&asset) {
+            Some(access) => self.loaded.insert(asset, access.clone()),
+            None => self.loaded.remove(&asset),
+        };
+        let own = |(slot, _): &(u8, String)| asset == Asset::Model(*slot);
+        self.textures.retain(|name, _| !own(name));
+        let textures = from.textures.iter().filter(|(name, _)| own(name));
+        let textures = textures.map(|(name, access)| (name.clone(), access.clone()));
+        self.textures.extend(textures);
+    }
+
     pub fn of(&self, asset: Asset) -> &Access {
         self.loaded.get(&asset).unwrap_or(&self.project)
     }

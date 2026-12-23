@@ -22,8 +22,8 @@
 //! Seeks and frame steps only move the keys and request a settle ([`PhysicsScene::seek`],
 //! [`PhysicsScene::step_frame`]); a backward seek keeps the world. The world is built again only
 //! when the set of models changes (open, new scene, a model load). The C++ adds the bodies of a
-//! loaded model to the world it has (`LoadModelFile`, `src/model/add_model.cpp`); `mds-physics`
-//! has no call for that yet, so a model load builds the world again.
+//! loaded model to the world it has (`LoadModelFile`, `src/model/add_model.cpp`); here only
+//! [`Editor::transact`] does.
 //!
 //! The C++ builds its one world at `WM_CREATE` (`SceneConstruct`, `src/window/ui_init.cpp:219`),
 //! and the first paint (`UpdateWindow`, `src/window/window_init.cpp:423`) spends the 1/60 s the
@@ -119,9 +119,9 @@ pub struct Editor {
     /// `SceneModified`: set by edits, cleared by load, save and new scene.
     pub modified: bool,
     /// The folder model paths resolve against.
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// The meshes, accessories and picture of the document's files.
-    assets: Assets,
+    pub(crate) assets: Assets,
     pub physics: PhysicsScene,
     /// How many times the physics world was built for this editor.
     pub physics_opens: usize,
@@ -156,7 +156,7 @@ pub struct Editor {
     /// `src/window/ui_init.cpp:219`) and keeps it across scene and model loads, and a PMM load
     /// leaves the ground alone (`pmm_load_v2.cpp:2366` only sets its deactivation time), so each
     /// new world here gets the last menu state again. On at start-up (`app_defaults.cpp:173`).
-    floor: bool,
+    pub(crate) floor: bool,
 }
 
 /// What [`Editor::restore`] comes back to: the document with its selection, clipboards and undo
@@ -515,7 +515,7 @@ impl Editor {
         self.apply(controls.into())
     }
 
-    fn refresh_camera(&mut self) {
+    pub(crate) fn refresh_camera(&mut self) {
         self.refresh_camera_while(self.camera_pass());
     }
 
@@ -1345,15 +1345,15 @@ fn same_pose(a: &Document, b: &Document) -> bool {
 /// The files a document names, and what those that [`Editor::restore`] has only the names of were
 /// allowed to read: when they change, the derived meshes are loaded again.
 #[derive(PartialEq)]
-struct Files {
+pub(crate) struct Files {
     models: Vec<(u8, String)>,
-    accessories: Vec<(u8, String, Access)>,
-    movie: (u32, String, Access),
-    picture: (u32, String, Access),
+    pub(crate) accessories: Vec<(u8, String, Access)>,
+    pub(crate) movie: (u32, String, Access),
+    pub(crate) picture: (u32, String, Access),
 }
 
 impl Files {
-    fn of(doc: &Document) -> Files {
+    pub(crate) fn of(doc: &Document) -> Files {
         let p = &doc.pmm;
         let access = |asset| doc.edit.access.of(asset).clone();
         Files {

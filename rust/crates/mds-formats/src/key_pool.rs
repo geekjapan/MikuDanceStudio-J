@@ -82,6 +82,45 @@ impl<K: Key> KeyPool<K> {
             .chain(own(&mut self.records).iter_mut().map(|(_, key)| key))
     }
 
+    /// Calls `each` with every record that `same` calls different, heads first, as this pool and
+    /// `other` hold it: `None` where a pool has no such record. Storage the two still share is
+    /// skipped.
+    pub fn differing<'a>(
+        &'a self,
+        other: &'a Self,
+        same: impl Fn(&K, &K) -> bool,
+        mut each: impl FnMut(u32, Option<&'a K>, Option<&'a K>),
+    ) {
+        let mut compare = |i: u32, a: Option<&'a K>, b: Option<&'a K>| {
+            if !matches!((a, b), (Some(a), Some(b)) if same(a, b)) {
+                each(i, a, b);
+            }
+        };
+        if !Arc::ptr_eq(&self.heads, &other.heads) {
+            for i in 0..self.heads.len().max(other.heads.len()) {
+                compare(i as u32, self.heads.get(i), other.heads.get(i));
+            }
+        }
+        if Arc::ptr_eq(&self.records, &other.records) {
+            return;
+        }
+        let (mut a, mut b) = (&self.records[..], &other.records[..]);
+        while let Some(i) = [a.first(), b.first()]
+            .into_iter()
+            .flatten()
+            .map(|r| r.0)
+            .min()
+        {
+            let take = |from: &mut &'a [(u32, K)]| {
+                let (first, rest) = from.split_first().filter(|(r, _)| r.0 == i)?;
+                *from = rest;
+                Some(&first.1)
+            };
+            let (now, was) = (take(&mut a), take(&mut b));
+            compare(i, now, was);
+        }
+    }
+
     fn first_free(&self) -> u32 {
         self.heads.len() as u32
     }
@@ -286,6 +325,32 @@ mod tests {
         p.insert(4, K(20, 2, 0)).unwrap();
         p.insert(5, K(0, 0, 0)).unwrap();
         p
+    }
+
+    #[test]
+    fn differing_lists_changed_new_and_removed_records() {
+        let was = pool();
+        let mut now = was.clone();
+        now.heads_mut()[1].2 = 5;
+        now.remove(2);
+        now.get_mut(4).unwrap().0 = 25;
+        now.insert(7, K(30, 0, 0)).unwrap();
+        let mut found = Vec::new();
+        now.differing(&was, K::eq, |i, a, b| {
+            found.push((i, a.map(|k| k.0), b.map(|k| k.0)));
+        });
+        let expected = [
+            (1, Some(0), Some(0)),
+            (2, None, Some(10)),
+            (4, Some(25), Some(20)),
+            (7, Some(30), None),
+        ];
+        assert_eq!(found, expected);
+        was.differing(
+            &was.clone(),
+            |_, _| false,
+            |i, _, _| panic!("{i} is shared"),
+        );
     }
 
     #[test]

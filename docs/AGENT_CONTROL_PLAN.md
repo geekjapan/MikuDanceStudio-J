@@ -261,9 +261,9 @@ fn on<R>(&mut self, at: At, f: impl FnOnce(&mut Document) -> Result<R, OpError>)
 | `ask_human` | `PATH_DENIED` `OVERWRITE_DENIED` `DISCARD_DENIED` `DEVICE_DENIED` |
 | `never` | `NO_GPU` `NO_EFFECTS` `LIVE_ONLY` `HEADLESS_ONLY` `INTERNAL` |
 
-- 引数の誤りは、何も実行する前に、最大 20 件まとめて返す。
+- 引数の誤りは、何も実行する前に、最大 20 件まとめて返す。残りは件数だけを `more_errors` に入れる。
 - 素材の名前や元のエラー文は `message` に混ぜず、`got`、`candidates`、`detail` にだけ入れる。素材に書かれた文を指示として読ませないため。
-- CLI の終了コードは、0 成功、1 内部か入出力、2 引数、3 状態、4 許可、5 環境。
+- CLI の終了コードは、0 成功、1 内部か入出力、2 引数、3 状態、4 許可、5 環境。`fix_args` のうち `FILE` と `UNSUPPORTED_FILE` は 1、`NEEDS_CONFIRMATION` と `UNREGISTERED_EDITS` は 3。
 
 ### 3.8 GUI とわざと変える動作
 
@@ -326,12 +326,12 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 ### AC-01 引数の型、検査、JSON Schema、エラー
 
 - [ ] 依存: なし。
-- [ ] ファイル: 新規 `mds-agent/{Cargo.toml,src/lib.rs,src/args.rs,src/spec.rs,src/error.rs,tests/schema.rs}`、`rust/Cargo.lock`、`.github/workflows/ci.yml`
-- [ ] 変更: `args!` マクロで引数を 1 回だけ宣言し、検査、Schema、1 行の書式、エラー文を作る。`Vec3`、`Frame`（0〜9,999,999）、`Track`、`Select`、`KeyValue` など、一覧の「型」を定義する。
+- [ ] ファイル: 新規 `mds-agent/{Cargo.toml,src/lib.rs,src/args.rs,src/spec.rs,src/error.rs,tests/schema.rs,tests/schema_check.py,examples/check.rs}`、`rust/Cargo.lock`、`.github/workflows/ci.yml`
+- [ ] 変更: `args!` マクロで引数を 1 回だけ宣言し、検査、Schema、1 行の書式、エラー文を作る。`Vec3`、`Frame`（0〜9,999,999）、`Track`、`Select`、`KeyValue` など、一覧の「型」のうち引数に使うものを定義する。応答だけの型は、それを返す PR が作る。`keys.set` の引数は、`keys` の項目が `track` の種類で決まるため、`KeysSet` としてここに置く。
 - [ ] 見える結果: 誤った項目名に、場所と近い名前を返す。
-- [ ] 単体: 全型の往復、NaN、範囲、未知の引数。**全型の Schema を Draft 2020-12 で検査し（CI だけで使う Python の `jsonschema`）、Schema と読取りの判定が一致する**（試作では null を許す型の Schema が壊れていた）。2.4 MB の誤った入力でも、返すエラーは 20 件まで。
+- [ ] 単体: 全型の往復、NaN、範囲、未知の引数。**全型の Schema を Draft 2020-12 で検査し（CI だけで使う Python の `jsonschema`）、Schema と読取りの判定が一致する**（試作では null を許す型の Schema が壊れていた）。Schema で書けない「from は to 以下」だけは、読取りの方が厳しい。2.4 MB の誤った入力でも、返すエラーは 20 件まで。範囲、条件、必須の項目は、一覧の「型」から書き写した受ける値と断る値でも確かめる。宣言を誤ると Schema と読取りが同じように誤り、突き合わせでは見つからないため。
 - [ ] 実地: 例のプログラムで `keys.set` に誤りを 4 か所入れ、4 件とも場所付きで返る。
-- [ ] 性能: `mds-app` の配布物の依存に外部パッケージが増えたら不合格。2.4 MB の誤った入力の検査が 1 秒超なら不合格。
+- [ ] 性能: `mds-app` の配布物の依存に外部パッケージが増えたら不合格。2.4 MB の誤った入力の検査が 1 秒超なら不合格。1 操作に誤りを詰めた入力と、誤った操作を大量に並べた入力の両方で測る。
 
 ### AC-02 JSON-RPC、MCP の 6 ツール、子プロセスの監視
 
@@ -419,7 +419,7 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 - [ ] ファイル: 新規 `agent/{mod,session,handles,cli}.rs`、新規 `agent/read/*.rs`、新規 `app/tests/agent_coverage.rs`、新規 `app/tests/agent_cases/*.rs`、`app/src/main.rs`（分岐 1 つ）、`app/src/ui/timeline.rs`（キーの走査の切り出し）
 - [ ] 変更: `Session::call` と操作表を作り、一覧の AC-10 の操作をつなぐ。新規の場面は必ず `NewScene` を通す。`Editor::empty()` のままだとモデルが黒く写る [実測]。`pose.get` は `edited`、`keyed`、`displayed` を区別し、読むために物理を進めない。
 - [ ] 見える結果: エージェントが PMM の中身を調べられる。
-- [ ] 単体: ゲート A〜I を `PENDING` 付きで動かす。同名と 19 バイトで切れた名前。この PR には編集がないので、版は開くたびに 1 つ進むだけにする。
+- [ ] 単体: ゲート A〜I を `PENDING` 付きで動かす。全操作の Schema と書式を、1 つの `Types` を共有して作る（既定値の誤り、条件の語の誤り、別の型との同名があると、そこで試験が止まる）。同名と 19 バイトで切れた名前。この PR には編集がないので、版は開くたびに 1 つ進むだけにする。
 - [ ] 実地: `swing600.pmm` の複製を CLI、MCP、API で読み、結果が同じで、複製の SHA-256 が変わらない。Claude Code と Codex で各 1 回読む。`run` に読取りを 2 段書き、結果が 2 行出る。
 - [ ] 性能: 起動から最初の結果まで 2 秒超、`project.get` の応答が 2,000 文字超、600 ボーン・6 万キーで 1 応答 40,000 文字超なら不合格。
 

@@ -15,7 +15,8 @@
 | `Vec3` / `Quat` / `Color` | 数値 3 個 / x, y, z, w / R, G, B（0〜1）。NaN と無限大は拒否 |
 | `Model` / `Acc` | `"m1"`、読込時の別名 `as`、一意な名前のどれか。1 体だけのとき `model` は省略可 |
 | `Bone` / `Morph` | 名前か `"#12"`。同名が複数あれば `AMBIGUOUS` と候補を返す |
-| `ReadPath` / `WritePath` | 許可フォルダー内の絶対パス |
+| `real` | 有限の数値。±3.4e38（`f32` の範囲）まで |
+| `ReadPath` / `WritePath` | 許可フォルダー内の、動いている OS での絶対パス。Linux と macOS に `C:\…` を渡すと BAD_ARGS |
 
 編集の操作はすべて `{changed:bool, warnings:[Warning]}` も返す。
 
@@ -1774,7 +1775,7 @@ interop.convert(input:ReadPath, output:WritePath, scale?:real[0.000001..1000]=0.
 | `Size` | [int[1..8192], int[1..8192]]。幅、高さ。GPU の上限も検査する |
 | `TimelineScroll` | {track?:Track, model?:Model, first_frame?:int[0..9999999]}。track は一番上に、first_frame は一番左に出す |
 | `ToonFile` | {slot:int[1..10], file:str\|null} — file は PMD と同じフォルダーからの相対名(Shift-JIS 99 バイトまで)。null は既定の toonNN.bmp に戻す |
-| `Track` | "camera"\|"light"\|"shadow"\|"gravity"\|"display"\|"bone:<Bone>"\|"morph:<Morph>"\|"accessory:<Acc>"。display(表示・IK・外部親), bone, morph はモデルの系列で、操作の model が指すモデルに属する。残りは場面の系列で、場面の系列だけを指すのに model を渡すと BAD_ARGS。 |
+| `Track` | "camera"\|"light"\|"shadow"\|"gravity"\|"display"\|"bone:<Bone>"\|"morph:<Morph>"\|"accessory:<Acc>"。display(表示・IK・外部親), bone, morph はモデルの系列で、操作の model が指すモデルに属する。残りは場面の系列で、場面の系列だけを指すのに model を渡すと BAD_ARGS。`@` で始まる名前と `*` を含む名前は、`TrackGlob` と紛れるため、ボーンとモーフは「#番号」、アクセサリは「a1」のような ID で指す。名前で書くと BAD_ARGS。 |
 | `TrackGlob` | "bone:<型>"\|"morph:<型>"\|"accessory:<型>"。<型> は * を含む名前(例 "bone:右*")、または集合名。ボーンの集合: @physics(剛体付き) @root(親なし) @unregistered(現在値がキーの評価値と違う) @operable(画面の全選択と同じ、kind 0〜6 と軸固定)。表情の集合: @eyebrow @eye @lip @other(モデルの分類 panel 1〜4)、@vertex @bone @uv(PMX の表情の種類 1・2・3。PMD は種類を持たず一致しない)。名前自体が @ で始まる、または * を含むときは "bone:#12" を使う。PMD の表情 0 番(base)は型に一致しない。1 件も一致しない型は NOT_FOUND。 |
 | `Translation` | {delta:Vec3, space?:local\|global\|view=global, view_deg?:Vec3} — MMD 単位。local は pivot のローカル軸。view は x=画面の右、y=画面の上で、z は 0 だけ。view_deg は space=view のとき必須、ほかでは誤り |
 | `Vec3Part` | [real\|null, real\|null, real\|null]。X, Y, Z の順。null の軸は変えない。新しく作るものでは初期値 |

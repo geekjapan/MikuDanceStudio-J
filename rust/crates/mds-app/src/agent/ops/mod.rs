@@ -1,0 +1,125 @@
+//! The operations that change the scene or write files. Each family has a file with its operations
+//! and their table `OPS`; [`FAMILIES`] is all there is to add besides the file.
+//!
+//! An operation is one of three:
+//!
+//! * [`Step`]: it may stand beside others in one edit, which is done whole or not at all. It works
+//!   on a [`Draft`] and names its target and frame itself.
+//! * [`Alone`]: it replaces the scene, goes back in the history or runs something. It works on the
+//!   editor itself.
+//! * [`Export`]: it writes files. It says beforehand which ones.
+
+mod history;
+mod project;
+#[cfg(test)]
+pub(super) mod trial;
+
+pub(super) const FAMILIES: &[&[Op]] = &[
+    history::OPS,
+    project::OPS,
+    #[cfg(test)]
+    trial::OPS,
+];
+
+use super::edit::{Draft, Stage};
+use super::export::{Output, Plan};
+use super::handles::Handles;
+use super::{Answer, Fail, Op, Prepared, When};
+use mds_agent::args::{self, Arg, Types};
+use mds_agent::rpc::Verb;
+use serde_json::Value;
+
+pub(super) use project::{Mismatch, MissingModel};
+
+/// An operation that others may stand beside. `changed` and `warnings` come into its result from
+/// what it did to the [`Draft`].
+trait Step: Arg<Out = Self> + Sized + 'static {
+    const NAME: &'static str;
+    /// As in `docs/AGENT_CONTROL_OPERATIONS.md`.
+    const RETURNS: &'static str;
+    /// Adds the named types in `RETURNS`; [`shared!`](super::read::shared) adds those of
+    /// [`mds_agent::spec`].
+    fn outputs(_: &mut Types) {}
+    fn step(self, draft: &mut Draft) -> Result<Value, Fail>;
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the first such operations are those of AC-12")
+)]
+const fn step<T: Step>() -> Op {
+    Op {
+        name: T::NAME,
+        verb: Verb::Edit,
+        returns: T::RETURNS,
+        outputs: T::outputs,
+        schema: T::schema,
+        usage: |types| args::usage::<T>(T::NAME, types),
+        when: When::Stopped,
+        prepare: |v, at, errors| {
+            let args = args::read::<T>(T::NAME, v, at, errors)?;
+            Some(Prepared::Step(Box::new(move |draft| args.step(draft))))
+        },
+    }
+}
+
+/// An operation that is the only one of its edit.
+trait Alone: Arg<Out = Self> + Sized + 'static {
+    const NAME: &'static str;
+    const RETURNS: &'static str;
+    const WHEN: When = When::Stopped;
+    /// It brings another scene, so it works without one, too.
+    const OPENS: bool = false;
+    fn outputs(_: &mut Types) {}
+    /// Its result has `changed`. With [`Stage::is_dry`] it only finds out what it would do.
+    fn run(self, stage: &mut Stage) -> Result<Value, Fail>;
+}
+
+/// An [`Alone`] with its arguments.
+pub(super) struct Single {
+    pub opens: bool,
+    pub run: Box<dyn FnOnce(&mut Stage) -> Answer>,
+}
+
+const fn alone<T: Alone>() -> Op {
+    Op {
+        name: T::NAME,
+        verb: Verb::Edit,
+        returns: T::RETURNS,
+        outputs: T::outputs,
+        schema: T::schema,
+        usage: |types| args::usage::<T>(T::NAME, types),
+        when: T::WHEN,
+        prepare: |v, at, errors| {
+            let args = args::read::<T>(T::NAME, v, at, errors)?;
+            Some(Prepared::Alone(Single {
+                opens: T::OPENS,
+                run: Box::new(move |stage| args.run(stage)),
+            }))
+        },
+    }
+}
+
+trait Export: Arg<Out = Self> + Sized + 'static {
+    const NAME: &'static str;
+    const RETURNS: &'static str;
+    fn outputs(_: &mut Types) {}
+    /// The files that it will write and how. Nothing is written yet.
+    fn plan(self, plan: &Plan) -> Result<Output, Fail>;
+}
+
+const fn export<T: Export>() -> Op {
+    Op {
+        name: T::NAME,
+        verb: Verb::Export,
+        returns: T::RETURNS,
+        outputs: T::outputs,
+        schema: T::schema,
+        usage: |types| args::usage::<T>(T::NAME, types),
+        when: When::Stopped,
+        prepare: |v, at, errors| {
+            let args = args::read::<T>(T::NAME, v, at, errors)?;
+            Some(Prepared::Write(Box::new(move |plan| args.plan(plan))))
+        },
+    }
+}

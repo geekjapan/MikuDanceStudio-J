@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help` は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -35,7 +35,10 @@
 - 1 回の応答は 40,000 文字まで。一覧は途中で切って `next` を返す。まとめた読取りは、前の結果が残した分を使う。一覧でない部分も入りきらないときは `LIMIT` で、分けて読む。
 - 応答のパスは文字列。UTF-8 でない名前（Linux で開いた Shift_JIS のフォルダーなど）は、読めない所を `�` で示す。その文字列を引数にしても開けないので、`--project` とカレントフォルダーで渡す。
 - PMM のモデルが許可フォルダーの外にあると、場面は開かず、`PATH_DENIED` の `detail` にそのパスを返す。許可フォルダーの中にモデルがないだけなら `FILE` で、`detail` は PMM に書かれた名前になる。古い版（0001）の PMM は最初に読めないモデルで解析が止まるので、`detail` もその 1 件だけになる。
-- `read` の応答は `base` を返す。`edit` に渡すと、その時点まで読んだものとして競合を調べる。別の画面の `base` は `CONFLICT` になる。
+- `read` の応答は `base` を返す。`edit` に渡すと、その時点まで読んだものとして競合を調べる。別の画面の `base` は `CONFLICT` になる。省くと、接続した時点と、その後の自分の編集までを読んだものとする。`read` をしただけでは進まないので、人の変更を読んだ後の編集には、その応答の `base` を渡す。
+- `edit` の応答は `{ok, applied, revision, base, results:[…]}`。`dry_run:true` では `applied` が false で、`results` は実行したときと同じ形になり、場面、版、番号は変わらない。`preview` は AC-13 までは `BAD_ARGS`。
+- `export` の応答は `{ok, applied, base, results:[…]}`。全操作の出力先を、書く前に調べる。置き換えたファイルがあれば、その結果に前の内容の場所 `backups:[str]` が付く。書き始めた後に 1 つが失敗するか異常終了すると `ok:false` と `errors` に、書き終えた分の `results` と `applied:true` を添える。
+- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
 - 現在フレームに未登録の値があるとき、そのフレームは移動せずに `settled` で描き、応答に書く。
 
@@ -96,7 +99,7 @@ project.new(discard_unsaved?:bool=false)
 → {discarded:{unsaved:bool,model_files:[Model]}|null}
 ```
 
-注記: Command::NewScene(mds-doc/src/lib.rs:355)。1 回の edit に単独で置く。GUI は未変更でも必ず確認するが(ui/file.rs:474)、ここでは未保存があるときだけ NEEDS_CONFIRMATION。拡張編集したモデルの未保存も数える(GUI の新規・開くは数えない)。罠: Editor.path は消えず、続く保存が前の PMM を上書きするので、エージェント側で path を空にする。以前の状態へは history.restore で戻せる。 起動中の画面に接続しているときの discard_unsaved:true は、画面を --allow-discard 付きで起動していなければ DISCARD_DENIED。
+注記: Command::NewScene(mds-doc/src/lib.rs:355)。1 回の edit に単独で置く。GUI は未変更でも必ず確認するが(ui/file.rs:474)、ここでは未保存があるときだけ NEEDS_CONFIRMATION。拡張編集したモデルの未保存も数える(GUI の新規・開くは数えない)。罠: Editor.path は消えず、続く保存が前の PMM を上書きするので、エージェント側で path を空にする。以前の状態へは history.restore で、保存先と一緒に戻せる。 起動中の画面に接続しているときの discard_unsaved:true は、画面を --allow-discard 付きで起動していなければ DISCARD_DENIED。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -111,7 +114,7 @@ project.open(path:ReadPath, discard_unsaved?:bool=false, missing_model?:error|sk
 → {models:[{slot:int,model:Model|null,name:str,action:loaded|replaced|fitted|skipped}], dropped_tracks:[{model:Model,tracks:[Track],keys:int}], missing_files:[{kind:accessory|wave|movie|picture|effect|texture,file:str}], blocked:[str], frame:Frame, last_frame:Frame}
 ```
 
-注記: 1 回の edit に単独で置く。models[].slot は PMM に書かれた番号で、file.inspect の models か、失敗したときの一覧から取る。モデルごとの指定が missing_model / mismatch より優先する。file は元のファイルがあっても使い、その代わりのファイルも不一致なら mismatch か action に従う(GUI の AnotherFile が続けて尋ねるのと同じ)。GUI の二つの質問(Locate/Skip/Abort と Fit/AnotherFile/Skip/Abort)は egui メモリの Pending で進む(ui/file/project.rs:128)。ここでは答えを先に受け、足りなければ全モデル分をまとめて {slot, name, stored_path, reason:"missing"|"unreadable"|"mismatch", bones:{only_in_pmm,only_in_file}, morphs:{…}} で返し、開いている場面は変えない。Abort は missing_model/mismatch の "error"。不一致は骨名かモーフ名の並びの違い(mds-doc/src/fit_model.rs:33)。fit は同名の系列だけを移し、残りを捨てる(同:37)ので dropped_tracks で返す。GUI はファイルがあっても壊れているか未対応の PMX なら「見つからない」と同じ質問を出す(project.rs:163 の .ok())。ここでは unreadable で区別し、扱いは missing_model に従う。古い v1 の PMM は PMD がないと読み進められないため skip できず、file が要る(project.rs:42、mds-formats/src/pmm_v1.rs:199)。このときの一覧は 1 体ずつになる。罠: egui なしの経路は最初の欠損で全体が失敗し、数が同じで名前が違うモデルは黙って通る(project.rs:66)ため使わない。開いた後は viewport と max_texture_size を設定し直す。GUI の取消履歴は消えるが、エージェントが開いた場合は history.restore で前の場面へ戻せる。人が後で少しでも変えていれば CONFLICT。 起動中の画面に接続しているときの discard_unsaved:true は、画面を --allow-discard 付きで起動していなければ DISCARD_DENIED。
+注記: 1 回の edit に単独で置く。models[].slot は PMM に書かれた番号で、file.inspect の models か、失敗したときの一覧から取る。モデルごとの指定が missing_model / mismatch より優先する。file は元のファイルがあっても使い、その代わりのファイルも不一致なら mismatch か action に従う(GUI の AnotherFile が続けて尋ねるのと同じ)。GUI の二つの質問(Locate/Skip/Abort と Fit/AnotherFile/Skip/Abort)は egui メモリの Pending で進む(ui/file/project.rs:128)。ここでは答えを先に受け、足りなければ全モデル分を、エラーの detail に JSON の一覧 [{slot, name, stored_path, file?, reason:"missing"|"unreadable"|"mismatch", bones:{only_in_pmm,only_in_file}, morphs:{…}}] でまとめて返し、開いている場面は変えない。名前は 1 種類につき 20 個まで(モデルが多ければさらに減る)で、並びだけが違うときは両方とも空になる。読取り範囲の外にあるモデルは PATH_DENIED で、detail はそのパス。Abort は missing_model/mismatch の "error"。不一致は骨名かモーフ名の並びの違い(mds-doc/src/fit_model.rs:33)。fit は同名の系列だけを移し、残りを捨てる(同:37)ので dropped_tracks で返す。GUI はファイルがあっても壊れているか未対応の PMX なら「見つからない」と同じ質問を出す(project.rs:163 の .ok())。ここでは unreadable で区別し、扱いは missing_model に従う。古い v1 の PMM は PMD がないと読み進められないため skip できず、file が要る(project.rs:42、mds-formats/src/pmm_v1.rs:199)。このときの一覧は 1 体ずつになる。v1 で見つかったモデルは、file を渡しても替えない。罠: egui なしの経路は最初の欠損で全体が失敗し、数が同じで名前が違うモデルは黙って通るため使わない。起動引数の --project はこの経路のままで、欠けたモデルがあれば FILE、数が同じで名前が違うモデルは開く。応答の一覧は合わせて 36,000 文字まで。dropped_tracks の系列名は全モデルの合計で、missing_files と blocked はそれぞれ 100 件までで、切ったときは TRUNCATED で全部の件数を知らせる。開いた後は viewport と max_texture_size を設定し直す。GUI の取消履歴は消えるが、エージェントが開いた場合は history.restore で前の場面へ戻せる。人が後で少しでも変えていれば CONFLICT。 起動中の画面に接続しているときの discard_unsaved:true は、画面を --allow-discard 付きで起動していなければ DISCARD_DENIED。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -128,7 +131,7 @@ project.save(path?:WritePath, overwrite?:bool=false)
 → {written:[WritePath], path:WritePath, unsaved_model_files:[Model]}
 ```
 
-注記: Editor::save / save_as(mds-app/src/editor.rs:1011, 1019)。拡張子がなければ .pmm を付ける。GUI の Ctrl+S と同じ上書きは、path を省いて overwrite:true を渡す。project.new の後や一度も保存していない場面で path を省くと BAD_ARGS(GUI は名前を付けて保存へ移る)。effect.set の auto_save_mapping が有効なら隣に .emm も書く。GUI は .emm の失敗をログにしか残さないが、ここでは警告で返す。path を渡すと以後の保存先も変わる。素材の相対パスの基準 Editor.dir は変わらない。拡張編集したモデル(英名・トゥーン・剛体)は PMM に入らず、model.save が要る。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
+注記: Editor::save / save_as(mds-app/src/editor.rs:1011, 1019)。渡した path に拡張子がなければ .pmm を付ける。省いたときは、開いたファイルの名前のまま書く。GUI の Ctrl+S と同じ上書きは、path を省いて overwrite:true を渡す。project.new の後や一度も保存していない場面で path を省くと BAD_ARGS(GUI は名前を付けて保存へ移る)。effect.set の auto_save_mapping が有効なら隣に .emm も書く。GUI は .emm の失敗をログにしか残さないが、ここでは PMM と .emm の両方を書くか、どちらも書かないかにする。path を渡すと以後の保存先も変わる。素材の相対パスの基準 Editor.dir は変わらず、新しい場所から見つからなくなる素材は NOT_BESIDE で知らせる。拡張編集したモデル(英名・トゥーン・剛体)は PMM に入らず、model.save が要る。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -161,7 +164,7 @@ app.quit(discard_unsaved?:bool=false)
 → {closing:bool}
 ```
 
-注記: 1 回の edit に単独で置く。未保存の場面か、保存していない拡張編集モデルがあれば NEEDS_CONFIRMATION(GUI は後者を先に尋ねる。ui/file.rs:349)。enhanced_model_dirty は立てる処理しかなく、model.save の後も消えないため、model.save で保存済みかはエージェント側で記録して判定する。GUI では ViewportCommand::Close を送るが、rfd の確認画面が UI スレッドを止めるので確認だけ通さない。仕事の実行中は RECORDING で拒否し、job の取消を促す。 起動中の画面に接続しているときの discard_unsaved:true は、画面を --allow-discard 付きで起動していなければ DISCARD_DENIED。
+注記: 1 回の edit に単独で置く。未保存の場面か、保存していない拡張編集モデルがあれば NEEDS_CONFIRMATION(GUI は後者を先に尋ねる。ui/file.rs:349)。enhanced_model_dirty は立てる処理しかなく、model.save の後も消えないため、model.save で保存済みかはエージェント側で記録して判定する。GUI では ViewportCommand::Close を送るが、rfd の確認画面が UI スレッドを止めるので確認だけ通さない。仕事の実行中は RECORDING で拒否し、job の取消を促す。CLI の api は応答の後に終わる。MCP は接続を保ち、次の呼出しが一度 SESSION_LOST になる。 起動中の画面に接続しているときの discard_unsaved:true は、画面を --allow-discard 付きで起動していなければ DISCARD_DENIED。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -192,7 +195,7 @@ history.undo(model?:Model, steps?:int[1..30]=1)
 → {changed:bool, undone:int, frame:Frame, can_undo:bool, can_redo:bool}
 ```
 
-注記: Command::Undo(mds-doc/src/lib.rs:1906)。Ctrl+Z と同じ undo_dirty で可否を決める。ボタン用の UndoButton はフレーム移動の後に可否がずれる(同:1297)ので使わない。モデルごとに 30 段で、ボーンの姿勢とキーだけが対象。モーフ、表示、カメラ、アクセサリ、読込みは戻らない。直前の編集をまとめて戻すなら history.restore。戻すものがなければ失敗ではなく changed:false。 対象のモデルを人が後から変えていれば CONFLICT。履歴に載るので history.restore でも戻せる。
+注記: Command::Undo(mds-doc/src/lib.rs:1906)。Ctrl+Z と同じ undo_dirty で可否を決める。ボタン用の UndoButton はフレーム移動の後に可否がずれる(同:1297)ので使わない。モデルごとに 30 段で、ボーンの姿勢とキーだけが対象。モーフ、表示、カメラ、アクセサリ、読込みは戻らない。直前の編集をまとめて戻すなら history.restore。戻すものがなければ失敗ではなく changed:false。steps に足りなければ、ある分だけ戻して undone に数を返す。 対象のモデルを人が後から変えていれば CONFLICT。履歴に載るので history.restore でも戻せる。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -222,7 +225,7 @@ history.restore(revision:int)
 → {changed:bool, revision:int, restored:int, frame:Frame}
 ```
 
-注記: GUI に対応する行はない。edit 1 回が 1 単位で、最大 32 件かつ 256 MiB。戻すこと自体も履歴に積むので、戻す前の revision を指定すればやり直せる。edit が変えた値のどれかが、編集直後の内容と違っていれば CONFLICT で、何も戻さない。無関係な値への人の編集は残る。人がフレームを移すか登録して消えた画面上の値と、別のモデルに替わった番号は飛ばす。人が窓から別の PMM を開くと、それより前へは戻せない。書き出したファイルと、物理の揺れの途中は戻らない。
+注記: GUI に対応する行はない。edit 1 回が 1 単位で、最大 32 件かつ 256 MiB。戻すこと自体も履歴に積むので、戻す前の revision を指定すればやり直せる。edit が変えた値のどれかが、編集直後の内容と違っていれば CONFLICT で、何も戻さない。無関係な値への人の編集は残る。人がフレームを移すか登録して消えた画面上の値と、別のモデルに替わった番号は飛ばす。フレームを動かしたのが history.undo と history.redo だけなら、フレームも戻る。project.new と project.open より前へ戻すときは、入れ替えた後に人かほかの接続が少しでも変えていれば CONFLICT で、入れ替える前の人の編集は残る。入れ替えた後に、前の場面のファイルへ別の場面を保存していれば、戻った場面は未保存になる。人が窓から別の PMM を開くと、それより前へは戻せない。書き出したファイルと、物理の揺れの途中は戻らない。
 
 ### `history.list`
 
@@ -233,7 +236,7 @@ history.list(limit?:int[1..32]=10)
 → {revision:int, checkpoints:[{revision:int,ops:[str],by:agent|human}], models:[{model:Model,can_undo:bool,can_redo:bool}]}
 ```
 
-注記: GUI に対応する行はない。人の編集は checkpoint を持たないので、by:"human" は境目を示すだけで restore の対象にならない。Document::history_enabled は選択中のモデルしか見ない(mds-doc/src/lib.rs:1297)ため、edit.models[].history を直接読む。
+注記: GUI に対応する行はない。by:"human" は、エージェントの edit で始まらない版(最初の場面か、人が変えた後)で、ops は空。その revision を restore に渡すと、その後のエージェントの編集だけが戻り、人の変更は残る。Document::history_enabled は選択中のモデルしか見ない(mds-doc/src/lib.rs:1297)ため、edit.models[].history を直接読む。
 
 ### `render.size`
 

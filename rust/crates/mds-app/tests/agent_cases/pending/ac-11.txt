@@ -1,8 +1,0 @@
-project.new
-project.open
-project.save
-app.quit
-history.undo
-history.redo
-history.restore
-history.list

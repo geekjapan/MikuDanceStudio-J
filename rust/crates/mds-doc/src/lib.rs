@@ -1336,6 +1336,24 @@ impl Document {
         }
     }
 
+    /// One undo of model `i`, or one redo, in model mode.
+    pub(crate) fn step_history(&mut self, i: usize, undo: bool) {
+        let h = &mut self.edit.models[i].history;
+        let m = &mut self.pmm.models[i];
+        let to = if undo { h.undo(m) } else { h.redo(m) };
+        if let Some(f) = to {
+            self.pmm.timeline.current_frame = f as i32;
+        }
+        let visit = self.edit.models[i].history.visit(undo);
+        self.edit.models[i].visit = visit.unwrap_or_else(|| self.edit.next_visit());
+        // `RedoKeyframeEdit` seeks unless the entry it redid is a pose.
+        let h = &self.edit.models[i].history;
+        use history::Entry::{BonePose, Pose};
+        if !undo && !matches!(h.undo[h.cursor], BonePose(_) | Pose { .. }) {
+            self.seek(i);
+        }
+    }
+
     fn active_model(&self) -> Result<usize, Error> {
         self.active().ok_or(not("no model in the selected slot"))
     }
@@ -1954,20 +1972,7 @@ impl Document {
                         "nothing to redo"
                     }));
                 }
-                let h = &mut self.edit.models[i].history;
-                let m = &mut self.pmm.models[i];
-                let to = if undo { h.undo(m) } else { h.redo(m) };
-                if let Some(f) = to {
-                    self.pmm.timeline.current_frame = f as i32;
-                }
-                let visit = self.edit.models[i].history.visit(undo);
-                self.edit.models[i].visit = visit.unwrap_or_else(|| self.edit.next_visit());
-                // `RedoKeyframeEdit` seeks unless the entry it redid is a pose.
-                let h = &self.edit.models[i].history;
-                use history::Entry::{BonePose, Pose};
-                if !undo && !matches!(h.undo[h.cursor], BonePose(_) | Pose { .. }) {
-                    self.refresh_context();
-                }
+                self.step_history(i, undo);
             }
             Command::LoadMotion(data) => {
                 let vmd =

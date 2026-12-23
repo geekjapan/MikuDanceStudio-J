@@ -10,6 +10,7 @@
 //! * [`orders`]: what the person and the agents do between such an edit and the way back.
 //! * [`random`]: many orders of all of that.
 //! * [`rings`]: what the person can still undo and redo after the way back.
+//! * [`turning`]: an agent that steps through the undo ring of the person, and the way back.
 //! * [`revision`]: who changed what since an agent last looked, and the way back.
 //! * [`counting`]: no command of the window changes the content uncounted.
 
@@ -31,6 +32,7 @@ mod rings;
 mod rollback;
 mod scene;
 mod shown;
+mod turning;
 mod window;
 
 const TURN: [f32; 4] = [0.0, 0.38268343, 0.0, 0.9238795];

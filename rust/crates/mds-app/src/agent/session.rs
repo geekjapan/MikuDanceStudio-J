@@ -1,25 +1,31 @@
 //! One open scene, and the verbs a caller can use on it.
 
+use super::edit::{self, busy, warning, Stage};
+use super::export::{self, Plan};
+use super::grants::{Grants, Writing};
 use super::handles::{fail, Handles};
-use super::read::{file_fault, size, Gpu, Opened, View, ROOM};
-use super::{ops, values, Fail, Op, Prepared};
+use super::open;
+use super::read::{hash, size, Gpu, Opened, Source, View, ROOM};
+use super::{ops, values, Fail, Op, Prepared, When};
 use crate::editor::Editor;
-use crate::file;
-use crate::scene::read_model;
+use crate::revision::{Conn, Revisions};
+use crate::transact;
 use mds_agent::args::{self, Types};
 use mds_agent::error::{At, Code, Errors, OpError, Retry};
 use mds_agent::rpc::Verb;
 use mds_agent::spec::{self, Step};
 use mds_doc::Command;
-use mds_formats::path::{Access, Reason};
+use mds_formats::path::Access;
 use serde_json::{json, Value};
 use std::cell::OnceCell;
-use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
+use std::collections::BTreeSet;
+use std::hash::{BuildHasher, RandomState};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
-/// A scene without a window. One that did not open answers every call with why.
+/// A scene without a window.
 pub struct Session {
+    /// Why there is none: it could not be made, or the session has ended.
     scene: Result<Scene, Fail>,
     gpu: OnceCell<Option<Gpu>>,
 }
@@ -28,72 +34,91 @@ struct Scene {
     editor: Editor,
     egui: egui::Context,
     access: Access,
+    writing: Writing,
+    conn: Conn,
+    /// Tells it from the scenes of other sessions.
+    nonce: u64,
     opened: Opened,
+    /// [`Editor::clock`] when only the file of [`Opened::source`] was in it.
+    untouched: u64,
+    /// What came from which file, each from its revision on.
+    sources: Vec<(u64, Source)>,
+    /// Why the project it was started with did not open. Until another one does, that is the
+    /// answer to everything else: the empty scene must not be taken for it.
+    fault: Option<Fail>,
 }
 
 impl Session {
-    /// Opens `project`, or a new scene, and reads nothing outside `access`.
-    pub fn open(project: Option<&Path>, access: Access) -> Session {
-        let scene = guarded(|| Session::load(project, access));
-        Session {
-            scene: scene.unwrap_or_else(|mut e| {
-                if let Some(path) = project {
-                    *e = e.got(&values::path(path));
-                }
+    /// Opens `project`, or a new scene. One that does not open answers every call with why, until
+    /// an edit opens another.
+    pub fn open(project: Option<&Path>, grants: impl Into<Grants>) -> Session {
+        let grants = grants.into();
+        let access = grants.read.clone();
+        let opened = project.map(|path| {
+            let opened = guarded(|| access.enter(|| open::plain(path, &access)));
+            opened.unwrap_or_else(|mut e| {
+                *e = e.got(&values::path(path));
                 Err(e)
-            }),
-            gpu: OnceCell::new(),
-        }
+            })
+        });
+        let (fault, found) = match opened {
+            None => (None, None),
+            Some(Ok(found)) => (None, Some(found)),
+            Some(Err(e)) => (Some(e), None),
+        };
+        let found = found.map_or_else(|| guarded(new_scene).and_then(|new| new), Ok);
+        let scene = found.map(|(mut editor, source)| {
+            editor.revisions = Revisions::first();
+            Scene {
+                fault,
+                ..Scene::new(editor, source, grants)
+            }
+        });
+        Session::with(scene)
     }
 
-    fn load(project: Option<&Path>, access: Access) -> Result<Scene, Fail> {
-        let scene = access.enter(|| match project {
-            Some(path) => open_project(path),
-            None => new_scene().map_err(|e| broken(e, None)),
-        });
-        let (mut editor, stamp, wave) = scene?;
-        // What a window does before it shows the first frame. Without it no bone is where the keys
-        // put it.
-        let shown = access.enter(|| editor.pump(0));
-        shown.map_err(|e| broken(e, project))?;
-        let opened = Opened {
-            handles: Handles::new(&editor.doc),
-            revision: 1,
-            base: format!("{:016x}.1", RandomState::new().hash_one(())),
-            stamp,
-            blocked: access.take_refused().into_iter().map(|r| r.path).collect(),
-            wave,
-        };
-        Ok(Scene {
-            editor,
-            egui: egui::Context::default(),
-            access,
-            opened,
-        })
+    /// A session on `editor` as it is, with what a person did in it.
+    pub fn over(editor: Editor, grants: impl Into<Grants>) -> Session {
+        let source = Source::default();
+        Session::with(Ok(Scene::new(editor, source, grants.into())))
+    }
+
+    fn with(scene: Result<Scene, Fail>) -> Session {
+        Session {
+            scene,
+            gpu: OnceCell::new(),
+        }
     }
 
     /// The editor, and the context that holds the display switches of a window.
     pub fn scene(&self) -> Option<(&Editor, &egui::Context)> {
         let scene = self.scene.as_ref().ok()?;
-        Some((&scene.editor, &scene.egui))
+        let open = scene.fault.is_none();
+        open.then_some((&scene.editor, &scene.egui))
+    }
+
+    /// Whether `app.quit` has ended it.
+    pub fn is_over(&self) -> bool {
+        (self.scene.as_ref()).is_err_and(|e| e.code == Code::SessionLost)
     }
 
     /// Answers `verb` with `{"ok":true,…}` or with the errors.
     pub fn call(&mut self, verb: Verb, params: &Value) -> Value {
         let answer = guarded(|| match verb {
             Verb::Read => self.read(params),
+            Verb::Edit => self.edit(params),
+            Verb::Export => self.export(params),
             Verb::Help => help(params, ROOM),
-            _ => Err(only(fail(
-                Code::BadArgs,
-                "",
-                "この動詞はまだ使えません。使えるのは read と help です",
-            ))),
+            _ => {
+                let message = "この動詞はまだ使えません。使えるのは read、edit、export、help です";
+                Err(only(fail(Code::BadArgs, "", message)))
+            }
         });
         let answer = answer.unwrap_or_else(|e| Err(only(e)));
         answer.unwrap_or_else(|errors| errors.to_json())
     }
 
-    fn read(&self, params: &Value) -> Result<Value, Errors> {
+    fn read(&mut self, params: &Value) -> Result<Value, Errors> {
         let mut errors = Errors::default();
         let read = args::read::<spec::Read>("read", params, &At::Root, &mut errors);
         let summary = || Step {
@@ -102,22 +127,12 @@ impl Session {
         };
         let steps = read.map(|r| r.reads.unwrap_or_else(|| vec![summary()]));
         let steps = steps.unwrap_or_default();
-        let list = At::Key(&At::Root, "reads");
-        let mut prepared: Vec<Option<Prepared>> = Vec::new();
-        for (i, step) in steps.iter().enumerate() {
-            let at = At::Index(&list, i);
-            prepared.push(match ops().find(|op| op.name == step.op) {
-                Some(op) => (op.prepare)(&step.args, &at, &mut errors),
-                None => {
-                    errors.add(&At::Key(&at, "op"), || unknown(&step.op));
-                    None
-                }
-            });
+        let prepared = prepare(Verb::Read, &steps, errors)?;
+        let scene = self.scene.as_mut().map_err(|e| only(e.clone()))?;
+        if let Some(fault) = &scene.fault {
+            return Err(only(fault.clone()));
         }
-        if errors.total() > 0 {
-            return Err(errors);
-        }
-        let scene = self.scene.as_ref().map_err(|e| only(e.clone()))?;
+        scene.look();
         let view = View::new(
             &scene.editor,
             &scene.egui,
@@ -126,12 +141,15 @@ impl Session {
             &self.gpu,
         );
         let mut results = Vec::new();
+        let mut errors = Errors::default();
         scene.access.enter(|| {
             for (i, (step, prepared)) in steps.iter().zip(prepared).enumerate() {
-                let Some(prepared) = prepared else { continue };
-                match view.run(&step.op, &step.args, prepared) {
+                let Prepared::Read(read) = prepared else {
+                    unreachable!("`prepare` checked the verb");
+                };
+                match view.run(&step.op, &step.args, read) {
                     Ok(result) => results.push(result),
-                    Err(e) => errors.add(&At::Root, || placed(*e, &At::Index(&list, i), &step.op)),
+                    Err(e) => errors.add(&At::Root, || placed(*e, Verb::Read, i, &step.op)),
                 }
             }
         });
@@ -139,6 +157,315 @@ impl Session {
             return Err(errors);
         }
         Ok(json!({ "ok": true, "base": scene.opened.base, "results": results }))
+    }
+
+    fn edit(&mut self, params: &Value) -> Result<Value, Errors> {
+        let mut errors = Errors::default();
+        let edit = args::read::<spec::Edit>("edit", params, &At::Root, &mut errors);
+        if edit.as_ref().is_some_and(|edit| edit.preview.is_some()) {
+            errors.add(&At::Key(&At::Root, "preview"), || {
+                OpError::new(Code::BadArgs, "試写はまだ使えません。preview を省きます")
+            });
+        }
+        let edit = edit.unwrap_or(spec::Edit {
+            ops: Vec::new(),
+            dry_run: true,
+            preview: None,
+            base: None,
+        });
+        let prepared = prepare(Verb::Edit, &edit.ops, errors)?;
+        if edit.ops.len() > 1 {
+            let mut errors = Errors::default();
+            for (i, op) in prepared.iter().enumerate() {
+                if matches!(op, Prepared::Alone(_)) {
+                    errors.add(&At::Key(&item(Verb::Edit, i), "op"), || {
+                        let message = "ほかの操作と混ぜられません。この操作だけの edit にします";
+                        OpError::new(Code::BadArgs, message).got(&json!(edit.ops[i].op))
+                    });
+                }
+            }
+            if errors.total() > 0 {
+                return Err(errors);
+            }
+        }
+        let scene = self.scene.as_mut().map_err(|e| only(e.clone()))?;
+        let opens = matches!(&prepared[..], [Prepared::Alone(op)] if op.opens);
+        if let Some(fault) = scene.fault.as_ref().filter(|_| !opens) {
+            return Err(only(fault.clone()));
+        }
+        scene.is_ready(Verb::Edit, &edit.ops)?;
+        let access = scene.access.clone();
+        let done = access.enter(|| scene.edit(&edit, prepared));
+        access.take_refused();
+        let (closing, results) = done?;
+        let answer = json!({
+            "ok": true,
+            "applied": !edit.dry_run,
+            "revision": scene.opened.revision,
+            "base": scene.opened.base,
+            "results": results,
+        });
+        if closing {
+            let message = "app.quit で終えたセッションです。新しく始めます";
+            self.scene = Err(fail(Code::SessionLost, "", message));
+        }
+        Ok(answer)
+    }
+
+    fn export(&mut self, params: &Value) -> Result<Value, Errors> {
+        let mut errors = Errors::default();
+        let export = args::read::<spec::Export>("export", params, &At::Root, &mut errors);
+        let steps = export.map(|export| export.ops).unwrap_or_default();
+        let prepared = prepare(Verb::Export, &steps, errors)?;
+        let scene = self.scene.as_mut().map_err(|e| only(e.clone()))?;
+        if let Some(fault) = &scene.fault {
+            return Err(only(fault.clone()));
+        }
+        scene.is_ready(Verb::Export, &steps)?;
+        scene.look();
+        let access = scene.access.clone();
+        let done = access.enter(|| scene.export(&steps, prepared));
+        access.take_refused();
+        done
+    }
+}
+
+impl Scene {
+    fn new(mut editor: Editor, source: Source, grants: Grants) -> Scene {
+        let conn = editor.connect();
+        let from = editor.revision();
+        let mut scene = Scene {
+            untouched: editor.clock(),
+            editor,
+            egui: egui::Context::default(),
+            access: grants.read,
+            writing: Writing::new(grants.write, grants.overwrite),
+            conn,
+            nonce: RandomState::new().hash_one(()),
+            opened: Opened {
+                handles: Handles::default(),
+                revision: 0,
+                base: String::new(),
+                stamp: 0,
+                source: source.clone(),
+            },
+            sources: vec![(from, source)],
+            fault: None,
+        };
+        scene.look();
+        scene
+    }
+
+    /// Brings what the callers are told up to what the editor holds now.
+    fn look(&mut self) {
+        let clock = self.editor.clock();
+        let opened = &mut self.opened;
+        opened.handles.sync(&self.editor.doc);
+        opened.revision = self.editor.revision();
+        opened.base = format!("{:016x}.{clock}", self.nonce);
+        opened.stamp = match clock == self.untouched {
+            true => opened.source.stamp,
+            false => hash((self.nonce, clock)),
+        };
+    }
+
+    /// Refuses the operations that do not run while the scene plays.
+    fn is_ready(&self, verb: Verb, steps: &[Step]) -> Result<(), Errors> {
+        let Some(why) = busy(&self.editor) else {
+            return Ok(());
+        };
+        let mut errors = Errors::default();
+        for (i, step) in steps.iter().enumerate() {
+            if find(&step.op).is_some_and(|op| op.when == When::Stopped) {
+                errors.add(&item(verb, i), || (*why).clone());
+            }
+        }
+        match errors.total() {
+            0 => Ok(()),
+            _ => Err(errors),
+        }
+    }
+
+    /// The time that `base` stands for, if it is of this scene.
+    fn time_of(&mut self, base: &str) -> Result<u64, Fail> {
+        let time = base.split_once('.').and_then(|(nonce, clock)| {
+            let nonce = u64::from_str_radix(nonce, 16).ok()?;
+            (nonce == self.nonce).then_some(clock.parse().ok()?)
+        });
+        let now = self.editor.clock();
+        time.filter(|time| *time <= now).ok_or_else(|| {
+            let message = "この base は、今の場面のものではありません。読み直します";
+            let mut e = fail(Code::Conflict, "base", message);
+            *e = e.got(&json!(base));
+            e
+        })
+    }
+
+    /// Whether the session ends, and the results.
+    fn edit(
+        &mut self,
+        edit: &spec::Edit,
+        prepared: Vec<Prepared>,
+    ) -> Result<(bool, Vec<Value>), Errors> {
+        let base = edit.base.as_deref().map(|base| self.time_of(base));
+        let base = base.transpose().map_err(only)?;
+        self.look();
+        let mut conn = match base {
+            Some(time) => self.conn.as_of(time),
+            None => self.conn.clone(),
+        };
+        let mut names = BTreeSet::new();
+        let ops = edit.ops.iter().filter_map(|step| find(&step.op));
+        conn.ops = ops
+            .map(|op| op.name)
+            .filter(|name| names.insert(*name))
+            .collect();
+        conn.dry_run = edit.dry_run;
+
+        let mut stage = Stage {
+            handles: self.opened.handles.clone(),
+            editor: &mut self.editor,
+            conn: &mut conn,
+            access: &self.access,
+            sources: &self.sources,
+            source: None,
+            closing: false,
+            warnings: Vec::new(),
+        };
+        let mut steps = Vec::new();
+        let mut alone = None;
+        for op in prepared {
+            match op {
+                Prepared::Step(step) => steps.push(step),
+                Prepared::Alone(op) => alone = Some(op.run),
+                _ => unreachable!("`prepare` checked the verb"),
+            }
+        }
+        let place = |i: Option<usize>, e: Fail| match i {
+            Some(i) => {
+                let mut errors = Errors::default();
+                errors.add(&At::Root, || placed(*e, Verb::Edit, i, &edit.ops[i].op));
+                errors
+            }
+            None => only(e),
+        };
+        let mut results = match alone {
+            Some(run) => {
+                let mut result = run(&mut stage).map_err(|e| place(Some(0), e))?;
+                result["warnings"] = std::mem::take(&mut stage.warnings).into();
+                vec![result]
+            }
+            None => edit::steps(stage.editor, stage.conn, &mut stage.handles, steps)
+                .map_err(|(i, e)| place(i, e))?,
+        };
+        let Stage {
+            handles,
+            source,
+            closing,
+            ..
+        } = stage;
+        if edit.dry_run {
+            return Ok((false, results));
+        }
+        match base {
+            Some(time) => self.conn.join(conn, time),
+            None => self.conn = conn,
+        }
+        self.opened.handles = handles;
+        self.fault = None;
+        // The bones stand where the keys and the edit put them, as after the next pass of a window.
+        let pump = |e: &mut Editor| transact::guarded(|| e.pump(0));
+        let shown = self.editor.look(&mut self.conn, pump);
+        if let (Err(_), Some(last)) = (shown, results.last_mut()) {
+            let message = "変更は残りましたが、画面上の姿勢を計算し直せませんでした";
+            let warnings = last["warnings"].as_array_mut();
+            warnings
+                .expect("just made")
+                .push(warning("NOT_SHOWN", message, None));
+        }
+        if let Some(source) = source {
+            self.sources.push((self.editor.revision(), source.clone()));
+            self.opened.source = source;
+        }
+        self.look();
+        Ok((closing, results))
+    }
+
+    fn export(&mut self, steps: &[Step], prepared: Vec<Prepared>) -> Result<Value, Errors> {
+        let mut errors = Errors::default();
+        let mut plan = Plan {
+            editor: &self.editor,
+            handles: &self.opened.handles,
+            path: self.editor.path.clone(),
+        };
+        let mut taken = BTreeSet::new();
+        let mut ready = Vec::new();
+        for (i, op) in prepared.into_iter().enumerate() {
+            let Prepared::Write(op) = op else {
+                unreachable!("`prepare` checked the verb");
+            };
+            let checked = op(&plan).and_then(|output| {
+                plan.path = output.project.clone().or(plan.path.take());
+                export::check(output, &self.writing, &mut taken)
+            });
+            match checked {
+                Ok(checked) => ready.push(checked),
+                Err(e) => errors.add(&At::Root, || placed(*e, Verb::Export, i, &steps[i].op)),
+            }
+        }
+        if errors.total() > 0 {
+            return Err(errors);
+        }
+        let mut results = Vec::new();
+        for (i, op) in ready.into_iter().enumerate() {
+            let done = guarded(|| export::write(op, &mut self.editor, &mut self.writing));
+            match done.and_then(|done| done) {
+                Ok(result) => results.push(result),
+                Err(e) => {
+                    let mut errors = Errors::default();
+                    errors.add(&At::Root, || placed(*e, Verb::Export, i, &steps[i].op));
+                    let mut answer = errors.to_json();
+                    // The files of the ones before stay.
+                    answer["applied"] = (!results.is_empty()).into();
+                    answer["results"] = results.into();
+                    return Ok(answer);
+                }
+            }
+        }
+        Ok(json!({ "ok": true, "applied": true, "base": self.opened.base, "results": results }))
+    }
+}
+
+/// The place of item `i` in the list of `verb`.
+fn item(verb: Verb, i: usize) -> At<'static> {
+    const READS: At = At::Key(&At::Root, "reads");
+    const OPS: At = At::Key(&At::Root, "ops");
+    At::Index(if verb == Verb::Read { &READS } else { &OPS }, i)
+}
+
+fn find(name: &str) -> Option<&'static Op> {
+    ops().find(|op| op.name == name)
+}
+
+/// The operations of `steps` with their arguments, or every fault in them and in `errors`.
+fn prepare(verb: Verb, steps: &[Step], mut errors: Errors) -> Result<Vec<Prepared>, Errors> {
+    let mut prepared = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        let at = item(verb, i);
+        match find(&step.op) {
+            Some(op) if op.verb == verb => {
+                prepared.extend((op.prepare)(&step.args, &at, &mut errors));
+            }
+            Some(op) => errors.add(&At::Key(&at, "op"), || {
+                let message = format!("{} の操作です。{0} で呼びます", op.verb.name());
+                OpError::new(Code::BadArgs, message).got(&json!(op.name))
+            }),
+            None => errors.add(&At::Key(&at, "op"), || unknown(&step.op)),
+        }
+    }
+    match errors.total() {
+        0 => Ok(prepared),
+        _ => Err(errors),
     }
 }
 
@@ -157,15 +484,15 @@ fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, Fail> {
     })
 }
 
-/// `e` of the operation `op`, whose arguments are at `at`.
-fn placed(mut e: OpError, at: &At, op: &str) -> OpError {
+/// `e` of the operation `op`, number `i` in the list of `verb`.
+fn placed(mut e: OpError, verb: Verb, i: usize, op: &str) -> OpError {
+    let at = item(verb, i);
     e.at = match e.at.as_str() {
         "" => at.to_string(),
         inner => format!("{at}.{inner}"),
     };
     if e.code.retry() == Retry::FixArgs {
-        let op = ops().find(|o| o.name == op);
-        e.usage = op.map(|op| (op.usage)(&mut Types::new()));
+        e.usage = find(op).map(|op| (op.usage)(&mut Types::new()));
     }
     e
 }
@@ -179,77 +506,26 @@ fn only(e: Fail) -> Errors {
 fn unknown(name: &str) -> OpError {
     let word = name.split_once('.').map_or(name, |(family, _)| family);
     let near = ops().filter(|op| op.name.split('.').any(|part| part == word));
-    let e = OpError::new(
-        Code::BadArgs,
-        "この動詞にない操作です。help で一覧を見られます",
-    );
+    let e = OpError::new(Code::BadArgs, "ない操作です。help で一覧を見られます");
     e.got(&json!(name)).candidates(near.map(|op| op.name))
 }
 
-/// The editor, the stamp of its file and the name of its sound.
-type Fresh = (Editor, u64, Option<String>);
-
-fn new_scene() -> Result<Fresh, String> {
-    let mut editor = Editor::empty();
-    // `Document::startup` alone has no light: every model would be black.
-    editor.apply(Command::NewScene)?;
-    editor.modified = false;
-    Ok((editor, 0, None))
-}
-
-fn open_project(path: &Path) -> Result<Fresh, Fail> {
-    let fault = |e: &std::io::Error| file_fault("", path, e);
-    let data = mds_formats::path::read(path).map_err(|e| fault(&e))?;
-    let changed = mds_formats::path::modified(path);
-    let mut stamp = DefaultHasher::new();
-    (path, data.len(), changed).hash(&mut stamp);
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let mut missing = Vec::new();
-    let doc = file::load_with(&data, |stored| {
-        let model = read_model(dir, stored).ok();
-        if model.is_none() {
-            missing.push(stored.to_owned());
-        }
-        model
-    });
-    // Before the fault of the load: a PMM 0001 does not load without its first model.
-    if !missing.is_empty() {
-        // A name that only Windows can read is refused elsewhere, and no flag helps there.
-        let denied = |reason| reason == Reason::Outside || cfg!(windows) && reason == Reason::Name;
-        let outside = Access::current().take_refused().into_iter();
-        let outside = outside.filter(|r| denied(r.reason));
-        let outside: Vec<_> = outside.map(|r| r.path.display().to_string()).collect();
-        let (code, message, files) = match outside.is_empty() {
-            true => (
-                Code::File,
-                "PMM が使うモデルを読めません。--project なしで起動し、file.inspect で PMM の models を調べます",
-                missing,
-            ),
-            false => (
-                Code::PathDenied,
-                "PMM が使うモデルが、読取りを許可したフォルダーの外です。起動時の --read-root で許可します",
-                outside,
-            ),
-        };
-        let mut e = fail(code, "", message);
-        *e = e.got(&values::path(path));
-        e.detail = Some(files.join("\n"));
-        return Err(e);
-    }
-    let doc = doc.map_err(|e| broken(e, Some(path)))?;
-    let wave = Some(&doc.pmm.wave).filter(|w| w.enabled != 0);
-    let wave = wave.map(|w| w.path.text.clone());
-    let editor = Editor::open_document(path, doc, false).map_err(|e| broken(e, Some(path)))?;
-    Ok((editor, stamp.finish(), wave))
-}
-
-fn broken(detail: String, path: Option<&Path>) -> Fail {
-    let mut e = fail(Code::UnsupportedFile, "", "場面を開けません");
-    if let Some(path) = path {
-        *e = e.got(&values::path(path));
-    }
-    e.detail = Some(detail);
-    e
+/// The scene of a session that starts without a project.
+fn new_scene() -> Result<(Editor, Source), Fail> {
+    let new = || {
+        let mut editor = Editor::empty();
+        // `Document::startup` alone has no light: every model would be black.
+        editor.apply(Command::NewScene)?;
+        editor.modified = false;
+        editor.pump(0)?;
+        Ok(editor)
+    };
+    let editor = new().map_err(|detail: String| {
+        let mut e = fail(Code::Internal, "", "新しい場面を作れません");
+        e.detail = Some(detail);
+        e
+    })?;
+    Ok((editor, Source::default()))
 }
 
 /// The arguments of the verbs that work, for a caller without the descriptions of the MCP tools.
@@ -257,6 +533,8 @@ fn verbs() -> Value {
     let types = &mut Types::new();
     json!({
         "read": args::usage::<spec::Read>("read", types),
+        "edit": args::usage::<spec::Edit>("edit", types),
+        "export": args::usage::<spec::Export>("export", types),
         "help": args::usage::<spec::Help>("help", types),
     })
 }
@@ -308,7 +586,11 @@ fn help(params: &Value, room: usize) -> Result<Value, Errors> {
         let mut whole = shown.clone();
         whole["usage"] = (op.usage)(&mut known).into();
         whole["returns"] = op.returns.into();
-        whole["when"] = "いつでも".into();
+        whole["when"] = match op.when {
+            When::Always => "いつでも",
+            When::Stopped => "停止中",
+        }
+        .into();
         length += size(&whole) - size(shown) + size(&json!(known)) - size(&json!(types));
         if length > room {
             let message = "長いので、usage と returns は途中の操作までです。残りは、ops に名前を渡して調べます";
@@ -330,6 +612,7 @@ fn short(op: &Op) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn help_leaves_out_the_forms_that_do_not_fit() {
@@ -351,5 +634,418 @@ mod tests {
             );
             assert!(some.get("usage").is_none());
         }
+    }
+
+    /// A scene with two models, of which the first is selected.
+    fn session() -> Session {
+        let mut editor = Editor::empty();
+        editor.apply(Command::NewScene).unwrap();
+        for file in ["chain8.pmx", "morph4.pmx"] {
+            editor.load_model(&fixture(file)).unwrap();
+        }
+        Session::over(editor, Access::default())
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/rust");
+        fixtures.join(name)
+    }
+
+    fn editor(session: &mut Session) -> &mut Editor {
+        &mut session.scene.as_mut().unwrap().editor
+    }
+
+    fn edit(session: &mut Session, params: Value) -> Value {
+        session.call(Verb::Edit, &params)
+    }
+
+    fn all(session: &Session) -> (Vec<u8>, String, bool) {
+        let (editor, _) = session.scene().unwrap();
+        let doc = &editor.doc;
+        (
+            doc.save().unwrap(),
+            format!("{:?}", doc.edit),
+            editor.modified,
+        )
+    }
+
+    fn key(frame: u32) -> Value {
+        json!({ "op": "trial.key", "frame": frame })
+    }
+
+    fn base(session: &mut Session) -> Value {
+        session.call(Verb::Read, &json!({}))["base"].clone()
+    }
+
+    #[test]
+    fn an_edit_that_fails_at_its_end_leaves_nothing() {
+        let session = &mut session();
+        for (last, code) in [
+            (json!({ "op": "trial.fail", "model": "m9" }), "NOT_FOUND"),
+            (json!({ "op": "trial.panic" }), "INTERNAL"),
+        ] {
+            let before = (all(session), base(session));
+            let answer = edit(session, json!({ "ops": [key(30), key(40), last] }));
+            let error = &answer["errors"][0];
+            assert_eq!(
+                (&answer["applied"], &error["code"]),
+                (&json!(false), &json!(code)),
+                "{answer}"
+            );
+            if code == "NOT_FOUND" {
+                assert_eq!(error["at"], "ops[2].model");
+                assert_eq!(error["candidates"], json!(["m1", "m2"]));
+            }
+            assert_eq!((all(session), base(session)), before, "{code}");
+        }
+        let answer = edit(session, json!({ "ops": [key(30), key(30), key(40)] }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        let changed: Vec<_> = (0..3)
+            .map(|i| answer["results"][i]["changed"].clone())
+            .collect();
+        assert_eq!(changed, [true, false, true]);
+        let track = editor(session).doc.pmm.light.track(0);
+        assert_eq!(track.map(|k| k.frame).collect::<Vec<_>>(), [0, 30, 40]);
+    }
+
+    #[test]
+    fn a_dry_run_says_what_would_change_and_changes_nothing() {
+        let session = &mut session();
+        let before = (all(session), base(session));
+        for ops in [
+            json!([key(30), { "op": "trial.loose" }]),
+            json!([{ "op": "project.new", "discard_unsaved": true }]),
+            json!([{ "op": "app.quit", "discard_unsaved": true }]),
+        ] {
+            let answer = edit(session, json!({ "ops": ops, "dry_run": true }));
+            let seen = (&answer["ok"], &answer["applied"]);
+            assert_eq!(seen, (&json!(true), &json!(false)), "{answer}");
+            assert_eq!(answer["base"], before.1);
+            assert_eq!((all(session), base(session)), before);
+        }
+        let failing = json!({ "ops": [key(30), { "op": "trial.panic" }], "dry_run": true });
+        assert_eq!(edit(session, failing)["errors"][0]["code"], "INTERNAL");
+        // What it did not do is not in the way of the edit.
+        let answer = edit(session, json!({ "ops": [key(30)], "base": before.1 }));
+        assert_eq!(answer["results"][0]["changed"], true, "{answer}");
+    }
+
+    #[test]
+    fn a_value_that_no_key_holds_is_warned_of() {
+        let session = &mut session();
+        let answer = edit(
+            session,
+            json!({ "ops": [key(5), { "op": "trial.loose" }, key(5)] }),
+        );
+        let warnings = |i: usize| answer["results"][i]["warnings"].as_array().unwrap();
+        assert_eq!([0, 1, 2].map(|i| warnings(i).len()), [0, 1, 0], "{answer}");
+        assert_eq!(warnings(1)[0]["code"], "NOT_KEPT");
+        assert_eq!(answer["results"][1]["changed"], false);
+    }
+
+    /// Those that stand alone, a wrong verb and wrong arguments: all of it is told at once, before
+    /// anything runs.
+    #[test]
+    fn an_operation_that_stands_alone_is_not_mixed() {
+        let session = &mut session();
+        let before = all(session);
+        for alone in [
+            json!({ "op": "project.new", "discard_unsaved": true }),
+            json!({ "op": "project.open", "path": "/none.pmm", "discard_unsaved": true }),
+            json!({ "op": "app.quit", "discard_unsaved": true }),
+            json!({ "op": "history.undo", "model": "m1" }),
+            json!({ "op": "history.redo", "model": "m1" }),
+            json!({ "op": "history.restore", "revision": 0 }),
+        ] {
+            for (ops, at) in [
+                (json!([key(30), alone]), "ops[1].op"),
+                (json!([alone, key(30)]), "ops[0].op"),
+            ] {
+                let answer = edit(session, json!({ "ops": ops }));
+                let errors = answer["errors"].as_array().unwrap();
+                assert_eq!(errors.len(), 1, "{answer}");
+                assert_eq!(
+                    (&errors[0]["code"], &errors[0]["at"]),
+                    (&json!("BAD_ARGS"), &json!(at))
+                );
+            }
+        }
+        let wrong = json!({ "ops": [{ "op": "project.get" }, { "op": "project.save" },
+            { "op": "trial.key" }, { "op": "none" }], "preview": {} });
+        let answer = edit(session, wrong);
+        let at = answer["errors"].as_array().unwrap().iter();
+        let at: Vec<_> = at.map(|e| e["at"].as_str().unwrap()).collect();
+        assert_eq!(
+            at,
+            [
+                "preview",
+                "ops[0].op",
+                "ops[1].op",
+                "ops[2].frame",
+                "ops[3].op"
+            ]
+        );
+        assert_eq!(all(session), before);
+    }
+
+    /// The person changes something after the agent read it.
+    #[test]
+    fn what_a_person_changed_since_is_a_conflict() {
+        let session = &mut session();
+        let old = base(session);
+        let light = [
+            Command::SetLight {
+                color: [0.5; 3],
+                direction: [0.0, -1.0, 0.0],
+            },
+            Command::RegisterGlobalKeys(vec![mds_doc::GlobalTrack::Light]),
+        ];
+        for command in light {
+            editor(session).apply(command).unwrap();
+        }
+        let before = all(session);
+        for params in [
+            json!({ "ops": [key(30)] }),
+            json!({ "ops": [key(30)], "base": old }),
+        ] {
+            let answer = edit(session, params);
+            assert_eq!(answer["errors"][0]["code"], "CONFLICT", "{answer}");
+            assert_eq!(answer["errors"][0]["candidates"], json!(["light"]));
+            assert_eq!(all(session), before);
+        }
+        // Another project would take the change with it. A dry run says so, too.
+        for op in ["project.new", "project.open"] {
+            for dry_run in [true, false] {
+                let mut op = json!({ "op": op, "discard_unsaved": true });
+                if op["op"] == "project.open" {
+                    op["path"] = fixture("swing600.pmm").to_str().unwrap().into();
+                }
+                let params = json!({ "ops": [op], "base": old, "dry_run": dry_run });
+                let answer = edit(session, params);
+                assert_eq!(answer["errors"][0]["code"], "CONFLICT", "{answer}");
+                assert_eq!(all(session), before);
+            }
+        }
+        for wrong in [
+            "",
+            "x.1",
+            "0000000000000000.0",
+            &format!("{}9", old.as_str().unwrap()),
+        ] {
+            let answer = edit(session, json!({ "ops": [key(30)], "base": wrong }));
+            let error = &answer["errors"][0];
+            assert_eq!(
+                (&error["code"], &error["at"]),
+                (&json!("CONFLICT"), &json!("base"))
+            );
+        }
+        // It has read the change now, and knows its own edits from then on.
+        let new = base(session);
+        for frame in [30, 40] {
+            let answer = edit(session, json!({ "ops": [key(frame)], "base": new }));
+            assert_eq!(answer["ok"], true, "{answer}");
+        }
+        let answer = edit(session, json!({ "ops": [key(50)] }));
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+
+    /// The models in a conflict are those of the scene that stays, not of the one that did not come.
+    #[test]
+    fn a_conflict_names_the_models_that_are_there() {
+        let session = &mut session();
+        let old = base(session);
+        editor(session).seek(9).unwrap();
+        for command in [
+            Command::SelectModel(0),
+            Command::SelectBones(vec![1]),
+            Command::RegisterBoneKeys,
+        ] {
+            editor(session).apply(command).unwrap();
+        }
+        for mut op in [
+            json!({ "op": "project.new" }),
+            json!({ "op": "project.open", "path": fixture("swing600.pmm") }),
+        ] {
+            op["discard_unsaved"] = true.into();
+            let answer = edit(session, json!({ "ops": [op], "base": old }));
+            assert_eq!(answer["errors"][0]["candidates"], json!(["m1"]), "{answer}");
+        }
+        // None of the names is used up by it.
+        let op = json!({ "op": "project.open", "path": fixture("swing600.pmm"),
+            "discard_unsaved": true });
+        let now = base(session);
+        let answer = edit(session, json!({ "ops": [op], "base": now }));
+        assert_eq!(answer["results"][0]["models"][0]["model"], "m3", "{answer}");
+    }
+
+    /// What was done before something went wrong stays, and the answer says so.
+    #[test]
+    fn a_panic_does_not_hide_what_is_done() {
+        let dir = std::env::temp_dir().join(format!("mds-agent-panic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = &mut session();
+        let write = |name: &str, panics: bool| json!({ "op": "trial.write", "path": dir.join(name), "panics": panics });
+        let ops = [write("a", false), write("b", true), write("c", false)];
+        let answer = session.call(Verb::Export, &json!({ "ops": ops }));
+        let there: Vec<_> = ["a", "b", "c"].map(|name| dir.join(name).exists()).into();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(there, [true, false, false]);
+        assert_eq!(
+            (&answer["ok"], &answer["applied"]),
+            (&json!(false), &json!(true))
+        );
+        assert_eq!(answer["results"].as_array().unwrap().len(), 1, "{answer}");
+        let error = &answer["errors"][0];
+        assert_eq!(
+            (&error["code"], &error["at"]),
+            (&json!("INTERNAL"), &json!("ops[1]"))
+        );
+
+        // No scene is known to do this: the bodies follow a bone that is not there.
+        editor(session).physics.scene.models[0].bones.truncate(1);
+        let answer = edit(session, json!({ "ops": [key(30)] }));
+        assert_eq!(
+            (&answer["ok"], &answer["applied"]),
+            (&json!(true), &json!(true)),
+            "{answer}"
+        );
+        assert_eq!(answer["results"][0]["warnings"][0]["code"], "NOT_SHOWN");
+        let track = editor(session).doc.pmm.light.track(0);
+        assert_eq!(track.map(|k| k.frame).collect::<Vec<_>>(), [0, 30]);
+    }
+
+    #[test]
+    fn a_page_is_not_turned_after_an_edit() {
+        let session = &mut session();
+        let page = |cursor: Option<&Value>| {
+            let mut read = json!({ "op": "bone.list", "model": "m1", "limit": 2 });
+            if let Some(cursor) = cursor {
+                read["cursor"] = cursor.clone();
+            }
+            json!({ "reads": [read] })
+        };
+        let first = session.call(Verb::Read, &page(None));
+        let next = &first["results"][0]["next"];
+        assert!(next.is_string(), "{first}");
+        assert_eq!(session.call(Verb::Read, &page(Some(next)))["ok"], true);
+        let answer = edit(session, json!({ "ops": [key(30)] }));
+        assert_eq!(answer["ok"], true);
+        let late = session.call(Verb::Read, &page(Some(next)));
+        assert_eq!(late["errors"][0]["code"], "STALE_CURSOR", "{late}");
+        // Nor is one from after the edit once that is taken back.
+        let next = session.call(Verb::Read, &page(None))["results"][0]["next"].clone();
+        let back = json!({ "op": "history.restore", "revision": 1 });
+        let back = edit(session, json!({ "ops": [back] }));
+        assert_eq!(back["ok"], true, "{back}");
+        let late = session.call(Verb::Read, &page(Some(&next)));
+        assert_eq!(late["errors"][0]["code"], "STALE_CURSOR", "{late}");
+    }
+
+    #[test]
+    fn nothing_is_edited_while_the_scene_plays() {
+        let session = &mut session();
+        editor(session).toggle_play(0).unwrap();
+        let answer = edit(
+            session,
+            json!({ "ops": [{ "op": "history.undo", "model": "m1" }] }),
+        );
+        assert_eq!(answer["errors"][0]["code"], "PLAYING", "{answer}");
+        assert_eq!(answer["errors"][0]["at"], "ops[0]");
+        assert_eq!(session.call(Verb::Read, &json!({}))["ok"], true);
+    }
+
+    /// The person goes on in the project that an agent brought: the one before comes back as long
+    /// as nothing is lost by it, and the rest of what the agent did goes with it.
+    #[test]
+    fn a_person_who_went_on_keeps_the_new_project() {
+        type Act = fn(&mut Editor);
+        let nothing: Act = |_| {};
+        let light: Act = |e| {
+            e.apply(Command::SetLight {
+                color: [0.5; 3],
+                direction: [0.0, -1.0, 0.0],
+            })
+            .unwrap();
+        };
+        let key: Act = |e| {
+            let tracks = vec![mds_doc::GlobalTrack::Gravity];
+            e.seek(9).unwrap();
+            e.apply(Command::RegisterGlobalKeys(tracks)).unwrap();
+        };
+        let another: Act = |e| {
+            let mut other = e.connect();
+            let steps = |tx: &mut crate::transact::Tx| {
+                tx.at(mds_doc::retarget::Target::Scene, 7)?;
+                let tracks = vec![mds_doc::GlobalTrack::Light];
+                let edit = mds_doc::retarget::Edit::new(Command::RegisterGlobalKeys(tracks));
+                tx.apply(edit.map_err(|e| e.to_string())?)
+            };
+            e.transact(&mut other, steps).unwrap();
+        };
+        let looks: Act = |e| e.seek(20).unwrap();
+        for (i, (then, comes_back)) in [
+            (nothing, true),
+            (looks, true),
+            (light, false),
+            (key, false),
+            (another, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let session = &mut session();
+            let first = all(session);
+            let start = session.call(Verb::Read, &json!({}))["results"][0]["revision"].clone();
+            for op in [
+                self::key(30),
+                json!({ "op": "project.new", "discard_unsaved": true }),
+                self::key(40),
+            ] {
+                let answer = edit(session, json!({ "ops": [op] }));
+                assert_eq!(answer["ok"], true, "{answer}");
+            }
+            then(editor(session));
+            let left = all(session);
+            let back = json!({ "ops": [{ "op": "history.restore", "revision": start }] });
+            let answer = edit(session, back.clone());
+            assert_eq!(answer["ok"], comes_back, "{i}: {answer}");
+            if comes_back {
+                assert_eq!(answer["results"][0]["restored"], 3);
+                assert_eq!(all(session).0, first.0, "{i}");
+                continue;
+            }
+            assert_eq!(answer["errors"][0]["code"], "CONFLICT");
+            assert!(answer["errors"][0]["candidates"].is_array(), "{answer}");
+            assert_eq!(all(session), left, "{i}");
+            // To have read the change does not make it the agent's.
+            let mut back = back;
+            back["base"] = base(session);
+            assert_eq!(edit(session, back)["errors"][0]["code"], "CONFLICT");
+        }
+    }
+
+    /// What the person did before the project went is there when it comes back, without the edits
+    /// of the agent from before.
+    #[test]
+    fn a_project_comes_back_with_the_work_of_the_person() {
+        let session = &mut session();
+        let start = session.call(Verb::Read, &json!({}))["results"][0]["revision"].clone();
+        assert_eq!(edit(session, json!({ "ops": [key(30)] }))["ok"], true);
+        let gravity = Command::RegisterGlobalKeys(vec![mds_doc::GlobalTrack::Gravity]);
+        editor(session).seek(9).unwrap();
+        editor(session).apply(gravity).unwrap();
+        let read = base(session);
+        let new = json!({ "op": "project.new", "discard_unsaved": true });
+        assert_eq!(
+            edit(session, json!({ "ops": [new], "base": read }))["ok"],
+            true
+        );
+        let back = json!({ "op": "history.restore", "revision": start });
+        let answer = edit(session, json!({ "ops": [back] }));
+        assert_eq!(answer["results"][0]["restored"], 2, "{answer}");
+        let p = &editor(session).doc.pmm;
+        assert!(p.light.track(0).all(|k| k.frame == 0));
+        assert_eq!(p.gravity.track(0).last().unwrap().frame, 9);
+        assert_eq!(p.models.len(), 2);
     }
 }

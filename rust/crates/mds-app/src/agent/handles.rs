@@ -6,13 +6,19 @@ use mds_agent::spec::{Acc, Model};
 use mds_doc::{Document, ModelFile};
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Arc;
 
-/// `m1` and `a1`: what the models and accessories are called while the scene is open. The names
-/// in the scene can repeat, and a slot is used again after its model is gone.
+/// `m1` and `a1`: what the models and accessories are called while the session lasts. The names
+/// in the scene can repeat, and a slot is used again after its model is gone. One that comes back
+/// with an undo is called as before.
+#[derive(Clone, Default)]
 pub struct Handles {
-    /// The slots of `m1`, `m2`, …
-    models: Vec<u8>,
-    accessories: Vec<u8>,
+    /// What was ever `m1`, `m2`, …
+    models: Vec<Arc<()>>,
+    /// The slot and the file of `a1`, `a2`, …
+    accessories: Vec<(u8, String)>,
+    /// Those that are there now: the slot, and the place in the list above.
+    now: [Vec<(u8, usize)>; 2],
 }
 
 /// More would not help a caller to choose.
@@ -39,21 +45,40 @@ fn not_one(what: &str, name: &str, found: &[String], near: Vec<String>) -> Fail 
 }
 
 impl Handles {
-    pub fn new(doc: &Document) -> Handles {
-        Handles {
-            models: doc.pmm.models.iter().map(|m| m.slot).collect(),
-            accessories: doc.pmm.accessories.iter().map(|a| a.slot).collect(),
+    /// Names what is new in `doc`.
+    pub fn sync(&mut self, doc: &Document) {
+        self.now = Default::default();
+        for (m, edit) in doc.pmm.models.iter().zip(&doc.edit.models) {
+            let mut known = self.models.iter();
+            let known = known.position(|id| Arc::ptr_eq(id, edit.identity()));
+            let i = known.unwrap_or(self.models.len());
+            if known.is_none() {
+                self.models.push(edit.identity().clone());
+            }
+            self.now[0].push((m.slot, i));
+        }
+        for a in &doc.pmm.accessories {
+            let is = (a.slot, a.path.text.clone());
+            let known = self.accessories.iter().position(|was| *was == is);
+            let i = known.unwrap_or(self.accessories.len());
+            if known.is_none() {
+                self.accessories.push(is);
+            }
+            self.now[1].push((a.slot, i));
         }
     }
 
+    fn number(&self, list: usize, slot: u8) -> Option<usize> {
+        let found = self.now[list].iter().find(|(s, _)| *s == slot)?;
+        Some(found.1 + 1)
+    }
+
     pub fn model(&self, slot: u8) -> Option<String> {
-        let i = self.models.iter().position(|s| *s == slot)?;
-        Some(format!("m{}", i + 1))
+        Some(format!("m{}", self.number(0, slot)?))
     }
 
     pub fn accessory(&self, slot: u8) -> Option<String> {
-        let i = self.accessories.iter().position(|s| *s == slot)?;
-        Some(format!("a{}", i + 1))
+        Some(format!("a{}", self.number(1, slot)?))
     }
 
     /// The index in `pmm.models` of `model`, or of the only model without one.

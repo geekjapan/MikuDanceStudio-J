@@ -224,7 +224,7 @@ impl Tx<'_> {
 - 戻すとエフェクトの割当も変わる場合は、割当も編集直後と同じかを調べる。エージェントが読み込んだモデルに人が割り当てたエフェクトは、読込みの取り消しで消さない。
 - 人の Ctrl+Z は、エージェントの姿勢の編集 1 回につき 1 回で戻る。取り消した値が Ctrl+Z で復活しないよう、残る Undo の記録も直す。直さない版では、復活のほか、モデルの入替えと組み合わせた場合に異常終了した [実測]。直すのは、その編集の姿勢を写した記録だけにする。値が偶然同じ人の記録は変えない。人が Ctrl+Z で戻っていた自分の手順は、取り消しの後も Ctrl+X でやり直せる。ただし、取り消すエージェントのキーがある間に人がこのモデルに登録したキーは、そのキーとつながっているので、やり直せない。
 - 30 件の列から押し出された人の手順も戻る。残る手順の間に抜けがあると、キーのつながりが壊れて人のキーが消えるので、抜けがないと言えないときは古い側を捨てる。2 つの接続の編集が重なると、最も古い手順が戻らないことがある [実測]。
-- `history.undo`、`history.redo`、`project.new`、`project.open` は専用の経路で実行し、履歴に載せる。人が窓から別の PMM を開いたら、履歴は消える。
+- `history.undo`、`history.redo`、`project.new`、`project.open` は専用の経路で実行し、履歴に載せる。前の 2 つが動かしたフレームは、ほかに誰も動かしていなければ一緒に戻る。後の 2 つより前へ戻すのは、入れ替えた後の場面を人もほかの接続も変えていないときだけ。人が窓から別の PMM を開いたら、履歴は消える。
 - 取り消しで消えるモデルか、別のモデルに替わった番号を指すキーが残るなら、そのキーの系列を添えて `CONFLICT` で拒否する。残すと、次の再生で異常終了した [実測]。
 - 控えは 32 件かつ合計 256 MiB まで。共有する中身は 1 度だけ数える。1 件で 256 MiB を超える編集は控えず、戻せない。1 件は約 2 MB [実測: 2 万キー]。
 
@@ -451,17 +451,20 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 - [x] 実地: `swing600.pmm` の複製を CLI、MCP、API で読み、結果が同じで、複製の SHA-256 が変わらない。Claude Code と Codex で各 1 回読む。`run` に読取りを 2 段書き、結果が 2 行出る。
 - [x] 性能: 起動から最初の結果まで 2 秒超、`project.get` の応答が 2,000 文字超、600 ボーン・6 万キーで 1 応答 40,000 文字超なら不合格。
 - 足し方: 読取りは `agent/read/` に 1 ファイルと `FAMILIES` の 1 行。事例は `app/tests/agent_cases/acNN.rs` に 1 ファイルと `mod.rs` の 2 行。未対応表は `agent_cases/pending/ac-NN.txt` に PR ごとに 1 ファイルあり、その PR が操作を全部足して消す。
-- まだ受けない引数: `--write-root`、`--allow-*`、`--out`、`--live`。使う操作を足す PR（AC-11、AC-13、AC-21）で足す。それまでは使い方の誤りとして終了コード 2 で断る。
+- まだ受けない引数: `--allow-discard`、`--allow-device`、`--out`、`--live`。使う操作を足す PR（AC-13、AC-21 など）で足す。`--write-root` と `--allow-overwrite` は AC-11 で足した。それまでは使い方の誤りとして終了コード 2 で断る。
 
 ### AC-11 編集と書出しの実行部、`project.*`、`history.*`
 
-- [ ] 依存: AC-07、AC-09、AC-10。
-- [ ] ファイル: 新規 `agent/{edit,export,grants}.rs`、新規 `agent/ops/{mod,project,history}.rs`、`app/src/ui/file/project.rs`（欠けたモデルの扱いの切り出し）、`app/src/{transact,editor}.rs`、`mds-doc/src/history.rs`
-- [ ] 変更: `edit` の `ops`、`dry_run`、`base`、`export`、許可の検査。一覧の AC-11 の 8 操作。未保存の文書を捨てる操作は `discard_unsaved:true` を求める。`history.undo`、`history.redo`、`project.new`、`project.open` は編集の経路を通さず、3.4 の専用の経路で行う。編集として通すと、やり直しができなくなり、保存バイトも窓の「新規」と違った [実測]。
-- [ ] 見える結果: 開く、保存する、エージェントの変更を戻す、が使える。
-- [ ] 単体: 3 操作の最後を失敗させると、最初の状態に戻る。単独の操作をほかと混ぜると、何も実行せず `BAD_ARGS`。`project.new` と `project.open` の後の `history.restore` で、保存バイトまで前の場面に戻る。人が後で変えていれば断る。ページ送りの途中で編集すると `STALE_CURSOR`。欠けたモデルの 3 通りの指定。
-- [ ] 実地: `run` で開く、編集、別名保存を行い、**別のプロセス**の `read` で編集が残っている。(a) 新規作成の後、`path` なしの保存が断られる。(b) 子を強制終了し、ない PMM を開き、上書き保存する。保存は `SESSION_LOST` で、元のファイルは変わらない。
-- [ ] 性能: 10 MB の PMM で、空の `edit` が 100 ms 超なら不合格。
+- [x] 依存: AC-07、AC-09、AC-10。
+- [x] ファイル: 新規 `agent/{edit,export,grants,open}.rs`、新規 `agent/ops/{mod,project,history,trial}.rs`（`trial` は試験の間だけ）、新規 `agent/read/history.rs`（`history.list`）、`agent/{mod,session,handles,cli}.rs`、`agent/read/{mod,project,scene}.rs`、`app/src/ui/file/project.rs` と `app/src/file.rs`（欠けたモデルの扱いの切り出し）、`app/src/{transact,editor,revision,script}.rs`、`mds-doc/src/{lib,retarget,value,model,history,take_back,fit_model}.rs`（専用の経路とその取り消し）、`mds-render/src/{mesh,accessory,texture}.rs`（見つからないテクスチャの名前）、`mds-formats/src/path.rs`（書込み先が範囲の中かの検査）、`app/tests/agent_coverage.rs`、`app/tests/agent_cases/{mod,ac10,ac11}.rs`、`app/tests/transact/{main,rings,turning}.rs`、`app/tests/ui_dialog/{main,project,agent}.rs`（GUI 一致）
+- [x] 変更: `edit` の `ops`、`dry_run`、`base`、`export`、許可の検査。一覧の AC-11 の 8 操作。未保存の文書を捨てる操作は `discard_unsaved:true` を求める。`history.undo`、`history.redo`、`project.new`、`project.open` は編集の経路を通さず、3.4 の専用の経路で行う。編集として通すと、やり直しができなくなり、保存バイトも窓の「新規」と違った [実測]。
+- [x] 見える結果: 開く、保存する、エージェントの変更を戻す、が使える。
+- [x] 単体: 3 操作の最後を失敗させると、最初の状態に戻る。単独の操作をほかと混ぜると、何も実行せず `BAD_ARGS`。`project.new` と `project.open` の後の `history.restore` で、保存バイトまで前の場面に戻る。人が後で変えていれば断る。入れ替えた後に前の場面のファイルへ別の場面を保存していれば、戻った場面は未保存として扱う。ページ送りの途中で編集すると `STALE_CURSOR`。欠けたモデルの 3 通りの指定。
+- [x] 実地: `run` で開く、編集、別名保存を行い、**別のプロセス**の `read` で編集が残っている。(a) 新規作成の後、`path` なしの保存が断られる。(b) 子を強制終了し、ない PMM を開き、上書き保存する。保存は `SESSION_LOST` で、元のファイルは変わらない。
+- [x] 性能: 10 MB の PMM で、空の `edit` が 100 ms 超なら不合格（10.3 MB、600 ボーン、16.5 万キーの 1 体で、`api` の往復が中央値 0.6 ms、最大 0.6 ms [実測]）。
+- 足し方: 操作は `agent/ops/` に 1 ファイルと、`mod.rs` の `mod` と `FAMILIES` の 1 行ずつ。混ぜてよい操作は `Step`、単独の操作は `Alone`、書出しは `Export` を実装する。`Step` は、対象とフレームを毎回自分で指定する。失敗したときの巻き戻し、`changed`、`warnings`、`dry_run` は実行部が受け持つ。
+- `--project` は従来どおりの経路で開く。欠けたモデルは断り、数が同じで名前だけが違うモデルは開く。不一致を断るのは `project.open` だけ。
+- GUI 一致で同じにしない所は 1 つ。GUI の新規作成は前の保存先を残すが、`project.new` は消す（3.6）。
 
 ### AC-12 素材の読込み 7 操作、キーのまとめ登録
 
@@ -571,6 +574,7 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
   - 「隠れている」は、前の `logic` の後に `ui` が来なかったことでも判定する。Wayland と Windows は遮蔽を通知しない [コード]。
   - 押したまま隠れたボタンだけを、次に離すまで無視する。フォーカスを失っただけなら、ドラッグ中とみなして待つ。
   - 同じ接続の読取りは、先に送った編集を追い越さない。`job` の中断だけは追い越す。
+  - 読取りの成功を `Editor::saw` に伝える。AC-11 では、人の変更を読んだ後の編集に `base` が要る。
   - つなぎ直した後は、読取りが済むか、同じ画面の `base` を渡すまで、編集と書出しを断る。別の PMM を開いた画面に、続きの編集が書かれるのを防ぐ [実測]。
 - [ ] 見える結果: 人が開いている作品を、エージェントが一緒に編集する。通常の起動では表示もポートも増えない。
 - [ ] 単体: 3.4 の状態表の全組合せ。期限切れの要求が後から実行されない。`--live` 側の許可で画面側の許可を広げられない。

@@ -79,6 +79,11 @@ impl Tx<'_> {
         self.bench.apply(edit).map_err(|e| e.to_string())
     }
 
+    /// Whether the steps since the last call changed anything that stays.
+    pub fn close(&mut self) -> Result<bool, String> {
+        self.bench.close().map_err(|e| e.to_string())
+    }
+
     /// Adds the model at `path`, stored as given as [`Editor::load_model`] does. Returns its slot.
     pub fn load_model(&mut self, path: &Path) -> Result<u8, String> {
         let path = path.to_string_lossy().into_owned();
@@ -91,7 +96,7 @@ impl Tx<'_> {
 /// The window's side of an edit, built before anything of the editor changes: what can fail does
 /// so here.
 #[derive(Default)]
-struct Built {
+pub(crate) struct Built {
     /// The models that leave the physics world, and those that come.
     gone: Vec<u8>,
     new: Vec<Model>,
@@ -104,7 +109,7 @@ struct Built {
 }
 
 impl Built {
-    fn new(
+    pub(crate) fn new(
         before: &Document,
         after: &Document,
         changes: &Changes,
@@ -239,6 +244,35 @@ impl Editor {
         Ok(r)
     }
 
+    /// Up to `steps` undos of the model in `slot`, or redos, as the window does them, as one edit of
+    /// `conn`: another one than an edit that changes the same, which would drop what can be redone.
+    /// Returns how many there were to do, and the document then.
+    pub fn turn_back(
+        &mut self,
+        conn: &mut Conn,
+        slot: u8,
+        undo: bool,
+        steps: u32,
+    ) -> Result<(u32, Document), Refused> {
+        if self.playing() || self.held {
+            return Err(Refused::Busy);
+        }
+        self.observe();
+        let undone = || self.doc.undone(slot, undo, steps);
+        let (doc, changes, done) = guarded(|| undone().map_err(|e| e.to_string()))?;
+        let unread = self.revisions.unread(conn, &changes);
+        if !unread.is_empty() {
+            return Err(Refused::Conflict(unread));
+        }
+        if done > 0 {
+            let mapping = self.mme.mapping();
+            self.settle(conn, doc.clone(), changes, mapping)?;
+            // `SceneModified`, as after the button.
+            self.modified |= !conn.dry_run;
+        }
+        Ok((done, doc))
+    }
+
     /// `doc` and the effects `mapping` in place of what is there, as an edit of `conn`.
     pub(crate) fn settle(
         &mut self,
@@ -248,6 +282,9 @@ impl Editor {
         mapping: Mapping,
     ) -> Result<(), Refused> {
         let built = guarded(|| Built::new(&self.doc, &doc, &changes, &self.dir))?;
+        if conn.dry_run {
+            return Ok(());
+        }
         let before = Past::of(self);
         self.commit(doc, &changes, built, mapping)?;
         let after = Past::of(self);
@@ -257,7 +294,7 @@ impl Editor {
 
     /// Nothing here should fail any more. If it does, the restore may build the physics world
     /// again, and then all hair starts anew.
-    fn commit(
+    pub(crate) fn commit(
         &mut self,
         doc: Document,
         changes: &Changes,

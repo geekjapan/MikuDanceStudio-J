@@ -112,6 +112,8 @@ pub struct TakeBack<'a> {
     unmark: Vec<Value>,
     /// Of the light only the color goes back.
     color_alone: bool,
+    /// The edits moved the frame, as an undo does, and nobody else did: it goes back too.
+    turned: bool,
 }
 
 impl<'a> TakeBack<'a> {
@@ -156,7 +158,11 @@ impl<'a> TakeBack<'a> {
         }
         let slots: Vec<u8> = runs.keys().filter_map(|v| v.model()).collect();
         let (keyed, scene) = (now.by_keys(&slots), now.scene_by_keys());
+        let next = edits.iter().skip(1).map(|e| e.before).chain([now]);
+        let alone = (edits.iter().zip(next)).all(|(e, next)| e.after.frame() == next.frame());
+        let then = edits[0].before;
         let mut back = TakeBack {
+            turned: alone && then.frame() != now.frame(),
             now,
             edits,
             turns,
@@ -177,6 +183,13 @@ impl<'a> TakeBack<'a> {
             }
         }
         back.returned(&runs);
+        if back.turned {
+            // They follow the keys at the frame that they go back to.
+            let keyed = then.by_keys(&slots);
+            for back in back.values.iter_mut().filter(|b| b.value.model().is_some()) {
+                back.keyed = keyed.has(then, back.value);
+            }
+        }
         match late.is_empty() {
             true => Ok(back),
             false => Err(late),
@@ -197,7 +210,7 @@ impl<'a> TakeBack<'a> {
             return false;
         }
         let untouched = now.same_value(left, value, true);
-        let same_frame = now.frame() == before.frame();
+        let same_frame = self.turned || now.frame() == before.frame();
         let mut gone = keyed.has(now, value) && !(run.is_keyed && untouched && same_frame);
         if value.model().is_none() && !untouched {
             // Since then the person may have left the mode that shows the keys.
@@ -301,16 +314,26 @@ impl<'a> TakeBack<'a> {
         bench.put(scopes, then, alone);
         if self.values().next().is_some() {
             bench.here(None)?;
-            self.put_values(bench.doc_mut());
+            let doc = bench.doc_mut();
+            let frame = doc.pmm.timeline.current_frame;
+            if self.turned {
+                doc.pmm.timeline.current_frame = then.pmm.timeline.current_frame;
+            }
+            self.put_values(doc);
+            // The bench does not move the person.
+            doc.pmm.timeline.current_frame = frame;
         }
         let mut gone = Vec::new();
-        let (doc, changes) = bench.merge(|doc, _, _| {
+        let (mut doc, changes) = bench.merge(|doc, _, _| {
             gone = self.gone(doc);
             self.rings(doc, scopes, &mut gone, taken);
         })?;
         gone.retain(|Taken { gone, .. }| {
             !gone.numbers.is_empty() || !gone.stale.is_empty() || !gone.poses.is_empty()
         });
+        if self.turned {
+            doc.pmm.timeline.current_frame = then.pmm.timeline.current_frame;
+        }
         Ok((doc, changes, gone))
     }
 
@@ -468,10 +491,19 @@ impl<'a> TakeBack<'a> {
                 continue;
             };
             let keys = &doc.pmm.models[i].bone_keys;
+            let of_it = |doc: &'a Document| {
+                let mut models = doc.edit.models.iter();
+                models.find(|e| Arc::ptr_eq(&e.identity, &model))
+            };
+            let turned = self.edits.iter().any(|e| {
+                let ends = of_it(e.before).zip(of_it(e.after));
+                ends.is_some_and(|(was, is)| was.history.turned(&is.history))
+            });
             let mine = gone.iter().position(|t| of(&t));
             let mine = mine.filter(|n| {
                 let Gone { numbers, poses, .. } = &gone[*n].gone;
-                !numbers.is_empty() || !poses.is_empty() || !scope::same_pool(keys, &m.bone_keys)
+                let left = !numbers.is_empty() || !poses.is_empty();
+                left || turned || !scope::same_pool(keys, &m.bone_keys)
             });
             let Some(mine) = mine else {
                 doc.edit.models[i].history = last.history.clone();

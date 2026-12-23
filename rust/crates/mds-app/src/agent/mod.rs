@@ -5,6 +5,10 @@
 //!   MCP and the API all end in [`Session::call`].
 //! * [`read`]: the operations that only read, one file for each family, and the [`View`] they
 //!   read through.
+//! * [`ops`](mod@ops): the operations that edit the scene or write files, one file for each family.
+//! * [`edit`] and [`export`]: how a request runs them, whole or not at all.
+//! * [`open`]: how a PMM opens whose models are not all there.
+//! * [`grants`]: the folders and files that the operations may read and write.
 //! * [`handles`]: `m1`, `a1` and the names of bones and morphs, as a caller writes them.
 //! * [`lines`]: the tracks of the document as `bone:…`, `camera` and so on.
 //! * [`values`]: the numbers of the document as the panels show them.
@@ -12,12 +16,18 @@
 //! [`View`]: read::View
 
 pub mod cli;
+mod edit;
+mod export;
+mod grants;
 mod handles;
 mod lines;
+mod open;
+mod ops;
 mod read;
 mod session;
 mod values;
 
+pub use grants::Grants;
 pub use session::Session;
 
 use mds_agent::args::Types;
@@ -27,6 +37,7 @@ use serde_json::Value;
 
 /// Boxed because an [`OpError`] is large next to what the operations return.
 type Fail = Box<OpError>;
+type Answer = Result<Value, Fail>;
 
 /// One operation, as the table of all operations keeps it.
 pub struct Op {
@@ -39,10 +50,27 @@ pub struct Op {
     /// The JSON Schema of the arguments; its description says what the operation does.
     pub schema: fn() -> Value,
     pub usage: fn(&mut Types) -> String,
-    /// Checks the arguments. What it returns reads the scene.
+    when: When,
+    /// Checks the arguments. What it returns is still to be run.
     prepare: fn(&Value, &At, &mut Errors) -> Option<Prepared>,
 }
-type Prepared = Box<dyn FnOnce(&read::View) -> Result<Value, Fail>>;
+
+/// In which state of the scene an operation runs.
+#[derive(Clone, Copy, PartialEq)]
+enum When {
+    Always,
+    /// Not while it plays or records.
+    Stopped,
+}
+
+/// An operation with its arguments.
+enum Prepared {
+    Read(Box<dyn FnOnce(&read::View) -> Answer>),
+    /// A step of an edit, which others may stand beside.
+    Step(edit::Step),
+    Alone(ops::Single),
+    Write(Box<dyn FnOnce(&export::Plan) -> export::Planned>),
+}
 
 impl Op {
     pub fn about(&self) -> String {
@@ -53,7 +81,11 @@ impl Op {
 
 /// Every operation, by family.
 pub fn ops() -> impl Iterator<Item = &'static Op> {
-    read::FAMILIES.iter().copied().flatten()
+    [read::FAMILIES, ops::FAMILIES]
+        .into_iter()
+        .flatten()
+        .copied()
+        .flatten()
 }
 
 /// What the descriptions of the MCP tools show.
@@ -67,6 +99,11 @@ pub const EXAMPLES: &[(Verb, &str, &str)] = &[
         Verb::Read,
         "カメラのキー",
         r#"{"reads":[{"op":"keys.get","select":{"tracks":["camera"],"from":0,"to":300}}]}"#,
+    ),
+    (
+        Verb::Edit,
+        "新しい場面にする",
+        r#"{"ops":[{"op":"project.new"}]}"#,
     ),
     (
         Verb::Help,

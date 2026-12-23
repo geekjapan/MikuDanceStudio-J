@@ -4,7 +4,7 @@
 use crate::mesh::Textures;
 use crate::texture::{Image, SphereMode};
 use mds_accessory::{Accessory, AccessoryState, TextureKind};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// An accessory ready to draw: the mesh `mds_accessory::load_x` made, and the decoded images of
@@ -89,5 +89,24 @@ impl AccessoryMesh {
             .collect();
         self.textures = slots;
         errors
+    }
+
+    /// The files that the materials name and [`AccessoryMesh::load_textures`] got no picture from.
+    pub fn missing_textures(&self) -> BTreeSet<&str> {
+        let mut missing = BTreeSet::new();
+        for (m, got) in self.accessory.materials.iter().zip(&self.textures) {
+            let t = &m.texture;
+            let (plain, sphere) = (got.texture.is_some(), got.sphere.is_some());
+            let (primary, second) = match t.kind {
+                TextureKind::Plain => (plain, true),
+                TextureKind::SphereMultiply | TextureKind::SphereAdd => (sphere, true),
+                TextureKind::SubMultiply | TextureKind::SubAdd => (plain, sphere),
+                TextureKind::Screen => (true, true),
+            };
+            missing.extend((!primary).then_some(t.primary.text.as_str()));
+            missing.extend((!second).then_some(t.sphere.text.as_str()));
+        }
+        missing.remove("");
+        missing
     }
 }

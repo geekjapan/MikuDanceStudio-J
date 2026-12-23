@@ -30,6 +30,30 @@ impl ProjectModel {
         &self.file
     }
 
+    /// The model as it is without the project.
+    pub fn loaded(&self) -> &Model {
+        &self.loaded
+    }
+
+    /// The bones and the morphs of `saved` whose keys [`ProjectModel::install`] drops.
+    pub fn dropped(&self, saved: &Model) -> [Vec<usize>; 2] {
+        let lost = |old: &[Sjis], new: &[Sjis]| {
+            if old == new {
+                return Vec::new();
+            }
+            let map = names(old, new);
+            // The last one of a name takes the track of the others.
+            let later = |i: usize| map[i + 1..].contains(&map[i]);
+            let lost = (0..old.len()).filter(|&i| map[i].is_none() || later(i));
+            lost.collect()
+        };
+        let new = &self.loaded;
+        [
+            lost(&saved.bone_names, &new.bone_names),
+            lost(&saved.morph_names, &new.morph_names),
+        ]
+    }
+
     pub fn matches(&self, saved: &Model) -> bool {
         self.loaded.bone_names == saved.bone_names && self.loaded.morph_names == saved.morph_names
     }

@@ -217,6 +217,13 @@ pub struct ModelEdit {
     pub(crate) identity: Arc<()>,
 }
 
+impl ModelEdit {
+    /// What tells the model from every other one, also when it went and came back.
+    pub fn identity(&self) -> &Arc<()> {
+        &self.identity
+    }
+}
+
 /// `ikBackup` before the first physics step: the loaders zero the bone
 /// records (`mds_pose::model::Bone::ik_backup`).
 pub const NO_PHYSICS_POSE: ([f32; 4], [f32; 3]) = ([0.0; 4], [0.0; 3]);

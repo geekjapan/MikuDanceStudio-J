@@ -8,6 +8,7 @@ mod app;
 mod bone;
 mod camera;
 mod file;
+mod history;
 mod keys;
 mod model;
 mod morph;
@@ -24,6 +25,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     bone::OPS,
     camera::OPS,
     file::OPS,
+    history::OPS,
     keys::OPS,
     model::OPS,
     morph::OPS,
@@ -37,7 +39,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
 
 use super::handles::{fail, Handles, Names};
 use super::values;
-use super::{Fail, Op, Prepared};
+use super::{Fail, Op, Prepared, When};
 use crate::editor::Editor;
 use mds_agent::args::{self, Arg, Types};
 use mds_agent::error::{Code, OpError};
@@ -72,9 +74,10 @@ const fn op<T: Reading>() -> Op {
         outputs: T::outputs,
         schema: T::schema,
         usage: |types| args::usage::<T>(T::NAME, types),
+        when: When::Always,
         prepare: |v, at, errors| {
             let args = args::read::<T>(T::NAME, v, at, errors)?;
-            Some(Box::new(move |view: &View| args.read(view)) as Prepared)
+            Some(Prepared::Read(Box::new(move |view| args.read(view))))
         },
     }
 }
@@ -84,9 +87,18 @@ pub struct Opened {
     pub handles: Handles,
     /// Grows by one with every change that a caller could see.
     pub revision: u64,
-    /// Tells this scene and revision from every other one.
+    /// Tells this scene, as it is now, from every other one.
     pub base: String,
-    /// The file it came from, as it was then. Equal in every process that opens the same file.
+    /// The same for the pages of a list. Equal in every process that opens the same file and
+    /// changes nothing.
+    pub stamp: u64,
+    pub source: Source,
+}
+
+/// What a file that was opened says and the editor does not keep.
+#[derive(Clone, Default)]
+pub struct Source {
+    /// Tells it from other files and from its later versions.
     pub stamp: u64,
     /// What the scene names outside the folders that may be read.
     pub blocked: Vec<PathBuf>,
@@ -169,20 +181,21 @@ impl<'a> View<'a> {
 
     /// Runs one operation of the request and adds to its result what it warns of and what it was
     /// not allowed to read.
-    pub fn run(&self, name: &str, args: &Value, prepared: Prepared) -> Result<Value, Fail> {
+    pub fn run(
+        &self,
+        name: &str,
+        args: &Value,
+        read: impl FnOnce(&View) -> Result<Value, Fail>,
+    ) -> Result<Value, Fail> {
         let mut query = args.clone();
         if let Some(query) = query.as_object_mut() {
             // Another page size goes on from the same place.
             query.retain(|key, _| key != "cursor" && key != "limit");
         }
-        self.query.set(hash((
-            name,
-            query.to_string(),
-            self.opened.stamp,
-            self.opened.revision,
-        )));
+        self.query
+            .set(hash((name, query.to_string(), self.opened.stamp)));
         let before = self.room.get();
-        let result = prepared(self);
+        let result = read(self);
         // Taken from a failed reading, too: it is not for the next one.
         let mut blocked = self.blocked.take();
         blocked.extend(self.access.take_refused().into_iter().map(|r| r.path));
@@ -437,14 +450,14 @@ macro_rules! shared {
         <mds_agent::spec::$name as mds_agent::args::Arg>::label($types);
     )+};
 }
-use shared;
+pub(super) use shared;
 
 fn can_type(types: &mut Types) {
     let form = "{gpu:bool, effects:bool, audio:bool, kinect:bool, live:bool} — 使える機能";
     types.insert("Can", form.into());
 }
 
-fn hash(v: impl Hash) -> u64 {
+pub fn hash(v: impl Hash) -> u64 {
     // The same in every process, unlike a `RandomState`.
     let mut hasher = DefaultHasher::new();
     v.hash(&mut hasher);
@@ -505,7 +518,7 @@ fn comment(view: &View, text: &str, at: &str) -> String {
 }
 
 /// The last part of a path of either system.
-fn file_name(path: &str) -> &str {
+pub fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 

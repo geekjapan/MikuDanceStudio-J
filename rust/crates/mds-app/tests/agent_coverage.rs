@@ -9,7 +9,9 @@
 mod agent_cases;
 
 use agent_cases::{commands, extras, Case, Elsewhere, Extra, Scratch};
-use mds_app::agent::{self, Session};
+use mds_agent::rpc::Verb;
+use mds_app::agent::{self, Grants, Session};
+use mds_app::editor::Editor;
 use mds_app::ui::view;
 use mds_formats::path::Access;
 use serde_json::{json, Value};
@@ -214,8 +216,25 @@ fn state(session: &Session, dir: &Path) -> Vec<String> {
 fn run(case: &Case) -> Outcome {
     let scratch = Scratch::new("case", case.files);
     let access = Access::within([&scratch.0]).unwrap();
+    let grants = Grants {
+        read: access.clone(),
+        write: access,
+        overwrite: case.overwrite,
+    };
     let project = case.project.map(|name| scratch.0.join(name));
-    let mut session = Session::open(project.as_deref(), access);
+    let mut session = match (case.person, &project) {
+        (Some(person), Some(path)) => {
+            let mut editor = Editor::open(path).unwrap();
+            person(&mut editor);
+            Session::over(editor, grants)
+        }
+        _ => Session::open(project.as_deref(), grants),
+    };
+    for step in case.before {
+        let step: Value = serde_json::from_str(&scratch.fill(step)).unwrap();
+        let answer = session.call(Verb::Edit, &json!({ "ops": [step] }));
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
     let step: Value = serde_json::from_str(&scratch.fill(case.args)).unwrap();
     let list = if case.edits { "ops" } else { "reads" };
     let params = json!({ list: [step] }).to_string();

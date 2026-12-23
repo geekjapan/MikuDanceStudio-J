@@ -18,7 +18,7 @@ const SLOTS: usize = 30;
 
 /// The person is at `IK`, whose bones 3 and 5 are theirs, and has nothing to undo. The agents have
 /// bones 1 and 2.
-fn at_ik() -> Editor {
+pub fn at_ik() -> Editor {
     let mut e = Person::Model.editor();
     apply(&mut e, [C::SelectModel(IK)]);
     let m = e.doc.pmm.models.iter().position(|m| m.slot == IK).unwrap();
@@ -26,7 +26,7 @@ fn at_ik() -> Editor {
     e
 }
 
-fn person_keys(e: &mut Editor, bone: u32, frame: u32, x: f32) {
+pub fn person_keys(e: &mut Editor, bone: u32, frame: u32, x: f32) {
     if e.current_frame() != frame {
         e.seek(frame).unwrap();
     }
@@ -41,7 +41,7 @@ fn check(e: &Editor, name: &str) {
 
 /// The person sees the same in both, and has the same keys. Not so the mark of a bone that is not
 /// registered: one of an agent may stay when the person undid and did much around its edits.
-fn same(e: &Editor, twin: &Editor, name: &str) {
+pub fn same(e: &Editor, twin: &Editor, name: &str) {
     let mut names = differ(&e.doc, &twin.doc);
     names.retain(|n| !n.contains(" edited "));
     assert_eq!(names, [""; 0], "{name}");
@@ -49,7 +49,7 @@ fn same(e: &Editor, twin: &Editor, name: &str) {
 }
 
 /// Steps back `undo` times and forward again. The twin sees the same all the way.
-fn walk(e: &mut Editor, twin: &mut Editor, undo: usize, name: &str) {
+pub fn walk(e: &mut Editor, twin: &mut Editor, undo: usize, name: &str) {
     let steps = [vec![C::Undo; undo], vec![C::Redo; undo]].concat();
     for (n, step) in steps.into_iter().enumerate() {
         let name = format!("{name}: {n}, {step:?}");

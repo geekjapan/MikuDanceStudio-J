@@ -1,10 +1,10 @@
 //! Model geometry for drawing: the index list and material ranges of a PMX or a PMD, and the
 //! per-frame vertex buffers and material values that `mds-skin` computes for a pose.
 
-use crate::texture::{self, Image, Names, SphereMode};
+use crate::texture::{self, is_shared_toon, Image, Names, SphereMode};
 use mds_formats::{pmd::Pmd, pmx::Pmx};
 use mds_skin::{Mat4, Skin};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -216,6 +216,21 @@ impl Mesh {
             };
         }
         errors
+    }
+
+    /// The files that the materials name and [`Mesh::load_textures`] got no picture from. A shared
+    /// toon is not among them: the built-in one stands for it.
+    pub fn missing_textures(&self) -> BTreeSet<&str> {
+        let mut missing = BTreeSet::new();
+        for m in &self.materials {
+            let (names, got) = (&m.names, &m.textures);
+            missing.extend(names.texture.as_ref().filter(|_| got.texture.is_none()));
+            let sphere = names.sphere.as_ref().filter(|_| got.sphere.is_none());
+            missing.extend(sphere.map(|(name, _)| name));
+            let toon = names.toon.as_ref().filter(|_| got.toon.is_none());
+            missing.extend(toon.filter(|name| !is_shared_toon(name)));
+        }
+        missing.into_iter().map(String::as_str).collect()
     }
 
     /// The model's edge thickness, `edge_scale` of its PMM model record (1 when a mesh is made).

@@ -1,7 +1,7 @@
 //! `mds-app --agent …`: one call or a list of them on the command line, or a session for a
 //! client that speaks MCP or the API.
 
-use super::{ops, values, Session, EXAMPLES};
+use super::{ops, values, Grants, Session, EXAMPLES};
 use mds_agent::error::{At, Code, Errors, OpError};
 use mds_agent::rpc::{self, Verb};
 use mds_agent::{child, mcp};
@@ -17,7 +17,9 @@ const USAGE: &str = "使い方:
   mds-app --agent run <steps.json|-> [--project <pmm>]
   mds-app --agent mcp|api [--project <pmm>]
 --read-root <dir>: 読取りを許可するフォルダー。繰り返せる。省略はカレントフォルダー
-手順の形: {\"steps\":[{\"read\":{…}},…]}";
+--write-root <dir>: 書込みを許可するフォルダー。繰り返せる。省略はカレントフォルダー
+--allow-overwrite: このセッションが作っていないファイルの置換えを許可する。前の内容は .bak に残る
+手順の形: {\"steps\":[{\"edit\":{…}},{\"export\":{…}},…]}";
 
 /// The verbs of the steps of `run`.
 const STEPS: [Verb; 4] = [Verb::Read, Verb::Edit, Verb::Render, Verb::Export];
@@ -28,7 +30,9 @@ const CHILD: &str = "--child-of-mcp";
 #[derive(Default)]
 struct Options {
     project: Option<PathBuf>,
-    roots: Vec<PathBuf>,
+    read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
+    allow_overwrite: bool,
     args: Option<String>,
     child: bool,
     /// What is no flag.
@@ -42,16 +46,21 @@ pub fn main(args: &[OsString]) -> ExitCode {
         return Code::BadArgs.exit().into();
     };
     let mode = &*mode.to_string_lossy();
-    let started = options(mode, rest).and_then(|options| {
-        let roots = match &options.roots[..] {
-            [] => vec![PathBuf::from(".")],
-            roots => roots.to_vec(),
+    let started = options(mode, rest).and_then(|mut options| {
+        let within = |flag: &str, roots: &mut Vec<PathBuf>| {
+            if roots.is_empty() {
+                roots.push(".".into());
+            }
+            Access::within(roots).map_err(|e| format!("{flag}: {e}"))
         };
-        let access = Access::within(&roots);
-        let access = access.map_err(|e| format!("--read-root: {e}"))?;
-        Ok((options, roots, access))
+        let grants = Grants {
+            read: within("--read-root", &mut options.read_roots)?,
+            write: within("--write-root", &mut options.write_roots)?,
+            overwrite: options.allow_overwrite,
+        };
+        Ok((options, grants))
     });
-    let (options, roots, access) = match started {
+    let (options, grants) = match started {
         Ok(started) => started,
         // An MCP client reads stdout as messages, and shows people stderr.
         Err(e) if ["mcp", "api"].contains(&mode) => {
@@ -68,10 +77,10 @@ pub fn main(args: &[OsString]) -> ExitCode {
     let project = options.project.as_deref();
     match mode {
         "mcp" => {
-            serve(project, &roots);
+            serve(&options);
             ExitCode::SUCCESS
         }
-        "api" => match api(project, access, options.child) {
+        "api" => match api(project, grants, options.child) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("mds-app: {e}");
@@ -81,7 +90,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         "run" => run(
             options.file.as_deref().unwrap_or(OsStr::new("-")),
             project,
-            access,
+            grants,
         ),
         verb => {
             let params = match parse(options.args.as_deref().unwrap_or("{}")) {
@@ -89,7 +98,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
                 Err(answer) => return print(&answer),
             };
             let verb = Verb::of(verb).unwrap_or(Verb::Help);
-            print(&Session::open(project, access).call(verb, &params))
+            print(&Session::open(project, grants).call(verb, &params))
         }
     }
 }
@@ -109,7 +118,9 @@ fn options(mode: &str, args: &[OsString]) -> Result<Options, String> {
                 let path = std::path::absolute(value()?).map_err(|e| format!("{arg}: {e}"))?;
                 options.project = Some(path);
             }
-            "--read-root" => options.roots.push(value()?.into()),
+            "--read-root" => options.read_roots.push(value()?.into()),
+            "--write-root" => options.write_roots.push(value()?.into()),
+            "--allow-overwrite" => options.allow_overwrite = true,
             "--args" if one => {
                 let text = value()?
                     .to_str()
@@ -166,7 +177,7 @@ fn print(answer: &Value) -> ExitCode {
 }
 
 /// Runs the steps in `file` on one scene until one fails, with a line for each.
-fn run(file: &OsStr, project: Option<&Path>, access: Access) -> ExitCode {
+fn run(file: &OsStr, project: Option<&Path>, grants: Grants) -> ExitCode {
     let mut text = String::new();
     let read = match file.to_str() {
         Some("-") => std::io::stdin().read_to_string(&mut text).map(|_| ()),
@@ -184,7 +195,7 @@ fn run(file: &OsStr, project: Option<&Path>, access: Access) -> ExitCode {
         Ok(steps) => steps,
         Err(answer) => return print(&answer),
     };
-    let mut session = Session::open(project, access);
+    let mut session = Session::open(project, grants);
     for (verb, params) in steps {
         let answer = session.call(verb, &params);
         let status = print(&answer);
@@ -219,22 +230,25 @@ fn steps(run: &Value) -> Result<Vec<(Verb, Value)>, Value> {
     steps.iter().enumerate().map(step).collect()
 }
 
-fn api(project: Option<&Path>, access: Access, child: bool) -> std::io::Result<()> {
+fn api(project: Option<&Path>, grants: Grants, child: bool) -> std::io::Result<()> {
     let stdin = std::io::stdin();
     // Before the scene opens: it can take longer than a client is there.
     let requests = match child {
         true => rpc::listen(stdin, child::answers()?, Some(rpc::GRACE)),
         false => rpc::listen(stdin, std::io::stdout(), None),
     };
-    let mut session = Session::open(project, access);
+    let mut session = Session::open(project, grants);
     for request in requests {
         let answer = session.call(request.verb, &request.params);
         request.answer(answer);
+        if session.is_over() {
+            break;
+        }
     }
     Ok(())
 }
 
-fn serve(project: Option<&Path>, roots: &[PathBuf]) {
+fn serve(options: &Options) {
     let ops: Vec<_> = ops().map(|op| (op.verb, op.name)).collect();
     let session = |again: bool| {
         let program = child::this_program().unwrap_or_else(|_| "mds-app".into());
@@ -242,11 +256,19 @@ fn serve(project: Option<&Path>, roots: &[PathBuf]) {
         command.args(["--agent", "api", CHILD]);
         // After a crash the file may be what broke it, and the client was told that the scene
         // is gone.
-        if let Some(project) = project.filter(|_| !again) {
+        if let Some(project) = options.project.as_ref().filter(|_| !again) {
             command.arg("--project").arg(project);
         }
-        for root in roots {
-            command.arg("--read-root").arg(root);
+        for (flag, roots) in [
+            ("--read-root", &options.read_roots),
+            ("--write-root", &options.write_roots),
+        ] {
+            for root in roots {
+                command.arg(flag).arg(root);
+            }
+        }
+        if options.allow_overwrite {
+            command.arg("--allow-overwrite");
         }
         command
     };

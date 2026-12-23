@@ -167,6 +167,6 @@ impl Pending {
             return Ok(());
         }
         let path = self.opening.path.clone();
-        adopt(ctx, &path, self.opening.open()?)
+        adopt(ctx, &path, self.opening.open(true)?)
     }
 }

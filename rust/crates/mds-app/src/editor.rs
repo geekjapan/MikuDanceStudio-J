@@ -184,6 +184,32 @@ pub struct Snapshot {
     mapping: mme::Mapping,
 }
 
+/// A scene with the project it is of.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub scene: Snapshot,
+    path: Option<PathBuf>,
+    dir: PathBuf,
+}
+
+impl Place {
+    /// Another scene is in the file at `path` now. If it was the one of this scene, that is in no
+    /// file any more.
+    pub(crate) fn written_over(&mut self, path: &Path) {
+        let same = |own: &PathBuf| match (own.canonicalize(), path.canonicalize()) {
+            (Ok(own), Ok(path)) => own == path,
+            _ => own == path,
+        };
+        self.scene.modified |= self.path.as_ref().is_some_and(same);
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn wave(&self) -> Option<&Arc<Wave>> {
+        self.wave.as_ref()
+    }
+}
+
 impl Editor {
     /// `doc` as the application starts with it, before the first paint.
     pub fn new(doc: Document, path: Option<PathBuf>) -> Result<Editor, String> {
@@ -281,15 +307,22 @@ impl Editor {
         let (old, new) = (&self.doc.edit, &mut fresh.doc.edit);
         new.auto_interpolation = old.auto_interpolation;
         new.physics_checkbox = old.physics_checkbox;
+        fresh.floor = self.floor;
+        fresh.shadow_map = self.shadow_map;
+        fresh.shadow_map_display = self.shadow_map_display;
+        self.reapply_physics_menus(&mut fresh.physics)?;
+        self.hand_over(fresh);
+        Ok(())
+    }
+
+    /// `fresh` in this editor's place, with the running application around it. Unlike in
+    /// [`Editor::adopt`], its menus are its own.
+    pub(crate) fn hand_over(&mut self, mut fresh: Editor) {
         fresh.last_pump_ms = self.last_pump_ms;
         fresh.frame_rate = self.frame_rate;
         fresh.low_power = self.low_power;
         fresh.message_seen = self.message_seen;
         fresh.held = self.held;
-        fresh.floor = self.floor;
-        fresh.shadow_map = self.shadow_map;
-        fresh.shadow_map_display = self.shadow_map_display;
-        self.reapply_physics_menus(&mut fresh.physics)?;
         fresh.physics_opens += self.physics_opens;
         let (old, new) = (&mut self.mme, &mut fresh.mme);
         new.switches = old.switches;
@@ -302,7 +335,23 @@ impl Editor {
         fresh.revisions.replaced();
         audio::stop();
         *self = fresh;
-        Ok(())
+    }
+
+    /// This scene, to come back to when another project takes its place.
+    pub(crate) fn place(&self) -> Place {
+        Place {
+            scene: self.snapshot(),
+            path: self.path.clone(),
+            dir: self.dir.clone(),
+        }
+    }
+
+    /// The scene of `place` beside the running one, for [`Editor::hand_over`].
+    pub(crate) fn of_place(place: Place) -> Result<Editor, String> {
+        let Place { scene, path, dir } = place;
+        let mut editor = Editor::build_in(scene.doc.clone(), path, true, dir)?;
+        editor.restore(scene)?;
+        Ok(editor)
     }
 
     /// "Add model" (button 435, a dropped PMD or PMX): `LoadModelFile` on the file at `path`,
@@ -1189,9 +1238,15 @@ impl Editor {
                 self.mme.log.borrow_mut().push(line);
             }
         }
-        self.path = Some(path.to_path_buf());
-        self.modified = false;
+        self.saved_in(path.to_path_buf());
         Ok(())
+    }
+
+    /// The file at `path` has this scene now, and is the one of the project.
+    pub(crate) fn saved_in(&mut self, path: PathBuf) {
+        self.revisions.written_over(&path);
+        self.path = Some(path);
+        self.modified = false;
     }
 
     /// The light of `frame` on screen; see the module doc.

@@ -16,15 +16,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MISSING: &str = "IDD_PMM_MISSING_MODEL";
-const MISMATCH: &str = "IDD_PMM_MODEL_MISMATCH";
-const LOCATE: &str = "Specify the place of model file and load";
-const ANOTHER: &str = "Specify the place of another model file";
-const FIT: &str = "Fit pmm model data to this model and continue";
-const SKIP: &str = "Skip this model and continue";
+pub const MISSING: &str = "IDD_PMM_MISSING_MODEL";
+pub const MISMATCH: &str = "IDD_PMM_MODEL_MISMATCH";
+pub const LOCATE: &str = "Specify the place of model file and load";
+pub const ANOTHER: &str = "Specify the place of another model file";
+pub const FIT: &str = "Fit pmm model data to this model and continue";
+pub const SKIP: &str = "Skip this model and continue";
 const ABORT: &str = "Cancel to load this project";
 
-struct Project(PathBuf);
+pub struct Project(pub PathBuf);
 
 impl Drop for Project {
     fn drop(&mut self) {
@@ -33,9 +33,13 @@ impl Drop for Project {
 }
 
 impl Project {
-    fn new() -> Self {
+    pub fn new() -> Self {
+        Self::named("project")
+    }
+
+    pub fn named(name: &str) -> Self {
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "project-{}-{:?}",
+            "{name}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -43,7 +47,7 @@ impl Project {
         Self(path)
     }
 
-    fn write(&self, models: &[(&str, bool)], change: impl FnOnce(&mut Pmm)) -> PathBuf {
+    pub fn write(&self, models: &[(&str, bool)], change: impl FnOnce(&mut Pmm)) -> PathBuf {
         let mut doc = Document::startup();
         for &(name, present) in models {
             let data = fs::read(fixtures().join(name)).unwrap();
@@ -71,10 +75,14 @@ impl Project {
 
 fn menu(path: &Path) -> Rig {
     let mut rig = Rig::new(Editor::empty());
+    menu_in(&mut rig, path);
+    rig
+}
+
+pub fn menu_in(rig: &mut Rig, path: &Path) {
     help::set_english(&rig.egui, true);
     file::answer(Some(path.to_owned()));
     rig.run("menu:205").unwrap();
-    rig
 }
 
 fn draw(rig: &mut Rig, events: Vec<Event>) -> Vec<(NodeId, Node)> {
@@ -95,7 +103,7 @@ fn draw(rig: &mut Rig, events: Vec<Event>) -> Vec<(NodeId, Node)> {
     out.platform_output.accesskit_update.unwrap().nodes
 }
 
-fn choose(rig: &mut Rig, label: &str) {
+pub fn choose(rig: &mut Rig, label: &str) {
     draw(rig, vec![]);
     let nodes = draw(rig, vec![]);
     let target_node = nodes

@@ -520,7 +520,7 @@ fn large(scratch: &Scratch) -> PathBuf {
 }
 
 /// A path as a PMM stores it. `text` is ASCII.
-fn fixed(text: &str) -> FixedSjis<256> {
+pub fn fixed(text: &str) -> FixedSjis<256> {
     let mut raw = [0; 256];
     raw[..text.len()].copy_from_slice(text.as_bytes());
     FixedSjis {
@@ -1324,7 +1324,7 @@ fn the_three_ways_in_read_the_same() {
 }
 
 /// The lines on the stdout of the program, and its exit status.
-fn program(args: &[String], input: &str) -> (Vec<Value>, i32) {
+pub fn program(args: &[String], input: &str) -> (Vec<Value>, i32) {
     program_in(Path::new("."), args, input)
 }
 

@@ -12,14 +12,17 @@
 //! They are no content: looking around raises no revision, and is only in the way of an edit that
 //! writes the same value.
 //!
+//! An agent can put another project in place of the scene ([`Editor::replace`]). The one before is
+//! kept, and the way back leads there as long as nobody else changed the new one.
+//!
 //! [`Editor::revert`] takes edits of an agent back. It goes by the content too: the scopes of the
 //! edits must be as the edits left them, so an undo and redo of the person in between does not
 //! matter, and what they changed elsewhere stays. A value on screen that is no longer there, as
 //! after a change of frame, is left alone ([`TakeBack`]).
 
-use crate::editor::Editor;
+use crate::editor::{Editor, Place};
 use crate::mme::Mapping;
-use crate::transact::{guarded, Refused};
+use crate::transact::{guarded, Built, Refused};
 use mds_doc::retarget::Changes;
 use mds_doc::scope::Scope;
 use mds_doc::snapshot::Storage;
@@ -27,13 +30,15 @@ use mds_doc::take_back::{self, TakeBack, Taken};
 use mds_doc::value::Value;
 use mds_doc::Document;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::RangeInclusive;
+use std::path::Path;
 
 /// How many edits can be taken back, and how many bytes the documents kept for that may take.
 const EDITS: usize = 32;
 const BYTES: usize = 256 << 20;
 
 /// An agent that edits the scene of an [`Editor`], from [`Editor::connect`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Conn {
     id: u32,
     /// [`Revisions::clock`] when it connected. A scope that it never read counts as read then.
@@ -42,9 +47,52 @@ pub struct Conn {
     /// When it last asked for a value of the model in each slot, and so saw which one is there.
     /// To move the values with the frame is not to ask for them.
     met: BTreeMap<u8, u64>,
+    /// When it last changed each scope itself.
+    wrote: BTreeMap<Scope, u64>,
+    /// What [`Editor::checkpoints`] calls its next edit.
+    pub ops: Vec<&'static str>,
+    /// Its edits go as far as they can without a change, and are refused as they would be.
+    pub dry_run: bool,
 }
 
 impl Conn {
+    fn new(id: u32, since: u64) -> Conn {
+        Conn {
+            id,
+            since,
+            read: BTreeMap::new(),
+            met: BTreeMap::new(),
+            wrote: BTreeMap::new(),
+            ops: Vec::new(),
+            dry_run: false,
+        }
+    }
+
+    /// The same agent, which has read everything as it was at `clock` ([`Editor::clock`]) and knows
+    /// its own edits since. What it does goes back into this one with [`Conn::join`].
+    pub fn as_of(&self, clock: u64) -> Conn {
+        let since = self.wrote.iter().filter(|(_, at)| **at > clock);
+        Conn {
+            read: since.map(|(scope, at)| (*scope, *at)).collect(),
+            wrote: self.wrote.clone(),
+            ..Conn::new(self.id, clock)
+        }
+    }
+
+    /// `other` is from [`Conn::as_of`], `clock` too, and has made an edit.
+    pub fn join(&mut self, other: Conn, clock: u64) {
+        if other.since > clock {
+            // It put another project here.
+            *self = other;
+            return;
+        }
+        for (scope, at) in other.read {
+            let known = self.read.entry(scope).or_insert(at);
+            *known = at.max(*known);
+        }
+        self.wrote = other.wrote;
+    }
+
     fn read_at(&self, scope: Scope) -> u64 {
         self.read.get(&scope).copied().unwrap_or(self.since)
     }
@@ -91,8 +139,17 @@ struct Done {
     /// For a revert: the edits that it took back, and what the undo rings may still know of them.
     back: Vec<u64>,
     taken: Vec<Taken>,
-    /// Taken back itself.
-    gone: bool,
+    /// Another project came with it: the scene before.
+    place: Option<Place>,
+    ops: Vec<&'static str>,
+}
+
+/// A revision that [`Editor::revert`] can come back to, or the one now.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub revision: u64,
+    /// Those of the edit that led to it. `None`: the person did, or nobody.
+    pub ops: Option<Vec<&'static str>>,
 }
 
 #[derive(Default)]
@@ -124,6 +181,71 @@ impl Revisions {
         self.oldest = self.now;
         self.last = None;
         self.done.clear();
+    }
+
+    /// Those of a scene that nobody has seen yet, from 1.
+    pub(crate) fn first() -> Revisions {
+        Revisions {
+            now: 1,
+            oldest: 1,
+            ..Revisions::default()
+        }
+    }
+
+    /// The scene on screen was saved in the file at `path`.
+    pub(crate) fn written_over(&mut self, path: &Path) {
+        let places = self.done.iter_mut().filter_map(|d| d.place.as_mut());
+        places.for_each(|place| place.written_over(path));
+    }
+
+    /// `conn` put another project here, now `after`, and `place` keeps the one `before`.
+    fn moved_on(&mut self, conn: &mut Conn, before: Past, after: Past, place: Place) {
+        self.now += 1;
+        self.clock += 1;
+        self.project = self.clock;
+        self.last = Some(after.clone());
+        // The agent knows what it put there.
+        *conn = Conn {
+            ops: std::mem::take(&mut conn.ops),
+            ..Conn::new(conn.id, self.clock)
+        };
+        self.push(conn, Vec::new(), before, after, Some(place));
+    }
+
+    fn push(
+        &mut self,
+        conn: &mut Conn,
+        scopes: Vec<Scope>,
+        before: Past,
+        after: Past,
+        place: Option<Place>,
+    ) {
+        self.done.push_back(Done {
+            conn: conn.id,
+            revision: self.now,
+            scopes,
+            before,
+            after,
+            back: Vec::new(),
+            taken: Vec::new(),
+            place,
+            ops: std::mem::take(&mut conn.ops),
+        });
+        self.trim();
+    }
+
+    /// The edits before the revision `until` that were taken back then.
+    fn gone(&self, until: u64) -> BTreeSet<u64> {
+        let mut gone = BTreeSet::new();
+        for d in self.done.iter().filter(|d| d.revision < until) {
+            let of = self.done.iter().filter(|o| d.back.contains(&o.revision));
+            // Those that a revert among them took back are there again.
+            for again in of.flat_map(|o| &o.back) {
+                gone.remove(again);
+            }
+            gone.extend(&d.back);
+        }
+        gone
     }
 
     /// The accessories among `scopes` that are in `now` and were not there at the last look: what
@@ -191,6 +313,17 @@ impl Revisions {
         unread
     }
 
+    /// What someone else changed since `conn` read it, but for the values on screen.
+    fn unread_content(&self, conn: &Conn) -> Vec<Scope> {
+        let changed = self
+            .changed
+            .iter()
+            .filter(|(s, at)| !matches!(s, Scope::Shown(_)) && **at > conn.read_at(**s));
+        let changed = changed.map(|(s, _)| *s);
+        let project = (self.project > conn.since).then_some(Scope::Objects);
+        changed.chain(project).collect()
+    }
+
     /// An edit of `conn` changed `scopes`, from `before` to `after`.
     pub(crate) fn record(
         &mut self,
@@ -212,33 +345,34 @@ impl Revisions {
         let unread = self.unread(conn, &edit);
         self.count(&scopes, &values, after.clone());
         self.now += 1;
+        conn.wrote
+            .extend(edit.scopes.iter().map(|s| (*s, self.clock)));
         edit.scopes.retain(|s| !unread.contains(s));
         conn.reads(edit.scopes, self.clock);
-        self.done.push_back(Done {
-            conn: conn.id,
-            revision: self.now,
-            scopes,
-            before,
-            after,
-            back: Vec::new(),
-            taken: Vec::new(),
-            gone: false,
-        });
-        self.trim();
+        self.push(conn, scopes, before, after, None);
     }
 
-    /// The last edit is a revert that took back those of the revisions `back`.
-    fn took_back(&mut self, back: Vec<u64>, taken: Vec<Taken>) {
-        let of = |d: &&mut Done| back.contains(&d.revision);
-        let again = self.done.iter_mut().filter(of).flat_map(|d| d.back.clone());
-        // Those that a revert among them took back are there again.
-        let again: Vec<u64> = again.collect();
-        for d in &mut self.done {
-            d.gone &= !again.contains(&d.revision);
-            d.gone |= back.contains(&d.revision);
+    /// Refuses when anyone but `conn` changed something from its edit `first` to `now`.
+    fn only(&self, conn: &Conn, first: &Done, now: &Past) -> Result<(), Refused> {
+        let since = self.done.iter().filter(|d| d.revision >= first.revision);
+        let since: Vec<&Done> = since.collect();
+        let mut late = BTreeSet::new();
+        if since.iter().any(|d| d.conn != conn.id) {
+            late.insert(Scope::Objects);
         }
-        if let Some(last) = self.done.back_mut() {
-            (last.back, last.taken) = (back, taken);
+        let next = since.iter().skip(1).map(|d| &d.before).chain([now]);
+        for (d, next) in since.iter().zip(next) {
+            late.extend(d.after.changed(next));
+            late.extend(
+                next.doc
+                    .set_since(&d.after.doc)
+                    .into_iter()
+                    .map(Scope::Shown),
+            );
+        }
+        match late.is_empty() {
+            true => Ok(()),
+            false => Err(Refused::Conflict(late.into_iter().collect())),
         }
     }
 
@@ -251,6 +385,8 @@ impl Revisions {
         let mut bytes = 0;
         let fits = |d: &&Done| {
             bytes += storage.add(&d.after.doc) + storage.add(&d.before.doc);
+            let wave = d.place.as_ref().and_then(|place| place.scene.wave());
+            bytes += wave.map_or(0, |wave| wave.data.size as usize);
             bytes <= BYTES
         };
         let kept = self.done.iter().rev().take(EDITS).take_while(fits).count();
@@ -284,12 +420,69 @@ impl Editor {
     pub fn connect(&mut self) -> Conn {
         self.observe();
         self.revisions.conns += 1;
-        Conn {
-            id: self.revisions.conns,
-            since: self.revisions.clock,
-            read: BTreeMap::new(),
-            met: BTreeMap::new(),
+        Conn::new(self.revisions.conns, self.revisions.clock)
+    }
+
+    /// The time of [`Conn::as_of`] now.
+    pub fn clock(&mut self) -> u64 {
+        self.observe();
+        self.revisions.clock
+    }
+
+    /// The revisions that [`Editor::revert`] takes, as of the last [`Editor::revision`].
+    pub(crate) fn within_reach(&self) -> RangeInclusive<u64> {
+        self.revisions.oldest..=self.revisions.now
+    }
+
+    /// Those among them where something begins, the newest first: the one now, and those before
+    /// and after each edit of an agent.
+    pub fn checkpoints(&self) -> Vec<Checkpoint> {
+        let r = &self.revisions;
+        let mut all = BTreeMap::from([(r.now, None)]);
+        for d in &r.done {
+            all.insert(d.revision, Some(d.ops.clone()));
+            all.entry(d.revision - 1).or_insert(None);
         }
+        let all = all.into_iter().rev();
+        all.map(|(revision, ops)| Checkpoint { revision, ops })
+            .collect()
+    }
+
+    /// Lets `put` bring another project into this editor, as an edit of `conn`: [`Editor::revert`]
+    /// comes back to the one before. Refused when someone else changed that one since the agent
+    /// read it: the change would go with it.
+    pub(crate) fn replace(
+        &mut self,
+        conn: &mut Conn,
+        put: impl FnOnce(&mut Editor) -> Result<(), String>,
+    ) -> Result<(), Refused> {
+        if self.playing() || self.held {
+            return Err(Refused::Busy);
+        }
+        self.observe();
+        let unread = self.revisions.unread_content(conn);
+        if !unread.is_empty() {
+            return Err(Refused::Conflict(unread));
+        }
+        if conn.dry_run {
+            return Ok(());
+        }
+        let (before, place) = (Past::of(self), self.place());
+        // The project that goes would take the way back with it.
+        let revisions = std::mem::take(&mut self.revisions);
+        let put = guarded(|| put(self));
+        self.revisions = revisions;
+        if let Err(e) = put {
+            self.restore(place.scene).map_err(Refused::Failed)?;
+            return Err(e);
+        }
+        let (edit, was) = (&mut self.doc.edit, &before.doc.edit);
+        edit.viewport = was.viewport;
+        edit.max_texture_size = was.max_texture_size;
+        self.options.store(&mut self.doc.pmm.timeline);
+        let after = Past::of(self);
+        self.revisions.moved_on(conn, before, after, place);
+        Ok(())
     }
 
     /// The agent of `conn` reads `scopes` now.
@@ -330,22 +523,85 @@ impl Editor {
     /// Takes back every edit that `conn` made since `revision`, and returns how many. That is an
     /// edit too: going back to the revision before it brings them again. What others changed since
     /// stays, unless it is in a scope of these edits or a value on screen that they wrote and that
-    /// is still there: then nothing is taken back.
+    /// is still there: then nothing is taken back. When another project came with one of them,
+    /// nobody else may have changed anything since.
     pub fn revert(&mut self, conn: &mut Conn, revision: u64) -> Result<usize, Refused> {
+        self.revert_to(conn, revision).map(|(count, _)| count)
+    }
+
+    /// [`Editor::revert`], and the frame that is on screen then.
+    pub(crate) fn revert_to(
+        &mut self,
+        conn: &mut Conn,
+        revision: u64,
+    ) -> Result<(usize, u32), Refused> {
         if self.playing() || self.held {
             return Err(Refused::Busy);
         }
         self.observe();
         let r = &self.revisions;
-        if !(r.oldest..=r.now).contains(&revision) {
+        if !self.within_reach().contains(&revision) {
             return Err(Refused::Failed(format!("no way back to {revision}")));
         }
-        let mine = r.done.iter();
-        let mine = mine.filter(|d| d.conn == conn.id && d.revision > revision);
-        let mine: Vec<&Done> = mine.collect();
-        let (Some(first), Some(now)) = (mine.first(), &r.last) else {
-            return Ok(0);
+        let since = r.done.iter().filter(|d| d.revision > revision);
+        let mine: Vec<&Done> = since.clone().filter(|d| d.conn == conn.id).collect();
+        let gone: Vec<u64> = mine.iter().map(|d| d.revision).collect();
+        let mut replaced = since.filter(|d| d.place.is_some());
+        let Some(first) = replaced.next() else {
+            if mine.is_empty() {
+                return Ok((0, self.current_frame()));
+            }
+            let now = r.last.as_ref().expect("just observed");
+            let back = self.way_back(r, &mine, now, r.now + 1)?;
+            let seen = r.clock;
+            conn.reads(back.seen, seen);
+            let frame = back.doc.pmm.timeline.current_frame.max(0) as u32;
+            self.settle(conn, back.doc, back.changes, back.mapping)?;
+            if !conn.dry_run {
+                self.took_back(gone.clone(), back.taken);
+            }
+            return Ok((gone.len(), frame));
         };
+        let now = r.last.as_ref().expect("just observed");
+        r.only(conn, first, now)?;
+        let place = first.place.as_ref().expect("one with a place");
+        let mut back = guarded(|| Editor::of_place(place.clone()))?;
+        let mine = &mine[..mine.partition_point(|d| d.revision < first.revision)];
+        let mut taken = Vec::new();
+        if !mine.is_empty() {
+            let now = Past::of(&back);
+            let way = back.way_back(r, mine, &now, first.revision)?;
+            let built = Built::new(&back.doc, &way.doc, &way.changes, &back.dir);
+            let built = guarded(|| built)?;
+            back.commit(way.doc, &way.changes, built, way.mapping)?;
+            taken = way.taken;
+        }
+        let frame = back.current_frame();
+        self.replace(conn, |e| {
+            e.hand_over(back);
+            Ok(())
+        })?;
+        if !conn.dry_run {
+            self.took_back(gone.clone(), taken);
+        }
+        Ok((gone.len(), frame))
+    }
+
+    fn took_back(&mut self, gone: Vec<u64>, taken: Vec<Taken>) {
+        if let Some(last) = self.revisions.done.back_mut() {
+            (last.back, last.taken) = (gone, taken);
+        }
+    }
+
+    /// How this scene, now `now`, is without the edits `mine` of one agent. `until`: the revision
+    /// after the last one that counts here.
+    fn way_back(
+        &self,
+        r: &Revisions,
+        mine: &[&Done],
+        now: &Past,
+        until: u64,
+    ) -> Result<Way, Refused> {
         let scopes = mine.iter().flat_map(|d| d.scopes.iter().copied());
         let mut scopes: Vec<Scope> = scopes.filter(|s| !matches!(s, Scope::Shown(_))).collect();
         scopes.sort_unstable();
@@ -356,7 +612,7 @@ impl Editor {
         let others: BTreeSet<Scope> = between.flatten().collect();
         let mut late: Vec<Scope> = scopes.clone();
         late.retain(|s| others.contains(s));
-        let then = &first.before;
+        let then = &mine[0].before;
         late.extend(self.doc.loose(&then.doc, &scopes));
         let edits = mine.iter().map(|d| take_back::Done {
             before: &d.before.doc,
@@ -373,24 +629,22 @@ impl Editor {
                 return Err(Refused::Conflict(late));
             }
         };
-        let shown: Vec<Scope> = back.values().map(Scope::Shown).collect();
-        let gone: Vec<u64> = mine.iter().map(|d| d.revision).collect();
-        let taken = r
-            .done
-            .iter()
-            .filter(|d| !d.gone && !gone.contains(&d.revision));
+        let shown = back.values().map(Scope::Shown);
+        // They are as the edits left them, whoever changed them in between.
+        let seen = scopes.iter().copied().chain(shown).collect();
+        let gone = r.gone(until);
+        let taken = r.done.iter().filter(|d| {
+            let counts = d.revision < until && !gone.contains(&d.revision);
+            counts && mine.iter().all(|m| m.revision != d.revision)
+        });
         let taken: Vec<Taken> = taken.flat_map(|d| d.taken.iter().cloned()).collect();
-        let (count, mapped) = (mine.len(), then.mapping.clone());
         let back = || back.apply(&scopes, &taken).map_err(|e| e.to_string());
         let (doc, mut changes, taken) = guarded(back)?;
-        // They are as the edits left them, whoever changed them in between.
-        let seen = self.revisions.clock;
-        conn.reads(scopes.iter().copied().chain(shown), seen);
         // Also those that one of the edits changed and a later one put back.
         let effects = scopes.contains(&Scope::Effects);
         changes.scopes.extend(scopes);
         let (mut mapping, is) = (self.mme.mapping_of(&doc), self.mme.mapping());
-        mapping.take_back(&mapped, &is, effects);
+        mapping.take_back(&then.mapping, &is, effects);
         if is.changed(&mapping) {
             // The effect of a model or accessory that goes may be the person's.
             if others.contains(&Scope::Effects) {
@@ -400,8 +654,22 @@ impl Editor {
         }
         changes.scopes.sort_unstable();
         changes.scopes.dedup();
-        self.settle(conn, doc, changes, mapping)?;
-        self.revisions.took_back(gone, taken);
-        Ok(count)
+        Ok(Way {
+            doc,
+            changes,
+            mapping,
+            taken,
+            seen,
+        })
     }
+}
+
+/// The scene without some edits.
+struct Way {
+    doc: Document,
+    changes: Changes,
+    mapping: Mapping,
+    taken: Vec<Taken>,
+    /// What it looked at to get there.
+    seen: Vec<Scope>,
 }

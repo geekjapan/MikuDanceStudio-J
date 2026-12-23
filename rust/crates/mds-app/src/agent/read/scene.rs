@@ -181,7 +181,12 @@ fn backdrop(view: &View, b: &Background, size: fn(&Path) -> Option<[i32; 2]>) ->
 fn audio_state(view: &View) -> Value {
     let wave = view.editor.wave.as_ref();
     let format = wave.map(|w| &w.format);
-    let file = view.opened.wave.as_ref().map(|stored| view.asset(stored));
+    let file = view
+        .opened
+        .source
+        .wave
+        .as_ref()
+        .map(|stored| view.asset(stored));
     let seconds = wave.map(|w| {
         let rate = w.format.avg_bytes_per_sec.max(1);
         w.pcm().len() as f32 / rate as f32

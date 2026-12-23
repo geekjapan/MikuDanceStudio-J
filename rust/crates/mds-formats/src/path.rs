@@ -110,6 +110,15 @@ impl Access {
         IN_FORCE.with_borrow(Access::clone)
     }
 
+    /// Whether a file of that name is inside, whether it is there or not. For one that is to be
+    /// written: nothing is recorded.
+    pub fn holds(&self, path: &Path) -> Result<(), Reason> {
+        match &self.0 {
+            Some(scope) => scope.permit(path).map(drop),
+            None => Ok(()),
+        }
+    }
+
     /// Runs `f` with this access in force instead of the current one.
     pub fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
         struct Restore(Access);

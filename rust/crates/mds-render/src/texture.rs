@@ -114,6 +114,12 @@ fn nonempty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
+/// `toon0.bmp` or `toon01.bmp` to `toon10.bmp`.
+pub(crate) fn is_shared_toon(name: &str) -> bool {
+    name.eq_ignore_ascii_case("toon0.bmp")
+        || (0..10).any(|n| shared_toon(n).is_some_and(|shared| shared.eq_ignore_ascii_case(name)))
+}
+
 /// The shared toon file of PMX toon number `n` (0 is `toon01.bmp`).
 fn shared_toon(n: i32) -> Option<String> {
     (0..10)

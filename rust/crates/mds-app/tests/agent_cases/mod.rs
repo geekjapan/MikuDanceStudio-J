@@ -3,6 +3,7 @@
 
 pub mod ac10;
 mod ac10_values;
+pub mod ac11;
 pub mod commands;
 pub mod extras;
 
@@ -12,11 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub fn cases() -> impl Iterator<Item = &'static Case> {
-    [ac10::CASES].into_iter().flatten()
+    [ac10::CASES, ac11::CASES].into_iter().flatten()
 }
 
 pub fn elsewhere() -> impl Iterator<Item = &'static Elsewhere> {
-    [ac10::ELSEWHERE].into_iter().flatten()
+    [ac10::ELSEWHERE, ac11::ELSEWHERE].into_iter().flatten()
 }
 
 /// Dialog controls whose argument changes nothing here, in `row`, with the reason.
@@ -32,6 +33,12 @@ pub struct Case {
     /// Of `tests/fixtures/rust`; a `*` at the end takes all that start so.
     pub files: &'static [&'static str],
     pub project: Option<&'static str>,
+    /// What a person did in the project before the session began.
+    pub person: Option<fn(&mut mds_app::editor::Editor)>,
+    /// The edits that come before this one, each with one operation.
+    pub before: &'static [&'static str],
+    /// The session was started with `--allow-overwrite`.
+    pub overwrite: bool,
     /// The operation with its arguments. `{dir}` is the folder of the copies.
     pub args: &'static str,
     /// Looks at the result.
@@ -47,8 +54,18 @@ impl Case {
         edits: false,
         files: &["swing600.pmm", "chain8*", "morph4.pmx"],
         project: Some("swing600.pmm"),
+        person: None,
+        before: &[],
+        overwrite: false,
         args: "",
         check: |_| {},
+    };
+
+    /// An edit or an export.
+    pub const EDIT: Case = Case {
+        verb: Verb::Edit,
+        edits: true,
+        ..Case::READ
     };
 }
 

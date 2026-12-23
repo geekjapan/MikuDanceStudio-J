@@ -120,8 +120,9 @@ impl Opening {
         Ok(model)
     }
 
-    pub fn open(self) -> Result<Editor, String> {
-        Editor::open_document(&self.path, self.doc, true)
+    /// `running`: in a program that already shows a scene.
+    pub fn open(self, running: bool) -> Result<Editor, String> {
+        Editor::open_document(&self.path, self.doc, running)
     }
 }
 

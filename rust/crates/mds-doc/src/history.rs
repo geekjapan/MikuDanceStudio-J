@@ -243,7 +243,8 @@ impl<'a> Without<'a> {
         }
     }
 
-    /// The others came to `ring`. `stale`: what they changed in the keys since the last edit is
+    /// The others came to `ring`. An entry that only the edits undid or redid is as it was before
+    /// them. `stale`: what they changed in the keys since the last edit is
     /// nothing in all, and goes.
     pub(crate) fn others(&mut self, ring: &'a History, stale: bool) {
         let now = ring.steps();
@@ -277,20 +278,28 @@ impl<'a> Without<'a> {
             self.steps.clear();
         }
         let mut again = false;
+        // The newest that the edits had undone and the others then dropped.
+        let mut lost = 0;
         self.steps.retain_mut(|s| {
             let number = s.number();
             if let Some(now) = find(&now, number) {
+                let theirs = find(&was, number).is_none_or(|was| was.undone != now.undone);
                 *s = Step {
                     stale: s.stale,
+                    undone: if theirs { now.undone } else { s.undone },
                     ..now
                 };
-                return true;
+                // What is new drops all that is undone.
+                return !(pushed && s.undone && !now.undone);
             }
             if find(&was, number).is_none() {
                 // The edits had taken it out.
                 return !(pushed && s.undone);
             }
             let out = oldest.is_some_and(|n| number < n);
+            if !out && !s.undone && find(&was, number).is_some_and(|was| was.undone) {
+                lost = lost.max(number);
+            }
             again |= !out && !s.undone && s.keys();
             s.undone &= !out;
             out
@@ -299,6 +308,7 @@ impl<'a> Without<'a> {
             // The keys of a step that was undone came again with others that go.
             self.steps.clear();
         }
+        self.steps.retain(|s| s.number() > lost);
         self.steps.extend(came);
         self.steps.sort_by_key(Step::number);
     }
@@ -339,6 +349,12 @@ impl History {
     fn set_redo(&mut self, enabled: bool) {
         self.redo_dirty = enabled;
         self.redo_button = enabled;
+    }
+
+    /// Whether undos or redos lead from here to `after`, and nothing else.
+    pub(crate) fn turned(&self, after: &History) -> bool {
+        let at = |h: &History| (h.cursor, h.undo_dirty, h.redo_dirty);
+        self.pushed == after.pushed && at(self) != at(after)
     }
 
     /// AdvanceUndo updates the ring. The caller controls the buttons.

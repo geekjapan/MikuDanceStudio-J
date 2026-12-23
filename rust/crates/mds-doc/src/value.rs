@@ -238,6 +238,16 @@ impl Document {
         }
     }
 
+    /// The values on screen that are not as in `before` and not what the keys say either: more than
+    /// a change of frame led to them.
+    pub fn set_since(&self, before: &Document) -> Vec<Value> {
+        let mut values = self.changed_values(before);
+        let slots: Vec<u8> = values.iter().filter_map(|v| v.model()).collect();
+        let keyed = self.by_keys(&slots);
+        values.retain(|v| !keyed.has(self, *v));
+        values
+    }
+
     /// What the keys show at the current frame of the models in `slots`, the camera, the light and
     /// so on. The other models stay as they are.
     pub(crate) fn by_keys(&self, slots: &[u8]) -> Keyed {

@@ -493,6 +493,17 @@ impl Bench {
         Ok(self.doc.pmm.selected_model_slot)
     }
 
+    /// Whether the steps since the last call changed anything that stays.
+    pub fn close(&mut self) -> Result<bool, Error> {
+        let before = self.screen.clone();
+        let files = |b: &Bench| (b.loaded.len(), b.deleted.len());
+        let were = files(self);
+        self.fold()?;
+        Ok(files(self) != were
+            || !self.screen.changed(&before).is_empty()
+            || !self.screen.changed_values(&before).is_empty())
+    }
+
     /// The content of `scopes` as `then` has it, and with `alone` also what no scope holds.
     pub(crate) fn put(&mut self, scopes: &[Scope], then: &Document, alone: bool) {
         let doc = &mut self.doc;
@@ -611,28 +622,7 @@ impl Bench {
         // that hangs something on it does nothing and does not fail.
         named.retain(|slot| doc.same_model(&before, *slot));
         let named = named.into_iter().collect();
-        let (mut shown, mut moved) = (Vec::new(), Vec::new());
-        // Against what is on screen, where a model may still hang on one that went.
-        for (i, j) in doc.kept(&before) {
-            let (m, was) = (&doc.pmm.models[i], &before.pmm.models[j]);
-            if deleted.contains(&Scope::Model(m.slot)) {
-                continue;
-            }
-            let bones = m.bone_pose.iter().zip(&was.bone_pose);
-            let stands = bones
-                .clone()
-                .all(|(a, b)| same_place(a, b) && a.flags[0] == b.flags[0])
-                && (&m.ik_pose, &m.selector_pose) == (&was.ik_pose, &was.selector_pose);
-            if !stands {
-                moved.push(m.slot);
-            }
-            if !stands
-                || m.morph_pose != was.morph_pose
-                || m.selection.load_complete != was.selection.load_complete
-            {
-                shown.push(m.slot);
-            }
-        }
+        let (shown, moved) = doc.stirred(&before, &deleted);
         let changes = Changes {
             scopes,
             shown,
@@ -685,6 +675,76 @@ impl Document {
         models
             .filter_map(|(i, m)| Some((i, scope::model(&before.pmm, m.slot)?)))
             .collect()
+    }
+
+    /// The models that show other values than in `before`, and those of them whose bones moved, but
+    /// for the `deleted` ones.
+    fn stirred(&self, before: &Document, deleted: &[Scope]) -> (Vec<u8>, Vec<u8>) {
+        let (mut shown, mut moved) = (Vec::new(), Vec::new());
+        // Against what is on screen, where a model may still hang on one that went.
+        for (i, j) in self.kept(before) {
+            let (m, was) = (&self.pmm.models[i], &before.pmm.models[j]);
+            if deleted.contains(&Scope::Model(m.slot)) {
+                continue;
+            }
+            let bones = m.bone_pose.iter().zip(&was.bone_pose);
+            let stands = bones
+                .clone()
+                .all(|(a, b)| same_place(a, b) && a.flags[0] == b.flags[0])
+                && (&m.ik_pose, &m.selector_pose) == (&was.ik_pose, &was.selector_pose);
+            if !stands {
+                moved.push(m.slot);
+            }
+            if !stands
+                || m.morph_pose != was.morph_pose
+                || m.selection.load_complete != was.selection.load_complete
+            {
+                shown.push(m.slot);
+            }
+        }
+        (shown, moved)
+    }
+
+    /// The document after up to `steps` undos of the model in `slot`, or redos, as Ctrl+Z and
+    /// Ctrl+X do them when that model is selected, and how many there were to do. The person keeps
+    /// their mode and selection.
+    pub fn undone(
+        &self,
+        slot: u8,
+        undo: bool,
+        steps: u32,
+    ) -> Result<(Document, Changes, u32), Error> {
+        let i = scope::model(&self.pmm, slot).ok_or(not("no model in that slot"))?;
+        let mut doc = self.clone();
+        let mut done = 0;
+        while done < steps {
+            let ring = &doc.edit.models[i].history;
+            if !(if undo {
+                ring.undo_dirty
+            } else {
+                ring.redo_dirty
+            }) {
+                break;
+            }
+            doc.step_history(i, undo);
+            done += 1;
+        }
+        let mut scopes = doc.changed(self);
+        let mut values = match doc.frame() == self.frame() {
+            true => doc.changed_values(self),
+            false => doc.set_since(self),
+        };
+        values.retain(|v| v.model() == Some(slot));
+        scopes.extend(values.into_iter().map(Scope::Shown));
+        let (shown, moved) = doc.stirred(self, &[]);
+        let changes = Changes {
+            scopes,
+            shown,
+            moved,
+            named: vec![slot],
+            ..Changes::default()
+        };
+        Ok((doc, changes, done))
     }
 
     /// The marks of the keys that the commands of the current mode act on.

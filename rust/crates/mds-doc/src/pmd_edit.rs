@@ -3,6 +3,7 @@
 
 use crate::charset::{control_bytes, fixed_path, sjis};
 use crate::{not, Document, Error, ModelFile, PhysicsField};
+use mds_formats::path::Access;
 use mds_formats::pmd::{English, Extension, Joint, Physics, Pmd, Rigid};
 use mds_formats::pmx;
 use mds_formats::text::{decode_sjis, FixedSjis, PmxText};
@@ -420,8 +421,25 @@ impl Document {
             }
             strcpy(slot, &cut(name, 255))?;
         }
-        if let Some(x) = &mut self.selected_pmd()?.1.extension {
-            x.toon_textures = toons;
+        let (model, pmd) = self.selected_pmd()?;
+        let Some(x) = &mut pmd.extension else {
+            return Ok(());
+        };
+        let old = std::mem::replace(&mut x.toon_textures, toons);
+        // An agent may use a name the model has: that file is read already, as the model may.
+        let agent = Access::current() != Access::default();
+        let materials = pmd.materials.iter();
+        let fields = materials.flat_map(|m| m.texture.text.split('*'));
+        let known: Vec<&str> = fields.chain(old.iter().map(|t| t.text.as_str())).collect();
+        let now = x.toon_textures.iter().zip(&old);
+        let changed: Vec<String> = now
+            .filter(|(new, old)| new.text != old.text)
+            .filter(|(new, _)| !(agent && known.contains(&new.text.as_str())))
+            .map(|(new, _)| new.text.clone())
+            .collect();
+        let slot = self.pmm.models[model].slot;
+        for name in changed {
+            self.edit.access.named(slot, name);
         }
         Ok(())
     }

@@ -17,7 +17,8 @@
 //! scanning, not through `idx1`.
 
 use crate::dib::rgba_from_dib;
-use crate::picture::jpeg_rgba;
+use crate::picture::{jpeg_rgba, jpeg_size};
+use mds_formats::path;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -146,9 +147,10 @@ pub struct Movie<R: Read + Seek> {
 
 impl Movie<BufReader<File>> {
     pub fn open_path(path: &Path) -> Result<Self, MovieError> {
-        Self::open(BufReader::new(
-            File::open(path).map_err(|_| MovieError::Open)?,
-        ))
+        Self::open_named(
+            BufReader::new(path::open(path).map_err(|_| MovieError::Open)?),
+            path,
+        )
     }
 }
 
@@ -412,6 +414,18 @@ impl<R: Read + Seek> Movie<R> {
     /// 対象ストリームを選び、その先頭のサンプルをデコードする。
     pub fn open(mut src: R) -> Result<Self, MovieError> {
         let (v, frames) = scan(&mut src)?;
+        Self::start(src, v, frames)
+    }
+
+    /// [`Movie::open`] of the contents of `file`, whose frames must also fit the access in force.
+    pub fn open_named(mut src: R, file: &Path) -> Result<Self, MovieError> {
+        let (v, frames) = scan(&mut src)?;
+        let size = 4 * u64::from(v.width.unsigned_abs()) * u64::from(v.height.unsigned_abs());
+        path::check_image(file, || Some(size)).map_err(|_| MovieError::Open)?;
+        Self::start(src, v, frames)
+    }
+
+    fn start(src: R, v: VideoStream, frames: Vec<FrameLoc>) -> Result<Self, MovieError> {
         let start = v.start as i32;
         let length = i32::try_from(frames.len()).map_err(|_| MovieError::Frame)?;
         let frame_ms = avi_units(1, 1000 * u64::from(v.scale), u64::from(v.rate));
@@ -482,6 +496,10 @@ impl<R: Read + Seek> Movie<R> {
 /// One Motion JPEG frame. The size must be the stream's, as it is for the
 /// DIB the C++ gets from the decompressor.
 fn decode_jpeg(data: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    // Another size is refused before its pixels are allocated.
+    if jpeg_size(data).is_some_and(|size| size != (width, height)) {
+        return None;
+    }
     let pic = jpeg_rgba(data)?;
     (pic.width == width && pic.height == height).then_some(pic.rgba)
 }

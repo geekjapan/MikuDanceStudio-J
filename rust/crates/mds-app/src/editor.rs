@@ -72,7 +72,8 @@ use crate::record::{self, Recording};
 use crate::scene::{self, read_model, Assets, Shot};
 use crate::ui::dialog::AviSettings;
 use crate::{audio, file};
-use mds_doc::{Command, Document, ModelFile};
+use mds_doc::{Asset, Command, Document, ModelFile};
+use mds_formats::path::Access;
 use mds_media::movie::PlaybackState;
 use mds_media::wav::Wave;
 use mds_physics::{Live, PhysicsScene};
@@ -591,7 +592,7 @@ impl Editor {
             .enumerate()
             .find(|(_, m)| m.slot == doc.pmm.selected_model_slot)
             .ok_or("new model not found")?;
-        let mesh = scene::model_mesh(&doc.models[at], model, &self.dir)?;
+        let mesh = scene::model_mesh(&doc.models[at], model, &self.dir, &doc.edit.access)?;
         let physics = self.new_world(&doc)?;
         prepare(&self.assets.meshes, &mesh)?;
         self.doc = doc;
@@ -883,7 +884,7 @@ impl Editor {
         dropped: bool,
     ) -> Result<Result<(), mds_vsq::Stop>, String> {
         self.stopped()?;
-        let vsq = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let vsq = mds_formats::path::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let run = self.doc.lip_sync(&vsq, dropped);
         if run.is_ok() || !dropped {
             self.modified = true;
@@ -1314,7 +1315,8 @@ fn wave_of(doc: &mut Document, dir: &Path) -> Option<Arc<Wave>> {
     if w.enabled == 0 {
         return None;
     }
-    match Wave::load(scene::resolve(dir, &w.path.text)) {
+    let access = doc.edit.access.of(Asset::Wave);
+    match access.enter(|| Wave::load(scene::resolve(dir, &w.path.text))) {
         Ok(wave) => Some(Arc::new(wave)),
         Err(_) => {
             disable_wave(doc);
@@ -1339,18 +1341,20 @@ fn same_pose(a: &Document, b: &Document) -> bool {
     a.pmm.timeline.current_frame == b.pmm.timeline.current_frame && bones(a).eq(bones(b))
 }
 
-/// The files a document names: when they change, the derived meshes are loaded again.
+/// The files a document names, and what those that [`Editor::restore`] has only the names of were
+/// allowed to read: when they change, the derived meshes are loaded again.
 #[derive(PartialEq)]
 struct Files {
     models: Vec<(u8, String)>,
-    accessories: Vec<(u8, String)>,
-    movie: (u32, String),
-    picture: (u32, String),
+    accessories: Vec<(u8, String, Access)>,
+    movie: (u32, String, Access),
+    picture: (u32, String, Access),
 }
 
 impl Files {
     fn of(doc: &Document) -> Files {
         let p = &doc.pmm;
+        let access = |asset| doc.edit.access.of(asset).clone();
         Files {
             models: p
                 .models
@@ -1360,10 +1364,20 @@ impl Files {
             accessories: p
                 .accessories
                 .iter()
-                .map(|a| (a.slot, a.path.text.clone()))
+                .map(|a| {
+                    (
+                        a.slot,
+                        a.path.text.clone(),
+                        access(Asset::Accessory(a.slot)),
+                    )
+                })
                 .collect(),
-            movie: (p.avi.enabled, p.avi.path.text.clone()),
-            picture: (p.picture.enabled, p.picture.path.text.clone()),
+            movie: (p.avi.enabled, p.avi.path.text.clone(), access(Asset::Movie)),
+            picture: (
+                p.picture.enabled,
+                p.picture.path.text.clone(),
+                access(Asset::Picture),
+            ),
         }
     }
 }

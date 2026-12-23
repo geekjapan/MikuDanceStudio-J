@@ -1,6 +1,8 @@
 //! CPU-only asset loading through the same paths as the editor and frame dump.
+use mds_app::editor::Editor;
 use mds_app::{file, mme, scene};
 use mds_doc::{Command, Document, ModelFile};
+use mds_formats::path::{Access, Reason};
 use std::path::{Path, PathBuf};
 
 fn fixtures() -> PathBuf {
@@ -378,4 +380,449 @@ fn trace_uses_the_executable_and_project_not_the_launch_directory() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn fixed_path(text: &str) -> mds_formats::text::FixedSjis<256> {
+    let mut raw = [0; 256];
+    raw[..text.len()].copy_from_slice(text.as_bytes());
+    mds_formats::text::FixedSjis {
+        raw,
+        text: text.into(),
+    }
+}
+
+/// `chain8.pmx` with one texture on every material.
+fn textured_model(texture: &str) -> Vec<u8> {
+    let bytes = std::fs::read(fixtures().join("chain8.pmx")).unwrap();
+    let mut pmx = mds_formats::pmx::Pmx::read(&bytes).unwrap();
+    pmx.textures = vec![mds_formats::text::PmxText {
+        raw: texture.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        text: texture.into(),
+    }];
+    for material in &mut pmx.materials {
+        (material.texture, material.sphere_mode) = (0, 0);
+        (material.shared_toon, material.toon) = (1, 0);
+    }
+    pmx.write().unwrap()
+}
+
+/// The files `access` refused as outside, by name.
+fn outside(access: &Access) -> Vec<String> {
+    let refused = access.take_refused().into_iter();
+    refused
+        .map(|r| {
+            assert_eq!(r.reason, Reason::Outside, "{:?}", r.path);
+            r.path.file_name().unwrap().to_string_lossy().into_owned()
+        })
+        .collect()
+}
+
+/// A project in `in` whose model, accessory and media name files in `out`.
+fn reaching_project(dir: &Path) -> PathBuf {
+    let (inside, out) = (dir.join("in"), dir.join("out"));
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    for (from, to) in [
+        ("golden2/background.png", "texture.png"),
+        ("golden2/background.png", "picture.png"),
+        ("script/inputs/tone.wav", "tone.wav"),
+        ("accessory/cube.x", "cube.x"),
+    ] {
+        std::fs::copy(fixtures().join(from), out.join(to)).unwrap();
+    }
+    std::fs::write(
+        inside.join("model.pmx"),
+        textured_model("..\\out\\texture.png"),
+    )
+    .unwrap();
+    std::fs::write(out.join("other.pmx"), textured_model("none.png")).unwrap();
+    let vac = std::fs::read_to_string(fixtures().join("accessory/placed.vac")).unwrap();
+    let vac = vac.replace("cube.x", "..\\out\\cube.x");
+    std::fs::write(inside.join("cube.vac"), &vac).unwrap();
+    let mut doc = Document::startup();
+    doc.apply(Command::LoadModel {
+        path: "model.pmx".into(),
+        data: std::fs::read(inside.join("model.pmx")).unwrap(),
+    })
+    .unwrap();
+    doc.apply(Command::LoadVac {
+        path: "\\cube.vac".into(),
+        vac: vac.into_bytes(),
+        mesh_path: "\\cube.x".into(),
+        mesh: std::fs::read(out.join("cube.x")).unwrap(),
+    })
+    .unwrap();
+    doc.pmm.accessories[0].path = fixed_path("cube.vac");
+    let stored = |name: &str| fixed_path(&out.join(name).to_string_lossy());
+    doc.pmm.picture.enabled = 1;
+    doc.pmm.picture.path = stored("picture.png");
+    doc.pmm.wave.enabled = 1;
+    doc.pmm.wave.path = stored("tone.wav");
+    let pmm = inside.join("scene.pmm");
+    std::fs::write(&pmm, doc.save().unwrap()).unwrap();
+    pmm
+}
+
+#[test]
+fn an_agents_project_leaves_the_files_outside_its_folders_unread() {
+    let dir = scratch("access-project");
+    let pmm = reaching_project(&dir);
+    // A person's project reads them all.
+    let editor = Editor::open(&pmm).unwrap();
+    assert!(editor.wave.is_some());
+    let assets = scene::Assets::load(&editor.doc, &dir.join("in")).unwrap();
+    assert!(assets.picture.is_some() && assets.accessories[0].is_some());
+
+    let access = Access::within([dir.join("in")]).unwrap();
+    let mut editor = access.enter(|| Editor::open(&pmm)).unwrap();
+    let all = ["cube.x", "picture.png", "texture.png", "tone.wav"];
+    assert_eq!(outside(&access), all);
+    assert!(editor.wave.is_none());
+    let assets = scene::Assets::load(&editor.doc, &dir.join("in")).unwrap();
+    assert!(assets.picture.is_none() && assets.accessories[0].is_none());
+    assert_eq!(outside(&access), ["cube.x", "picture.png", "texture.png"]);
+    // The person reads the textures again: the project is still the agent's.
+    assert_eq!(editor.reload_textures(), []);
+    assert_eq!(outside(&access), ["texture.png"]);
+    assert_eq!(editor.doc.save().unwrap(), {
+        let mut doc = Editor::open(&pmm).unwrap().doc;
+        doc.pmm.wave = editor.doc.pmm.wave.clone();
+        doc.save().unwrap()
+    });
+
+    // A model outside is missing, not read.
+    let mut doc = Document::load(&std::fs::read(&pmm).unwrap(), |_| None).unwrap();
+    doc.pmm.models[0].path = fixed_path(&dir.join("out/other.pmx").to_string_lossy());
+    let data = doc.pmm.write().unwrap();
+    let load = || file::load(&data, &dir.join("in")).unwrap().models.remove(0);
+    assert!(matches!(load(), ModelFile::Pmx(_)));
+    assert!(matches!(access.enter(load), ModelFile::Missing));
+    assert_eq!(outside(&access), ["other.pmx"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn each_model_keeps_the_access_it_was_loaded_with() {
+    let dir = scratch("access-models");
+    let pmm = reaching_project(&dir);
+    let access = Access::within([dir.join("in")]).unwrap();
+    let model = dir.join("in/model.pmx");
+    // The person's model is read in full although the agent's load reads every texture again.
+    let mut editor = Editor::open(&pmm).unwrap();
+    access.enter(|| editor.load_model(&model)).unwrap();
+    assert_eq!(outside(&access), ["texture.png"]);
+    let broken = dir.join("out/texture.png");
+    std::fs::write(&broken, b"not a picture").unwrap();
+    let errors = editor.reload_textures();
+    assert_eq!(
+        errors.len(),
+        1,
+        "only the person's model finds it: {errors:?}"
+    );
+    assert_eq!(outside(&access), ["texture.png"]);
+    // Saving the agent's model elsewhere or deleting the person's does not free it.
+    let slots: Vec<u8> = editor.doc.pmm.models.iter().map(|m| m.slot).collect();
+    editor.apply(Command::DeleteModel(slots[0])).unwrap();
+    assert_eq!(outside(&access), ["texture.png"]);
+    assert_eq!(editor.reload_textures(), []);
+    assert_eq!(outside(&access), ["texture.png"]);
+    // In its place, the person's own model is the person's.
+    editor.apply(Command::DeleteModel(slots[1])).unwrap();
+    editor.load_model(&model).unwrap();
+    editor.load_model(&model).unwrap();
+    assert_eq!(editor.reload_textures().len(), 2);
+    assert!(outside(&access).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_small_file_that_decodes_to_a_huge_picture_is_refused_before_it_is_decoded() {
+    let dir = scratch("access-huge");
+    let pmm = reaching_project(&dir);
+    // 12000 x 12000 grey pixels are 576 MB of RGBA.
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 12000, 12000);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::One);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&vec![0; 1500 * 12000]).unwrap();
+    writer.finish().unwrap();
+    for name in ["texture.png", "picture.png"] {
+        std::fs::write(dir.join("out").join(name), &png).unwrap();
+    }
+    let access = Access::within([&dir]).unwrap();
+    let editor = access.enter(|| Editor::open(&pmm)).unwrap();
+    let refused = access.take_refused();
+    let reasons: Vec<_> = refused.iter().map(|r| r.reason).collect();
+    assert_eq!(reasons, [Reason::ImageSize; 2], "{refused:?}");
+    assert!(editor.wave.is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The application stores what it loads this way on every system.
+fn stored(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\\")
+}
+
+#[test]
+fn a_path_with_backslashes_is_found_in_the_folders_and_refused_outside() {
+    let dir = scratch("access-backslash");
+    std::fs::create_dir_all(dir.join("in/project")).unwrap();
+    let access = Access::within([dir.join("in")]).unwrap();
+    // The current folder is not in the access: these are absolute, not names below it.
+    let find = |file: &Path| {
+        let project = dir.join("in/project");
+        let mesh = access.enter(|| scene::accessory(&project, &stored(file)));
+        (mesh.is_some(), access.take_refused())
+    };
+    for folder in ["in", "out"] {
+        let file = dir.join(folder).join("accessory/cube.x");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let before = find(&file);
+        std::fs::copy(fixtures().join("accessory/cube.x"), &file).unwrap();
+        let after = find(&file);
+        let refused: Vec<_> = after.1.iter().map(|r| (&r.path, r.reason)).collect();
+        if folder == "in" {
+            assert!(after.0);
+            assert_eq!(refused, []);
+        } else {
+            assert!(!after.0);
+            assert_eq!(refused, [(&file, Reason::Outside)]);
+            assert_eq!(before, after, "whether the file is there is not told");
+            // Nor when a file of the same name takes its place.
+            let moved = dir.join("in/project/cube.x");
+            std::fs::copy(&file, &moved).unwrap();
+            assert_eq!(find(&file), (true, vec![]));
+            std::fs::remove_file(&file).unwrap();
+            assert_eq!(find(&file), (true, vec![]));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The files an agent adds to a person's scene are the agent's for every later read.
+#[test]
+fn what_an_agent_adds_to_a_persons_scene_keeps_its_access() {
+    let dir = scratch("access-added");
+    reaching_project(&dir);
+    let (inside, out) = (dir.join("in"), dir.join("out"));
+    let movies = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mds-media/tests/fixtures/bgmovie");
+    std::fs::copy(movies.join("mjpeg.avi"), out.join("movie.avi")).unwrap();
+    let mesh = std::fs::read_to_string(fixtures().join("accessory/cube.x")).unwrap();
+    let mesh = mesh.replace("cube.bmp", "../out/texture.png");
+    std::fs::write(inside.join("mesh.x"), &mesh).unwrap();
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let path = |name: &str| stored(&dir.join(name));
+    let load = |name: &str| match name {
+        "mesh.x" => Command::LoadAccessory {
+            path: path("in/mesh.x"),
+            data: read("in/mesh.x"),
+        },
+        "cube.x" => Command::LoadVac {
+            path: path("in/cube.vac"),
+            vac: read("in/cube.vac"),
+            mesh_path: path("in/cube.x"),
+            mesh: read("out/cube.x"),
+        },
+        "movie.avi" => Command::LoadBackgroundMovie {
+            path: path("out/movie.avi"),
+            data: read("out/movie.avi"),
+        },
+        "picture.png" => Command::LoadBackgroundPicture {
+            path: path("out/picture.png"),
+            data: read("out/picture.png"),
+        },
+        "tone.wav" => Command::LoadWave {
+            path: path("out/tone.wav"),
+            data: read("out/tone.wav"),
+        },
+        _ => unreachable!(),
+    };
+    let agent = Access::within([&inside]).unwrap();
+    for (name, refused, stays) in [
+        ("mesh.x", "texture.png", false),
+        ("cube.x", "cube.x", false),
+        ("movie.avi", "movie.avi", false),
+        ("picture.png", "picture.png", true),
+        ("tone.wav", "tone.wav", false),
+    ] {
+        for access in [&agent, &Access::default()] {
+            let expected = if *access == agent {
+                vec![refused]
+            } else {
+                vec![]
+            };
+            let names = |access: &Access| {
+                let mut names = outside(access);
+                names.dedup();
+                names
+            };
+            let mut editor = Editor::empty();
+            editor.doc.edit.viewport = Some(mds_app::viewport::media_viewport([0, 0, 640, 480]));
+            access.enter(|| editor.apply(load(name))).unwrap();
+            // The other puts the same file in its place: a restore brings back what this one saw.
+            let seen = |e: &Editor| {
+                e.with_stage([64, 48], &[[0.0; 2]], |_, s| {
+                    (s.accessories.len(), s.movie.is_some(), s.picture.is_some())
+                })
+                .unwrap()
+            };
+            let (before, there) = (editor.snapshot(), seen(&editor));
+            let other = match *access == agent {
+                true => Access::default(),
+                false => agent.clone(),
+            };
+            if !editor.doc.pmm.accessories.is_empty() {
+                editor.apply(Command::DeleteAccessory(0)).unwrap();
+            }
+            other.enter(|| editor.apply(load(name))).unwrap();
+            agent.take_refused();
+            editor.restore(before).unwrap();
+            assert_eq!(seen(&editor), there, "{name} restored");
+            // The snapshot holds the wave itself.
+            let again = if name == "tone.wav" {
+                &vec![]
+            } else {
+                &expected
+            };
+            assert_eq!(&names(access), again, "{name} restored");
+            // The person opens the assets again, then shows the picture in a new scene.
+            scene::Assets::load(&editor.doc, &inside).unwrap();
+            Editor::new(editor.doc.clone(), Some(inside.join("scene.pmm"))).unwrap();
+            assert_eq!(names(access), expected, "{name}");
+            editor.apply(Command::NewScene).unwrap();
+            // Hidden, but still named.
+            let _ = editor.apply(Command::ShowBackgroundPicture(true));
+            let expected = if stays { expected } else { vec![] };
+            assert_eq!(names(access), expected, "{name} in a new scene");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_project_of_an_agent_leaves_a_movie_outside_unread() {
+    let dir = scratch("access-movie");
+    let pmm = reaching_project(&dir);
+    let movies = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mds-media/tests/fixtures/bgmovie");
+    std::fs::copy(movies.join("mjpeg.avi"), dir.join("out/movie.avi")).unwrap();
+    let mut doc = Document::startup();
+    doc.pmm.avi.enabled = 1;
+    doc.pmm.avi.path = fixed_path(&dir.join("out/movie.avi").to_string_lossy());
+    std::fs::write(&pmm, doc.save().unwrap()).unwrap();
+    let access = Access::within([dir.join("in")]).unwrap();
+    access.enter(|| Editor::open(&pmm)).unwrap();
+    assert_eq!(outside(&access), ["movie.avi"]);
+    // Inside, a frame that is too large is not decoded either.
+    let huge = Access::within([&dir]).unwrap();
+    let mut avi = std::fs::read(dir.join("out/movie.avi")).unwrap();
+    let format = avi.windows(4).position(|w| w == b"strf").unwrap() + 8;
+    for field in [4, 8] {
+        avi[format + field..][..4].copy_from_slice(&20_000u32.to_le_bytes());
+    }
+    std::fs::write(dir.join("out/movie.avi"), avi).unwrap();
+    huge.enter(|| Editor::open(&pmm)).unwrap();
+    assert_eq!(huge.take_refused()[0].reason, Reason::ImageSize);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_vac_an_agent_loads_does_not_reach_outside() {
+    let dir = scratch("access-vac");
+    reaching_project(&dir);
+    let access = Access::within([dir.join("in")]).unwrap();
+    let mut editor = Editor::empty();
+    let mut status = String::new();
+    let mut ctx = mds_app::ui::Ctx {
+        editor: &mut editor,
+        now_ms: 0,
+        egui: None,
+        viewport: None,
+        status: &mut status,
+    };
+    let vac = dir.join("in/cube.vac");
+    let load = |ctx: &mut _| mds_app::ui::file::load_vac_path(ctx, &vac);
+    assert!(access.enter(|| load(&mut ctx)).is_err());
+    assert_eq!(outside(&access), ["cube.x"]);
+    assert!(ctx.editor.doc.pmm.accessories.is_empty());
+    load(&mut ctx).unwrap();
+    assert_eq!(ctx.editor.doc.pmm.accessories.len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A person's PMD in `out` with a texture beside it; `image` names files that do not decode, so
+/// that reading one shows.
+#[test]
+fn a_file_name_an_agent_puts_in_a_persons_model_has_the_agents_access() {
+    let dir = scratch("access-toons");
+    let (inside, out) = (dir.join("in"), dir.join("out"));
+    for folder in [&inside, &out] {
+        std::fs::create_dir_all(folder).unwrap();
+        for name in ["own.bmp", "toon.bmp", "lips.pmd"] {
+            std::fs::write(folder.join(name), b"not a picture").unwrap();
+        }
+    }
+    let bytes = std::fs::read(fixtures().join("script3/inputs/lips.pmd")).unwrap();
+    let mut pmd = mds_formats::pmd::Pmd::read(&bytes).unwrap();
+    for material in &mut pmd.materials {
+        material.toon = 0;
+        material.texture.raw.fill(0);
+        material.texture.raw[..7].copy_from_slice(b"own.bmp");
+        material.texture.text = "own.bmp".into();
+    }
+    let access = Access::within([&inside]).unwrap();
+    let read = |doc: &Document| -> Vec<String> {
+        let mut assets = scene::Assets::load(doc, &dir).unwrap();
+        let errors = assets.reload_textures(doc, &dir);
+        errors.into_iter().map(|(name, _)| name).collect()
+    };
+    let toons = |name: &str| Command::SetToonFileNames(vec![name.into(); 10]);
+    let mut person = Document::startup();
+    person
+        .apply(Command::LoadModel {
+            path: out.join("lips.pmd").to_string_lossy().into_owned(),
+            data: mds_formats::pmd::Pmd::write(&pmd).unwrap(),
+        })
+        .unwrap();
+    assert_eq!(read(&person), ["own.bmp"]);
+
+    // One name of the ten too long: none is taken.
+    let mut doc = person.clone();
+    let mut names = vec!["toon.bmp".to_string(); 10];
+    names[9] = "x".repeat(150);
+    let long = access.enter(|| doc.apply(Command::SetToonFileNames(names)));
+    assert!(long.is_err());
+    assert_eq!(read(&doc), ["own.bmp"]);
+    assert!(outside(&access).is_empty());
+    // The agent's name is the agent's, the rest of the model stays the person's.
+    access.enter(|| doc.apply(toons("toon.bmp"))).unwrap();
+    assert_eq!(read(&doc), ["own.bmp"]);
+    assert_eq!(outside(&access), ["toon.bmp"]);
+    // A name the model has already shows the agent nothing new.
+    access.enter(|| doc.apply(toons("own.bmp"))).unwrap();
+    assert_eq!(read(&doc), ["own.bmp"]);
+    assert!(outside(&access).is_empty());
+    access
+        .enter(|| doc.apply(toons("..\\in\\toon.bmp")))
+        .unwrap();
+    assert_eq!(read(&doc), ["own.bmp", "..\\in\\toon.bmp"]);
+    // The person names it, and has it.
+    doc.apply(toons("toon.bmp")).unwrap();
+    assert_eq!(read(&doc), ["own.bmp", "toon.bmp"]);
+    assert!(outside(&access).is_empty());
+
+    // A model the agent moves is the agent's in its new place.
+    let slot = person.pmm.models[0].slot;
+    let to = |folder: &Path| Command::SetModelPath {
+        slot,
+        path: folder.join("lips.pmd").to_string_lossy().into_owned(),
+    };
+    access.enter(|| doc.apply(to(&inside))).unwrap();
+    assert_eq!(read(&doc), ["own.bmp", "toon.bmp"]);
+    access.enter(|| doc.apply(to(&out))).unwrap();
+    assert!(read(&doc).is_empty());
+    let mut refused = outside(&access);
+    refused.dedup();
+    assert_eq!(refused, ["lips.pmd", "own.bmp", "toon.bmp"]);
+    std::fs::remove_dir_all(dir).unwrap();
 }

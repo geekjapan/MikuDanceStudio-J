@@ -399,9 +399,9 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 ### AC-08 読取り範囲と入力の上限
 
 - [ ] 依存: なし。
-- [ ] ファイル: `mds-formats/src/path.rs`、`app/src/{scene,mme}.rs`、`app/src/scene/asset.rs`、`mds-fx/src/preprocess.rs`、`mds-mmert/src/{resource,anime}.rs`、`mds-media/src/{picture,movie}.rs`、`mds-accessory/src/`
-- [ ] 変更: 許可フォルダーを持つ読取り関数へ集める。許可と上限は、エージェントが加えた素材の印に従って効かせる。印がなければ無制限で、GUI と `--mds-script` は変わらない。上限は、入力 512 MiB、画像の展開後 256 MiB、`#include` 延べ 4,096 回。
-- [ ] 見える結果: 範囲外の参照が、読まれずに `blocked` に出る。
+- [ ] ファイル: `mds-formats/src/path.rs`、`app/src/{scene,mme}.rs`、`app/src/scene/asset.rs`、`mds-fx/src/preprocess.rs`、`mds-mmert/src/{resource,anime}.rs`、`mds-media/src/{picture,movie}.rs`、`mds-accessory/src/`。印を持つ `mds-doc/src/{access,lib,pmd_edit}.rs` と `mds-mmert/src/{emm,scene,host,exec}.rs`、画像の寸法を調べる `mds-image/src/`、読取りが残る `mds-mme/src/texfile.rs`、`mds-media/src/{wav,background}.rs`、`app/src/{editor,file}.rs`、`app/src/ui/{file,mme}.rs`
+- [ ] 変更: 許可フォルダーを持つ読取り関数へ集める。許可と上限は、エージェントが加えた素材の印に従って効かせる。印は、読み込んだときに有効だった許可（`mds_formats::path::Access`）で、後の読取りでもそれを有効にする。効果の印は、割り当てる箇所で記録し、EMM の `Default` も同じに扱う。読み込んだ後にエージェントが変えたファイル名（トゥーン、モデルの保存先）にも、変えたときの許可を使う。印がなければ無制限で、GUI と `--mds-script` は変わらない。上限は、入力 512 MiB、画像の展開後 256 MiB、効果ごとに `#include` 延べ 4,096 回と本文の合計 16 MiB（同じファイルも取り込むたびに数える）。
+- [ ] 見える結果: 範囲外の参照が、読まれずに `blocked` に出る。別の場所で見つかったときは記録しない（範囲外にファイルがあるかどうかを伝えないため）。ここでは断った参照を `Access::take_refused` で返し、応答の `blocked` と `LIMIT` に写すのは AC-10。
 - [ ] 単体: `..`、リンク、UNC、デバイス名、代替ストリーム。PMM、PMX、VAC、FX、EMM の間接参照。
 - [ ] 実地: 範囲外のファイルを `#include` する FX を開き、その内容が応答のどこにも出ない。
 - [ ] 性能: エージェントの経路で、13 個の相互 `#include` が 1 秒以内に `LIMIT` で止まらなければ不合格（GUI では今の 9.5 秒 [実測] のまま成功する）。281 KB の PMM の読込みが `main` より 20% を超えて遅ければ不合格。

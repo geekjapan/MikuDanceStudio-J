@@ -12,9 +12,10 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+use mds_formats::path;
 
 use crate::error::FxError;
 use crate::lex::{scan, Kind};
@@ -112,12 +113,12 @@ pub fn decode(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
-pub use mds_formats::path::resolve_ci;
+pub use path::resolve_ci;
 
 /// Preprocesses the file at `path`.
 pub fn preprocess_file(path: &Path, opts: &Options) -> Result<Preprocessed, FxError> {
-    let bytes =
-        fs::read(path).map_err(|e| FxError::new(path, 0, format!("cannot read file: {e}")))?;
+    let bytes = path::read(path)
+        .map_err(|e| FxError::unread(path, 0, format!("cannot read file: {e}"), &e))?;
     preprocess_bytes(path, &bytes, opts)
 }
 
@@ -155,6 +156,7 @@ fn run(path: &Path, bytes: &[u8], opts: &Options) -> (Result<(), FxError>, Pp) {
         file_ids: HashMap::new(),
         includes: Vec::new(),
         cache: HashMap::new(),
+        read: bytes.len(),
         budget: EXPAND_BUDGET,
         strict: opts.strict_includes,
         stack: vec![path.to_path_buf()],
@@ -167,8 +169,9 @@ fn run(path: &Path, bytes: &[u8], opts: &Options) -> (Result<(), FxError>, Pp) {
         pp.define_object(n, v);
     }
     let id = pp.file_id(path);
-    let r = pp
-        .process(id, &decode(bytes), &root, 0, Term::None)
+    let r = path::check_effect(path, 0, bytes.len())
+        .map_err(|e| FxError::unread(path, 0, format!("too long: {e}"), &e))
+        .and_then(|()| pp.process(id, &decode(bytes), &root, 0, Term::None))
         .map(|_| ());
     (r, pp)
 }
@@ -379,6 +382,8 @@ struct Pp {
     file_ids: HashMap<PathBuf, u32>,
     includes: Vec<Include>,
     cache: HashMap<PathBuf, Rc<str>>,
+    /// The bytes of the effect and of its includes, each time they are included.
+    read: usize,
     budget: usize,
     strict: bool,
     /// Files being read right now, innermost last. Stops cycles in strict include scanning.
@@ -787,20 +792,27 @@ impl Pp {
     }
 
     /// Resolves an include name: top-level directory first, including file's directory second.
-    fn resolve(&self, name: &str, dir: &Path) -> Option<(PathBuf, Via)> {
-        resolve_ci(&self.root, name)
-            .map(|p| (p, Via::TopLevelDir))
-            .or_else(|| resolve_ci(dir, name).map(|p| (p, Via::IncludingDir)))
+    fn resolve(&self, name: &str, dir: &Path) -> std::io::Result<(PathBuf, Via)> {
+        let (place, file) = path::resolve_first_ci([&self.root, dir], name)?;
+        Ok((file, [Via::TopLevelDir, Via::IncludingDir][place]))
     }
 
     fn load(&mut self, resolved: &Path) -> std::io::Result<Rc<str>> {
         if let Some(t) = self.cache.get(resolved) {
             return Ok(t.clone());
         }
-        let bytes = fs::read(resolved)?;
+        let bytes = path::read(resolved)?;
         let t: Rc<str> = Rc::from(decode(&bytes).as_ref());
         self.cache.insert(resolved.to_path_buf(), t.clone());
         Ok(t)
+    }
+
+    /// Files that include each other several times double the text at every level, so the number
+    /// and the sizes of the files say nothing about the work.
+    fn count_include(&mut self, text: &str, file: &Path, line: u32) -> Result<(), FxError> {
+        self.read += text.len();
+        path::check_effect(&self.files[0], self.includes.len() + 1, self.read)
+            .map_err(|e| FxError::unread(file, line, format!("too many includes: {e}"), &e))
     }
 
     fn include(
@@ -814,6 +826,7 @@ impl Pp {
     ) -> Result<bool, FxError> {
         let path = self.files[file as usize].clone();
         let err = |m: String| FxError::new(&path, line, m);
+        let unread = |m: String, e: std::io::Error| FxError::unread(&path, line, m, &e);
         let mut spec = args.to_string();
         if !spec.starts_with('"') && !spec.starts_with('<') {
             let ex = self
@@ -833,12 +846,13 @@ impl Pp {
         if depth + 1 > MAX_INCLUDE_DEPTH {
             return Err(err(format!("include \"{name}\" nests too deeply")));
         }
-        let Some((resolved, via)) = self.resolve(&name, dir) else {
-            return Err(err(format!("include \"{name}\" not found")));
-        };
+        let (resolved, via) = self
+            .resolve(&name, dir)
+            .map_err(|e| unread(format!("include \"{name}\" not found"), e))?;
         let text = self
             .load(&resolved)
-            .map_err(|e| err(format!("cannot read include \"{name}\": {e}")))?;
+            .map_err(|e| unread(format!("cannot read include \"{name}\": {e}"), e))?;
+        self.count_include(&text, &path, line)?;
         self.includes.push(Include {
             from: Origin { file, line },
             from_path: path.clone(),
@@ -866,6 +880,7 @@ impl Pp {
         path: &Path,
     ) -> Result<(), FxError> {
         let err = |m: String| FxError::new(path, line, m);
+        let unread = |m: String, e: std::io::Error| FxError::unread(path, line, m, &e);
         let Some(name) = args.strip_prefix('"').and_then(|r| r.split('"').next()) else {
             return Ok(());
         };
@@ -873,9 +888,13 @@ impl Pp {
         if depth + 1 > MAX_INCLUDE_DEPTH {
             return Err(err(format!("include \"{name}\" nests too deeply")));
         }
-        let Some((resolved, via)) = self.resolve(&name, dir) else {
-            return Err(err(format!("include \"{name}\" not found")));
-        };
+        let (resolved, via) = self
+            .resolve(&name, dir)
+            .map_err(|e| unread(format!("include \"{name}\" not found"), e))?;
+        let text = self
+            .load(&resolved)
+            .map_err(|e| unread(format!("cannot read include \"{name}\": {e}"), e))?;
+        self.count_include(&text, path, line)?;
         self.includes.push(Include {
             from: Origin { file, line },
             from_path: self.files[file as usize].clone(),
@@ -886,9 +905,6 @@ impl Pp {
         if self.stack.contains(&resolved) {
             return Ok(());
         }
-        let text = self
-            .load(&resolved)
-            .map_err(|e| err(format!("cannot read include \"{name}\": {e}")))?;
         let id = self.file_id(&resolved);
         let sub_dir = resolved.parent().map(Path::to_path_buf).unwrap_or_default();
         self.stack.push(resolved.clone());

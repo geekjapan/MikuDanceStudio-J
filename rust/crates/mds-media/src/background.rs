@@ -134,7 +134,7 @@ impl PictureBackground {
     /// picture is dropped, and a decode failure clears the path while the
     /// enabled flag stays as it was, as in the C++ (0x43394A).
     pub fn load(&mut self, resolved: &Path, vp: &Viewport) -> Result<(), PictureError> {
-        let Ok(file) = std::fs::read(resolved) else {
+        let Ok(file) = mds_image::read(resolved) else {
             self.path.clear();
             return Err(PictureError::Open);
         };

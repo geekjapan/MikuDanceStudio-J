@@ -531,7 +531,7 @@ fn model_failure_matches_the_pmx_dialogs() {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    mds_formats::path::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -955,7 +955,7 @@ fn assign_effect(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
     let a = object
         .and_then(|o| mme.assignments.get_mut(o))
         .ok_or("no object selected for the effect")?;
-    a.effect = path.to_string_lossy().into_owned();
+    a.assign(-1, path.to_string_lossy().into_owned());
     a.shown = true;
     mme.unload();
     Ok(())

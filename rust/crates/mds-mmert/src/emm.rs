@@ -15,6 +15,7 @@
 //! `_fullpath` and `_splitpath` depend on the process directory and on Windows; here the
 //! directory is a parameter ([`abs_path`]).
 
+use mds_formats::path::Access;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `kNone`: the value of an unassigned row.
@@ -685,6 +686,31 @@ pub struct Assignment {
     pub shown: bool,
     pub subsets: BTreeMap<i32, String>,
     pub subset_shows: BTreeMap<i32, bool>,
+    pub access: EffectAccess,
+}
+
+/// The access each effect was assigned under, by subset (-1 the whole object). An effect that has
+/// none here is a person's: unrestricted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EffectAccess(BTreeMap<i32, Access>);
+
+impl EffectAccess {
+    pub const fn new() -> EffectAccess {
+        EffectAccess(BTreeMap::new())
+    }
+
+    /// The effect of `subset` is assigned just now, under the access in force.
+    pub(crate) fn assigned(&mut self, subset: i32) {
+        self.0.remove(&subset);
+        let access = Access::current();
+        if access != Access::default() {
+            self.0.insert(subset, access);
+        }
+    }
+
+    pub fn get(&self, subset: i32) -> Access {
+        self.0.get(&subset).cloned().unwrap_or_default()
+    }
 }
 
 impl Default for Assignment {
@@ -694,11 +720,21 @@ impl Default for Assignment {
             shown: true,
             subsets: BTreeMap::new(),
             subset_shows: BTreeMap::new(),
+            access: EffectAccess::new(),
         }
     }
 }
 
 impl Assignment {
+    /// Assigns `path` to `subset`, -1 for the whole object; empty for no effect.
+    pub fn assign(&mut self, subset: i32, path: String) {
+        match subset {
+            -1 => self.effect = path,
+            _ => drop(self.subsets.insert(subset, path)),
+        }
+        self.access.assigned(subset);
+    }
+
     /// `MmeEmmEffectiveSubsetShown`: the subset's record, else the object's.
     pub fn subset_shown(&self, subset: i32) -> bool {
         self.subset_shows
@@ -887,11 +923,8 @@ pub fn apply_emm(
                         subset: false,
                     });
                 }
-                a.effect = if e.effect == NONE {
-                    String::new()
-                } else {
-                    e.effect.clone()
-                };
+                let path = if e.effect == NONE { "" } else { &e.effect };
+                a.assign(-1, path.to_string());
                 if !a.effect.is_empty() {
                     assigned.push(a.effect.clone());
                 }
@@ -904,7 +937,7 @@ pub fn apply_emm(
                 if !p.is_empty() {
                     assigned.push(p.clone());
                 }
-                a.subsets.insert(n, p);
+                a.assign(n, p);
                 if a.subsets[&n].is_empty() {
                     if !a.effect.is_empty() {
                         report.replaced.push(ReplacedEffect {
@@ -1007,7 +1040,7 @@ pub fn apply_emd(
     };
     let mut assigned = Vec::new();
     if !e.effect.is_empty() {
-        a.effect = emd_value(&e.effect, &dir);
+        a.assign(-1, emd_value(&e.effect, &dir));
         if !a.effect.is_empty() {
             assigned.push(a.effect.clone());
         }
@@ -1020,7 +1053,7 @@ pub fn apply_emd(
         if !p.is_empty() {
             assigned.push(p.clone());
         }
-        a.subsets.insert(n, p);
+        a.assign(n, p);
     }
     for (&n, &v) in e.subset_shows.iter().filter(|(&n, _)| n < materials) {
         a.subset_shows.insert(n, v);

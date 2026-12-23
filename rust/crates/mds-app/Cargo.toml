@@ -11,6 +11,7 @@ mds-interop = { path = "../mds-interop" }
 mds-accessory = { path = "../mds-accessory" }
 mds-doc = { path = "../mds-doc" }
 mds-formats = { path = "../mds-formats" }
+mds-image = { path = "../mds-image" }
 # The Kinect / OpenNI capture of the MoCap menu.
 mds-kinect = { path = "../mds-kinect" }
 mds-math = { path = "../mds-math" }

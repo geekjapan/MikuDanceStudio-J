@@ -9,7 +9,8 @@ mod asset;
 pub(crate) use asset::effect_source;
 pub use asset::resolve;
 
-use mds_doc::{Document, ModelFile};
+use mds_doc::{Asset, AssetAccess, Document, ModelFile};
+use mds_formats::path;
 use mds_media::movie::{Movie, MovieError, PlaybackState};
 use mds_physics::PhysicsScene;
 use mds_render::picture::PictureQuad;
@@ -41,7 +42,7 @@ pub(crate) fn output_frame<'a>(frame: &Frame<'a>, transparent: bool) -> Frame<'a
 
 /// The bytes of a model path as the PMM stores it.
 pub fn read_model(dir: &Path, stored: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(resolve(dir, stored)).map_err(|e| format!("{stored}: {e}"))
+    path::read(&resolve(dir, stored)).map_err(|e| format!("{stored}: {e}"))
 }
 
 /// Unicode の名前で見つからない PMD のテクスチャだけを旧 ANSI 経路で再検索する。
@@ -87,9 +88,23 @@ fn beside(file: &Path) -> impl Fn(&str) -> Option<Vec<u8>> + '_ {
     move |name: &str| {
         let read = |n: &str| {
             let path = folder.join(n.replace('\\', "/"));
-            std::fs::read(mds_formats::path::resolve_path_ci(&path)?).ok()
+            mds_image::read(&path::resolve_path_ci(&path)?).ok()
         };
         texture_lookup(name, is_pmd(file), read)
+    }
+}
+
+/// [`beside`] the file of `model`, each texture under its own access.
+fn model_textures<'a>(
+    model: &'a mds_formats::pmm::Model,
+    dir: &Path,
+    access: &'a AssetAccess,
+) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
+    let whole = access.of(Asset::Model(model.slot));
+    let file = whole.enter(|| resolve(dir, &model.path.text));
+    move |name| {
+        let access = access.of_texture(model.slot, name);
+        access.enter(|| beside(&file)(name))
     }
 }
 
@@ -98,7 +113,7 @@ pub fn meshes(doc: &Document, dir: &Path) -> Result<Vec<Mesh>, String> {
     doc.models
         .iter()
         .zip(&doc.pmm.models)
-        .map(|(file, m)| model_mesh(file, m, dir))
+        .map(|(file, m)| model_mesh(file, m, dir, &doc.edit.access))
         .collect()
 }
 
@@ -137,6 +152,7 @@ pub(crate) fn model_mesh(
     file: &ModelFile,
     model: &mds_formats::pmm::Model,
     dir: &Path,
+    access: &AssetAccess,
 ) -> Result<Mesh, String> {
     let mut mesh = match file {
         ModelFile::Pmx(pmx) => {
@@ -148,7 +164,7 @@ pub(crate) fn model_mesh(
         ModelFile::Pmd(pmd) => Mesh::from_pmd(pmd),
         ModelFile::Missing => Err(format!("{}: model file not found", model.path.text)),
     }?;
-    mesh.load_textures(beside(&resolve(dir, &model.path.text)));
+    mesh.load_textures(model_textures(model, dir, access));
     mesh.set_edge_scale(model.edge_scale);
     Ok(mesh)
 }
@@ -199,7 +215,8 @@ pub(crate) fn movie(doc: &Document, dir: &Path) -> Option<BackgroundMovie> {
     if avi.enabled != 1 || avi.path.text.is_empty() {
         return None;
     }
-    BackgroundMovie::open(&resolve(dir, &avi.path.text)).ok()
+    let access = doc.edit.access.of(Asset::Movie);
+    access.enter(|| BackgroundMovie::open(&resolve(dir, &avi.path.text)).ok())
 }
 
 pub(crate) struct CheckedMedia {
@@ -219,7 +236,12 @@ impl Assets {
 
     pub fn load_accessories(doc: &Document, dir: &Path) -> Vec<Option<AccessoryMesh>> {
         let a = &doc.pmm.accessories;
-        a.iter().map(|a| accessory(dir, &a.path.text)).collect()
+        a.iter()
+            .map(|a| {
+                let access = doc.edit.access.of(Asset::Accessory(a.slot));
+                access.enter(|| accessory(dir, &a.path.text))
+            })
+            .collect()
     }
 
     /// The textures, sphere maps and toons of every model and accessory read again from their
@@ -228,12 +250,14 @@ impl Assets {
     /// not decode; the C++ keeps no texture for them either.
     pub fn reload_textures(&mut self, doc: &Document, dir: &Path) -> Vec<(String, String)> {
         let mut errors = Vec::new();
+        let access = &doc.edit.access;
         for (mesh, m) in self.meshes.iter_mut().zip(&doc.pmm.models) {
-            errors.extend(mesh.load_textures(beside(&resolve(dir, &m.path.text))));
+            errors.extend(mesh.load_textures(model_textures(m, dir, access)));
         }
         for (mesh, a) in self.accessories.iter_mut().zip(&doc.pmm.accessories) {
             if let Some(mesh) = mesh {
-                errors.extend(mesh.load_textures(beside(&resolve(dir, &a.path.text))));
+                let mut load = || mesh.load_textures(beside(&resolve(dir, &a.path.text)));
+                errors.extend(access.of(Asset::Accessory(a.slot)).enter(&mut load));
             }
         }
         errors
@@ -272,7 +296,7 @@ pub(crate) fn checked_media(
     let pmm = &doc.pmm;
     if pmm.wave.enabled != 0 {
         let path = resolve(dir, &pmm.wave.path.text);
-        let bytes = std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Wave(e.into())))?;
+        let bytes = path::read(&path).map_err(|e| (path.clone(), MediaIssue::Wave(e.into())))?;
         if let Err(e @ Reject::NotPcm) = Wave::validate(&bytes) {
             return Err((path, MediaIssue::Wave(Error::Reject(e))));
         }
@@ -294,7 +318,7 @@ pub(crate) fn checked_media(
     }
     let path = resolve(dir, &picture.path.text);
     let bytes =
-        std::fs::read(&path).map_err(|e| (path.clone(), MediaIssue::Picture(e.to_string())))?;
+        mds_image::read(&path).map_err(|e| (path.clone(), MediaIssue::Picture(e.to_string())))?;
     let image = decode_picture(&bytes).map_err(|e| (path, MediaIssue::Picture(e)))?;
     media.picture = (picture.enabled != 0).then(|| Arc::new(image));
     Ok(media)
@@ -306,7 +330,8 @@ pub fn picture(doc: &Document, dir: &Path) -> Option<Arc<Image>> {
     if p.enabled == 0 {
         return None;
     }
-    let data = std::fs::read(resolve(dir, &p.path.text)).ok()?;
+    let access = doc.edit.access.of(Asset::Picture);
+    let data = access.enter(|| mds_image::read(&resolve(dir, &p.path.text)).ok())?;
     decode_picture(&data).ok().map(Arc::new)
 }
 

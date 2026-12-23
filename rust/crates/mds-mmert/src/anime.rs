@@ -128,7 +128,7 @@ impl Anime {
     pub fn open(path: &std::path::Path) -> Result<Anime, String> {
         let name = path.to_string_lossy();
         let fail = || format!("failed to open '{name}'\n");
-        let bytes = std::fs::read(path).map_err(|_| fail())?;
+        let bytes = mds_image::read(path).map_err(|_| fail())?;
         let ext = name
             .get(name.len().saturating_sub(4)..)
             .unwrap_or("")
@@ -238,11 +238,19 @@ fn gif(b: &[u8]) -> Decoded {
                 let min = *b.get(next).ok_or(true)?;
                 let (data, next) = sub_blocks(b, next + 1).ok_or(true)?;
                 pos = next;
-                let mut indices = Vec::new();
-                let _ = weezl::decode::Decoder::new(weezl::BitOrder::Lsb, min.clamp(1, 11))
-                    .into_vec(&mut indices)
-                    .decode(&data.concat());
-                indices.resize(fw * fh, 0);
+                let mut indices = vec![0; fw * fh];
+                let mut lzw = weezl::decode::Decoder::new(weezl::BitOrder::Lsb, min.clamp(1, 11));
+                // No further than the frame: a few bytes can stand for many more pixels.
+                let (data, mut from, mut to) = (data.concat(), 0, 0);
+                while to < indices.len() {
+                    let part = lzw.decode_bytes(&data[from..], &mut indices[to..]);
+                    from += part.consumed_in;
+                    to += part.consumed_out;
+                    if !matches!(part.status, Ok(weezl::LzwStatus::Ok)) {
+                        break;
+                    }
+                }
+                indices[to..].fill(0);
                 if flags & 0x40 != 0 {
                     let rows: Vec<usize> = (0..fh)
                         .step_by(8)

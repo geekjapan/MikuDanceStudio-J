@@ -99,6 +99,7 @@
 //! [`script::Runner`]; `tests/script.rs` compares every save with the C++
 //! output.
 
+mod access;
 mod accessory;
 mod add_model;
 pub mod background;
@@ -140,6 +141,7 @@ pub use model::ModelClipboard;
 pub use panel::{ModelFlag, ViewOption};
 pub use pmd_edit::{EnglishName, EnglishNames};
 
+pub use access::{Asset, AssetAccess};
 use mds_formats::pmd::Pmd;
 use mds_formats::pmm::Pmm;
 use mds_formats::pmx::Pmx;
@@ -950,6 +952,8 @@ pub struct EditState {
     pub physics_sources: Option<[Vec<usize>; 2]>,
     /// `AccessoryApplyGate`: 630 or 632 of the outside-parent dialog ran.
     pub outside_parent_applied: bool,
+    /// What the files of the scene may read: not limited, except for what an agent loaded.
+    pub access: AssetAccess,
 }
 
 impl EditState {
@@ -1087,6 +1091,7 @@ impl Document {
         let edit = EditState {
             models: vec![ModelEdit::default(); pmm.models.len()],
             self_shadow_mode: shadow_mode_at(&pmm),
+            access: AssetAccess::opened(),
             ..EditState::startup()
         };
         Ok(Document {
@@ -1491,7 +1496,8 @@ impl Document {
                 self.pmm.settings.options[0] = 1;
             }
             Command::LoadAccessory { path, data } => {
-                accessory::load(&mut self.pmm, &path, &data)?;
+                let slot = accessory::load(&mut self.pmm, &path, &data)?;
+                self.edit.access.loaded(Asset::Accessory(slot));
             }
             Command::LoadVac {
                 path,
@@ -1499,9 +1505,13 @@ impl Document {
                 mesh_path,
                 mesh,
             } => {
-                accessory::load_vac(&mut self.pmm, &path, &vac, &mesh_path, &mesh)?;
+                let slot = accessory::load_vac(&mut self.pmm, &path, &vac, &mesh_path, &mesh)?;
+                self.edit.access.loaded(Asset::Accessory(slot));
             }
-            Command::LoadWave { path, data } => accessory::load_wave(&mut self.pmm, &path, &data),
+            Command::LoadWave { path, data } => {
+                accessory::load_wave(&mut self.pmm, &path, &data);
+                self.edit.access.loaded(Asset::Wave);
+            }
             Command::SelectAccessory(slot) => {
                 global::accessory(&mut self.pmm, slot)?;
                 self.pmm.selected_accessory_slot = slot;
@@ -2038,6 +2048,7 @@ impl Document {
                 self.pmm.models.insert(at, m);
                 self.models.insert(at, file);
                 self.edit.models.insert(at, ModelEdit::default());
+                self.edit.access.loaded(Asset::Model(slot));
                 self.pmm.selected_model_slot = slot;
                 if self.camera_mode() {
                     self.rebuild_model_mode(pose, CameraPoseRequest::AfterModelLoad { slot })?;
@@ -2257,7 +2268,10 @@ impl Document {
             Command::SetPhysicsModel { rigids, joints } => {
                 self.set_physics_model(rigids, joints)?
             }
-            Command::SetModelPath { slot, path } => self.set_model_path(slot, &path)?,
+            Command::SetModelPath { slot, path } => {
+                self.set_model_path(slot, &path)?;
+                self.edit.access.moved(slot);
+            }
             Command::ApplyOutsideParent { selector, parent } => {
                 let models: Vec<_> = panel::posed_scene(self).into_iter().flatten().collect();
                 self.apply_outside_parent(selector, parent, &models)?
@@ -2309,10 +2323,12 @@ impl Document {
                 dy,
             } => self.edit_physics_record(joint, index, field, axis, dy)?,
             Command::LoadBackgroundMovie { path, data } => {
-                self.load_background_movie(&path, &data)?
+                self.load_background_movie(&path, &data)?;
+                self.edit.access.loaded(Asset::Movie);
             }
             Command::LoadBackgroundPicture { path, data } => {
-                self.load_background_picture(&path, &data)?
+                self.load_background_picture(&path, &data)?;
+                self.edit.access.loaded(Asset::Picture);
             }
             Command::ShowBackgroundMovie(on) => {
                 let a = &mut self.pmm.avi;
@@ -2399,6 +2415,8 @@ impl Document {
                     blink_phase: self.edit.blink_phase,
                     max_texture_size: self.edit.max_texture_size,
                     viewport: self.edit.viewport,
+                    // The media paths stay (`new_scene`), and what they may read with them.
+                    access: std::mem::take(&mut self.edit.access),
                     ..EditState::default()
                 };
                 // The refresh tail of `ResetAppState`.

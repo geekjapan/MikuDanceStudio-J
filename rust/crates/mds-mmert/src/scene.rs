@@ -9,9 +9,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use mds_formats::path::Access;
 use mds_mme::sas::Resource;
 
-use crate::emm::Assignment;
+use crate::emm::{Assignment, EffectAccess};
 
 /// What one object, or one material subset of it, draws in an offscreen turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,16 +33,26 @@ pub enum TurnDraw {
 pub struct Overrides {
     pub effects: BTreeMap<i32, String>,
     pub shown: BTreeMap<i32, bool>,
+    pub access: EffectAccess,
 }
 
 /// The dialog's overrides of every offscreen target: by the file of the effect that declares the
 /// target and the target's name, then by object (an index into the scene's objects).
 pub type Offscreen = BTreeMap<(PathBuf, String), BTreeMap<usize, Overrides>>;
 
+impl Overrides {
+    /// Assigns `effect`, a path or one of the words above, to `subset`.
+    pub fn assign(&mut self, subset: i32, effect: String) {
+        self.effects.insert(subset, effect);
+        self.access.assigned(subset);
+    }
+}
+
 /// No overrides.
 pub static NO_OVERRIDES: Overrides = Overrides {
     effects: BTreeMap::new(),
     shown: BTreeMap::new(),
+    access: EffectAccess::new(),
 };
 
 /// An object of the scene as an offscreen turn sees it.
@@ -207,6 +218,13 @@ pub fn row_text<'a>(rows: &'a [(String, String)], obj: &'a TurnObject, subset: i
     }
 }
 
+/// The access of the effect [`row_text`] names, `None` for a row of the declaring effect.
+pub fn row_access(obj: &TurnObject, subset: i32) -> Option<Access> {
+    let own = |s: &i32| obj.overrides.effects.contains_key(s);
+    let from = [subset, -1].into_iter().find(own)?;
+    Some(obj.overrides.access.get(from))
+}
+
 /// What `obj` draws into `resource` in its turn; `subset` is the material being drawn (`None`
 /// the whole object). The gate of `callbacks.cpp:174` and `:223`, then
 /// `MmeResolveTurnEffectBinding`, whose null binding is the host's draw.
@@ -214,38 +232,39 @@ pub fn turn_draw(resource: &Resource, obj: &TurnObject, subset: Option<i32>) -> 
     turn_binding(resource, obj, subset).0
 }
 
-/// The chosen binding's own subset; -1 means this draw reuses the whole-object assignment.
+/// The chosen binding's own subset; -1 means this draw reuses the whole-object assignment. The
+/// access is the one the effect was assigned under, `None` for a row of the declaring effect.
 pub(crate) fn turn_binding(
     resource: &Resource,
     obj: &TurnObject,
     subset: Option<i32>,
-) -> (TurnDraw, i32) {
+) -> (TurnDraw, i32, Option<Access>) {
     let s = subset.unwrap_or(-1);
     let rows = &resource.default_effect;
     if obj.render_class != 0 || !shown(rows, obj, s) || value(rows, obj, s).is_none() {
-        return (TurnDraw::Hide, s);
+        return (TurnDraw::Hide, s, None);
     }
     resolve(resource, obj, s)
 }
 
-fn resolve(resource: &Resource, obj: &TurnObject, subset: i32) -> (TurnDraw, i32) {
+fn resolve(resource: &Resource, obj: &TurnObject, subset: i32) -> (TurnDraw, i32, Option<Access>) {
     let rows = &resource.default_effect;
     if !shown(rows, obj, subset) {
-        return (TurnDraw::Host, subset);
+        return (TurnDraw::Host, subset, None);
     }
     let Some(v) = value(rows, obj, subset) else {
-        return (TurnDraw::Host, subset);
+        return (TurnDraw::Host, subset, None);
     };
     let text = v.text(rows);
     if text == "none" || text == "hide" {
-        return (TurnDraw::Host, subset);
+        return (TurnDraw::Host, subset, None);
     }
     // A row assigns the whole object; a subset takes it unless it has its own override.
     let explicit = obj.overrides.effects.contains_key(&subset);
     if subset >= 0 && !explicit && text != "main_default" {
         return resolve(resource, obj, -1);
     }
-    let path = match (text, &v) {
+    let (path, access) = match (text, &v) {
         ("main_default", _) => {
             let main = obj.main;
             let path = match main.subsets.get(&subset) {
@@ -254,17 +273,21 @@ fn resolve(resource: &Resource, obj: &TurnObject, subset: i32) -> (TurnDraw, i32
                 _ => &main.effect,
             };
             if path.is_empty() {
-                return (TurnDraw::Host, subset);
+                return (TurnDraw::Host, subset, None);
             }
-            (obj.resolve)(path)
+            (path.as_str(), main.access.get(subset))
         }
-        (_, Value::Override(p)) => (obj.resolve)(p),
-        (_, Value::Row(i)) => match &resource.default_effect_files[*i] {
-            Some(f) => f.clone(),
-            None => return (TurnDraw::Host, subset),
-        },
+        (_, Value::Override(p)) => (*p, obj.overrides.access.get(subset)),
+        (_, Value::Row(i)) => {
+            let draw = match &resource.default_effect_files[*i] {
+                Some(f) => TurnDraw::Effect(f.clone()),
+                None => TurnDraw::Host,
+            };
+            return (draw, subset, None);
+        }
     };
-    (TurnDraw::Effect(path), subset)
+    let file = access.enter(|| (obj.resolve)(path));
+    (TurnDraw::Effect(file), subset, Some(access))
 }
 
 #[cfg(test)]

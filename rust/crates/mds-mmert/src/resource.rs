@@ -498,7 +498,7 @@ enum Texels {
 }
 
 fn read_texels(file: &std::path::Path, texture: Texture) -> Result<Option<Texels>, String> {
-    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let bytes = mds_image::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     if bytes.starts_with(b"#?") {
         return decode_hdr(&bytes)
             .map(|image| Some(Texels::Hdr(image)))

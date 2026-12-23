@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use mds_accessory::{Accessory, AccessoryState};
+use mds_formats::path::{modified, Access};
 use mds_formats::pmd::Pmd;
 use mds_formats::pmm::Pmm;
 use mds_formats::pmx::Pmx;
@@ -139,10 +140,12 @@ impl Loaded {
 }
 
 /// A material binding is scoped to the render turn, object, and material subset.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Binding {
     turn: Option<(usize, usize)>, // the declaring effect's stable id and resource index
     subset: i32,
+    /// What the effect may read. The effects of its `DefaultEffect` rows inherit it.
+    access: Access,
 }
 
 /// 内容が不正な FX も、割り当ての解除か再読み込みまでは同じ警告を繰り返さない。
@@ -167,6 +170,8 @@ pub struct OffscreenTarget {
     pub owner: usize,
     /// Its `DefaultEffect` rows.
     pub rows: Vec<(String, String)>,
+    /// What the declaring effect may read, and so the effects of its rows.
+    pub access: Access,
     /// Per object, whether it carries a post effect (`renderClass` not 0), in the last frame.
     pub carriers: Vec<bool>,
 }
@@ -269,10 +274,6 @@ pub struct Host {
 
 fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
-}
-
-fn stamp(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// The frame's camera, light, and clocks as MMEffect's `OnBeginScene` sees them: the device
@@ -605,6 +606,7 @@ impl Host {
                     description: description.to_string(),
                     owner: l.owner,
                     rows: r.default_effect.clone(),
+                    access: l.binding.access.clone(),
                     carriers: self.carriers.clone(),
                 });
             }
@@ -623,7 +625,7 @@ impl Host {
         let before = self.effects.len() + self.rejected.len();
         let mut removed = std::collections::HashSet::new();
         self.effects.retain(|l| {
-            let changed = stamp(&l.file) != l.stamp
+            let changed = l.binding.access.enter(|| modified(&l.file)) != l.stamp
                 || l.binding
                     .turn
                     .is_some_and(|(owner, _)| removed.contains(&owner));
@@ -633,7 +635,7 @@ impl Host {
             !changed
         });
         self.rejected.retain(|l| {
-            stamp(&l.file) == l.stamp
+            l.binding.access.enter(|| modified(&l.file)) == l.stamp
                 && !l
                     .binding
                     .turn
@@ -726,14 +728,17 @@ impl Host {
         let optional = binding.turn.is_none() && binding.subset >= 0;
         let rejected = || Rejected {
             file: file.to_owned(),
-            stamp: stamp(file),
+            stamp: binding.access.enter(|| modified(file)),
             owner,
-            binding,
+            binding: binding.clone(),
             active: true,
         };
-        match Effect::load_reporting(gpu, vk, file, root, self.backbuffer, &mut |line| {
-            report.shader_warning(file, line);
-        }) {
+        let loaded = binding.access.enter(|| {
+            Effect::load_reporting(gpu, vk, file, root, self.backbuffer, &mut |line| {
+                report.shader_warning(file, line);
+            })
+        });
+        match loaded {
             Ok(effect) => {
                 if effect.sas.has_errors {
                     report.load_failure(file, &effect.sas.log, optional);
@@ -758,9 +763,9 @@ impl Host {
                 self.next_effect += 1;
                 self.effects.push(Loaded {
                     id: self.next_effect,
+                    stamp: binding.access.enter(|| modified(file)),
                     binding,
                     file: file.to_path_buf(),
-                    stamp: stamp(file),
                     active: true,
                     log_size: effect.sas.log.len(),
                     effect,
@@ -1011,13 +1016,18 @@ impl Host {
             let files =
                 std::iter::once((-1, &a.effect)).chain(a.subsets.iter().map(|(&s, p)| (s, p)));
             for (subset, p) in files.filter(|(_, p)| !p.is_empty()) {
-                let file = (f.resolve)(p);
+                let access = a.access.get(subset);
+                let file = access.enter(|| (f.resolve)(p));
                 if let Some(e) = self.effect_for(
                     gpu,
                     vk,
                     &file,
                     o,
-                    Binding { turn: None, subset },
+                    Binding {
+                        turn: None,
+                        subset,
+                        access,
+                    },
                     &mut report,
                 ) {
                     if !assigned.contains(&(o, e)) {
@@ -1084,7 +1094,7 @@ impl Host {
             let draws = (0..model.materials.len() as i32)
                 .map(|s| {
                     if !a.subset_shown(s) {
-                        return (TurnDraw::Hide, -1);
+                        return (TurnDraw::Hide, -1, Access::default());
                     }
                     let p = a
                         .subsets
@@ -1092,12 +1102,13 @@ impl Host {
                         .filter(|p| !p.is_empty() && !failed_subsets.contains(&(o, s)));
                     let subset = if p.is_some() { s } else { -1 };
                     let file = p.unwrap_or(&a.effect);
+                    let access = a.access.get(subset);
                     let draw = if file.is_empty() {
                         TurnDraw::Host
                     } else {
-                        TurnDraw::Effect((f.resolve)(file))
+                        TurnDraw::Effect(access.enter(|| (f.resolve)(file)))
                     };
-                    (draw, subset)
+                    (draw, subset, access)
                 })
                 .collect();
             plans.push(self.plan((gpu, vk), &drawn, o, None, draws, &mut report));
@@ -1195,7 +1206,12 @@ impl Host {
                     let res = &self.effects[c].effect.sas.resources[r];
                     let turn = Some((self.effects[c].id, r));
                     let draws = (0..model.materials.len())
-                        .map(|s| turn_binding(res, &obj, Some(s as i32)))
+                        .map(|s| {
+                            let (draw, subset, access) = turn_binding(res, &obj, Some(s as i32));
+                            let access =
+                                access.unwrap_or_else(|| self.effects[c].binding.access.clone());
+                            (draw, subset, access)
+                        })
                         .collect();
                     let plan = self.plan((gpu, vk), &drawn, o, turn, draws, &mut report);
                     plans.push(plan);
@@ -1337,17 +1353,28 @@ impl Host {
         drawn: &Drawn,
         o: usize,
         turn: Option<(usize, usize)>,
-        draws: Vec<(TurnDraw, i32)>,
+        draws: Vec<(TurnDraw, i32, Access)>,
         report: &mut FrameReport,
     ) -> Plan {
         let object_pass = drawn.object_pass(o);
         let mut subsets = Vec::with_capacity(draws.len());
-        for (d, subset) in draws {
+        for (d, subset, access) in draws {
             let binding = match d {
                 TurnDraw::Hide => Subset::Hide,
                 TurnDraw::Host => Subset::Host,
                 TurnDraw::Effect(file) => self
-                    .effect_for(gpu, vk, &file, o, Binding { turn, subset }, report)
+                    .effect_for(
+                        gpu,
+                        vk,
+                        &file,
+                        o,
+                        Binding {
+                            turn,
+                            subset,
+                            access,
+                        },
+                        report,
+                    )
                     .filter(|&e| !self.effects[e].effect.sas.run_failed)
                     .map_or(Subset::Host, Subset::Effect),
             };

@@ -3,6 +3,7 @@
 
 use crate::accessory::{load_x, Accessory};
 use crate::Error;
+use mds_formats::path;
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,16 +119,16 @@ pub fn parse(text: &[u8]) -> Vac {
 /// folders); this reads it from the `.vac`'s directory.
 pub fn load_vac(path: &Path) -> Result<Accessory, Error> {
     let io = |p: &Path, e: std::io::Error| Error::Io(format!("{}: {e}", p.display()));
-    let text = std::fs::read(path).map_err(|e| io(path, e))?;
+    let text = path::read(path).map_err(|e| io(path, e))?;
     let vac = parse(&text);
     let mesh_path = path.with_file_name(&vac.mesh);
-    let mesh_path = if mesh_path.is_file() {
+    let mesh_path = if path::is_file(&mesh_path) {
         mesh_path
     } else {
         let native = path.with_file_name(vac.mesh.replace('\\', "/"));
-        mds_formats::path::resolve_path_ci(&native).unwrap_or(native)
+        path::resolve_path_ci(&native).unwrap_or(native)
     };
-    let mut acc = load_x(&std::fs::read(&mesh_path).map_err(|e| io(&mesh_path, e))?)?;
+    let mut acc = load_x(&path::read(&mesh_path).map_err(|e| io(&mesh_path, e))?)?;
     acc.state.scale = vac.scale;
     acc.state.position = vac.position;
     acc.state.rotation = vac.rotation;
@@ -141,8 +142,7 @@ pub fn load_file(path: &Path) -> Result<Accessory, Error> {
     if path.to_string_lossy().contains(".vac") {
         load_vac(path)
     } else {
-        let data =
-            std::fs::read(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+        let data = path::read(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
         load_x(&data)
     }
 }

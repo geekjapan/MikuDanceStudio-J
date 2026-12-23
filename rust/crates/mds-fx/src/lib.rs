@@ -53,8 +53,8 @@ impl Effect {
     }
 
     pub fn parse_file_with(path: &Path, opts: &Options) -> Result<Effect, FxError> {
-        let bytes = std::fs::read(path)
-            .map_err(|e| FxError::new(path, 0, format!("cannot read file: {e}")))?;
+        let bytes = mds_formats::path::read(path)
+            .map_err(|e| FxError::unread(path, 0, format!("cannot read file: {e}"), &e))?;
         Self::parse_bytes_with(path, &bytes, opts)
     }
 

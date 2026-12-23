@@ -460,7 +460,10 @@ impl Effect {
             .to_string_lossy()
             .replace('\\', "/");
         let dir = rel.rsplit_once('/').map_or("", |(d, _)| d).to_string();
-        let fx = mds_fx::Effect::parse_file(path).map_err(|e| LoadError::Parse(e.to_string()))?;
+        let fx = mds_fx::Effect::parse_file(path).map_err(|e| match e.refused {
+            true => LoadError::Rejected(e.to_string()),
+            false => LoadError::Parse(e.to_string()),
+        })?;
         if fx.ast.techniques.is_empty() {
             return Err(LoadError::Rejected("ID3DXEffectCompiler: There were no techniques\nID3DXEffectCompiler: Compilation failed\n".into()));
         }

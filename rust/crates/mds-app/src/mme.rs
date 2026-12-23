@@ -17,7 +17,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use mds_doc::{Document, ModelFile};
+use mds_doc::{Asset, Document, ModelFile};
+use mds_formats::path::{self, Access};
 use mds_mmert::emm::{self, Assignment, Live};
 use mds_mmert::host::{Frame, Host, OffscreenTarget, Source, Viewport};
 use mds_mmert::scene::Offscreen;
@@ -76,7 +77,7 @@ pub(crate) struct WindowTarget<'a> {
 pub(crate) struct Mapping {
     assignments: Vec<Assignment>,
     objects: Vec<(bool, i32, String)>,
-    default: String,
+    default: (String, Access),
     offscreen: Offscreen,
 }
 
@@ -89,6 +90,8 @@ pub struct Mme {
     objects: Vec<(bool, i32, String)>,
     /// `Default` of the EMM's `[Effect]` section, `""` for `none`.
     pub default: String,
+    /// The access the default was set under ([`Mme::set_default`]).
+    default_access: Access,
     /// The folder relative effect paths resolve against (the PMM's).
     dir: PathBuf,
     /// The mapping dialog's edits of the offscreen targets (`SasResource::effectOverrides` and
@@ -186,7 +189,8 @@ pub fn effect_file(dir: &Path, stored: &str) -> PathBuf {
         true => PathBuf::from(native),
         false => dir.join(native),
     };
-    mds_formats::path::resolve_path_ci(&path).unwrap_or(path)
+    // Whoever reads the answer is refused then; every frame asks.
+    path::unrecorded(|| path::resolve_path_ci(&path)).unwrap_or(path)
 }
 
 /// The `.emm` beside a PMM (`MmeBuildEmmPathForPmm`).
@@ -213,6 +217,7 @@ impl Mme {
             assignments: Vec::new(),
             objects: Vec::new(),
             default: String::new(),
+            default_access: Access::default(),
             dir: dir.to_path_buf(),
             offscreen: Offscreen::new(),
             log: RefCell::new(Vec::new()),
@@ -266,7 +271,7 @@ impl Mme {
             if p.is_file() {
                 Some(p)
             } else {
-                mds_formats::path::resolve_path_ci(&p)
+                path::resolve_path_ci(&p)
             }
         }) {
             mme.log
@@ -304,12 +309,53 @@ impl Mme {
         for (a, l) in self.assignments.iter_mut().zip(&live) {
             if a.effect.is_empty() {
                 let app = self.diagnostic_dir.as_deref();
-                let object = crate::scene::effect_source(&self.dir, &l.path, app);
-                a.effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
-                    effect_file(app.unwrap_or(&self.dir), p).is_file()
+                access_of(doc, l).enter(|| {
+                    let object = crate::scene::effect_source(&self.dir, &l.path, app);
+                    let effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
+                        path::is_file(&effect_file(app.unwrap_or(&self.dir), p))
+                    });
+                    a.assign(-1, effect);
                 });
             }
         }
+    }
+
+    /// The default effect from now on, set just now under the access in force.
+    pub(crate) fn set_default(&mut self, effect: String) {
+        self.default = effect;
+        self.default_access = Access::current();
+    }
+
+    /// The default effect and its access, for [`Mme::restore_default`].
+    pub(crate) fn default_effect(&self) -> (String, Access) {
+        (self.default.clone(), self.default_access.clone())
+    }
+
+    pub(crate) fn restore_default(&mut self, (effect, access): (String, Access)) {
+        access.enter(|| self.set_default(effect));
+    }
+
+    /// `DlgResetWithDefaultFlow` for object `o`: the effect beside it, else the default.
+    pub(crate) fn reset(&mut self, doc: &Document, o: usize) {
+        let object = &live(doc)[o];
+        let a = &mut self.assignments[o];
+        let exists = |p: &str| path::is_file(&effect_file(Path::new(""), p));
+        access_of(doc, object).enter(|| {
+            let file = crate::scene::resolve(&self.dir, &object.path);
+            let beside = emm::effect_for_model(&file.to_string_lossy(), "", &exists);
+            a.assign(-1, beside);
+        });
+        if a.effect.is_empty() && !self.default.is_empty() {
+            self.default_access.enter(|| {
+                let default = effect_file(&self.dir, &self.default);
+                let default = default.to_string_lossy();
+                if exists(&default) {
+                    a.assign(-1, default.into_owned());
+                }
+            });
+        }
+        a.subsets.clear();
+        a.subset_shows.clear();
     }
 
     /// `MmeEmmLoad`: the rows of the EMM at `path` over the assignment.
@@ -323,7 +369,7 @@ impl Mme {
         path: &Path,
         diagnostic: Option<(u32, u32)>,
     ) -> Result<Option<String>, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = path::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.to_string_lossy();
         let (parsed, log) = emm::parse_emm(&bytes, &name);
         let dialog = log.iter().find(|l| l.message_box).map(|l| l.text.clone());
@@ -337,10 +383,10 @@ impl Mme {
         let dir = self.dir.clone();
         let cwd = dir.to_string_lossy().into_owned();
         let base = self.diagnostic_dir.as_deref().unwrap_or(&dir);
-        let exists = |p: &str| effect_file(base, p).is_file();
+        let exists = |p: &str| path::is_file(&effect_file(base, p));
         let (default, report) =
             emm::apply_emm(&parsed, &name, &live, &mut self.assignments, &cwd, &exists);
-        self.default = default;
+        self.set_default(default);
         self.initial_effects.clear();
         if let Some(size) = diagnostic.filter(|_| !report.replaced.is_empty()) {
             let vk = self.compiler()?;
@@ -386,11 +432,19 @@ impl Mme {
 
     /// `DlgDisassembleFlow` (`mme_dlg.cpp:1459`): the effect `stored` (as an assignment stores
     /// it) in shader assembly, with `\r\n` line breaks (`DlgDisassembleNormalizeLineEnds`,
-    /// `:1406`); empty when it does not load, as the C++ shows an empty window.
-    pub fn disassemble(&self, stored: &str) -> String {
-        let vk = self.compiler();
-        let text =
-            vk.and_then(|vk| mds_shader::disassemble_file(&vk, &effect_file(&self.dir, stored)));
+    /// `:1406`); empty when it does not load, as the C++ shows an empty window. `assigned` is the
+    /// access of the assignment. The text goes to the caller, so an agent's own access holds
+    /// for an effect of anyone.
+    pub fn disassemble(&self, stored: &str, assigned: &Access) -> String {
+        let caller = Access::current();
+        let access = if caller == Access::default() {
+            assigned
+        } else {
+            &caller
+        };
+        let text = self.compiler().and_then(|vk| {
+            access.enter(|| mds_shader::disassemble_file(&vk, &effect_file(&self.dir, stored)))
+        });
         match text {
             Ok(t) => crlf(&t),
             Err(e) => {
@@ -501,7 +555,7 @@ impl Mme {
         Mapping {
             assignments: self.assignments.clone(),
             objects: self.objects.clone(),
-            default: self.default.clone(),
+            default: self.default_effect(),
             offscreen: self.offscreen.clone(),
         }
     }
@@ -513,7 +567,7 @@ impl Mme {
         }
         self.assignments = mapping.assignments;
         self.objects = mapping.objects;
-        self.default = mapping.default;
+        self.restore_default(mapping.default);
         self.offscreen = mapping.offscreen;
         self.unload();
     }
@@ -717,28 +771,32 @@ impl Mme {
         let mut host = Host::new(self.backbuffer.unwrap_or((size[0], size[1])));
         let mut log = self.log.borrow_mut();
         for (m, file) in doc.pmm.models.iter().zip(&doc.models) {
-            let path = crate::scene::resolve(&self.dir, &m.path.text);
             let source = match file {
                 ModelFile::Pmx(pmx) => Source::Pmx(pmx),
                 ModelFile::Pmd(pmd) => Source::Pmd(pmd),
                 ModelFile::Missing => Source::Missing,
             };
+            let access = &doc.edit.access;
+            let whole = access.of(Asset::Model(m.slot));
+            let path = whole.enter(|| crate::scene::resolve(&self.dir, &m.path.text));
+            let mut read = beside(&path);
             let added = host.add_with_shared(
                 &gpu,
                 &m.path.text,
                 source,
                 m.edge_scale,
-                beside(&path),
+                |name| access.of_texture(m.slot, name).enter(|| read(name)),
                 shared_toon,
             );
             log.extend(added.err());
         }
         for a in &doc.pmm.accessories {
-            let path = crate::scene::resolve(&self.dir, &a.path.text);
-            let source =
-                mds_accessory::vac::load_file(&path).map_or(Source::Missing, Source::Accessory);
-            let added =
-                host.add_with_shared(&gpu, &a.path.text, source, 1.0, beside(&path), shared_toon);
+            let added = doc.edit.access.of(Asset::Accessory(a.slot)).enter(|| {
+                let path = crate::scene::resolve(&self.dir, &a.path.text);
+                let source =
+                    mds_accessory::vac::load_file(&path).map_or(Source::Missing, Source::Accessory);
+                host.add_with_shared(&gpu, &a.path.text, source, 1.0, beside(&path), shared_toon)
+            });
             log.extend(added.err());
         }
         Ok(Runtime {
@@ -778,6 +836,14 @@ fn crlf(text: &str) -> String {
     out
 }
 
+fn access_of<'a>(doc: &'a Document, object: &Live) -> &'a Access {
+    let slot = object.slot as u8;
+    doc.edit.access.of(match object.model {
+        true => Asset::Model(slot),
+        false => Asset::Accessory(slot),
+    })
+}
+
 fn key(l: &Live) -> (bool, i32, String) {
     (l.model, l.slot, l.path.clone())
 }
@@ -786,18 +852,18 @@ fn key(l: &Live) -> (bool, i32, String) {
 fn beside(file: &Path) -> impl FnMut(&str) -> Option<Vec<u8>> + '_ {
     let folder = file.parent().unwrap_or(Path::new("."));
     move |name| {
-        let read = |n: &str| std::fs::read(effect_file(folder, n)).ok();
+        let read = |n: &str| mds_image::read(&effect_file(folder, n)).ok();
         crate::scene::texture_lookup(name, crate::scene::is_pmd(file), read)
     }
 }
 
-/// Shared toon files are application data, independently of the object's folder.
+/// Shared toon files are application data, independently of the object's folder and of what the
+/// object may read. `name` is one of the ten fixed ones.
 fn shared_toon(name: &str) -> Option<Vec<u8>> {
-    std::fs::read(mds_formats::path::resolve_ci(
-        Path::new("."),
-        &format!("data/{name}"),
-    )?)
-    .ok()
+    Access::default().enter(|| {
+        let file = path::resolve_ci(Path::new("."), &format!("data/{name}"))?;
+        std::fs::read(file).ok()
+    })
 }
 
 #[cfg(test)]

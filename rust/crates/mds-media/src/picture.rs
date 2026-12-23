@@ -96,6 +96,14 @@ pub(crate) fn jpeg_rgba(data: &[u8]) -> Option<Picture> {
     })
 }
 
+/// The size in the header; `None` when the header leaves it to the data.
+pub(crate) fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+    let mut dec = JpegDecoder::new(ZCursor::new(data));
+    dec.decode_headers().ok()?;
+    let info = dec.info()?;
+    (info.height != 0).then_some((info.width.into(), info.height.into()))
+}
+
 fn decode_jpeg(file: &[u8]) -> Result<Picture, PictureError> {
     jpeg_rgba(file).ok_or(PictureError::Open)
 }

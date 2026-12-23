@@ -724,3 +724,16 @@ fn picture_slot_follows_the_c_plus_plus_tails() {
     assert!(slot.load(&bad, &view).is_err());
     assert!(slot.path.is_empty() && slot.picture.is_none() && slot.enabled);
 }
+
+#[test]
+fn a_movie_outside_the_folders_does_not_open() {
+    let access = mds_formats::path::Access::within([fixture("..")]).unwrap();
+    let elsewhere =
+        mds_formats::path::Access::within([env!("CARGO_MANIFEST_DIR").to_owned() + "/src"]);
+    let movie = fixture("mjpeg.avi");
+    let open = || Movie::open_path(&movie).map(|_| ()).err();
+    assert_eq!(access.enter(open), None);
+    let elsewhere = elsewhere.unwrap();
+    assert_eq!(elsewhere.enter(open), Some(MovieError::Open));
+    assert_eq!(elsewhere.take_refused().len(), 1);
+}

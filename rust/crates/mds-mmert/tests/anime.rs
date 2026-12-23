@@ -90,6 +90,30 @@ fn still_images_are_not_animated() {
     );
 }
 
+/// Outside the folders it is not opened, inside not decoded when it is too large.
+#[test]
+fn an_access_holds_for_animations() {
+    use mds_formats::path::{Access, Reason};
+    let dir = std::env::temp_dir().join(format!("mds-mmert-anime-access-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let mut gif = include_bytes!("data/blink.gif").to_vec();
+    std::fs::write(dir.join("outside.gif"), &gif).unwrap();
+    std::fs::write(dir.join("in/blink.gif"), &gif).unwrap();
+    gif[6..8].copy_from_slice(&8192u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&8200u16.to_le_bytes());
+    std::fs::write(dir.join("in/large.gif"), &gif).unwrap();
+    let access = Access::within([dir.join("in")]).unwrap();
+    let open = |name: &str| access.enter(|| Anime::open(&dir.join(name)).map(|_| ()));
+    assert_eq!(open("in/blink.gif"), Ok(()));
+    assert!(open("in/large.gif").is_err() && open("outside.gif").is_err());
+    let refused = access.take_refused().into_iter();
+    assert_eq!(
+        refused.map(|r| r.reason).collect::<Vec<_>>(),
+        [Reason::ImageSize, Reason::Outside]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn corpus_gifs_decode() {
     let corpus = match std::env::var_os("MDS_CORPUS") {

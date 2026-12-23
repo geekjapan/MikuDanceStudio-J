@@ -10,6 +10,7 @@ pub use settings::load_settings;
 
 use super::Ctx;
 use crate::actions::Action;
+use mds_formats::path::Access;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -54,7 +55,7 @@ struct State {
     /// The Apply button is enabled: an edit since the last Apply.
     dirty: bool,
     /// The default effect Cancel restores (taken at open and at Apply).
-    default_snapshot: String,
+    default_snapshot: (String, Access),
     /// The answers of the file dialogs without a window, in order; `None` is a cancel.
     answers: VecDeque<Option<PathBuf>>,
     /// The text of the open Disassemble Effect window (40014).
@@ -108,7 +109,7 @@ fn open_mapping(ctx: &mut Ctx) -> Result<(), String> {
         if !s.dialog {
             s.dialog = true;
             s.dirty = false;
-            s.default_snapshot = ctx.editor.mme.default.clone();
+            s.default_snapshot = ctx.editor.mme.default_effect();
             s.expanded.clear();
             s.selected.clear();
             s.tab = None;
@@ -309,8 +310,9 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
 pub mod dialog {
     use super::{english, select_tab, Row, State, STATE};
     use crate::actions::Action;
-    use crate::mme::{effect_file, live};
+    use crate::mme::live;
     use crate::ui::Ctx;
+    use mds_formats::path::{self, Access};
     use mds_mmert::emm::{self, Assignment};
     use mds_mmert::host::OffscreenTarget;
     use mds_mmert::scene::{self, Overrides, RowText, TurnObject, NO_OVERRIDES};
@@ -474,6 +476,21 @@ pub mod dialog {
         }
     }
 
+    /// The access of the effect [`tab_text`] shows.
+    fn tab_access(ctx: &Ctx, t: &OffscreenTarget, o: usize, s: i32) -> Access {
+        let live = live(&ctx.editor.doc);
+        let obj = turn_object(ctx, t, file_name(&live[o].path), o);
+        if scene::row_text(&t.rows, &obj, s) == RowText::MainDefault {
+            let subset = if obj.main.subsets.contains_key(&s) {
+                s
+            } else {
+                -1
+            };
+            return obj.main.access.get(subset);
+        }
+        scene::row_access(&obj, s).unwrap_or_else(|| t.access.clone())
+    }
+
     /// `DlgOffscreenDefaultRowText` (`mme_dlg.cpp:393`): the target's rows.
     fn rows_text(t: &OffscreenTarget) -> String {
         let text: String = t.rows.iter().map(|(k, v)| format!("{k}={v}; ")).collect();
@@ -528,14 +545,15 @@ pub mod dialog {
         let Some(path) = pick(ctx, "emd files(*.emd)", "emd", false) else {
             return Ok(());
         };
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes =
+            mds_formats::path::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.to_string_lossy();
         let (emd, log) = emm::parse_emd(&bytes, &name);
         let mme = &mut ctx.editor.mme;
         mme.log.borrow_mut().extend(log.into_iter().map(|l| l.text));
         let emd = emd.ok_or_else(|| format!("{name}: not an EMD file"))?;
         let counts: Vec<i32> = rows.iter().map(|&o| materials(ctx, o)).collect();
-        let exists = |p: &str| Path::new(p).is_file();
+        let exists = |p: &str| path::is_file(Path::new(p));
         let mme = &mut ctx.editor.mme;
         for (&o, n) in rows.iter().zip(counts) {
             let r = emm::apply_emd(&emd, &name, n, &mut mme.assignments[o], &exists);
@@ -570,13 +588,14 @@ pub mod dialog {
 
     /// Cancel (2): the default effect of the snapshot again (`MmeEmmSetDefaultEffect`), then close.
     fn cancel(ctx: &mut Ctx) -> Result<(), String> {
-        ctx.editor.mme.default = state(|s| s.default_snapshot.clone());
+        let default = state(|s| s.default_snapshot.clone());
+        ctx.editor.mme.restore_default(default);
         close(ctx)
     }
 
     /// Apply (1005): the default effect is snapshotted, the button greys out.
     fn apply(ctx: &mut Ctx) -> Result<(), String> {
-        let default = ctx.editor.mme.default.clone();
+        let default = ctx.editor.mme.default_effect();
         state(|s| {
             s.default_snapshot = default;
             s.dirty = false;
@@ -590,9 +609,7 @@ pub mod dialog {
         if let Some(t) = current_tab(ctx) {
             let value = if effect.is_empty() { "none" } else { effect };
             for (o, s) in selected(false).into_iter().filter_map(subset_of) {
-                overrides_mut(ctx, &t, o)
-                    .effects
-                    .insert(s, value.to_string());
+                overrides_mut(ctx, &t, o).assign(s, value.to_string());
             }
             state(|s| s.dirty = true);
             return;
@@ -600,17 +617,17 @@ pub mod dialog {
         let mme = &mut ctx.editor.mme;
         for row in selected(false) {
             match row {
-                Row::Default => mme.default = effect.to_string(),
+                Row::Default => mme.set_default(effect.to_string()),
                 Row::Object(o) => {
                     let a = &mut mme.assignments[o];
-                    a.effect = effect.to_string();
+                    a.assign(-1, effect.to_string());
                     if !effect.is_empty() {
                         a.shown = true;
                     }
                 }
                 Row::Subset(o, s) => {
                     let a = &mut mme.assignments[o];
-                    a.subsets.insert(s, effect.to_string());
+                    a.assign(s, effect.to_string());
                     if !effect.is_empty() {
                         a.subset_shows.insert(s, true);
                     }
@@ -688,20 +705,8 @@ pub mod dialog {
             state(|s| s.dirty = true);
             return Ok(());
         }
-        let objects = whole_objects();
-        let live = live(&ctx.editor.doc);
-        let mme = &mut ctx.editor.mme;
-        let dir = mme.dir().to_path_buf();
-        for o in objects {
-            let file = crate::scene::resolve(&dir, &live[o].path);
-            let default = effect_file(&dir, &mme.default);
-            let a = &mut mme.assignments[o];
-            a.effect =
-                emm::effect_for_model(&file.to_string_lossy(), &default.to_string_lossy(), &|p| {
-                    effect_file(Path::new(""), p).is_file()
-                });
-            a.subsets.clear();
-            a.subset_shows.clear();
+        for o in whole_objects() {
+            ctx.editor.mme.reset(&ctx.editor.doc, o);
         }
         edited(ctx);
         Ok(())
@@ -728,31 +733,37 @@ pub mod dialog {
     /// list order, the object's own for a subset row; `""` for the `(default)` row or none. On
     /// an offscreen tab the row's text, unless it names no file.
     pub fn selected_effect(ctx: &Ctx) -> String {
+        selected_assignment(ctx).0
+    }
+
+    /// [`selected_effect`] and the access it was assigned under.
+    fn selected_assignment(ctx: &Ctx) -> (String, Access) {
         let selected = state(|s| s.selected.clone());
         let row = rows(ctx).into_iter().find(|r| selected.contains(r));
         let Some((o, s)) = row.and_then(subset_of) else {
-            return String::new();
+            return Default::default();
         };
+        let main = &ctx.editor.mme.assignments[o];
         match current_tab(ctx) {
             Some(t) => {
                 let text = tab_text(ctx, &t, o, s);
                 let none = ["", "(none)", "none", "hide", "main_default"];
                 match none.iter().any(|n| text.eq_ignore_ascii_case(n)) {
-                    true => String::new(),
-                    false => text,
+                    true => Default::default(),
+                    false => (text, tab_access(ctx, &t, o, s)),
                 }
             }
-            None => ctx.editor.mme.assignments[o].effect.clone(),
+            None => (main.effect.clone(), main.access.get(-1)),
         }
     }
 
     /// 40014 (`DlgDisassembleFlow`, `mme_dlg.cpp:1459`): the selected row's effect in shader
     /// assembly, in the Disassemble Effect window; the window opens empty when there is none.
     fn disassemble(ctx: &mut Ctx) -> Result<(), String> {
-        let path = selected_effect(ctx);
+        let (path, access) = selected_assignment(ctx);
         let text = match path.is_empty() {
             true => String::new(),
-            false => ctx.editor.mme.disassemble(&path),
+            false => ctx.editor.mme.disassemble(&path, &access),
         };
         state(|s| s.disassembly = Some(text));
         Ok(())

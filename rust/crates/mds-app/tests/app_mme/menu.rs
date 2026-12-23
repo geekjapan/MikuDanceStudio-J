@@ -34,7 +34,7 @@ fn control(name: &str) -> (Editor, PathBuf) {
     (Editor::open(&dir.join("control.pmm")).unwrap(), dir)
 }
 
-fn run(editor: &mut Editor, id: &str) {
+pub fn run(editor: &mut Editor, id: &str) {
     let mut status = String::new();
     let mut c = ctx(editor, &mut status);
     c.run(id);

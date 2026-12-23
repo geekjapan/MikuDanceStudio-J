@@ -27,7 +27,7 @@ pub fn load(
     height: i32,
     mips: i32,
 ) -> Result<Texture, String> {
-    let bytes = std::fs::read(path).map_err(|_| D3DXERR_INVALIDDATA.to_string())?;
+    let bytes = mds_image::read(path).map_err(|_| D3DXERR_INVALIDDATA.to_string())?;
     let jpeg_or_hdr = bytes.starts_with(b"\xff\xd8") || bytes.starts_with(b"#?");
     let h = header(&bytes).ok_or(if jpeg_or_hdr {
         "n/a [88760B59]"
@@ -199,6 +199,24 @@ fn png_has_chunk(b: &[u8], name: &[u8; 4]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_decodes_to_too_much_is_no_texture_under_an_access() {
+        let dir = std::env::temp_dir().join(format!("mds-mme-texfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.tga");
+        let mut tga = [0; 18];
+        (tga[2], tga[16]) = (2, 32);
+        tga[12..14].copy_from_slice(&20_000u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&20_000u16.to_le_bytes());
+        std::fs::write(&file, tga).unwrap();
+        let load = || load(&file, 5, -1, -1, 1).map(|t| t.width);
+        assert_eq!(load(), Ok(32768));
+        let access = mds_formats::path::Access::within([&dir]).unwrap();
+        assert_eq!(access.enter(load), Err(D3DXERR_INVALIDDATA.into()));
+        assert_eq!(access.take_refused().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn jpeg_allows_marker_padding_but_needs_an_end_marker() {

@@ -1,7 +1,7 @@
 //! PMM の読み込みで使うファイルの探索。旧版が作業ディレクトリを変更する箇所は
 //! 実行ファイルの親を明示し、ほかのウィンドウや並行読み込みの基準を変えない。
 
-use mds_formats::path::{resolve_ci, resolve_path_ci};
+use mds_formats::path::{is_file, resolve_ci, resolve_path_ci, search};
 use std::path::{Path, PathBuf};
 
 /// PMM 内の文字列を変えず、モデル・アクセサリ・背景・音声が実際にある場所を返す。
@@ -33,7 +33,7 @@ fn direct(base: &Path, stored: &str) -> Option<PathBuf> {
     }
     paths
         .iter()
-        .find(|p| p.is_file())
+        .find(|p| is_file(p))
         .cloned()
         .or_else(|| paths.iter().find_map(|p| resolve_path_ci(p)))
 }
@@ -51,13 +51,19 @@ fn project_userfile(project: &Path, suffix: &str) -> Option<PathBuf> {
 }
 
 fn locate(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool) -> PathBuf {
+    let name = stored.rsplit(['\\', '/']).next().unwrap_or(stored);
+    search(|| find(project, stored, app, keep_relative).or_else(|| resolve_ci(project, name)))
+        .unwrap_or_else(|_| project.join(name))
+}
+
+fn find(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool) -> Option<PathBuf> {
     let suffix = stored.find("UserFile").map(|i| &stored[i..]);
     if let Some(suffix) = suffix {
         if let Some(file) = app
             .and_then(|root| direct(root, suffix))
             .or_else(|| project_userfile(project, suffix))
         {
-            return file;
+            return Some(file);
         }
     }
 
@@ -66,11 +72,11 @@ fn locate(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool)
     let drive = stored.as_bytes().get(1) == Some(&b':');
     if absolute {
         if let Some(file) = direct(Path::new(""), stored) {
-            return file;
+            return Some(file);
         }
     } else if !drive {
         if let Some(file) = app.and_then(|root| direct(root, stored)) {
-            return if keep_relative { stored.into() } else { file };
+            return Some(if keep_relative { stored.into() } else { file });
         }
     }
 
@@ -83,20 +89,18 @@ fn locate(project: &Path, stored: &str, app: Option<&Path>, keep_relative: bool)
             _ => None,
         };
         if let Some(file) = folder.and_then(|d| direct(&app.join("UserFile").join(d), name)) {
-            return file;
+            return Some(file);
         }
     }
 
     // 別の OS に移したプロジェクトは PMM からの相対名と同じファイル名でも開ける。
     if let Some(file) = suffix.and_then(|name| direct(project, name)) {
-        return file;
+        return Some(file);
     }
     if !absolute && !drive {
-        if let Some(file) = direct(project, stored) {
-            return file;
-        }
+        return direct(project, stored);
     }
-    resolve_ci(project, name).unwrap_or_else(|| project.join(name))
+    None
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ pub fn load(data: &[u8], dir: &Path) -> Result<Document, String> {
 }
 
 pub fn read(path: &Path) -> Result<Document, String> {
-    let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = mds_formats::path::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     load(&data, path.parent().unwrap_or(Path::new(".")))
         .map_err(|e| format!("{}: {e}", path.display()))
 }

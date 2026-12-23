@@ -173,7 +173,7 @@ pub struct Wave {
 
 impl Wave {
     pub fn load(path: impl AsRef<Path>) -> Result<Wave, Error> {
-        Wave::from_bytes(std::fs::read(path)?).map_err(Error::Reject)
+        Wave::from_bytes(mds_formats::path::read(path.as_ref())?).map_err(Error::Reject)
     }
 
     /// 波形のメモリを確保せず、読み込み時と同じ条件でデータを検査する。

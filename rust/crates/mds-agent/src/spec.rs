@@ -1285,3 +1285,136 @@ args! {
         interpolation: ReduceCurve = "linear",
     }
 }
+
+/// One operation of a request. Its arguments are checked by the operation, not here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub op: String,
+    /// The object without its `op` field.
+    pub args: Value,
+}
+impl Arg for Step {
+    type Out = Self;
+    fn schema() -> Value {
+        json!({ "type": "object", "properties": { "op": { "type": "string" } }, "required": ["op"] })
+    }
+    fn label(_: &mut Types) -> String {
+        "{op:str, …}".into()
+    }
+    fn takes(v: &Value) -> bool {
+        v.is_object()
+    }
+    fn parse(v: &Value, at: &At, errors: &mut Errors) -> Option<Self> {
+        let Some(map) = v.as_object() else {
+            errors.add(at, || {
+                OpError::new(Code::BadArgs, "{op:操作の名前, 引数…} が必要です").got(v)
+            });
+            return None;
+        };
+        let op = member::<String>(map, "op", None, at, errors)?;
+        let mut args = map.clone();
+        args.remove("op");
+        let args = args.into();
+        Some(Self { op, args })
+    }
+    fn json(out: &Self) -> Value {
+        let mut all = out.args.clone();
+        all["op"] = out.op.as_str().into();
+        all
+    }
+}
+
+args! {
+    /// 場面を読む
+    pub struct Read {
+        /// 読取りの操作。省くと project.get
+        reads: Option<Vec<Step>>,
+    }
+
+    /// 物理の計算。from_start は from から順に進める。settled は動きのない姿勢で落ち着かせる
+    pub enum RenderPhysics {
+        "from_start" => FromStart,
+        "preroll" => Preroll,
+        "settled" => Settled,
+        "none" => None,
+    }
+    /// 描くときだけの表示
+    pub struct RenderDisplay {
+        /// モデルを隠す
+        hide_models: Option<bool>,
+        /// モデルを透かす
+        transparent_models: Option<bool>,
+        /// ワイヤーフレーム
+        wireframe: Option<bool>,
+        /// 剛体を出す
+        rigid_bodies: Option<bool>,
+    }
+    /// 画面上の位置を調べるボーン
+    pub struct Located {
+        /// モデル
+        model: Option<Model>,
+        /// ボーン
+        bone: Bone,
+    }
+    /// 場面を描く
+    pub struct Render {
+        /// 描くフレーム。省くと現在
+        frames: Option<List<Frame, 1, 9>>,
+        /// 物理と効果を計算し始めるフレーム
+        from: Frame = 0,
+        /// 撮るカメラ
+        camera: ShotCamera = "track",
+        /// 画像の大きさ、画素
+        size: Int<64, 1536> = 768,
+        /// 物理
+        physics: RenderPhysics = "from_start",
+        /// エフェクトを使う
+        effects: bool = true,
+        /// 描くときだけの表示
+        display: Option<RenderDisplay>,
+        /// 画像の中の位置も返すボーン
+        locate: Option<Vec<Located>>,
+    }
+
+    /// 場面を編集する
+    pub struct Edit {
+        /// 上から順に実行する操作
+        ops: Vec<Step>,
+        /// 実行せず、変わるものだけを返す
+        dry_run: bool = false,
+        /// 編集した後の試写を付ける
+        preview: Option<Render>,
+        /// 読取りの応答の base。そこまで読んだものとして競合を調べる
+        base: Option<String>,
+    }
+    /// ファイルに書き出す
+    pub struct Export {
+        /// 上から順に実行する操作
+        ops: Vec<Step>,
+    }
+    /// 時間のかかる仕事を調べるか止める
+    pub struct Job where [PARTIAL_NEEDS_CANCEL] {
+        /// 仕事の番号。省くと最後の仕事
+        job: Option<String>,
+        /// 終わるまで待つ秒数
+        wait_s: Int<0, 25> = 0,
+        /// 止めて、書きかけのファイルを消す
+        cancel: bool = false,
+        /// cancel と一緒に渡すと、書けた所までの動画を残す
+        keep_partial: bool = false,
+    }
+    /// 操作の引数と書式を調べる
+    pub struct Help {
+        /// 操作の名前
+        ops: Option<Vec<String>>,
+        /// 探す語
+        search: Option<String>,
+    }
+}
+
+const PARTIAL_NEEDS_CANCEL: Rule = Rule::Check(Check {
+    schema: r#"{"if":{"properties":{"keep_partial":{"const":true}},"required":["keep_partial"]},
+        "then":{"properties":{"cancel":{"not":{"const":false}}},"required":["cancel"]}}"#,
+    holds: |v| v["keep_partial"] != true || v.get("cancel").is_some_and(|c| c != false),
+    message: "keep_partial は cancel:true と一緒に渡します",
+});

@@ -304,6 +304,23 @@ fn cases() -> Vec<Case> {
                 [{"tolerance": {"position_mm": 1, "rotation_deg": 1}, "max_bone_keys": 1, "keep_frames": {"from": 1, "to": 0}}, "keep_frames"],
                 [{"tolerance": {"position_mm": 1, "rotation_deg": 1}, "max_bone_keys": 1, "joint_mm": 0}, "joint_mm"],
                 [{"tolerance": {"position_mm": 1, "rotation_deg": 1}, "max_bone_keys": 1, "joint_weight": -0.01}, "joint_weight"]];
+        Step: [{"op": "a.b"}, {"op": "", "path": null}] not [[{}, "op"], [{"op": 1}, "op"], [{"op": null}, "op"], ["a.b", ""], [null, ""]];
+        Read: [{}, {"reads": []}, {"reads": [{"op": "project.get"}, {"op": "keys.get", "tracks": ["camera"]}]}]
+            not [[{"reads": {"op": "a"}}, "reads"], [{"reads": [{"op": "a"}, {}]}, "reads[1].op"], [{"reads": ["a"]}, "reads[0]"], [{"ops": []}, "ops"]];
+        RenderPhysics: ["from_start", "preroll", "settled", "none"] not [["live", ""], [null, ""]];
+        RenderDisplay: [{}, {"hide_models": true, "transparent_models": false, "wireframe": true, "rigid_bodies": true}] not [[{"wireframe": 1}, "wireframe"], [{"bones": true}, "bones"]];
+        Located: [{"bone": "頭"}, {"model": "m1", "bone": "#1"}] not [[{"model": "m1"}, "bone"], [{"model": "", "bone": "頭"}, "model"]];
+        Render: [{}, {"frames": [0, 9_999_999], "from": 9_999_999, "camera": "front", "size": 64, "physics": "none", "effects": false,
+            "display": {"wireframe": true}, "locate": [{"bone": "頭"}]}, {"frames": [1, 2, 3, 4, 5, 6, 7, 8, 9], "size": 1536}]
+            not [[{"frames": []}, "frames"], [{"frames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}, "frames"], [{"frames": [-1]}, "frames[0]"], [{"from": -1}, "from"],
+                [{"camera": "a"}, "camera"], [{"size": 63}, "size"], [{"size": 1537}, "size"], [{"physics": "live"}, "physics"], [{"effects": 1}, "effects"],
+                [{"display": {"bones": true}}, "display.bones"], [{"locate": [{}]}, "locate[0].bone"]];
+        Edit: [{"ops": []}, {"ops": [{"op": "keys.set", "keys": []}], "dry_run": true, "preview": {"frames": [0]}, "base": "a"}]
+            not [[{}, "ops"], [{"ops": [{}]}, "ops[0].op"], [{"ops": [], "dry_run": 1}, "dry_run"], [{"ops": [], "preview": {"size": 1}}, "preview.size"], [{"ops": [], "base": 1}, "base"]];
+        Export: [{"ops": [{"op": "project.save"}]}] not [[{}, "ops"], [{"ops": [], "dry_run": true}, "dry_run"]];
+        Job: [{}, {"job": "a", "wait_s": 25, "cancel": true, "keep_partial": true}, {"cancel": true}]
+            not [[{"job": 1}, "job"], [{"wait_s": -1}, "wait_s"], [{"wait_s": 26}, "wait_s"], [{"keep_partial": true}, ""], [{"keep_partial": true, "cancel": false}, ""]];
+        Help: [{}, {"ops": ["keys.set"], "search": "カメラ"}] not [[{"ops": "keys.set"}, "ops"], [{"search": 1}, "search"]];
     }
 }
 
@@ -361,6 +378,15 @@ fn a_missing_field_means_what_the_table_says() {
             "InteropBake.settle_steps=0",
             "InteropReduce.interpolation=\"linear\"",
             "InteropReduce.joint_weight=0",
+            "Render.camera=\"track\"",
+            "Render.effects=true",
+            "Render.from=0",
+            "Render.physics=\"from_start\"",
+            "Render.size=768",
+            "Edit.dry_run=false",
+            "Job.cancel=false",
+            "Job.keep_partial=false",
+            "Job.wait_s=0",
         ]
     );
 }
@@ -434,6 +460,8 @@ fn null_is_a_value_of_few_fields() {
             "AccessoryKey.parent",
             "ToonFile.file",
             "BodyEdit.bone",
+            // An argument of the operation, which checks it itself.
+            "Step.path",
         ]
     );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "mds-agent"
-description = "Checked arguments, JSON Schema, errors and the local connection of the agent interface"
+description = "Arguments, errors, JSON-RPC, MCP and the local connection of the agent interface"
 license = "MIT"
 version.workspace = true
 edition.workspace = true
@@ -11,3 +11,14 @@ publish.workspace = true
 getrandom = "0.3"
 serde_json = "1"
 sha2 = "0.11"
+
+[dev-dependencies]
+rmcp = { version = "3.17", default-features = false, features = ["client", "transport-async-rw"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "time"] }
+
+# The other end of the tests: a session without an editor, and the MCP server in front of it.
+[[bin]]
+name = "mds-agent-fake"
+path = "tests/fake/server.rs"
+test = false
+doc = false

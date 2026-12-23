@@ -75,7 +75,7 @@ use crate::{audio, file};
 use mds_doc::{Command, Document, ModelFile};
 use mds_media::movie::PlaybackState;
 use mds_media::wav::Wave;
-use mds_physics::PhysicsScene;
+use mds_physics::{Live, PhysicsScene};
 use mds_render::{CameraFrame, Frame, Light, Mesh, ShadowMapSize, Stage};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -156,6 +156,26 @@ pub struct Editor {
     /// leaves the ground alone (`pmm_load_v2.cpp:2366` only sets its deactivation time), so each
     /// new world here gets the last menu state again. On at start-up (`app_defaults.cpp:173`).
     floor: bool,
+}
+
+/// What [`Editor::restore`] comes back to: the document with its selection, clipboards and undo
+/// rings, and what the window keeps beside it. It holds for the project it was taken from. Not
+/// part of it: the path of the file, the playback, the effect switches ([`Mme::switches`]), and
+/// the display settings egui keeps (`ui::view`).
+#[derive(Clone)]
+pub struct Snapshot {
+    doc: Document,
+    modified: bool,
+    options: Options,
+    live: Live,
+    playing: bool,
+    physics_opens: usize,
+    always_on_off: bool,
+    floor: bool,
+    shadow_map: ShadowMapSize,
+    shadow_map_display: bool,
+    wave: Option<Arc<Wave>>,
+    mapping: mme::Mapping,
 }
 
 impl Editor {
@@ -629,6 +649,131 @@ impl Editor {
         Ok(())
     }
 
+    /// The state to come back to. Cheap: the model files, the key pools and the undo rings are
+    /// shared until one of them is edited.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            doc: self.doc.clone(),
+            modified: self.modified,
+            options: self.options,
+            live: self.physics.live(),
+            playing: self.playing(),
+            physics_opens: self.physics_opens,
+            always_on_off: self.physics.always_on_off,
+            floor: self.floor,
+            shadow_map: self.shadow_map,
+            shadow_map_display: self.shadow_map_display,
+            wave: self.wave.clone(),
+            mapping: self.mme.mapping(),
+        }
+    }
+
+    /// Back to `to`, and the window's side with it. The physics world stays unless a model came,
+    /// went or was edited in its file. The new world is built first, so a model that no longer
+    /// loads leaves everything as it was.
+    pub fn restore(&mut self, to: Snapshot) -> Result<(), String> {
+        let (was, now) = (Files::of(&self.doc), Files::of(&to.doc));
+        let same_models = was.models == now.models
+            && self
+                .doc
+                .models
+                .iter()
+                .zip(&to.doc.models)
+                .all(|(a, b)| a.shares(b));
+        let models = match same_models {
+            true => None,
+            false => Some((scene::meshes(&to.doc, &self.dir)?, self.new_world(&to.doc)?)),
+        };
+        let from = std::mem::replace(&mut self.doc, to.doc);
+        let steps = |doc: &Document| -> Vec<_> {
+            let models = doc.edit.models.iter();
+            models.map(|e| e.physics_pose.clone()).collect()
+        };
+        let (went_on, there_was) = (steps(&from), steps(&self.doc));
+        self.modified = to.modified;
+        self.options = to.options;
+        self.shadow_map = to.shadow_map;
+        self.shadow_map_display = to.shadow_map_display;
+        if let Some((meshes, world)) = models {
+            self.assets.meshes = meshes;
+            self.install_world(world);
+        }
+        self.physics.always_on_off = to.always_on_off;
+        if self.doc.pmm.physics.playback_mode != from.pmm.physics.playback_mode {
+            self.physics
+                .set_physics_mode(self.doc.pmm.physics.playback_mode)?;
+        }
+        if self.floor != to.floor {
+            self.floor = to.floor;
+            self.physics.set_floor_visible(to.floor)?;
+        }
+        if self.wave.as_ref().map(Arc::as_ptr) != to.wave.as_ref().map(Arc::as_ptr) {
+            audio::stop();
+            self.wave = to.wave;
+        }
+        if now.accessories != was.accessories {
+            self.assets.accessories = Assets::load_accessories(&self.doc, &self.dir);
+        }
+        // A background that failed to load has cleared the one on screen, whatever the document
+        // says.
+        if now.movie != was.movie || self.assets.movie.is_none() {
+            self.assets.movie = scene::movie(&self.doc, &self.dir);
+        }
+        if now.picture != was.picture || self.assets.picture.is_none() {
+            self.assets.picture = scene::picture(&self.doc, &self.dir);
+        }
+        self.mme.set_mapping(to.mapping);
+        self.assets.set_edge_scales(&self.doc);
+        let playing = self.playing();
+        // Stopped in mode 3, no pump steps the hair: where another mode left it, it would stay.
+        let left_elsewhere = self.doc.pmm.physics.playback_mode == 3 && went_on != there_was;
+        if !playing && (left_elsewhere || !same_pose(&from, &self.doc)) {
+            self.physics.reset();
+        }
+        self.sync_keys()?;
+        // Registering a rigid-body bone reads what the last step left on it. A world that was
+        // built since, or is yet to settle where the models are, has taken no step there.
+        let stale = self.physics_opens != to.physics_opens || self.physics.settling();
+        let poses = if stale { there_was } else { went_on };
+        for (e, pose) in self.doc.edit.models.iter_mut().zip(poses) {
+            e.physics_pose = pose;
+        }
+        self.physics.take_back_gravity(&to.live)?;
+        // While playing, the bones and bodies go on with the keys that play.
+        if !playing {
+            self.physics.take_back_models(&to.live, stale);
+            if to.playing {
+                // What the playback left goes to the document's frame, as at a stop.
+                self.follow_physics_flags();
+                self.sync_keys()?;
+            }
+        }
+        self.refresh_camera();
+        Ok(())
+    }
+
+    /// The bodies of the bones whose `physicsDisabled` the document sets otherwise than the live
+    /// model switch between following the bone and falling, in the modes in which a seek or the
+    /// playback does so as it passes the keys. [`Editor::sync_keys`] only takes the flag over, so
+    /// this goes before it where the live model comes out of a playback.
+    fn follow_physics_flags(&mut self) {
+        if self.doc.pmm.physics.playback_mode < 2 {
+            return;
+        }
+        for source in &self.doc.pmm.models {
+            let live = &mut self.physics.scene.models;
+            let Some(m) = live.iter_mut().find(|m| m.slot == source.slot) else {
+                continue;
+            };
+            for (i, (bone, pose)) in m.bones.iter().zip(&source.bone_pose).enumerate() {
+                let off = u8::from(pose.flags[0] == 1);
+                if bone.has_rigid_body != 0 && bone.physics_disabled != off {
+                    mds_pose::model::Model::notify_bone_physics_mode(&mut m.rigids, i, off);
+                }
+            }
+        }
+    }
+
     /// The edited keys and the saved pose into the live models (an edit moves the keys in place
     /// in the C++; the world stays). The saved pose is what the window shows: the document puts
     /// the keys' pose there where the C++ handler seeks (a paste, a delete, a motion load), and
@@ -718,6 +863,7 @@ impl Editor {
             e.to_string()
         })?;
         if self.keys_stale {
+            self.follow_physics_flags();
             self.sync_keys()?;
         }
         self.physics.stop_playback(frame);
@@ -1182,6 +1328,15 @@ fn disable_wave(doc: &mut Document) {
     w.enabled = 0;
     w.path.text.clear();
     w.path.raw.fill(0);
+}
+
+/// Whether both show every model in the same pose, at the same frame.
+fn same_pose(a: &Document, b: &Document) -> bool {
+    fn bones(d: &Document) -> impl Iterator<Item = ([f32; 3], [f32; 4])> + '_ {
+        let bones = d.pmm.models.iter().flat_map(|m| &m.bone_pose);
+        bones.map(|b| (b.translation, b.rotation))
+    }
+    a.pmm.timeline.current_frame == b.pmm.timeline.current_frame && bones(a).eq(bones(b))
 }
 
 /// The files a document names: when they change, the derived meshes are loaded again.

@@ -68,6 +68,44 @@ impl MsvcRand {
     }
 }
 
+/// What the running world has beside the document: the gravity it was given, and per model (slot)
+/// what the seeks and the playback left on the bones and the bodies.
+/// [`PhysicsScene::take_back_gravity`] and [`PhysicsScene::take_back_models`] put it into this
+/// world or into one built since.
+#[derive(Clone)]
+pub struct Live {
+    gravity: Gravity,
+    models: Vec<(u8, Vec<LiveBone>, Vec<LiveBody>)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Gravity {
+    magnitude: f32,
+    noise: i32,
+    direction: [f32; 3],
+    noise_enabled: bool,
+}
+
+/// The pose, which a blend out of physics takes from the bodies and so is not the document's,
+/// `physicsDisabled`, `ikBackup`, and that blend.
+#[derive(Clone, Copy)]
+struct LiveBone {
+    trans: [f32; 3],
+    rot_quat: [f32; 4],
+    physics_disabled: u8,
+    ik_backup: [f32; 7],
+    ik_working_pos: [f32; 3],
+    ik_working_quat: [f32; 4],
+    rigid_idx: i32,
+}
+
+/// What `NotifyBonePhysicsMode` switches.
+#[derive(Clone, Copy)]
+struct LiveBody {
+    mode: u8,
+    kinematic: bool,
+}
+
 pub struct PhysicsScene {
     pub scene: Scene,
     world: MmdWorld,
@@ -90,10 +128,7 @@ pub struct PhysicsScene {
     delta_time: f32,
     /// `g_CatchupDtBudget`: what the main step of `PhysicsFrame` steps.
     budget: f32,
-    gravity_magnitude: f32,
-    gravity_noise: i32,
-    gravity_direction: [f32; 3],
-    gravity_noise_enabled: bool,
+    gravity: Gravity,
     gravity_noise_timer: f32,
     rand: MsvcRand,
     #[cfg(test)]
@@ -182,10 +217,12 @@ impl PhysicsScene {
             playing: false,
             delta_time: 0.0,
             budget: 0.0,
-            gravity_magnitude: p.gravity_magnitude,
-            gravity_noise: p.gravity_noise,
-            gravity_direction: p.gravity_direction,
-            gravity_noise_enabled: p.gravity_noise_enabled == 1,
+            gravity: Gravity {
+                magnitude: p.gravity_magnitude,
+                noise: p.gravity_noise,
+                direction: p.gravity_direction,
+                noise_enabled: p.gravity_noise_enabled == 1,
+            },
             gravity_noise_timer: 0.0,
             rand: MsvcRand(1),
             #[cfg(test)]
@@ -205,9 +242,7 @@ impl PhysicsScene {
         // The load's success tail (pmm_load_v2.cpp, pmm_load_v1.cpp) hands the
         // PMM gravity to the world: no zero-direction nudge here, and the D3DX
         // normalization rounds (0, -1, 0) to a y of 0x3F7FFFFF.
-        let n = Vec3(this.gravity_direction).normalize().0;
-        let mag = this.gravity_magnitude;
-        this.set_gravity(n.map(|n| (n * mag) * 10.0))?;
+        this.steady_gravity()?;
         // RestoreScenePhysics.
         this.sync_all()?;
         this.settle = true;
@@ -304,6 +339,13 @@ impl PhysicsScene {
         self.world
             .set_gravity(BulletVec(g))
             .map_err(|e| format!("gravity: {e:?}"))
+    }
+
+    /// The gravity without its noise.
+    fn steady_gravity(&mut self) -> Result<(), String> {
+        let n = Vec3(self.gravity.direction).normalize().0;
+        let mag = self.gravity.magnitude;
+        self.set_gravity(n.map(|n| (n * mag) * 10.0))
     }
 
     fn world_step(&mut self, dt: f32) -> Result<(), String> {
@@ -551,6 +593,70 @@ impl PhysicsScene {
         self.settle = true;
     }
 
+    /// A settle is due: the bodies are not yet where the models are.
+    pub fn settling(&self) -> bool {
+        self.settle
+    }
+
+    pub fn live(&self) -> Live {
+        let models = self.scene.models.iter().map(|m| {
+            let bones = m.bones.iter().map(|b| LiveBone {
+                trans: b.trans,
+                rot_quat: b.rot_quat,
+                physics_disabled: b.physics_disabled,
+                ik_backup: b.ik_backup,
+                ik_working_pos: b.ik_working_pos,
+                ik_working_quat: b.ik_working_quat,
+                rigid_idx: b.rigid_idx,
+            });
+            let bodies = m.rigids.iter().map(|r| LiveBody {
+                mode: r.mode,
+                kinematic: r.kinematic,
+            });
+            (m.slot, bones.collect(), bodies.collect())
+        });
+        Live {
+            gravity: self.gravity,
+            models: models.collect(),
+        }
+    }
+
+    /// The gravity [`live`](Self::live) gave.
+    pub fn take_back_gravity(&mut self, to: &Live) -> Result<(), String> {
+        if self.gravity != to.gravity {
+            // With the noise on, a frame gives the world a gravity only every half second.
+            self.gravity = to.gravity;
+            self.steady_gravity()?;
+        }
+        Ok(())
+    }
+
+    /// The bones and bodies [`live`](Self::live) gave for the same models. The pose the last step
+    /// left (`ikBackup`) goes back only when `stale`: a world that went on at the same pose is
+    /// ahead of `to` there.
+    pub fn take_back_models(&mut self, to: &Live, stale: bool) {
+        for (slot, bones, bodies) in &to.models {
+            let Some(m) = self.scene.models.iter_mut().find(|m| m.slot == *slot) else {
+                continue;
+            };
+            for (b, to) in m.bones.iter_mut().zip(bones) {
+                b.trans = to.trans;
+                b.rot_quat = to.rot_quat;
+                b.physics_disabled = to.physics_disabled;
+                b.ik_working_pos = to.ik_working_pos;
+                b.ik_working_quat = to.ik_working_quat;
+                b.rigid_idx = to.rigid_idx;
+                if stale {
+                    b.ik_backup = to.ik_backup;
+                }
+            }
+            for (r, to) in m.rigids.iter_mut().zip(bodies) {
+                r.mode = to.mode;
+                r.kinematic = to.kinematic;
+            }
+        }
+    }
+
     pub fn playing(&self) -> bool {
         self.playing
     }
@@ -559,26 +665,24 @@ impl PhysicsScene {
     fn physics_frame(&mut self) -> Result<(), String> {
         let count = self.scene.physics_mode;
         if count > 0 {
-            if self.gravity_noise_enabled {
+            if self.gravity.noise_enabled {
                 self.gravity_noise_timer += self.delta_time;
                 if self.gravity_noise_timer > 0.5 {
-                    let noise = self.gravity_noise as f32;
+                    let noise = self.gravity.noise as f32;
                     let strength = ((self.rand.next() as f32 * 10.0) / 32767.0) * noise
-                        + self.gravity_magnitude;
+                        + self.gravity.magnitude;
                     let mut g = [0.0; 3];
-                    for (g, d) in g.iter_mut().zip(self.gravity_direction) {
+                    for (g, d) in g.iter_mut().zip(self.gravity.direction) {
                         *g = ((self.rand.next() as f32 * 0.2) / 32767.0 - 0.1 + d) * strength;
                     }
                     self.set_gravity(g)?;
                     self.gravity_noise_timer = 0.0;
                 }
             } else {
-                if self.gravity_direction == [0.0; 3] {
-                    self.gravity_direction[1] = 0.1;
+                if self.gravity.direction == [0.0; 3] {
+                    self.gravity.direction[1] = 0.1;
                 }
-                let n = Vec3(self.gravity_direction).normalize().0;
-                let mag = self.gravity_magnitude;
-                self.set_gravity(n.map(|n| (n * mag) * 10.0))?;
+                self.steady_gravity()?;
             }
         }
         let pose_mode = if self.settle { 0 } else { count };

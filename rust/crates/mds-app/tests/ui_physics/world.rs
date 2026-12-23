@@ -59,6 +59,23 @@ fn the_floor_menu_reaches_every_world_the_editor_builds() {
     assert_eq!(fallen(&mut r), rest, "on again is the startup state");
 }
 
+/// The floor comes back with the document, in the world that stayed and in one built again.
+#[test]
+fn a_restore_brings_the_floor_back() {
+    for new_world in [false, true] {
+        let mut r = Rig::pmd();
+        falling_box(&mut r);
+        let before = r.editor.snapshot();
+        r.run("menu:285").unwrap();
+        if new_world {
+            r.editor.apply(Command::DeleteModel(0)).unwrap();
+        }
+        r.editor.restore(before).unwrap();
+        let rest = fallen(&mut r);
+        assert!(rest > -1.0, "new world {new_world}: {rest}");
+    }
+}
+
 /// Menu 271's `playbackAlwaysOnOffMode` is cleared only at start-up (`app_defaults.cpp:239`): a
 /// model load and a scene load keep it, as the floor.
 #[test]

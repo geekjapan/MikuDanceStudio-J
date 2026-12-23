@@ -71,6 +71,15 @@ pub(crate) struct WindowTarget<'a> {
     pub samples: Option<u32>,
 }
 
+/// What the effects of a document are assigned to, apart from the loaded effects themselves.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Mapping {
+    assignments: Vec<Assignment>,
+    objects: Vec<(bool, i32, String)>,
+    default: String,
+    offscreen: Offscreen,
+}
+
 /// The effects of a document and their assignment.
 pub struct Mme {
     pub switches: Switches,
@@ -485,6 +494,27 @@ impl Mme {
             }
         }
         self.assign_beside(doc);
+        self.unload();
+    }
+
+    pub(crate) fn mapping(&self) -> Mapping {
+        Mapping {
+            assignments: self.assignments.clone(),
+            objects: self.objects.clone(),
+            default: self.default.clone(),
+            offscreen: self.offscreen.clone(),
+        }
+    }
+
+    /// Puts back what [`Mme::mapping`] gave; the effects load again only when it differs.
+    pub(crate) fn set_mapping(&mut self, mapping: Mapping) {
+        if self.mapping() == mapping {
+            return;
+        }
+        self.assignments = mapping.assignments;
+        self.objects = mapping.objects;
+        self.default = mapping.default;
+        self.offscreen = mapping.offscreen;
         self.unload();
     }
 

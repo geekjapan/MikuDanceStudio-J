@@ -356,10 +356,13 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 ### AC-04 モデル本体とキープールの共有、文書の控えと復元
 
 - [ ] 依存: なし。
-- [ ] ファイル: `mds-formats/src/key_pool.rs`、`mds-doc/src/{lib,pmd_edit}.rs`、新規 `mds-doc/src/snapshot.rs`、`app/src/{editor,mme}.rs`、モデルを直接書き換えている既存の試験 4 本（`mds-doc/tests/panel.rs`、`app/tests/{asset_paths,ui_dialog/model_dialogs,ui_model/bone}.rs`）
-- [ ] 変更: `ModelFile` とキープールの中身を `Arc` にし、書くときだけ複製する。既存の試験は書換えの方法だけを直し、期待値は変えない。`Editor` に `snapshot` と `restore` を足す。
+- [ ] ファイル: `mds-formats/src/key_pool.rs`、`mds-doc/src/{lib,model,pmd_edit}.rs`、新規 `mds-doc/src/snapshot.rs`、`app/src/{editor,mme}.rs`、`mds-physics/src/lib.rs`、新規 `app/tests/app_core/snapshot.rs`、`app/tests/{app_core/main,ui_physics/world}.rs`、モデルを直接書き換えている既存の試験 4 本（`mds-doc/tests/panel.rs`、`app/tests/{asset_paths,ui_dialog/model_dialogs,ui_model/bone}.rs`）
+- [ ] 変更: `ModelFile`、キープールの中身、モデルごとの Undo の列を `Arc` にし、書くときだけ複製する。既存の試験は書換えの方法だけを直し、期待値は変えない。`Editor` に `snapshot` と `restore` を足す。
+  - 控えには、文書のほかに、文書だけでは決まらない値を入れる。再生パネル、床、「再生時だけオン/オフ」、セルフ影の表示と解像度、WAV、エフェクトの割当、動作中の重力、剛体ごとの種類（骨に従うか、物理で動くか）、物理からキーへ移る途中の補間。剛体の種類は、文書の `physicsDisabled` から推定しない。モード 0 と 1 では、印があっても剛体は物理で動くため。
+  - 入れない値は、ファイルのパス、再生、エフェクトの切替（`effect.set`）、egui が持つ表示設定（`display.set` の「画面だけ」の項目。AC-19 で扱う）。
+  - 失敗したモデルの編集は `Arc` の共有を切らない。番号と参照を先に検査し、書く直前に `Arc::make_mut` を呼ぶ。成功した編集は、英名だけの変更でも世界を作り直す。作り直しを減らすのは AC-05。
 - [ ] 見える結果: 利用者から見た変化はない。
-- [ ] 単体: 復元後の保存バイト、選択、フレーム、未登録の値、クリップボード、Undo と Redo、未保存の印が一致する。
+- [ ] 単体: 復元後の保存バイト、選択、フレーム、未登録の値、クリップボード、Undo と Redo、未保存の印が一致する。物理モード 0〜3 のそれぞれで、物理オフのキーがある場面を編集して復元し、骨に従う剛体が、復元の直後、シーク、再生、停止の後も、何もしなかった複製と一致する。モード 3 で控え、ほかのモードで髪を動かしてから復元しても、髪がその形で固まらず、登録した保存バイトが一致する。
 - [ ] 実地: GUI で開く、編集、保存した PMM が `main` とバイト一致する。
 - [ ] 性能: 8 体、計 16 万キーで、控え 1 ms 超、復元 5 ms 超なら不合格（試作は 0.11 ms と 1.2 ms）。人の 1 キー登録が `main` より 10% を超えて遅くなったら不合格。
 

@@ -70,7 +70,7 @@ jobs:
             echo '::error::mds-app depends on the C compatibility layer instead of the Rust physics core.'
             exit 1
           fi
-      - name: Test asset paths, text conversion and physics traces on the native host
+      - name: Test asset paths, output files, text conversion and physics traces on the native host
         working-directory: rust
         env:
           TARGET: ${{ matrix.target }}
@@ -100,7 +100,7 @@ jobs:
             RUSTFLAGS="-C target-feature=+crt-static" run_cpu_tests 3 cargo +1.95.0 test --locked --target "$TARGET" -p mds-doc --lib --test charset --test save -- --test-threads=1
             run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-media --test avi_clock -- --test-threads=1
           fi
-          run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --test asset_paths -- --test-threads=1
+          run_cpu_tests 2 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --test asset_paths --test output_files -- --test-threads=1
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-app --no-default-features --lib mme::tests:: -- --test-threads=1
           run_cpu_tests 1 cargo +1.95.0 test --locked --target "$TARGET" -p mds-mmert --lib model::tests::toon_resolution_keeps_shared_names_out_of_the_model_directory -- --exact --test-threads=1
           run_cpu_tests 2 cargo +1.95.0 test --locked --release --target "$TARGET" -p mds-physics --test l2_parity --test mmd_dynamics -- --test-threads=1

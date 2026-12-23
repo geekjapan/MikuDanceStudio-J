@@ -352,6 +352,16 @@ fn other_frame_rates_step_their_own_time() {
     };
     assert_eq!(record(&mut e, &dir.join("a60.avi"), s(60.0)), 8);
     assert_eq!(record(&mut e, &dir.join("a15.avi"), s(15.0)), 2);
+    for (name, fps) in [("a60", 60.0), ("a15", 15.0)] {
+        let mut made: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(name))
+            .collect();
+        made.sort();
+        let path = dir.join(format!("{name}.avi"));
+        assert_eq!(mds_app::record::output_paths(&s(fps), &path), made);
+    }
     // The first frame is always the start frame's, whatever the rate.
     let first = std::fs::read(mds_app::record::png_path(&dir.join("a60.avi"), 0)).unwrap();
     assert_eq!(

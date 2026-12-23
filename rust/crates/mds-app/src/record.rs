@@ -80,6 +80,19 @@ pub fn png_path(path: &Path, k: u32) -> PathBuf {
     path.with_file_name(format!("{stem}_{k:05}.png"))
 }
 
+/// Every file a recording of `settings` to `path` makes.
+pub fn output_paths(settings: &AviSettings, path: &Path) -> Vec<PathBuf> {
+    let (start, end, fps) = (settings.start_frame, settings.end_frame, settings.fps);
+    match settings.format {
+        AviFormat::UncompressedAvi => vec![path.to_path_buf()],
+        // The first frame is written before the end frame is looked at.
+        AviFormat::PngSequence => (0..)
+            .take_while(|&n| n == 0 || records(n, start, end, fps))
+            .map(|n| png_path(path, n))
+            .collect(),
+    }
+}
+
 enum Sink {
     Avi {
         writer: Box<AviWriter<BufWriter<File>>>,

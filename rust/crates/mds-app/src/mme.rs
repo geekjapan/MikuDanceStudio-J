@@ -21,7 +21,7 @@ use mds_doc::{Asset, Document, ModelFile};
 use mds_formats::path::{self, Access};
 use mds_mmert::emm::{self, Assignment, Live};
 use mds_mmert::host::{Frame, Host, OffscreenTarget, Source, Viewport};
-use mds_mmert::scene::Offscreen;
+use mds_mmert::scene::{Offscreen, Overrides};
 use mds_mmert::Gpu;
 use mds_physics::PhysicsScene;
 use mds_render::{scene::stage_at, CameraFrame, Stage};
@@ -80,6 +80,57 @@ pub(crate) struct Mapping {
     default: (String, Access),
     offscreen: Offscreen,
 }
+
+impl Mapping {
+    /// The effects of `object` by the rows of the mapping dialog: its own and those in each
+    /// offscreen target. `None` when there is no such object.
+    fn of(&self, object: &(bool, i32, String)) -> Option<(&Assignment, Vec<Target<'_>>)> {
+        let i = self.objects.iter().position(|o| o == object)?;
+        let targets = self.offscreen.iter();
+        let targets = targets.filter_map(|(target, objects)| Some((target, objects.get(&i)?)));
+        Some((&self.assignments[i], targets.collect()))
+    }
+
+    /// Whether `now` has other effects on the objects of this mapping, or another default. The
+    /// effects that an object brings along are part of its coming.
+    pub(crate) fn changed(&self, now: &Mapping) -> bool {
+        self.default != now.default
+            || self.objects.iter().any(|o| {
+                let was = self.of(o);
+                match now.of(o) {
+                    None => was.is_some_and(|w| *w.0 != Assignment::default() || !w.1.is_empty()),
+                    is => is != was,
+                }
+            })
+    }
+
+    /// The effects of `then`, an earlier mapping, on the objects that came back since `now`, or
+    /// on `all` of them.
+    pub(crate) fn take_back(&mut self, then: &Mapping, now: &Mapping, all: bool) {
+        for (i, object) in self.objects.iter().enumerate() {
+            let Some(was) = then
+                .of(object)
+                .filter(|_| all || !now.objects.contains(object))
+            else {
+                continue;
+            };
+            self.assignments[i] = was.0.clone();
+            for objects in self.offscreen.values_mut() {
+                objects.remove(&i);
+            }
+            for (target, overrides) in was.1 {
+                let objects = self.offscreen.entry(target.clone()).or_default();
+                objects.insert(i, overrides.clone());
+            }
+        }
+        if all {
+            self.default = then.default.clone();
+        }
+    }
+}
+
+/// An offscreen target and what the dialog overrides there for one object.
+type Target<'a> = (&'a (PathBuf, String), &'a Overrides);
 
 /// The effects of a document and their assignment.
 pub struct Mme {
@@ -266,7 +317,7 @@ impl Mme {
                 .ok()
                 .and_then(|p| p.parent().map(Path::to_owned));
         }
-        mme.assign_beside(doc);
+        mme.objects_changed(doc);
         if let Some(path) = pmm.map(emm_path).and_then(|p| {
             if p.is_file() {
                 Some(p)
@@ -301,23 +352,16 @@ impl Mme {
         effect_file(&self.dir, stored)
     }
 
-    fn assign_beside(&mut self, doc: &Document) {
-        let live = live(doc);
-        self.assignments
-            .resize_with(live.len(), Assignment::default);
-        self.objects = live.iter().map(key).collect();
-        for (a, l) in self.assignments.iter_mut().zip(&live) {
-            if a.effect.is_empty() {
-                let app = self.diagnostic_dir.as_deref();
-                access_of(doc, l).enter(|| {
-                    let object = crate::scene::effect_source(&self.dir, &l.path, app);
-                    let effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
-                        path::is_file(&effect_file(app.unwrap_or(&self.dir), p))
-                    });
-                    a.assign(-1, effect);
-                });
-            }
-        }
+    /// Gives `a` the effect in the file beside its object `l`, if there is one.
+    fn assign_beside(&self, doc: &Document, l: &Live, a: &mut Assignment) {
+        let app = self.diagnostic_dir.as_deref();
+        access_of(doc, l).enter(|| {
+            let object = crate::scene::effect_source(&self.dir, &l.path, app);
+            let effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
+                path::is_file(&effect_file(app.unwrap_or(&self.dir), p))
+            });
+            a.assign(-1, effect);
+        });
     }
 
     /// The default effect from now on, set just now under the access in force.
@@ -530,16 +574,38 @@ impl Mme {
     /// The objects changed (a model or accessory loaded or deleted): the assignment follows
     /// the new list, the meshes load again.
     pub fn objects_changed(&mut self, doc: &Document) {
-        let old = std::mem::take(&mut self.assignments);
-        let was: Vec<Option<usize>> = live(doc)
+        let mut new = self.mapping_of(doc);
+        for (a, l) in new.assignments.iter_mut().zip(&live(doc)) {
+            if a.effect.is_empty() {
+                self.assign_beside(doc, l, a);
+            }
+        }
+        self.set_mapping(new);
+        self.unload();
+    }
+
+    /// The assignment that follows from this one when the objects are those of `doc`. Only one that
+    /// is new gets the effect beside it: the person may have taken it off the others.
+    pub(crate) fn mapping_of(&self, doc: &Document) -> Mapping {
+        let mut new = self.mapping();
+        let old = std::mem::take(&mut new.assignments);
+        let live = live(doc);
+        let objects: Vec<_> = live.iter().map(key).collect();
+        let was: Vec<Option<usize>> = objects
             .iter()
-            .map(|l| self.objects.iter().position(|o| *o == key(l)))
+            .map(|now| self.objects.iter().position(|o| o == now))
             .collect();
-        self.assignments = was
-            .iter()
-            .map(|i| i.map_or_else(Assignment::default, |i| old[i].clone()))
-            .collect();
-        for objects in self.offscreen.values_mut() {
+        new.objects = objects;
+        let assigned = was.iter().zip(&live).map(|(i, l)| match i {
+            Some(i) => old[*i].clone(),
+            None => {
+                let mut a = Assignment::default();
+                self.assign_beside(doc, l, &mut a);
+                a
+            }
+        });
+        new.assignments = assigned.collect();
+        for objects in new.offscreen.values_mut() {
             let old = std::mem::take(objects);
             for (now, i) in was.iter().enumerate() {
                 if let Some(o) = i.and_then(|i| old.get(&i)) {
@@ -547,8 +613,7 @@ impl Mme {
                 }
             }
         }
-        self.assign_beside(doc);
-        self.unload();
+        new
     }
 
     pub(crate) fn mapping(&self) -> Mapping {

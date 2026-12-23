@@ -4,6 +4,8 @@
 use crate::{Asset, Document};
 use mds_formats::key_pool::{Key, KeyPool};
 use mds_formats::pmm::{self, *};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {
@@ -22,6 +24,9 @@ pub enum Scope {
     /// The scene settings without keys: the picture size, the physics mode, the floor, the
     /// colors and the display switches.
     Settings,
+    /// Which effects the models and accessories have. The document does not hold them, so
+    /// [`Document::changed`] never tells of it; the application does.
+    Effects,
 }
 
 /// A key apart from its mark, which shows it selected on the timeline.
@@ -92,14 +97,16 @@ fn same_accessory(a: &Accessory, b: &Accessory) -> bool {
         && same_pool(&a.keys, &b.keys)
 }
 
-fn objects(p: &Pmm) -> impl PartialEq {
+fn objects(p: &Pmm) -> impl PartialEq + '_ {
     let models = p.models.iter();
     let accessories = p.accessories.iter();
     (
         models
             .map(|m| (m.slot, m.display_order, m.selection.combo_index))
             .collect::<Vec<_>>(),
-        accessories.map(|a| (a.slot, a.order)).collect::<Vec<_>>(),
+        accessories
+            .map(|a| (a.slot, a.order, &a.path))
+            .collect::<Vec<_>>(),
         p.physics.accessory_render_order,
     )
 }
@@ -139,7 +146,66 @@ pub(crate) fn accessory(p: &Pmm, slot: u8) -> Option<usize> {
     p.accessories.iter().position(|a| a.slot == slot)
 }
 
+/// The slots of the models that the keys of `scope` hang on.
+pub(crate) fn parents(p: &Pmm, scope: Scope) -> BTreeSet<u8> {
+    fn each<K: Key>(pool: &KeyPool<K>, f: impl FnMut(&K)) {
+        let keys = pool.heads().iter();
+        keys.chain(pool.records().iter().map(|r| &r.1)).for_each(f);
+    }
+    let mut found = BTreeSet::new();
+    // Nothing and the ground are negative.
+    let mut add = |model: i32| found.extend(u8::try_from(model));
+    match scope {
+        Scope::Camera => each(&p.camera, |k| add(k.parent_model)),
+        Scope::Accessory(slot) => {
+            if let Some(i) = accessory(p, slot) {
+                each(&p.accessories[i].keys, |k| add(k.parent_model));
+            }
+        }
+        Scope::Model(slot) => {
+            if let Some(i) = model(p, slot) {
+                each(&p.models[i].display_keys, |k| {
+                    k.selectors.iter().for_each(|s| add(s[0]));
+                });
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
 impl Document {
+    /// Whether both have the same model in `slot`, whatever was edited in it since, or none.
+    pub fn same_model(&self, other: &Document, slot: u8) -> bool {
+        let of = |doc: &Document| Some(doc.edit.models[model(&doc.pmm, slot)?].identity.clone());
+        match (of(self), of(other)) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a, &b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+
+    /// The scopes that would have a key on a model that is not there, or on another one than the
+    /// key was made for, if this document had `scopes` back from `then`.
+    pub fn loose(&self, then: &Document, scopes: &[Scope]) -> Vec<Scope> {
+        let from = |scope| match scopes.contains(&scope) {
+            true => then,
+            false => self,
+        };
+        let (p, q) = (&self.pmm, &then.pmm);
+        let models = slots(p.models.iter().chain(&q.models).map(|m| m.slot));
+        let accessories = slots(p.accessories.iter().chain(&q.accessories).map(|a| a.slot));
+        let mut hanging = vec![Scope::Camera];
+        hanging.extend(models.into_iter().map(Scope::Model));
+        hanging.extend(accessories.into_iter().map(Scope::Accessory));
+        hanging.retain(|scope| {
+            let doc = from(*scope);
+            let on = parents(&doc.pmm, *scope);
+            on.into_iter()
+                .any(|slot| !doc.same_model(from(Scope::Model(slot)), slot))
+        });
+        hanging
+    }
+
     /// The scopes whose content is not the same in both.
     pub fn changed(&self, other: &Document) -> Vec<Scope> {
         let (p, q) = (&self.pmm, &other.pmm);
@@ -149,8 +215,11 @@ impl Document {
                 out.push(scope);
             }
         };
-        compare(objects(p) == objects(q), Scope::Objects);
-        for s in slots(p.models.iter().chain(&q.models).map(|m| m.slot)) {
+        let models = slots(p.models.iter().chain(&q.models).map(|m| m.slot));
+        // Another one may stand in the same slot and order.
+        let same = models.iter().all(|s| self.same_model(other, *s));
+        compare(same && objects(p) == objects(q), Scope::Objects);
+        for s in models {
             let same = matches!((model(p, s), model(q, s)), (Some(i), Some(j))
                 if self.models[i].shares(&other.models[j])
                     && same_model(&p.models[i], &q.models[j]));
@@ -177,7 +246,7 @@ impl Document {
         let q = &from.pmm;
         for scope in scopes {
             match *scope {
-                Scope::Objects => {}
+                Scope::Objects | Scope::Effects => {}
                 Scope::Model(slot) => self.put_model(slot, from),
                 Scope::Camera => self.pmm.camera = q.camera.clone(),
                 Scope::Light => self.pmm.light = q.light.clone(),
@@ -253,6 +322,7 @@ impl Document {
         let mut new = from.pmm.models[j].clone();
         let (file, skeleton) = (from.models[j].clone(), from.skeletons[j].clone());
         let search_cursor = from.edit.models[j].search_cursor;
+        let identity = from.edit.models[j].identity.clone();
         if let Some(i) = model(&self.pmm, slot) {
             let old = &mut self.pmm.models[i];
             let max_frame = new.selection.max_frame;
@@ -275,6 +345,7 @@ impl Document {
         self.skeletons.insert(i, skeleton);
         let edit = crate::model::ModelEdit {
             search_cursor,
+            identity,
             ..Default::default()
         };
         self.edit.models.insert(i, edit);

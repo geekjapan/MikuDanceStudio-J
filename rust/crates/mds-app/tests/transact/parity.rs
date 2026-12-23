@@ -6,7 +6,7 @@
 //! seeks, which the edit must not.
 
 use super::scene::{accessory, select, Person, CHAIN, FACE, HAIR, IK, LIPS};
-use super::{read, run, TURN};
+use super::{read, run, Agent as _, TURN};
 use mds_app::editor::Editor;
 use mds_app::transact::Tx;
 use mds_app::ui::{self, Ctx};
@@ -20,8 +20,8 @@ type R = Result<(), String>;
 type Window = Box<dyn Fn(&mut Ctx) -> R>;
 type Agent = Box<dyn Fn(&mut Tx) -> R>;
 
-struct Case {
-    name: &'static str,
+pub struct Case {
+    pub name: &'static str,
     window: Window,
     /// Each at the frame of the run.
     agent: Vec<(Target, Agent)>,
@@ -749,7 +749,7 @@ fn undone() -> Vec<Case> {
     ]
 }
 
-fn cases() -> Vec<Case> {
+pub fn cases() -> Vec<Case> {
     [
         registers(),
         scene_registers(),
@@ -765,7 +765,7 @@ fn cases() -> Vec<Case> {
 }
 
 /// The saved bytes without what a person selected or looks at, which the window's way changes.
-fn content(doc: &Document) -> Vec<u8> {
+pub fn content(doc: &Document) -> Vec<u8> {
     let mut doc = doc.clone();
     let p = &mut doc.pmm;
     p.settings.options = [0; 7];
@@ -952,7 +952,7 @@ fn disturbed(before: &Document, after: &Document) -> Vec<String> {
     out
 }
 
-fn in_the_window(e: &mut Editor, case: &Case, frame: u32) -> R {
+pub fn in_the_window(e: &mut Editor, case: &Case, frame: u32) -> R {
     let to = match case.agent[0].0 {
         Target::Model(slot) => C::SelectModel(slot),
         Target::Scene | Target::Accessory(_) => C::SelectCameraMode,
@@ -972,7 +972,7 @@ fn in_the_window(e: &mut Editor, case: &Case, frame: u32) -> R {
 }
 
 fn by_the_agent(e: &mut Editor, case: &Case, frame: u32) -> R {
-    let done = e.transact(|tx| {
+    let done = e.edit(|tx| {
         case.agent.iter().try_for_each(|(target, steps)| {
             tx.at(*target, frame)?;
             steps(tx)

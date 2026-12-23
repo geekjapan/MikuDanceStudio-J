@@ -37,6 +37,7 @@ pub mod mme;
 pub mod navigation;
 pub mod playback;
 pub mod record;
+pub mod revision;
 pub mod scene;
 pub mod script;
 pub mod transact;

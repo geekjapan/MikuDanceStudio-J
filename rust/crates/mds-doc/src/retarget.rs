@@ -10,10 +10,11 @@
 
 use crate::history::{snapshot, Entry};
 use crate::scope::{self, Content, Scope};
-use crate::{not, refresh, Command, Document, Error};
+use crate::{not, refresh, Command, Document, Error, OutsideParent};
 use mds_formats::key_pool::KeyPool;
 use mds_formats::pmm;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 /// What the next commands of an edit act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +185,8 @@ pub struct Bench {
     doc: Document,
     deleted: Vec<Scope>,
     loaded: Vec<Media>,
+    /// The slots of the models from before the edit that the steps named, also where there is none.
+    named: BTreeSet<u8>,
 }
 
 /// A file of the scene that its document names but does not hold.
@@ -207,6 +210,9 @@ pub struct Changes {
     pub deleted: Vec<Scope>,
     /// The files that were loaded. One may have the path of the one before and another content.
     pub loaded: Vec<Media>,
+    /// The models from before the edit that it knew by their slot: those the steps named, and those
+    /// its keys hang on where none of the keys did. Also slots that the steps named in vain.
+    pub named: Vec<u8>,
 }
 
 impl Bench {
@@ -231,6 +237,7 @@ impl Bench {
             doc,
             deleted: Vec::new(),
             loaded: Vec::new(),
+            named: BTreeSet::new(),
         };
         bench.at(Target::Scene, frame)?;
         Ok(bench)
@@ -241,9 +248,23 @@ impl Bench {
         &self.doc
     }
 
+    /// The slots of the models that the steps so far took to be there from before the edit.
+    pub fn named(&self) -> Vec<u8> {
+        self.named.iter().copied().collect()
+    }
+
+    fn name(&mut self, slot: u8) {
+        if self.doc.same_model(&self.before, slot) {
+            self.named.insert(slot);
+        }
+    }
+
     /// Goes to `target` at `frame`: its values are those of the keys there, and no bone and no
     /// key is selected. The bones that the person posed keep their "edited" mark, as in a seek.
     pub fn at(&mut self, target: Target, frame: u32) -> Result<(), Error> {
+        if let Target::Model(slot) = target {
+            self.name(slot);
+        }
         let doc = &mut self.doc;
         let p = &mut doc.pmm;
         // What the person has selected is nothing to the edit.
@@ -275,6 +296,19 @@ impl Bench {
     }
 
     pub fn apply(&mut self, Edit(command): Edit) -> Result<(), Error> {
+        let mut parent = |parent: &OutsideParent| {
+            if let OutsideParent::Bone { model, .. } = parent {
+                self.name(*model);
+            }
+        };
+        match &command {
+            Command::ApplyOutsideParent { parent: on, .. } => parent(on),
+            Command::RegisterOutsideParents(parents) => parents.iter().for_each(parent),
+            Command::DeleteModel(slot)
+            | Command::SetCameraParentModel(Some(slot))
+            | Command::SetAccessoryParentModel(Some(slot)) => self.name(*slot),
+            _ => {}
+        }
         let doc = &mut self.doc;
         match command {
             // A rigid-body bone registers what the physics left on it. The world stands at the
@@ -322,11 +356,75 @@ impl Bench {
     /// The document of the person with the content of the bench: one step to undo on every model
     /// whose bone keys changed.
     pub fn finish(self) -> Result<(Document, Changes), Error> {
+        self.merge(Document::push_edit)
+    }
+
+    /// `now` with the content of `scopes` as `then`, an earlier state of it, has it: what takes
+    /// the edits of these scopes back. The values on screen that no key holds stay as they are.
+    /// `rings` are the models on whose undo rings those edits were: these are left with the
+    /// person's own steps.
+    pub fn take_back(
+        now: &Document,
+        then: &Document,
+        scopes: &[Scope],
+        rings: &[u8],
+    ) -> Result<(Document, Changes), Error> {
+        let mut bench = Bench::new(now)?;
+        for scope in scopes {
+            let command = match *scope {
+                Scope::Model(slot) if !then.same_model(now, slot) => {
+                    scope::model(&now.pmm, slot).map(|_| Command::DeleteModel(slot))
+                }
+                Scope::Accessory(slot) => {
+                    let of = |p| scope::accessory(p, slot).map(|i| &p.accessories[i].path);
+                    let (is, was) = (of(&now.pmm), of(&then.pmm));
+                    (is.is_some() && is != was).then_some(Command::DeleteAccessory(slot))
+                }
+                _ => None,
+            };
+            if let Some(command) = command {
+                bench.apply(Edit(command))?;
+            }
+        }
+        bench.doc.put(scopes, then);
+        if now.changed(then).iter().all(|s| scopes.contains(s)) {
+            // Nobody changed anything else, so what no scope holds goes back too.
+            bench.doc.pmm.timeline.last_registered_frame = then.pmm.timeline.last_registered_frame;
+            let (e, was) = (&mut bench.doc.edit, &then.edit);
+            e.enhanced_model_dirty = was.enhanced_model_dirty;
+            e.rand = was.rand;
+            e.blink_phase = was.blink_phase;
+        }
+        bench.merge(|doc, _| {
+            for (i, j) in doc.kept(then) {
+                let slot = doc.pmm.models[i].slot;
+                if !doc.same_model(then, slot) {
+                    // Another one came into the slot, which is not for these edits.
+                    continue;
+                }
+                let was = &then.edit.models[j].history;
+                let ring = &mut doc.edit.models[i].history;
+                if !now.same_model(then, slot) {
+                    *ring = was.clone();
+                } else if rings.contains(&slot) {
+                    **ring = ring.rebased(was);
+                }
+            }
+        })
+    }
+
+    /// `undo` writes the undo rings of the new document. It gets the one before too, without the
+    /// objects that the edit deleted.
+    fn merge(
+        self,
+        undo: impl FnOnce(&mut Document, &Document),
+    ) -> Result<(Document, Changes), Error> {
         let Bench {
             before,
             doc: bench,
             mut deleted,
             loaded,
+            mut named,
         } = self;
         let mut scopes = bench.changed(&before);
         // The person's document without what went: whatever is in a slot of it now is new there.
@@ -351,7 +449,15 @@ impl Bench {
         e.blink_phase = from.blink_phase;
         doc.marks_from(&left);
         doc.follow_keys(&left, &scopes);
-        doc.push_edit(&left);
+        undo(&mut doc, &left);
+        for scope in &scopes {
+            let was = scope::parents(&before.pmm, *scope);
+            named.extend(scope::parents(&doc.pmm, *scope).difference(&was));
+        }
+        // One that the edit loaded is not from before. A slot that is empty in both stays: a step
+        // that hangs something on it does nothing and does not fail.
+        named.retain(|slot| doc.same_model(&before, *slot));
+        let named = named.into_iter().collect();
         let (mut shown, mut moved) = (Vec::new(), Vec::new());
         // Against what is on screen, where a model may still hang on one that went.
         for (i, j) in doc.kept(&before) {
@@ -380,6 +486,7 @@ impl Bench {
             moved,
             deleted,
             loaded,
+            named,
         };
         Ok((doc, changes))
     }
@@ -419,6 +526,14 @@ fn take_marks<K: Content>(pool: &mut KeyPool<K>, before: &KeyPool<K>) {
 }
 
 impl Document {
+    /// The models whose undo rings an edit wrote that led here from `before`.
+    pub fn rings_written(&self, before: &Document) -> Vec<u8> {
+        let pushed = |doc: &Document, i: usize| doc.edit.models[i].history.pushed;
+        let kept = self.kept(before).into_iter();
+        let written = kept.filter(|(i, j)| pushed(self, *i) != pushed(before, *j));
+        written.map(|(i, _)| self.pmm.models[i].slot).collect()
+    }
+
     /// The models that are in both documents, by their index in each.
     fn kept(&self, before: &Document) -> Vec<(usize, usize)> {
         let models = self.pmm.models.iter().enumerate();

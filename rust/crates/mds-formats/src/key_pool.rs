@@ -121,6 +121,21 @@ impl<K: Key> KeyPool<K> {
         }
     }
 
+    /// Where its storage is, which its clones have in common until one of them is written, and
+    /// how many bytes the records take there.
+    pub fn storage(&self) -> [(usize, usize); 2] {
+        [
+            (
+                Arc::as_ptr(&self.heads).addr(),
+                size_of_val(&self.heads[..]),
+            ),
+            (
+                Arc::as_ptr(&self.records).addr(),
+                size_of_val(&self.records[..]),
+            ),
+        ]
+    }
+
     fn first_free(&self) -> u32 {
         self.heads.len() as u32
     }

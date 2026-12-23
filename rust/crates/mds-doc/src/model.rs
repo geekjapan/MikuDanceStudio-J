@@ -15,6 +15,7 @@ use mds_formats::key_pool::{Key, KeyPool};
 use mds_formats::pmm::{self, BoneKey};
 use mds_pose::model::{flag, kind, Model as PoseModel};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// What the editor needs of the model file, per bone.
 #[derive(Clone, Debug)]
@@ -208,6 +209,9 @@ pub struct ModelEdit {
     /// computes. `None` until a frame loop reports one; the registrars then
     /// read [`NO_PHYSICS_POSE`].
     pub physics_pose: Option<Vec<([f32; 4], [f32; 3])>>,
+    /// Made with the model and shared by its copies in other documents: tells it from another
+    /// one that comes into its slot ([`crate::Document::same_model`]).
+    pub(crate) identity: Arc<()>,
 }
 
 /// `ikBackup` before the first physics step: the loaders zero the bone

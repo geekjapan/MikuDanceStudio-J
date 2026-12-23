@@ -526,7 +526,8 @@ fn each_model_keeps_the_access_it_was_loaded_with() {
     let mut other = Editor::open(&pmm).unwrap();
     let slot = other.doc.pmm.models[0].slot;
     let replace = access.enter(|| {
-        other.transact(|tx| {
+        let mut conn = other.connect();
+        other.transact(&mut conn, |tx| {
             tx.apply(Edit::new(Command::DeleteModel(slot)).unwrap())?;
             tx.load_model("model.pmx".as_ref())
         })
@@ -760,8 +761,9 @@ fn what_an_edit_of_an_agent_brings_keeps_its_access() {
     ] {
         let mut editor = person(name);
         assert_ne!(seen(&editor), (0, false, false), "{name}");
+        let mut conn = editor.connect();
         let replace = agent.enter(|| {
-            editor.transact(|tx| {
+            editor.transact(&mut conn, |tx| {
                 if !tx.doc().pmm.accessories.is_empty() {
                     tx.apply(edit(Command::DeleteAccessory(0)))?;
                 }
@@ -777,7 +779,9 @@ fn what_an_edit_of_an_agent_brings_keeps_its_access() {
     }
     // Without its sound the edit is not whole.
     let mut editor = person("tone.wav");
-    let wave = agent.enter(|| editor.transact(|tx| tx.apply(edit(load_asset(&dir, "tone.wav")))));
+    let mut conn = editor.connect();
+    let load = edit(load_asset(&dir, "tone.wav"));
+    let wave = agent.enter(|| editor.transact(&mut conn, |tx| tx.apply(load)));
     assert!(matches!(wave, Err(Refused::Failed(_))), "{wave:?}");
     assert_eq!(names(&agent), ["tone.wav"]);
     Editor::new(editor.doc.clone(), Some(inside.join("scene.pmm"))).unwrap();
@@ -886,8 +890,9 @@ fn a_file_name_an_agent_puts_in_a_persons_model_has_the_agents_access() {
     // So it is when the edit runs beside the person.
     let mut editor = Editor::new(person.clone(), Some(dir.join("scene.pmm"))).unwrap();
     let slot = person.pmm.models[0].slot;
+    let mut conn = editor.connect();
     let named = access.enter(|| {
-        editor.transact(|tx| {
+        editor.transact(&mut conn, |tx| {
             tx.at(Target::Model(slot), 0)?;
             tx.apply(Edit::new(toons("toon.bmp")).unwrap())
         })

@@ -2,7 +2,7 @@
 //! nobody edited, at once and after the physics ran on.
 
 use super::scene::{large_edit, Person, FACE, IK};
-use super::{bones, key, run, spread};
+use super::{bones, key, run, spread, Agent as _};
 use mds_app::editor::Editor;
 use mds_app::transact::{Refused, Tx};
 use mds_doc::retarget::Target;
@@ -108,7 +108,7 @@ fn a_failure_leaves_everything_as_it_was() {
             (e.modified, twin.modified) = (modified, modified);
             assert_eq!(differ(&e, &twin), [""; 0], "{name}: twins");
             let mut reached = false;
-            let r = e.transact(|tx| {
+            let r = e.edit(|tx| {
                 large_edit(tx)?;
                 reached = true;
                 fail(tx)
@@ -139,7 +139,7 @@ fn an_edit_is_refused_while_the_scene_plays() {
     e.toggle_play(0).unwrap();
     let before = e.doc.save().unwrap();
     let mut ran = false;
-    let r = e.transact(|_| {
+    let r = e.edit(|_| {
         ran = true;
         Ok(())
     });
@@ -152,7 +152,7 @@ fn an_edit_that_registers_nothing_changes_nothing() {
     let mut e = Person::Unregistered.with_history();
     e.modified = false;
     let before = state(&e);
-    e.transact(|tx| {
+    e.edit(|tx| {
         tx.at(Target::Model(IK), 45)?;
         let [select, pose, _register] = key(1, [1.0, 2.0, 3.0]);
         run(tx, [select, pose])

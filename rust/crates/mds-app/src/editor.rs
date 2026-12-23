@@ -69,6 +69,7 @@
 use crate::mme::{self, Mme, View};
 use crate::playback::{self, Options, Pass, Playback};
 use crate::record::{self, Recording};
+use crate::revision::Revisions;
 use crate::scene::{self, read_model, Assets, Shot};
 use crate::ui::dialog::AviSettings;
 use crate::{audio, file};
@@ -157,6 +158,8 @@ pub struct Editor {
     /// leaves the ground alone (`pmm_load_v2.cpp:2366` only sets its deactivation time), so each
     /// new world here gets the last menu state again. On at start-up (`app_defaults.cpp:173`).
     pub(crate) floor: bool,
+    /// What the agents that edit this scene go by ([`crate::revision`]).
+    pub(crate) revisions: Revisions,
 }
 
 /// What [`Editor::restore`] comes back to: the document with its selection, clipboards and undo
@@ -229,6 +232,7 @@ impl Editor {
             low_power: false,
             message_seen: 1,
             floor: true,
+            revisions: Revisions::default(),
         })
     }
 
@@ -290,6 +294,8 @@ impl Editor {
         let mut log = old.log.take();
         log.append(new.log.get_mut());
         *new.log.get_mut() = log;
+        fresh.revisions = std::mem::take(&mut self.revisions);
+        fresh.revisions.replaced();
         audio::stop();
         *self = fresh;
         Ok(())
@@ -474,6 +480,7 @@ impl Editor {
         if new_scene {
             self.rebuild()?;
             self.modified = false;
+            self.revisions.replaced();
             return Ok(());
         }
         let now = Files::of(&self.doc);

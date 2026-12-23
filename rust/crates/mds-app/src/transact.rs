@@ -9,9 +9,13 @@
 //! again only when what the pose and the physics read from its file changed, and only a model
 //! whose pose on screen moved settles, with the models that hang on it. The hair of the others
 //! goes on as if nothing had happened.
+//!
+//! Who else changed the same since the agent last looked is told by [`crate::revision`].
 
 use crate::audio;
 use crate::editor::{Editor, Files};
+use crate::mme::Mapping;
+use crate::revision::{Conn, Past};
 use crate::scene::{self, read_model, Assets, BackgroundMovie};
 use mds_doc::retarget::{Bench, Changes, Edit, Media, Target};
 use mds_doc::scope::Scope;
@@ -29,6 +33,9 @@ use std::sync::Arc;
 pub enum Refused {
     /// Playing or recording.
     Busy,
+    /// Someone else changed these since the agent last read them. A model in the list may be there
+    /// only because another one came into its slot.
+    Conflict(Vec<Scope>),
     Failed(String),
     Panicked(String),
 }
@@ -94,7 +101,8 @@ impl Built {
             };
             let old = at(before, slot);
             let Some(new) = at(after, slot) else {
-                built.gone.push(slot);
+                // One that a way back crosses may have come and gone in between.
+                built.gone.extend(old.map(|_| slot));
                 continue;
             };
             let (file, m) = (&after.models[new], &after.pmm.models[new]);
@@ -165,44 +173,93 @@ fn same_bodies(slot: u8, a: &ModelFile, b: &ModelFile) -> bool {
 }
 
 impl Editor {
-    /// Runs `steps` as one edit. On any [`Refused`] the document, the physics world and the
-    /// window are as they were.
+    /// Runs `steps` as one edit of the agent of `conn`. On any [`Refused`] the document, the
+    /// physics world and the window are as they were.
     pub fn transact<R>(
         &mut self,
+        conn: &mut Conn,
         steps: impl FnOnce(&mut Tx) -> Result<R, String>,
     ) -> Result<R, Refused> {
         if self.playing() {
             return Err(Refused::Busy);
         }
+        self.observe();
+        let mut named = Vec::new();
         let done = guarded(|| {
             let bench = Bench::new(&self.doc).map_err(|e| e.to_string())?;
             let mut tx = Tx {
                 bench,
                 dir: &self.dir,
             };
-            let r = steps(&mut tx)?;
+            let r = steps(&mut tx).inspect_err(|_| named = tx.bench.named())?;
             let (doc, changes) = tx.bench.finish().map_err(|e| e.to_string())?;
-            let built = Built::new(&self.doc, &doc, &changes, &self.dir)?;
-            Ok((r, doc, changes, built))
+            Ok((r, doc, changes))
         });
-        let (r, doc, changes, built) = done?;
-        if !changes.scopes.is_empty() {
-            self.commit(doc, &changes, built)?;
+        let (r, doc, mut changes) = done.map_err(|e| {
+            // They may have failed only because the model is another one than the agent read.
+            let edit = Changes {
+                named,
+                ..Changes::default()
+            };
+            match (self.revisions.unread(conn, &edit), e) {
+                (unread, Refused::Failed(_)) if !unread.is_empty() => Refused::Conflict(unread),
+                (_, e) => e,
+            }
+        })?;
+        let mapping = self.mme.mapping_of(&doc);
+        if self.mme.mapping().changed(&mapping) {
+            changes.scopes.push(Scope::Effects);
         }
+        let unread = self.revisions.unread(conn, &changes);
+        if !unread.is_empty() {
+            return Err(Refused::Conflict(unread));
+        }
+        if changes.scopes.is_empty() {
+            return Ok(r);
+        }
+        self.settle(conn, doc, changes, mapping)?;
         Ok(r)
+    }
+
+    /// `doc` and the effects `mapping` in place of what is there, as an edit of `conn`.
+    pub(crate) fn settle(
+        &mut self,
+        conn: &mut Conn,
+        doc: Document,
+        changes: Changes,
+        mapping: Mapping,
+    ) -> Result<(), Refused> {
+        let built = guarded(|| Built::new(&self.doc, &doc, &changes, &self.dir))?;
+        let before = Past::of(self);
+        self.commit(doc, &changes, built, mapping)?;
+        let after = Past::of(self);
+        self.revisions.record(conn, changes.scopes, before, after);
+        Ok(())
     }
 
     /// Nothing here should fail any more. If it does, the restore may build the physics world
     /// again, and then all hair starts anew.
-    fn commit(&mut self, doc: Document, changes: &Changes, built: Built) -> Result<(), Refused> {
+    fn commit(
+        &mut self,
+        doc: Document,
+        changes: &Changes,
+        built: Built,
+        mapping: Mapping,
+    ) -> Result<(), Refused> {
         let before = self.snapshot();
-        guarded(|| self.install(doc, changes, built)).or_else(|e| {
+        guarded(|| self.install(doc, changes, built, mapping)).or_else(|e| {
             self.restore(before).map_err(Refused::Failed)?;
             Err(e)
         })
     }
 
-    fn install(&mut self, doc: Document, changes: &Changes, built: Built) -> Result<(), String> {
+    fn install(
+        &mut self,
+        doc: Document,
+        changes: &Changes,
+        built: Built,
+        mapping: Mapping,
+    ) -> Result<(), String> {
         let before = std::mem::replace(&mut self.doc, doc);
         self.modified = true;
         let objects =
@@ -255,8 +312,10 @@ impl Editor {
             audio::stop();
             self.wave = wave;
         }
+        self.mme.set_mapping(mapping);
         if objects {
-            self.mme.objects_changed(&self.doc);
+            // The effects draw meshes of their own.
+            self.mme.unload();
         }
         self.assets.set_edge_scales(&self.doc);
         let mode = self.doc.pmm.physics.playback_mode;
@@ -289,7 +348,7 @@ impl Editor {
 }
 
 /// `f` with a panic as [`Refused::Panicked`].
-fn guarded<R>(f: impl FnOnce() -> Result<R, String>) -> Result<R, Refused> {
+pub(crate) fn guarded<R>(f: impl FnOnce() -> Result<R, String>) -> Result<R, Refused> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(r) => r.map_err(Refused::Failed),
         Err(p) => {
@@ -319,7 +378,8 @@ mod tests {
         let (new, changes) = bench.finish().unwrap();
         let mut built = Built::new(&e.doc, &new, &changes, &dir).unwrap();
         built.meshes[0].0 = 99;
-        let r = e.commit(new, &changes, built);
+        let mapping = e.mme.mapping_of(&new);
+        let r = e.commit(new, &changes, built, mapping);
         assert_eq!(r, Err(Refused::Failed("a model without a mesh".into())));
         assert_eq!(format!("{:?}", e.doc), doc);
         assert_eq!(e.doc.save().unwrap(), bytes);

@@ -1,7 +1,8 @@
 //! A person works in the window, pass by pass, while an agent edits another model.
 
-use super::scene::{large_edit, Person, CHAIN, HAIR, IK};
-use super::{apply, bones, key, run, spread};
+use super::parity::content;
+use super::scene::{large_edit, Person, CHAIN, HAIR, IK, LIPS};
+use super::{apply, bones, key, run, spread, Agent as _};
 use egui::{Event, Key, Modifiers, Pos2, Rect};
 use mds_app::editor::Editor;
 use mds_app::ui::{self, Ctx, Place, AREAS};
@@ -81,7 +82,7 @@ impl Rig {
 }
 
 /// The bone keys of a model without their marks.
-fn bone_keys(doc: &Document, slot: u8) -> String {
+pub fn bone_keys(doc: &Document, slot: u8) -> String {
     let mut models = doc.pmm.models.iter();
     let mut keys = models.find(|m| m.slot == slot).unwrap().bone_keys.clone();
     keys.values_mut().for_each(|k| k.allocated = 0);
@@ -110,7 +111,7 @@ fn an_edit_between_window_passes_leaves_the_person_and_one_ctrl_z_takes_it_back(
     let before = bone_keys(&rig.editor.doc, IK);
     for frame in [45, 30] {
         rig.editor
-            .transact(|tx| {
+            .edit(|tx| {
                 for bone in [1, 3] {
                     tx.at(Target::Model(IK), frame + bone)?;
                     run(tx, key(bone, [1.0, 2.0, 3.0]))?;
@@ -147,12 +148,53 @@ fn an_edit_between_window_passes_leaves_the_person_and_one_ctrl_z_takes_it_back(
     }
 }
 
+/// Next to a window at which only the person works.
+#[test]
+fn only_the_edits_of_the_agent_go_back_between_window_passes() {
+    let [mut rig, mut twin] = [(); 2].map(|()| Rig::new(Person::Unregistered.editor()));
+    let before = content(&rig.editor.doc);
+    let mut agent = rig.editor.connect();
+    let start = rig.editor.revision();
+    rig.editor.transact(&mut agent, large_edit).unwrap();
+    rig.passes(5);
+    twin.passes(5);
+    let edited = content(&rig.editor.doc);
+    assert!(edited != before);
+
+    let register = |rig: &mut Rig| {
+        apply(&mut rig.editor, [C::SelectModel(LIPS)]);
+        apply(&mut rig.editor, key(1, [2.0; 3]));
+        rig.passes(5);
+    };
+    register(&mut rig);
+    register(&mut twin);
+    let person = view(&rig.editor.doc);
+    assert!(content(&twin.editor.doc) != before);
+    assert!(content(&rig.editor.doc) != edited);
+
+    assert_eq!(rig.editor.revert(&mut agent, start), Ok(1));
+    rig.passes(5);
+    twin.passes(5);
+    assert_eq!(rig.status, "");
+    assert_eq!(view(&rig.editor.doc), person);
+    assert!(content(&rig.editor.doc) == content(&twin.editor.doc));
+    assert_eq!(drawn(&rig.editor), drawn(&twin.editor));
+
+    // The person's own step is the next to undo.
+    rig.chord(Key::Z);
+    twin.chord(Key::Z);
+    for slot in [LIPS, IK] {
+        let keys = |rig: &Rig| bone_keys(&rig.editor.doc, slot);
+        assert_eq!(keys(&rig), keys(&twin));
+    }
+}
+
 #[test]
 fn an_edit_of_many_steps_is_one_step_to_undo_on_each_model() {
     let mut e = Person::Unregistered.with_history();
     let slots = [IK, CHAIN, HAIR];
     let before = slots.map(|slot| bone_keys(&e.doc, slot));
-    let new = e.transact(large_edit).unwrap();
+    let new = e.edit(large_edit).unwrap();
     assert_eq!(new, 8);
     let edited = slots.map(|slot| bone_keys(&e.doc, slot));
     for (i, slot) in slots.into_iter().enumerate() {
@@ -175,7 +217,7 @@ fn an_edit_of_many_steps_is_one_step_to_undo_on_each_model() {
 #[test]
 fn a_bone_that_the_physics_moves_is_registered_as_the_edit_poses_it() {
     let mut e = Person::Model.editor();
-    e.transact(|tx| {
+    e.edit(|tx| {
         tx.at(Target::Model(IK), 45)?;
         run(tx, key(6, [0.0; 3]))
     })
@@ -193,7 +235,7 @@ fn a_key_of_an_edit_plays_at_once() {
     let mut e = Person::Model.editor();
     e.apply(C::SetPhysicsMode(0)).unwrap();
     let mut unedited = Editor::new(e.doc.clone(), e.path.clone()).unwrap();
-    e.transact(|tx| {
+    e.edit(|tx| {
         for frame in [45, 50] {
             tx.at(Target::Model(IK), frame)?;
             run(tx, key(1, [50.0, 2.0, 3.0]))?;
@@ -239,7 +281,7 @@ fn drawn(e: &Editor) -> String {
 fn the_window_draws_the_models_and_accessories_of_an_edit_as_after_an_open() {
     let mut e = Person::Model.editor();
     e.apply(C::SetPhysicsMode(0)).unwrap();
-    let edit = e.transact(|tx| {
+    let edit = e.edit(|tx| {
         large_edit(tx)?;
         let (path, data) = (".\\cube.x".into(), super::read("cube.x"));
         run(

@@ -6,17 +6,21 @@
 //! * [`window`]: an edit between two passes of the window, and the one step to undo it.
 //! * [`physics`]: the hair of the models an edit does not touch, and of those it does.
 //! * [`objects`]: models, accessories and media that come, go and take the place of another.
+//! * [`revision`]: who changed what since an agent last looked, and the way back.
+//! * [`counting`]: no command of the window changes the content uncounted.
 
 use mds_app::editor::Editor;
-use mds_app::transact::Tx;
+use mds_app::transact::{Refused, Tx};
 use mds_doc::retarget::Edit;
 use mds_doc::Command;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod counting;
 mod objects;
 mod parity;
 mod physics;
+mod revision;
 mod rollback;
 mod scene;
 mod window;
@@ -58,6 +62,18 @@ fn files() -> &'static Path {
 
 fn read(file: &str) -> Vec<u8> {
     std::fs::read(files().join(file)).unwrap()
+}
+
+trait Agent {
+    /// An edit of an agent that has just come.
+    fn edit<R>(&mut self, steps: impl FnOnce(&mut Tx) -> Result<R, String>) -> Result<R, Refused>;
+}
+
+impl Agent for Editor {
+    fn edit<R>(&mut self, steps: impl FnOnce(&mut Tx) -> Result<R, String>) -> Result<R, Refused> {
+        let mut agent = self.connect();
+        self.transact(&mut agent, steps)
+    }
 }
 
 /// Runs commands of the person at the window.

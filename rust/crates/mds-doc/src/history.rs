@@ -64,6 +64,11 @@ pub struct History {
     /// Undo and redo can then update just one button, so keep both states.
     pub undo_button: bool,
     pub redo_button: bool,
+    /// The number of the entry in each slot, which tells the entries since a copy of the ring
+    /// from those before. 0 once something else was pushed where the entry was undone.
+    numbers: [u64; SLOTS],
+    /// The last number given.
+    pub(crate) pushed: u64,
 }
 
 /// The saved pose of `bones` as an undo snapshot.
@@ -121,9 +126,15 @@ impl History {
 
     /// AdvanceUndo updates the ring. The caller controls the buttons.
     pub(crate) fn advance(&mut self, entry: Entry) {
+        while self.latest != self.cursor {
+            self.numbers[self.latest] = 0;
+            self.latest = (self.latest + SLOTS - 1) % SLOTS;
+        }
         self.cursor = (self.cursor + 1) % SLOTS;
         self.latest = self.cursor;
         self.undo[self.cursor] = entry;
+        self.pushed += 1;
+        self.numbers[self.cursor] = self.pushed;
         self.undo_dirty = true;
         self.redo_dirty = false;
     }
@@ -137,6 +148,33 @@ impl History {
     pub fn push(&mut self, entry: Entry) {
         self.advance(entry);
         self.sync_buttons();
+    }
+
+    /// The ring for a model whose bone keys are again those of `then`, an earlier state of this
+    /// ring: what it held, and the poses since. The key entries since name records that are gone.
+    pub(crate) fn rebased(&self, then: &History) -> History {
+        let mut out = then.clone();
+        let back = |slot: usize| (self.latest + SLOTS - slot) % SLOTS;
+        let mut undone = 0;
+        for slot in (1..=SLOTS).map(|n| (self.latest + n) % SLOTS) {
+            let entry = &self.undo[slot];
+            let pose = matches!(entry, Entry::BonePose(_) | Entry::BonePoseWithFrame { .. });
+            if self.numbers[slot] <= then.pushed || !pose {
+                continue;
+            }
+            out.push(entry.clone());
+            out.redo[out.cursor] = self.redo[slot].clone();
+            out.numbers[out.cursor] = self.numbers[slot];
+            undone += usize::from(back(slot) < back(self.cursor));
+        }
+        if undone > 0 {
+            out.cursor = (out.cursor + SLOTS - undone) % SLOTS;
+            out.set_undo(!matches!(out.undo[out.cursor], Entry::Empty));
+            out.set_redo(true);
+        }
+        // A number more than any before, so that this counts as a change of the ring.
+        out.pushed = self.pushed + 1;
+        out
     }
 
     /// 削除後の SeekModelFrame が作る姿勢は、古い側の枠だけが上書きされた後の

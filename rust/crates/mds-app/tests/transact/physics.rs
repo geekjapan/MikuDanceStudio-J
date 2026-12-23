@@ -3,7 +3,7 @@
 //! it touches goes where they go.
 
 use super::scene::{select, Person, CHAIN, HAIR, IK};
-use super::{apply, files, key, read, run, spread};
+use super::{apply, files, key, read, run, spread, Agent as _};
 use mds_app::editor::Editor;
 use mds_app::transact::Tx;
 use mds_doc::retarget::Target;
@@ -38,7 +38,7 @@ fn swinging(mode: u8) -> Editor {
 fn hair_moved_by(mode: u8, slots: &[u8], edit: impl FnOnce(&mut Tx) -> Result<(), String>) -> f32 {
     let (mut e, mut twin) = (swinging(mode), swinging(mode));
     let still = hair(&twin, slots);
-    e.transact(edit).unwrap();
+    e.edit(edit).unwrap();
     let mut most = 0.0f32;
     let mut swung = 0.0f32;
     for i in 0..300 {
@@ -81,7 +81,7 @@ fn a_key_moves_no_hair_of_another_model() {
 #[test]
 fn a_model_that_goes_leaves_the_hair_of_another_as_it_is() {
     let (mut e, mut twin) = (swinging(2), swinging(2));
-    e.transact(|tx| run(tx, [C::DeleteModel(CHAIN)])).unwrap();
+    e.edit(|tx| run(tx, [C::DeleteModel(CHAIN)])).unwrap();
     assert_eq!(e.physics_opens, twin.physics_opens);
     for i in 0..60 {
         for e in [&mut e, &mut twin] {
@@ -109,7 +109,7 @@ fn a_new_model_pushes_nothing_on_its_way_to_its_first_key() {
         e
     };
     let (mut e, mut twin) = (editor(), editor());
-    let new = e.transact(|tx| {
+    let new = e.edit(|tx| {
         let new = tx.load_model("touch.pmx".as_ref())?;
         tx.at(Target::Model(new), 0)?;
         run(tx, key(0, [1000.0, 0.0, 0.0]))?;
@@ -170,7 +170,7 @@ fn hang() -> Editor {
 fn new_bodies_of_a_model_move_no_hair_of_one_that_hangs_on_it() {
     let (mut e, mut twin) = (hang(), hang());
     assert_eq!(e.doc.pmm.physics.playback_mode, 2);
-    e.transact(|tx| {
+    e.edit(|tx| {
         tx.at(Target::Model(IK), 30)?;
         let (rigids, joints) = (Vec::new(), Vec::new());
         run(tx, [C::SetPhysicsModel { rigids, joints }])
@@ -195,7 +195,7 @@ fn new_bodies_of_a_model_move_no_hair_of_one_that_hangs_on_it() {
 fn the_edited_model_and_those_that_hang_on_it_settle() {
     for (edited, replaced) in [(IK, false), (CHAIN, false), (IK, true)] {
         let (mut e, mut twin) = (hang(), hang());
-        e.transact(|tx| {
+        e.edit(|tx| {
             if replaced {
                 run(tx, [C::DeleteModel(IK)])?;
                 assert_eq!(tx.load_model("chain8_ik.pmx".as_ref()), Ok(IK));
@@ -247,7 +247,7 @@ fn the_hair_of_an_edited_model_goes_with_it_while_the_physics_stands_still() {
         let mut e = swinging(3);
         let before = hair(&e, &[slot]);
         let at = e.doc.pmm.models[usize::from(slot)].bone_pose[0].translation;
-        e.transact(|tx| {
+        e.edit(|tx| {
             tx.at(Target::Model(slot), 30)?;
             run(tx, key(0, [at[0] + by, at[1], at[2]]))
         })
@@ -258,7 +258,7 @@ fn the_hair_of_an_edited_model_goes_with_it_while_the_physics_stands_still() {
         assert!(moved > by - 1.0, "model {slot} by {by}: {moved}");
     }
     let mut e = swinging(3);
-    let new = e.transact(|tx| {
+    let new = e.edit(|tx| {
         let new = tx.load_model("chain8.pmx".as_ref())?;
         tx.at(Target::Model(new), 30)?;
         run(tx, key(0, [50.0, 0.0, 0.0]))?;
@@ -274,7 +274,7 @@ fn a_physics_mode_of_an_edit_runs_as_that_of_the_window() {
     for from in 0..4 {
         for to in (0..4).filter(|to| *to != from) {
             let (mut e, mut window) = (swinging(from), swinging(from));
-            e.transact(|tx| run(tx, [C::SetPhysicsMode(to)])).unwrap();
+            e.edit(|tx| run(tx, [C::SetPhysicsMode(to)])).unwrap();
             window.apply(C::SetPhysicsMode(to)).unwrap();
             assert_eq!(e.physics.scene.physics_mode, i32::from(to), "from {from}");
             for i in 0..20 {

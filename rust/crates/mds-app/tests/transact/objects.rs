@@ -1,9 +1,10 @@
 //! Models, accessories and media that an edit loads and deletes.
 
+use super::parity::content;
 use super::scene::{accessory, Person, CHAIN, HAIR, IK, LIPS};
-use super::{apply, bones, files, key, read, run};
+use super::{apply, bones, files, key, read, run, Agent as _};
 use mds_app::editor::Editor;
-use mds_app::transact::Tx;
+use mds_app::transact::{Refused, Tx};
 use mds_doc::retarget::Target;
 use mds_doc::{Command as C, GlobalTrack as G, OutsideParent as O};
 use mds_media::avi::{AviWriter, Config};
@@ -29,13 +30,13 @@ fn in_one_and_in_two(
     load: &Step,
 ) -> Editor {
     let (mut one, mut two) = (editor(), editor());
-    one.transact(|tx| {
+    one.edit(|tx| {
         delete(tx)?;
         load(tx)
     })
     .unwrap();
-    two.transact(|tx| delete(tx)).unwrap();
-    two.transact(|tx| load(tx)).unwrap();
+    two.edit(|tx| delete(tx)).unwrap();
+    two.edit(|tx| load(tx)).unwrap();
     let (a, b) = (format!("{:#?}", one.doc), format!("{:#?}", two.doc));
     let differ = a.lines().zip(b.lines()).find(|(a, b)| a != b);
     assert_eq!(differ, None, "{name}");
@@ -145,7 +146,7 @@ fn stays(
     let editor = || {
         let mut e = Person::Scene.editor();
         apply(&mut e, [C::SetPhysicsMode(0)]);
-        e.transact(tie).unwrap();
+        e.edit(tie).unwrap();
         e
     };
     let before = what(&editor());
@@ -285,10 +286,10 @@ fn an_accessory_loaded_again_is_drawn_from_the_file_as_it_is_now() {
     let file = files().join("again.x");
     std::fs::write(&file, "half of a file").unwrap();
     let mut e = Person::Model.editor();
-    e.transact(|tx| run(tx, [again()])).unwrap();
+    e.edit(|tx| run(tx, [again()])).unwrap();
     let before = drawn_accessories(&e);
     std::fs::write(&file, read("cube.x")).unwrap();
-    e.transact(|tx| run(tx, [C::DeleteAccessory(2), again()]))
+    e.edit(|tx| run(tx, [C::DeleteAccessory(2), again()]))
         .unwrap();
     assert_eq!(drawn_accessories(&e), before + 1);
 }
@@ -307,7 +308,7 @@ fn a_model_that_goes_lets_go_of_what_the_person_had_on_it() {
         e
     };
     let (mut e, mut window) = (editor(), editor());
-    e.transact(|tx| run(tx, [C::DeleteModel(CHAIN)])).unwrap();
+    e.edit(|tx| run(tx, [C::DeleteModel(CHAIN)])).unwrap();
     apply(&mut window, [C::DeleteModel(CHAIN)]);
     for e in [&e, &window] {
         let p = &e.doc.pmm;
@@ -326,8 +327,7 @@ fn an_accessory_that_goes_leaves_another_selected() {
     for (gone, selected) in [(0, 1), (1, 0)] {
         let mut e = Person::UnregisteredScene.editor();
         assert_eq!(e.doc.pmm.selected_accessory_slot, 1);
-        e.transact(|tx| run(tx, [C::DeleteAccessory(gone)]))
-            .unwrap();
+        e.edit(|tx| run(tx, [C::DeleteAccessory(gone)])).unwrap();
         assert_eq!(e.doc.pmm.selected_accessory_slot, selected);
     }
 }
@@ -347,14 +347,13 @@ fn the_effects_stay_with_their_objects() {
     }
     let mut left = effects(&e);
     assert_eq!(left.len(), objects);
-    e.transact(|tx| run(tx, [C::DeleteAccessory(0)])).unwrap();
+    e.edit(|tx| run(tx, [C::DeleteAccessory(0)])).unwrap();
     left.remove(models);
     assert_eq!(effects(&e), left);
-    e.transact(|tx| run(tx, [C::DeleteModel(IK)])).unwrap();
+    e.edit(|tx| run(tx, [C::DeleteModel(IK)])).unwrap();
     left.remove(usize::from(IK));
     assert_eq!(effects(&e), left);
-    e.transact(|tx| tx.load_model("chain8.pmx".as_ref()))
-        .unwrap();
+    e.edit(|tx| tx.load_model("chain8.pmx".as_ref())).unwrap();
     left.insert(usize::from(IK), String::new());
     assert_eq!(effects(&e), left);
 }
@@ -431,7 +430,7 @@ fn media_loaded_again_from_the_same_path_are_those_of_the_file_now() {
     let mut edit = |kind, data: Vec<u8>| {
         let command = load(kind, &folder, data);
         e.modified = false;
-        e.transact(|tx| run(tx, [command.clone()])).unwrap();
+        e.edit(|tx| run(tx, [command.clone()])).unwrap();
         assert!(e.modified, "{kind}");
         window.apply(command).unwrap();
         assert_eq!(e.doc.save().unwrap(), window.doc.save().unwrap(), "{kind}");
@@ -458,14 +457,54 @@ fn an_edit_of_one_file_keeps_the_others_that_are_gone_from_the_disk() {
         load("clip.avi", &folder, clip(10)),
         load("still.png", &folder, still(20)),
     ];
-    e.transact(|tx| run(tx, loads)).unwrap();
+    e.edit(|tx| run(tx, loads)).unwrap();
     assert_eq!(media(&e), (Some(800), Some(10), Some(20)));
     std::fs::remove_file(folder.join("clip.avi")).unwrap();
     std::fs::remove_file(folder.join("still.png")).unwrap();
-    e.transact(|tx| run(tx, [sound_file(1600)])).unwrap();
+    e.edit(|tx| run(tx, [sound_file(1600)])).unwrap();
     assert_eq!(media(&e), (Some(1600), Some(10), Some(20)));
     std::fs::remove_file(folder.join("sound.wav")).unwrap();
     let still = load("still.png", &folder, still(30));
-    e.transact(|tx| run(tx, [still])).unwrap();
+    e.edit(|tx| run(tx, [still])).unwrap();
     assert_eq!(media(&e), (Some(1600), Some(10), Some(30)));
+}
+
+#[test]
+fn the_media_and_accessories_before_an_edit_come_back() {
+    let (mut e, folder) = beside_the_media("back");
+    let names = ["sound.wav", "clip.avi", "still.png"];
+    let first = [sound(800), clip(10), still(20)];
+    for (kind, data) in names.into_iter().zip(first) {
+        apply(&mut e, [load(kind, &folder, data)]);
+    }
+    let state = |e: &Editor| (media(e), ties(e), drawn_accessories(e));
+    let (before, saved) = (state(&e), content(&e.doc));
+    assert_eq!(before.0, (Some(800), Some(10), Some(20)));
+
+    let others = folder.join("others");
+    std::fs::create_dir_all(&others).unwrap();
+    let loads = names
+        .into_iter()
+        .zip([sound(8000), clip(200), still(210)])
+        .map(|(kind, data)| load(kind, &others, data));
+    let mut agent = e.connect();
+    e.transact(&mut agent, |tx| {
+        run(tx, loads)?;
+        run(tx, [C::DeleteAccessory(0)])
+    })
+    .unwrap();
+    assert_eq!(state(&e).0, (Some(8000), Some(200), Some(210)));
+    assert_ne!(state(&e).2, before.2);
+    let edited = e.revision();
+    e.revert(&mut agent, 0).unwrap();
+    assert_eq!(state(&e), before);
+    assert!(content(&e.doc) == saved);
+
+    // Without the sound of before nothing goes back.
+    e.revert(&mut agent, edited).unwrap();
+    std::fs::remove_file(folder.join("sound.wav")).unwrap();
+    let after = state(&e);
+    let r = e.revert(&mut agent, 0);
+    assert!(matches!(r, Err(Refused::Failed(_))), "{r:?}");
+    assert_eq!(state(&e), after);
 }

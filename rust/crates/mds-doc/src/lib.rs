@@ -1091,7 +1091,7 @@ impl Document {
             .map(|(f, m)| Skeleton::new(f, m))
             .collect();
         let edit = EditState {
-            models: vec![ModelEdit::default(); pmm.models.len()],
+            models: pmm.models.iter().map(|_| ModelEdit::default()).collect(),
             self_shadow_mode: shadow_mode_at(&pmm),
             access: AssetAccess::opened(),
             ..EditState::startup()

@@ -22,7 +22,8 @@ use crate::scene::{self, read_model, Assets, BackgroundMovie};
 use mds_doc::retarget::{Bench, Changes, Edit, Media, Target};
 use mds_doc::scope::Scope;
 use mds_doc::value::Value;
-use mds_doc::{Asset, Document, ModelFile};
+use mds_doc::{Asset, Command, Document, Error, ModelFile};
+use mds_media::background::Viewport;
 use mds_media::wav::Wave;
 use mds_physics::Gravity;
 use mds_pose::model::Model;
@@ -49,6 +50,14 @@ pub enum Refused {
 pub struct Tx<'a> {
     bench: Bench,
     dir: &'a Path,
+    made: Vec<Made>,
+}
+
+/// The mesh of a model that the edit loaded. A later step may change the file or its path again.
+pub(crate) struct Made {
+    file: ModelFile,
+    path: String,
+    mesh: Mesh,
 }
 
 impl Tx<'_> {
@@ -79,6 +88,21 @@ impl Tx<'_> {
         self.bench.apply(edit).map_err(|e| e.to_string())
     }
 
+    /// As [`Tx::apply`], with the reason why the document does not take `command`.
+    pub fn run(&mut self, command: Command) -> Result<(), Error> {
+        self.bench.apply(Edit::new(command)?)
+    }
+
+    /// The folder that the relative paths of the document start from.
+    pub fn dir(&self) -> &Path {
+        self.dir
+    }
+
+    /// As [`Bench::fit_media`].
+    pub fn fit_media(&mut self, viewport: Viewport) {
+        self.bench.fit_media(viewport);
+    }
+
     /// Whether the steps since the last call changed anything that stays.
     pub fn close(&mut self) -> Result<bool, String> {
         self.bench.close().map_err(|e| e.to_string())
@@ -88,8 +112,21 @@ impl Tx<'_> {
     pub fn load_model(&mut self, path: &Path) -> Result<u8, String> {
         let path = path.to_string_lossy().into_owned();
         let data = read_model(self.dir, &path)?;
-        let slot = self.bench.load_model(path, data);
-        slot.map_err(|e| e.to_string())
+        Ok(self.add_model(path, data)?.0)
+    }
+
+    /// Adds the model of the file `data`, stored as `path`. Returns its slot, and its mesh with the
+    /// textures that were found.
+    pub fn add_model(&mut self, path: String, data: Vec<u8>) -> Result<(u8, &Mesh), String> {
+        let slot = self.bench.load_model(path.clone(), data);
+        let slot = slot.map_err(|e| e.to_string())?;
+        let doc = self.bench.doc();
+        let at = doc.pmm.models.iter().position(|m| m.slot == slot);
+        let at = at.ok_or("no model in that slot")?;
+        let file = doc.models[at].clone();
+        let mesh = scene::model_mesh(&file, &doc.pmm.models[at], self.dir, &doc.edit.access)?;
+        self.made.push(Made { file, path, mesh });
+        Ok((slot, &self.made[self.made.len() - 1].mesh))
     }
 }
 
@@ -114,6 +151,7 @@ impl Built {
         after: &Document,
         changes: &Changes,
         dir: &Path,
+        mut made: Vec<Made>,
     ) -> Result<Built, String> {
         let mut built = Built::default();
         let access = &after.edit.access;
@@ -138,9 +176,12 @@ impl Built {
                     built.gone.push(slot);
                 }
             }
-            built
-                .meshes
-                .push((slot, scene::model_mesh(file, m, dir, access)?));
+            let same = |made: &Made| made.file.shares(file) && made.path == m.path.text;
+            let mesh = match made.iter().position(same) {
+                Some(i) => made.swap_remove(i).mesh,
+                None => scene::model_mesh(file, m, dir, access)?,
+            };
+            built.meshes.push((slot, mesh));
             if old.is_none() || built.gone.contains(&slot) {
                 let mut model = pose_model(slot, file)?;
                 model.apply_pmm(m)?;
@@ -213,12 +254,13 @@ impl Editor {
             let mut tx = Tx {
                 bench,
                 dir: &self.dir,
+                made: Vec::new(),
             };
             let r = steps(&mut tx).inspect_err(|_| named = tx.bench.named())?;
             let (doc, changes) = tx.bench.finish().map_err(|e| e.to_string())?;
-            Ok((r, doc, changes))
+            Ok((r, doc, changes, tx.made))
         });
-        let (r, doc, mut changes) = done.map_err(|e| {
+        let (r, doc, mut changes, made) = done.map_err(|e| {
             // They may have failed only because the model is another one than the agent read.
             let edit = Changes {
                 named,
@@ -240,7 +282,7 @@ impl Editor {
         if changes.scopes.is_empty() {
             return Ok(r);
         }
-        self.settle(conn, doc, changes, mapping)?;
+        self.settle(conn, doc, changes, mapping, made)?;
         Ok(r)
     }
 
@@ -266,22 +308,24 @@ impl Editor {
         }
         if done > 0 {
             let mapping = self.mme.mapping();
-            self.settle(conn, doc.clone(), changes, mapping)?;
+            self.settle(conn, doc.clone(), changes, mapping, Vec::new())?;
             // `SceneModified`, as after the button.
             self.modified |= !conn.dry_run;
         }
         Ok((done, doc))
     }
 
-    /// `doc` and the effects `mapping` in place of what is there, as an edit of `conn`.
+    /// `doc` and the effects `mapping` in place of what is there, as an edit of `conn`. `made` are
+    /// meshes that need not be built again.
     pub(crate) fn settle(
         &mut self,
         conn: &mut Conn,
         doc: Document,
         changes: Changes,
         mapping: Mapping,
+        made: Vec<Made>,
     ) -> Result<(), Refused> {
-        let built = guarded(|| Built::new(&self.doc, &doc, &changes, &self.dir))?;
+        let built = guarded(|| Built::new(&self.doc, &doc, &changes, &self.dir, made))?;
         if conn.dry_run {
             return Ok(());
         }
@@ -437,7 +481,7 @@ mod tests {
         let data = read_model(&dir, &path).unwrap();
         bench.load_model(path, data).unwrap();
         let (new, changes) = bench.finish().unwrap();
-        let mut built = Built::new(&e.doc, &new, &changes, &dir).unwrap();
+        let mut built = Built::new(&e.doc, &new, &changes, &dir, Vec::new()).unwrap();
         built.meshes[0].0 = 99;
         let mapping = e.mme.mapping_of(&new);
         let r = e.commit(new, &changes, built, mapping);

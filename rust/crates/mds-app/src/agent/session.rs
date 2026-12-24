@@ -195,7 +195,7 @@ impl Session {
         }
         scene.is_ready(Verb::Edit, &edit.ops)?;
         let access = scene.access.clone();
-        let done = access.enter(|| scene.edit(&edit, prepared));
+        let done = access.enter(|| scene.edit(&edit, prepared, &self.gpu));
         access.take_refused();
         let (closing, results) = done?;
         let answer = json!({
@@ -306,6 +306,7 @@ impl Scene {
         &mut self,
         edit: &spec::Edit,
         prepared: Vec<Prepared>,
+        gpu: &OnceCell<Option<Gpu>>,
     ) -> Result<(bool, Vec<Value>), Errors> {
         let base = edit.base.as_deref().map(|base| self.time_of(base));
         let base = base.transpose().map_err(only)?;
@@ -325,6 +326,8 @@ impl Scene {
         let mut stage = Stage {
             handles: self.opened.handles.clone(),
             editor: &mut self.editor,
+            egui: &self.egui,
+            gpu,
             conn: &mut conn,
             access: &self.access,
             sources: &self.sources,
@@ -355,8 +358,7 @@ impl Scene {
                 result["warnings"] = std::mem::take(&mut stage.warnings).into();
                 vec![result]
             }
-            None => edit::steps(stage.editor, stage.conn, &mut stage.handles, steps)
-                .map_err(|(i, e)| place(i, e))?,
+            None => edit::steps(&mut stage, steps).map_err(|(i, e)| place(i, e))?,
         };
         let Stage {
             handles,

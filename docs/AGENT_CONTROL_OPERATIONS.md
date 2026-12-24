@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -13,7 +13,7 @@
 | 基本の型 | 意味 |
 |---|---|
 | `Vec3` / `Quat` / `Color` | 数値 3 個 / x, y, z, w / R, G, B（0〜1）。NaN と無限大は拒否 |
-| `Model` / `Acc` | `"m1"`、読込時の別名 `as`、一意な名前のどれか。1 体だけのとき `model` は省略可 |
+| `Model` / `Acc` | `"m1"`、読込時の別名 `as`、一意な名前のどれか。1 体だけのとき `model` は省略可。別名はそのセッションの間だけ使え、応答は番号で返す。使用中の別名、ほかのモデル（アクセサリ）の名前、`m1` や `a1` の形、`camera` は `as` に使えない。別名と同じ名前のものを後から読むと、その名前は `AMBIGUOUS` になり、番号の候補が返る。削除したものが `history.restore` で戻ると、番号も別名も前と同じになる |
 | `Bone` / `Morph` | 名前か `"#12"`。同名が複数あれば `AMBIGUOUS` と候補を返す |
 | `real` | 有限の数値。±3.4e38（`f32` の範囲）まで |
 | `ReadPath` / `WritePath` | 許可フォルダー内の、動いている OS での絶対パス。Linux と macOS に `C:\…` を渡すと BAD_ARGS |
@@ -38,7 +38,9 @@
 - `read` の応答は `base` を返す。`edit` に渡すと、その時点まで読んだものとして競合を調べる。別の画面の `base` は `CONFLICT` になる。省くと、接続した時点と、その後の自分の編集までを読んだものとする。`read` をしただけでは進まないので、人の変更を読んだ後の編集には、その応答の `base` を渡す。
 - `edit` の応答は `{ok, applied, revision, base, results:[…]}`。`dry_run:true` では `applied` が false で、`results` は実行したときと同じ形になり、場面、版、番号は変わらない。`preview` は AC-13 までは `BAD_ARGS`。
 - `export` の応答は `{ok, applied, base, results:[…]}`。全操作の出力先を、書く前に調べる。置き換えたファイルがあれば、その結果に前の内容の場所 `backups:[str]` が付く。書き始めた後に 1 つが失敗するか異常終了すると `ok:false` と `errors` に、書き終えた分の `results` と `applied:true` を添える。
-- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。
+- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。
+- `edit` で範囲外のために読まなかったファイルも、`read` と同じく、その操作の結果の `blocked` に入る。`model.load` は、ないときも空の配列を返す。
+- 素材のパスは PMM にそのまま入る。Shift_JIS で 255 バイトを超えるモデル、アクセサリ、背景、音声のパスは、切らずに `BAD_ARGS`。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
 - 現在フレームに未登録の値があるとき、そのフレームは移動せずに `settled` で描き、応答に書く。
 
@@ -432,7 +434,7 @@ motion.load(path:ReadPath, model?:Model|camera, at_frame?:Frame=0, allow_name_mi
 → {target:Model|camera, keys:{bone:int, morph:int, display:int, camera:int, light:int, shadow:int}, unmatched_bones:[str], unmatched_morphs:[str], first_frame:Frame, last_frame:Frame}
 ```
 
-注記: model を省くと、カメラ用の VMD(モデル名が「カメラ・照明」)なら camera、それ以外はモデルが 1 体のときそのモデル。camera にモデル用の VMD を渡すと、GUI は名前を確かめず、中のカメラ・照明・影だけを読む(0 件でも成功)。ここでは 0 件なら NOT_FOUND。モデルにカメラ用を渡すと誤り(mds-doc/src/lib.rs:1254)。別モデル用の VMD は NEEDS_CONFIRMATION で、allow_name_mismatch:true で通す。GUI の比較は 30〜50 バイト目を読むが旧形式 VMD の名前は 10 バイトなので、Vmd で読んだ名前で比べる。at_frame はずらす量で、省略時の 0 はファイルのまま。GUI で現在フレームに読んだ結果と同じにするなら、そのフレームを渡す。ずらした後に Frame の上限を超えるキーがあれば LIMIT。GUI のモデル側は現在フレームを足す(mds-doc/src/model.rs:566)が、カメラ側は足さない(mds-doc/src/global.rs:673)ので camera で 0 以外は誤り。同じフレームのキーは置き換え、他は残る。名前は 15 バイトで照合する。カメラの読込みはカメラの親を「なし」にする。カメラ付き VMD をモデルに読むと、IK 区間の位置がずれて表示キーが壊れうる(mds-doc/src/model.rs:657 の注記)ので警告する。非有限のモーフ値は 0 になる。照明と影の登録も含む GUI は 1 キーずつ登録し、約 20 万キーで 27 秒かかる。AC-12 でまとめて登録する。
+注記: model を省くと、カメラ用の VMD(モデル名が「カメラ・照明」)なら camera、それ以外はモデルが 1 体のときそのモデル。camera にモデル用の VMD を渡すと、GUI は名前を確かめず、中のカメラ・照明・影だけを読む(0 件でも成功)。ここでは 0 件なら NOT_FOUND。モデルに読んで、名前の合うキーも表示キーもないときも同じ。モデルにカメラ用を渡すと誤り(mds-doc/src/lib.rs:1254)。別モデル用の VMD は NEEDS_CONFIRMATION で、allow_name_mismatch:true で通す。GUI の比較は 30〜50 バイト目を読むが旧形式 VMD の名前は 10 バイトなので、Vmd で読んだ名前で比べる。at_frame はずらす量で、省略時の 0 はファイルのまま。GUI で現在フレームに読んだ結果と同じにするなら、そのフレームを渡す。ずらした後に Frame の上限を超えるキーがあれば LIMIT。GUI のモデル側は現在フレームを足す(mds-doc/src/model.rs:566)が、カメラ側は足さない(mds-doc/src/global.rs:673)ので camera で 0 以外は誤り。同じフレームのキーは置き換え、他は残る。名前は 15 バイトで照合する。カメラの読込みはカメラの親を「なし」にする。カメラ付き VMD をモデルに読むと、IK 区間の位置がずれて表示キーが壊れうる(mds-doc/src/model.rs の vmd_ik の注記)ので警告し、keys.display はファイルの数ではなく、実際に登録した数を返す。読み違えたフレームが 0〜9999999 の外になるときは、at_frame を変えても直らないので UNSUPPORTED_FILE(path)で断る。keys は、名前の合ったキーを系列とフレームの組で数えた数。非有限のモーフ値は 0 になる。読み込むボーン、カメラ、照明、セルフ影のキーに非有限の値があれば UNSUPPORTED_FILE で断る(GUI はそのまま読み、姿勢や表示が壊れる)。GUI と同じ登録を使う。系列ごとにフレームの索引を持ってまとめて登録するので、20 万キーでも 1 秒かからない。
 
 | GUI の行 | 引数 |
 |---|---|

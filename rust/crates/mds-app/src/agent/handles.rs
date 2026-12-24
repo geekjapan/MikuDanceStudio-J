@@ -13,13 +13,18 @@ use std::sync::Arc;
 /// with an undo is called as before.
 #[derive(Clone, Default)]
 pub struct Handles {
-    /// What was ever `m1`, `m2`, …
-    models: Vec<Arc<()>>,
-    /// The slot and the file of `a1`, `a2`, …
-    accessories: Vec<(u8, String)>,
+    /// What was ever `m1`, `m2`, … and `a1`, `a2`, …
+    known: [Vec<Arc<()>>; 2],
     /// Those that are there now: the slot, and the place in the list above.
     now: [Vec<(u8, usize)>; 2],
+    /// What the caller calls them itself, with the place in the list. One that is gone keeps its
+    /// alias when another one gets the same.
+    aliases: [Vec<(String, usize)>; 2],
 }
+
+/// The place of the models and of the accessories in the pairs above.
+const MODELS: usize = 0;
+const ACCESSORIES: usize = 1;
 
 /// More would not help a caller to choose.
 const CANDIDATES: usize = 20;
@@ -49,23 +54,90 @@ impl Handles {
     pub fn sync(&mut self, doc: &Document) {
         self.now = Default::default();
         for (m, edit) in doc.pmm.models.iter().zip(&doc.edit.models) {
-            let mut known = self.models.iter();
-            let known = known.position(|id| Arc::ptr_eq(id, edit.identity()));
-            let i = known.unwrap_or(self.models.len());
-            if known.is_none() {
-                self.models.push(edit.identity().clone());
-            }
-            self.now[0].push((m.slot, i));
+            self.name(MODELS, m.slot, edit.identity());
         }
         for a in &doc.pmm.accessories {
-            let is = (a.slot, a.path.text.clone());
-            let known = self.accessories.iter().position(|was| *was == is);
-            let i = known.unwrap_or(self.accessories.len());
-            if known.is_none() {
-                self.accessories.push(is);
+            if let Some(identity) = doc.accessory_identity(a.slot) {
+                self.name(ACCESSORIES, a.slot, identity);
             }
-            self.now[1].push((a.slot, i));
         }
+    }
+
+    fn name(&mut self, list: usize, slot: u8, identity: &Arc<()>) {
+        let known = &mut self.known[list];
+        let place = known.iter().position(|id| Arc::ptr_eq(id, identity));
+        let place = place.unwrap_or_else(|| {
+            known.push(identity.clone());
+            known.len() - 1
+        });
+        self.now[list].push((slot, place));
+    }
+
+    /// The model that was just loaded into `slot` of `doc`, by its ID and from now on by `alias`.
+    pub fn add_model(
+        &mut self,
+        doc: &Document,
+        slot: u8,
+        alias: Option<&str>,
+    ) -> Result<String, Fail> {
+        self.sync(doc);
+        let others = doc.pmm.models.iter().filter(|m| m.slot != slot);
+        let names = others.map(|m| m.name.text.as_str());
+        self.call(MODELS, slot, alias, names)?;
+        Ok(self.model(slot).unwrap_or_default())
+    }
+
+    /// The same for an accessory.
+    pub fn add_accessory(
+        &mut self,
+        doc: &Document,
+        slot: u8,
+        alias: Option<&str>,
+    ) -> Result<String, Fail> {
+        self.sync(doc);
+        let others = doc.pmm.accessories.iter().filter(|a| a.slot != slot);
+        let names = others.map(|a| a.name.text.as_str());
+        self.call(ACCESSORIES, slot, alias, names)?;
+        Ok(self.accessory(slot).unwrap_or_default())
+    }
+
+    /// Calls the one in `slot` `alias`. A name that means another one that is there is refused.
+    fn call<'a>(
+        &mut self,
+        list: usize,
+        slot: u8,
+        alias: Option<&str>,
+        mut names: impl Iterator<Item = &'a str>,
+    ) -> Result<(), Fail> {
+        let Some(alias) = alias else {
+            return Ok(());
+        };
+        if alias.is_empty() {
+            return Err(fail(Code::BadArgs, "as", "空の別名は使えません"));
+        }
+        let refused = |message| {
+            let mut e = fail(Code::BadArgs, "as", message);
+            *e = e.got(&json!(alias));
+            Err(e)
+        };
+        let number = alias.strip_prefix(['m', 'a']).unwrap_or_default();
+        if alias == "camera" || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+            return refused("m1、a1 の形と camera は、別名に使えません");
+        }
+        if !self.called(list, alias).is_empty() || names.any(|name| name == alias) {
+            return refused("この名前で呼ばれているものが、もうあります");
+        }
+        let now = self.now[list].iter().find(|(s, _)| *s == slot);
+        let place = now.map(|(_, i)| (alias.to_owned(), *i));
+        self.aliases[list].extend(place);
+        Ok(())
+    }
+
+    /// The slots of those that the caller calls `alias` and that are there.
+    fn called(&self, list: usize, alias: &str) -> Vec<u8> {
+        let so = |place| (self.aliases[list].iter()).any(|(a, i)| a == alias && *i == place);
+        let now = self.now[list].iter().filter(|(_, i)| so(*i));
+        now.map(|(slot, _)| *slot).collect()
     }
 
     fn number(&self, list: usize, slot: u8) -> Option<usize> {
@@ -74,11 +146,11 @@ impl Handles {
     }
 
     pub fn model(&self, slot: u8) -> Option<String> {
-        Some(format!("m{}", self.number(0, slot)?))
+        Some(format!("m{}", self.number(MODELS, slot)?))
     }
 
     pub fn accessory(&self, slot: u8) -> Option<String> {
-        Some(format!("a{}", self.number(1, slot)?))
+        Some(format!("a{}", self.number(ACCESSORIES, slot)?))
     }
 
     /// The index in `pmm.models` of `model`, or of the only model without one.
@@ -87,7 +159,7 @@ impl Handles {
         let all = models.iter().map(|m| (m.slot, m.name.text.as_str()));
         let id = |slot| self.model(slot).unwrap_or_default();
         match model {
-            Some(Model(name)) => find(all, name, id, "モデル"),
+            Some(Model(name)) => find(all, name, id, self.called(MODELS, name), "モデル"),
             None if models.len() == 1 => Ok(0),
             None => {
                 let (code, message) = match models.len() {
@@ -109,21 +181,24 @@ impl Handles {
         let all = doc.pmm.accessories.iter();
         let all = all.map(|a| (a.slot, a.name.text.as_str()));
         let id = |slot| self.accessory(slot).unwrap_or_default();
-        find(all, name, id, "アクセサリ")
+        find(all, name, id, self.called(ACCESSORIES, name), "アクセサリ")
     }
 }
 
-/// The position in `all` of the one with this id or name.
+/// The position in `all` of the one with this id, or of the only one with this name or in a slot
+/// of `called`.
 fn find<'a>(
     all: impl Iterator<Item = (u8, &'a str)> + Clone,
     name: &str,
     id: impl Fn(u8) -> String,
+    called: Vec<u8>,
     what: &str,
 ) -> Result<usize, Fail> {
     if let Some(i) = all.clone().position(|(slot, _)| id(slot) == name) {
         return Ok(i);
     }
-    let named = all.clone().enumerate().filter(|(_, (_, n))| *n == name);
+    let named = all.clone().enumerate();
+    let named = named.filter(|(_, (slot, n))| *n == name || called.contains(slot));
     let named: Vec<_> = named.map(|(i, (slot, _))| (i, id(slot))).collect();
     match &named[..] {
         [(i, _)] => Ok(*i),

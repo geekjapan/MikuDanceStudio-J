@@ -3,7 +3,7 @@
 //!
 //! An operation gets a [`View`], which has no way to change the scene.
 
-mod accessory;
+pub mod accessory;
 mod app;
 mod bone;
 mod camera;
@@ -15,7 +15,7 @@ mod morph;
 mod physics;
 mod pose;
 mod project;
-mod scene;
+pub mod scene;
 mod selection;
 mod track;
 
@@ -201,7 +201,11 @@ impl<'a> View<'a> {
         blocked.extend(self.access.take_refused().into_iter().map(|r| r.path));
         let mut result = result?;
         if !blocked.is_empty() {
-            result["blocked"] = self.name_blocked(blocked);
+            let (named, cut) = name_blocked(blocked);
+            result["blocked"] = named;
+            if let Some(message) = cut {
+                self.warn("TRUNCATED", &message, Some("blocked".into()));
+            }
         }
         let warnings = self.warnings.take();
         if !warnings.is_empty() {
@@ -217,36 +221,6 @@ impl<'a> View<'a> {
         }
         self.room.set(left);
         Ok(result)
-    }
-
-    /// The first files, one of each folder before the second of any: a person allows folders.
-    fn name_blocked(&self, files: Vec<PathBuf>) -> Value {
-        let mut of_folder = HashMap::new();
-        let files = BTreeSet::from_iter(files).into_iter().map(|file| {
-            let count = of_folder.entry(file.parent().map(Path::to_owned));
-            let count = count.or_insert(0);
-            *count += 1;
-            (*count, file)
-        });
-        let files: BTreeSet<_> = files.collect();
-        let mut room = BLOCKED.1;
-        let named = files.iter().take(BLOCKED.0);
-        let named = named.map(|(_, file)| values::path(file));
-        let named = named.take_while(|name| {
-            let fits = size(name) < room;
-            room = room.saturating_sub(size(name));
-            fits
-        });
-        let named: Vec<_> = named.collect();
-        if named.len() < files.len() {
-            let message = format!(
-                "読まなかったファイルは全部で {} 件です。blocked は、そのうちの {} 件です",
-                files.len(),
-                named.len()
-            );
-            self.warn("TRUNCATED", &message, Some("blocked".into()));
-        }
-        named.into()
     }
 
     /// Names `files` in the `blocked` of this result.
@@ -414,14 +388,7 @@ impl<'a> View<'a> {
     }
 
     pub fn gpu(&self) -> Option<&'a Gpu> {
-        let gpu = self.gpu.get_or_init(|| {
-            let gpu = mds_render::Gpu::new().ok().flatten()?;
-            Some(Gpu {
-                name: gpu.adapter.clone(),
-                max_texture_size: gpu.device().limits().max_texture_dimension_2d,
-            })
-        });
-        gpu.as_ref()
+        gpu(self.gpu)
     }
 
     /// `Can`.
@@ -437,12 +404,58 @@ impl<'a> View<'a> {
 
     /// Where a file of the scene is, and whether it can be read.
     pub fn asset(&self, stored: &str) -> (PathBuf, bool) {
-        let path = crate::scene::resolve(self.editor.mme.dir(), stored);
-        // Without the `.` of `.\\name`.
-        let path: PathBuf = path.components().collect();
-        let found = mds_formats::path::is_file(&path);
-        (path, found)
+        asset(self.editor.mme.dir(), stored)
     }
+}
+
+/// Where a file of the scene in the folder `dir` is, and whether it can be read.
+pub fn asset(dir: &Path, stored: &str) -> (PathBuf, bool) {
+    let path = crate::scene::resolve(dir, stored);
+    // Without the `.` of `.\\name`.
+    let path: PathBuf = path.components().collect();
+    let found = mds_formats::path::is_file(&path);
+    (path, found)
+}
+
+pub fn gpu(cell: &OnceCell<Option<Gpu>>) -> Option<&Gpu> {
+    let gpu = cell.get_or_init(|| {
+        let gpu = mds_render::Gpu::new().ok().flatten()?;
+        Some(Gpu {
+            name: gpu.adapter.clone(),
+            max_texture_size: gpu.device().limits().max_texture_dimension_2d,
+        })
+    });
+    gpu.as_ref()
+}
+
+/// The first of `files`, one of each folder before the second of any: a person allows folders.
+/// With a message when that is not all of them.
+pub fn name_blocked(files: Vec<PathBuf>) -> (Value, Option<String>) {
+    let mut of_folder = HashMap::new();
+    let files = BTreeSet::from_iter(files).into_iter().map(|file| {
+        let count = of_folder.entry(file.parent().map(Path::to_owned));
+        let count = count.or_insert(0);
+        *count += 1;
+        (*count, file)
+    });
+    let files: BTreeSet<_> = files.collect();
+    let mut room = BLOCKED.1;
+    let named = files.iter().take(BLOCKED.0);
+    let named = named.map(|(_, file)| values::path(file));
+    let named = named.take_while(|name| {
+        let fits = size(name) < room;
+        room = room.saturating_sub(size(name));
+        fits
+    });
+    let named: Vec<_> = named.collect();
+    let cut = (named.len() < files.len()).then(|| {
+        format!(
+            "読まなかったファイルは全部で {} 件です。blocked は、そのうちの {} 件です",
+            files.len(),
+            named.len()
+        )
+    });
+    (named.into(), cut)
 }
 
 macro_rules! shared {

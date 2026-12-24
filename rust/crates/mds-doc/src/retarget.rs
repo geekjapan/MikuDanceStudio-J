@@ -17,6 +17,7 @@ use crate::value::Value;
 use crate::{not, refresh, Command, Document, Error, OutsideParent};
 use mds_formats::key_pool::KeyPool;
 use mds_formats::pmm;
+use mds_media::background::Viewport;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -292,6 +293,12 @@ impl Bench {
     /// The slots of the models that the steps so far took to be there from before the edit.
     pub fn named(&self) -> Vec<u8> {
         self.named.iter().copied().collect()
+    }
+
+    /// Fits the backgrounds that the next steps load to `viewport`, unless the person has a window
+    /// to fit them to.
+    pub fn fit_media(&mut self, viewport: Viewport) {
+        self.doc.edit.viewport.get_or_insert(viewport);
     }
 
     fn name(&mut self, slot: u8) {

@@ -1,17 +1,21 @@
 //! `scene.get`.
 
 use super::{
-    at_frame, broken_track, differs, has_key, keys, op, parts, shared, Fail, Op, Reading, View,
+    asset, at_frame, broken_track, differs, has_key, keys, op, parts, shared, Fail, Op, Reading,
+    View,
 };
 use crate::agent::values::{self, real, reals, shadow_range};
 use crate::audio;
+use crate::editor::Editor;
 use crate::ui::{mocap, physics, view as display_options};
 use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::spec::Frame;
+use mds_doc::Document;
 use mds_formats::pmm::Background;
 use mds_media::movie::Movie;
 use mds_media::picture;
+use mds_media::wav::Wave;
 use mds_render::scene::{light_at, stage_at};
 use mds_render::Light;
 use mds_scene::track::evaluate_self_shadow;
@@ -59,15 +63,14 @@ impl Reading for SceneGet {
         for (name, form) in [
             ("LightValue", "{color:[real,real,real], direction:Vec3}"),
             ("ShadowValue", "{mode:off|mode1|mode2, range:real}"),
-            ("Backdrop", "{file:str, visible:bool, missing:bool, size:[int,int]|null, scale:real, offset:[int,int]}"),
-            ("BackgroundState", "{movie:Backdrop|null, picture:Backdrop|null, black:bool, screen_capture:off|full|crop_4_3|background_movie}"),
-            ("AudioState", "{file:str|null, missing:bool, seconds:real|null, channels:int|null, sample_rate:int|null, bits:int|null, muted:bool, play_on_seek:bool, volume:int}"),
             ("DisplayState", "{information:bool, coordinate_axis:bool, ground_shadow:bool, ground_shadow_brightness:real, ground_shadow_transparent:bool, self_shadow:bool, outline_color:Color, fps_limit:real|\"unlimited\", transparent_models:bool, hide_models:bool, wireframe:bool, antialias:bool, mipmap:bool, low_power:bool, rigid_bodies:bool}"),
             ("PlaybackState", "{playing:bool, frame:int, start_frame:int, stop_frame:int, end_frame:int, from_current:bool, stop_at_playhead:bool, loop:bool} — end_frame は stop_frame が 0 のときの終わりも入れた値"),
             ("MocapState", "{running:bool, tracking:bool, source:virtual|device|null, model:Model|null, recording:null|{state:waiting|countdown|recording, samples:int}, mirror:bool, reset_lost_bones:bool, show_performer:bool}"),
         ] {
             types.insert(name, form.into());
         }
+        background_types(types);
+        audio_type(types);
     }
 
     fn read(self, view: &View) -> Result<Value, Fail> {
@@ -77,8 +80,10 @@ impl Reading for SceneGet {
             let (key, value) = match part {
                 ScenePart::Light => ("light", light(view, frame)?),
                 ScenePart::Shadow => ("shadow", shadow(view, frame)?),
-                ScenePart::Background => ("background", background(view)),
-                ScenePart::Audio => ("audio", audio_state(view)),
+                ScenePart::Background => {
+                    ("background", background(view.doc(), view.editor.mme.dir()))
+                }
+                ScenePart::Audio => ("audio", audio(view)),
                 ScenePart::Display => ("display", display(view)),
                 ScenePart::Playback => ("playback", playback(view)),
                 ScenePart::Mocap => ("mocap", mocap_state(view)),
@@ -140,15 +145,25 @@ fn shadow(view: &View, frame: u32) -> Result<Value, Fail> {
     Ok(out)
 }
 
-fn background(view: &View) -> Value {
-    let p = &view.doc().pmm;
+pub fn background_types(types: &mut Types) {
+    types.insert(
+        "Backdrop",
+        "{file:str, visible:bool, missing:bool, size:[int,int]|null, scale:real, offset:[int,int]}"
+            .into(),
+    );
+    types.insert("BackgroundState", "{movie:Backdrop|null, picture:Backdrop|null, black:bool, screen_capture:off|full|crop_4_3|background_movie}".into());
+}
+
+/// `BackgroundState` of the scene in the folder `dir`.
+pub fn background(doc: &Document, dir: &Path) -> Value {
+    let p = &doc.pmm;
     json!({
-        "movie": backdrop(view, &p.avi, |path| {
+        "movie": backdrop(dir, &p.avi, |path| {
             let movie = Movie::open_path(path).ok()?;
             let info = movie.info();
             Some([info.width, info.height])
         }),
-        "picture": backdrop(view, &p.picture, |path| {
+        "picture": backdrop(dir, &p.picture, |path| {
             let picture = picture::decode(&mds_formats::path::read(path).ok()?).ok()?;
             Some([picture.width as i32, picture.height as i32])
         }),
@@ -163,11 +178,11 @@ fn background(view: &View) -> Value {
 }
 
 /// `Backdrop`, `null` without a file.
-fn backdrop(view: &View, b: &Background, size: fn(&Path) -> Option<[i32; 2]>) -> Value {
+fn backdrop(dir: &Path, b: &Background, size: fn(&Path) -> Option<[i32; 2]>) -> Value {
     if b.path.text.is_empty() {
         return Value::Null;
     }
-    let (path, found) = view.asset(&b.path.text);
+    let (path, found) = asset(dir, &b.path.text);
     json!({
         "file": values::path(&path),
         "visible": b.enabled != 0,
@@ -178,20 +193,58 @@ fn backdrop(view: &View, b: &Background, size: fn(&Path) -> Option<[i32; 2]>) ->
     })
 }
 
-fn audio_state(view: &View) -> Value {
-    let wave = view.editor.wave.as_ref();
+pub fn audio_type(types: &mut Types) {
+    types.insert("AudioState", "{file:str|null, missing:bool, seconds:real|null, channels:int|null, sample_rate:int|null, bits:int|null, muted:bool, play_on_seek:bool, volume:int}".into());
+}
+
+fn audio(view: &View) -> Value {
+    let wave = view.editor.wave.as_deref();
+    let sound = Sound::of(view.egui, view.editor);
+    let named = view.opened.source.wave.as_deref();
+    audio_state(view.doc(), view.editor.mme.dir(), named, wave, sound)
+}
+
+/// How the sound plays: what no document holds.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Sound {
+    pub muted: bool,
+    pub play_on_seek: bool,
+    pub volume: u8,
+}
+
+impl Sound {
+    pub fn of(egui: &egui::Context, editor: &Editor) -> Sound {
+        Sound {
+            muted: audio::muted(),
+            play_on_seek: audio::on_frame_move(),
+            volume: display_options::options(egui, editor).frame_normalization,
+        }
+    }
+
+    pub fn set(self, egui: &egui::Context, editor: &Editor) {
+        audio::set_muted(self.muted);
+        audio::set_on_frame_move(self.play_on_seek);
+        display_options::set_volume(egui, editor, self.volume);
+    }
+}
+
+/// `AudioState` of the scene in the folder `dir` with the sound `wave`. `named` is the one that the
+/// project was opened with, which the document forgets when it does not load.
+pub fn audio_state(
+    doc: &Document,
+    dir: &Path,
+    named: Option<&str>,
+    wave: Option<&Wave>,
+    sound: Sound,
+) -> Value {
     let format = wave.map(|w| &w.format);
-    let file = view
-        .opened
-        .source
-        .wave
-        .as_ref()
-        .map(|stored| view.asset(stored));
+    let now = Some(&doc.pmm.wave).filter(|w| w.enabled != 0);
+    let file = now.map(|w| w.path.text.as_str()).or(named);
+    let file = file.map(|stored| asset(dir, stored));
     let seconds = wave.map(|w| {
         let rate = w.format.avg_bytes_per_sec.max(1);
         w.pcm().len() as f32 / rate as f32
     });
-    let options = display_options::options(view.egui, view.editor);
     json!({
         "file": file.as_ref().map(|(path, _)| values::path(path)),
         "missing": file.is_some_and(|(_, found)| !found),
@@ -199,9 +252,9 @@ fn audio_state(view: &View) -> Value {
         "channels": format.map(|f| f.channels),
         "sample_rate": format.map(|f| f.samples_per_sec),
         "bits": format.map(|f| f.bits_per_sample),
-        "muted": audio::muted(),
-        "play_on_seek": audio::on_frame_move(),
-        "volume": options.frame_normalization,
+        "muted": sound.muted,
+        "play_on_seek": sound.play_on_seek,
+        "volume": sound.volume,
     })
 }
 

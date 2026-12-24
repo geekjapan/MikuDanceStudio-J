@@ -231,6 +231,15 @@ fn emm_objects(doc: &Document) -> Vec<Live> {
     objects
 }
 
+/// The effect in the file beside the object `stored` of the project in `dir`; empty without one.
+/// `app`: the folder of the program in place of that of the project.
+pub(crate) fn effect_beside(dir: &Path, stored: &str, app: Option<&Path>) -> String {
+    let object = crate::scene::effect_source(dir, stored, app);
+    emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
+        path::is_file(&effect_file(app.unwrap_or(dir), p))
+    })
+}
+
 /// An effect path as an EMM or the assignment stores it, on this system: `\` as the separator,
 /// relative to `dir`, with the case-insensitive lookup of Windows.
 pub fn effect_file(dir: &Path, stored: &str) -> PathBuf {
@@ -355,13 +364,7 @@ impl Mme {
     /// Gives `a` the effect in the file beside its object `l`, if there is one.
     fn assign_beside(&self, doc: &Document, l: &Live, a: &mut Assignment) {
         let app = self.diagnostic_dir.as_deref();
-        access_of(doc, l).enter(|| {
-            let object = crate::scene::effect_source(&self.dir, &l.path, app);
-            let effect = emm::effect_for_model(&object.to_string_lossy(), "", &|p| {
-                path::is_file(&effect_file(app.unwrap_or(&self.dir), p))
-            });
-            a.assign(-1, effect);
-        });
+        access_of(doc, l).enter(|| a.assign(-1, effect_beside(&self.dir, &l.path, app)));
     }
 
     /// The default effect from now on, set just now under the access in force.

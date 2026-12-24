@@ -655,28 +655,31 @@ fn every_setting_of_an_edit_is_counted_and_goes_back() {
     }
 }
 
-/// An accessory in the place of the one that the agent moved.
+/// An accessory in the place of the one that the agent moved, also when it is the same file.
 #[test]
 fn an_accessory_that_took_the_slot_is_left_alone_on_screen() {
-    let mut e = person_at(Person::Model);
-    let mut agent = e.connect();
-    let revision = e.revision();
-    e.transact(&mut agent, |tx| {
-        tx.here(Some(Target::Accessory(0)))?;
-        let moved = accessory(tx.doc(), 0, |a| a.position = [7.0; 3]);
-        run(tx, [moved])
-    })
-    .unwrap();
-    let (path, data) = ("C:\\b\\cube.x".into(), super::read("cube.x"));
-    apply(
-        &mut e,
-        [C::DeleteAccessory(0), C::LoadAccessory { path, data }],
-    );
-    let moved = accessory(&e.doc, 0, |a| a.position = [7.0; 3]);
-    apply(&mut e, [moved]);
-    let before = view(&e.doc);
-    assert_eq!(e.revert(&mut agent, revision), Ok(1));
-    assert_eq!(view(&e.doc), before);
+    for path in ["C:\\b\\cube.x", "C:\\a\\cube.x"] {
+        let mut e = person_at(Person::Model);
+        assert_eq!(e.doc.pmm.accessories[0].path.text, "C:\\a\\cube.x");
+        let mut agent = e.connect();
+        let revision = e.revision();
+        e.transact(&mut agent, |tx| {
+            tx.here(Some(Target::Accessory(0)))?;
+            let moved = accessory(tx.doc(), 0, |a| a.position = [7.0; 3]);
+            run(tx, [moved])
+        })
+        .unwrap();
+        let (path, data) = (path.into(), super::read("cube.x"));
+        apply(
+            &mut e,
+            [C::DeleteAccessory(0), C::LoadAccessory { path, data }],
+        );
+        let moved = accessory(&e.doc, 0, |a| a.position = [7.0; 3]);
+        apply(&mut e, [moved]);
+        let before = view(&e.doc);
+        assert_eq!(e.revert(&mut agent, revision), Ok(1));
+        assert_eq!(view(&e.doc), before);
+    }
 }
 
 /// Another accessory comes into the slot, seen between or not. Who has not read it does not move

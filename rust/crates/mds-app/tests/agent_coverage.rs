@@ -11,6 +11,7 @@ mod agent_cases;
 use agent_cases::{commands, extras, Case, Elsewhere, Extra, Scratch};
 use mds_agent::rpc::Verb;
 use mds_app::agent::{self, Grants, Session};
+use mds_app::audio;
 use mds_app::editor::Editor;
 use mds_app::ui::view;
 use mds_formats::path::Access;
@@ -207,6 +208,7 @@ fn state(session: &Session, dir: &Path) -> Vec<String> {
         format!("{} {}", physics.always_on_off, physics.settling()),
         format!("{} {:?}", physics.floor(), physics.body_poses()),
         format!("{:?}", view::options(egui, editor)),
+        format!("{} {}", audio::muted(), audio::on_frame_move()),
         format!("{:?}", mds_app::ui::mocap::state(egui)),
         format!("{:?}", files(dir)),
     ]

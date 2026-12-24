@@ -201,6 +201,22 @@ impl Document {
         }
     }
 
+    /// What tells the accessory in `slot` from every other one, also when it went and came back.
+    pub fn accessory_identity(&self, slot: u8) -> Option<&Arc<()>> {
+        self.edit.accessories.get(&slot)
+    }
+
+    /// Whether both have the same accessory in `slot`, whatever was edited in it since, or none.
+    pub fn same_accessory(&self, other: &Document, slot: u8) -> bool {
+        match (
+            self.accessory_identity(slot),
+            other.accessory_identity(slot),
+        ) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+
     /// The scopes that would have a key on a model that is not there, or on another one than the
     /// key was made for, if this document had `scopes` back from `then`.
     pub fn loose(&self, then: &Document, scopes: &[Scope]) -> Vec<Scope> {
@@ -233,8 +249,10 @@ impl Document {
             }
         };
         let models = slots(p.models.iter().chain(&q.models).map(|m| m.slot));
+        let accessories = slots(p.accessories.iter().chain(&q.accessories).map(|a| a.slot));
         // Another one may stand in the same slot and order.
-        let same = models.iter().all(|s| self.same_model(other, *s));
+        let same = models.iter().all(|s| self.same_model(other, *s))
+            && accessories.iter().all(|s| self.same_accessory(other, *s));
         compare(same && objects(p) == objects(q), Scope::Objects);
         for s in models {
             let same = matches!((model(p, s), model(q, s)), (Some(i), Some(j))
@@ -246,9 +264,10 @@ impl Document {
         compare(same_pool(&p.light, &q.light), Scope::Light);
         compare(same_pool(&p.self_shadow, &q.self_shadow), Scope::SelfShadow);
         compare(same_pool(&p.gravity, &q.gravity), Scope::Gravity);
-        for s in slots(p.accessories.iter().chain(&q.accessories).map(|a| a.slot)) {
+        for s in accessories {
             let same = matches!((accessory(p, s), accessory(q, s)), (Some(i), Some(j))
-                if same_accessory(&p.accessories[i], &q.accessories[j]));
+                if self.same_accessory(other, s)
+                    && same_accessory(&p.accessories[i], &q.accessories[j]));
             compare(same, Scope::Accessory(s));
         }
         compare(media(p) == media(q), Scope::Media);
@@ -279,6 +298,9 @@ impl Document {
                     };
                     let access = &mut self.edit.access;
                     access.take(Asset::Accessory(slot), &from.edit.access);
+                    if let Some(identity) = from.accessory_identity(slot) {
+                        self.edit.accessories.insert(slot, identity.clone());
+                    }
                     let list = &mut self.pmm.accessories;
                     let Some(old) = list.iter_mut().find(|a| a.slot == slot) else {
                         list.push(new);

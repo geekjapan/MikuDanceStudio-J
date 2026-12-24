@@ -659,7 +659,7 @@ fn a_session_without_its_project_takes_another() {
     assert_eq!(out[0]["models"].as_array().unwrap().len(), 3);
 }
 
-fn args(mode: &[&str], dir: &Path, more: &[&str]) -> Vec<String> {
+pub fn args(mode: &[&str], dir: &Path, more: &[&str]) -> Vec<String> {
     let dir = dir.to_str().unwrap();
     let roots = ["--read-root", dir, "--write-root", dir];
     let args = ["--agent"].iter().chain(mode).chain(&roots).chain(more);

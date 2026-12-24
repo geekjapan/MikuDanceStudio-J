@@ -10,12 +10,14 @@
 //! * [`Export`]: it writes files. It says beforehand which ones.
 
 mod history;
+mod load;
 mod project;
 #[cfg(test)]
 pub(super) mod trial;
 
 pub(super) const FAMILIES: &[&[Op]] = &[
     history::OPS,
+    load::OPS,
     project::OPS,
     #[cfg(test)]
     trial::OPS,
@@ -37,16 +39,13 @@ trait Step: Arg<Out = Self> + Sized + 'static {
     const NAME: &'static str;
     /// As in `docs/AGENT_CONTROL_OPERATIONS.md`.
     const RETURNS: &'static str;
+    const WHEN: When = When::Stopped;
     /// Adds the named types in `RETURNS`; [`shared!`](super::read::shared) adds those of
     /// [`mds_agent::spec`].
     fn outputs(_: &mut Types) {}
     fn step(self, draft: &mut Draft) -> Result<Value, Fail>;
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first such operations are those of AC-12")
-)]
 const fn step<T: Step>() -> Op {
     Op {
         name: T::NAME,
@@ -55,7 +54,7 @@ const fn step<T: Step>() -> Op {
         outputs: T::outputs,
         schema: T::schema,
         usage: |types| args::usage::<T>(T::NAME, types),
-        when: When::Stopped,
+        when: T::WHEN,
         prepare: |v, at, errors| {
             let args = args::read::<T>(T::NAME, v, at, errors)?;
             Some(Prepared::Step(Box::new(move |draft| args.step(draft))))

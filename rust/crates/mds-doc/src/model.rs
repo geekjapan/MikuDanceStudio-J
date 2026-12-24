@@ -746,6 +746,13 @@ fn vmd_ik(vmd: &mds_formats::vmd::Vmd, data: &[u8]) -> Option<Vec<DisplayClip>> 
     Some(clips)
 }
 
+/// The frames of the visibility and IK keys that a load of `data` into a model registers. They
+/// are not those of `vmd.ik` when the file has camera, light or self-shadow keys.
+pub fn vmd_display_frames(vmd: &mds_formats::vmd::Vmd, data: &[u8]) -> Vec<i32> {
+    let clips = vmd_ik(vmd, data).into_iter().flatten();
+    clips.map(|clip| clip.frame).collect()
+}
+
 /// `DeleteMarkedModelKeys` (VA 0x004A09E0): with any bone key marked, an
 /// undo entry whose records are `{i, previous, next}` of each marked bone
 /// key in index order, read through the links as the unlinks leave them.

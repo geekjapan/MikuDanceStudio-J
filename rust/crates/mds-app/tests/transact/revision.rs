@@ -231,6 +231,44 @@ fn an_agent_does_not_take_another_model_for_the_one_it_read() {
     }
 }
 
+/// Nor another accessory, although the person loaded the same file and it looks the same.
+#[test]
+fn an_agent_does_not_take_another_accessory_for_the_one_it_read() {
+    let load = || {
+        let (path, data) = ("C:\\a\\cube3.x".into(), read("cube.x"));
+        C::LoadAccessory { path, data }
+    };
+    let key = |tx: &mut Tx| {
+        tx.at(Target::Accessory(2), 40)?;
+        run(tx, [C::RegisterGlobalKeys(vec![G::Accessory(2)])])
+    };
+    let steps: [(Scope, Steps); 3] = [
+        (Scope::Accessory(2), key),
+        (Scope::Accessory(2), |tx| run(tx, [C::DeleteAccessory(2)])),
+        (Scope::Objects, |tx| {
+            run(tx, [C::SetAccessoryOrder(vec![1, 0, 2])])
+        }),
+    ];
+    for (n, (scope, steps)) in steps.into_iter().enumerate() {
+        let mut e = Person::Model.editor();
+        apply(&mut e, [load()]);
+        let mut agent = e.connect();
+        let seen = [Scope::Objects, Scope::Accessory(2), Scope::Effects];
+        e.saw(&mut agent, &seen);
+        let before = e.doc.save().unwrap();
+        apply(&mut e, [C::DeleteAccessory(2), load()]);
+        assert!(e.doc.save().unwrap() == before);
+        let r = e.transact(&mut agent, steps);
+        let Err(Refused::Conflict(scopes)) = r else {
+            panic!("{n}: {r:?}");
+        };
+        assert!(scopes.contains(&scope), "{n}: {scopes:?}");
+        assert!(e.doc.save().unwrap() == before, "{n}");
+        e.saw(&mut agent, &seen);
+        assert_eq!(e.transact(&mut agent, steps), Ok(()), "{n}");
+    }
+}
+
 #[test]
 fn a_way_back_that_would_take_a_key_of_someone_else_is_none() {
     // The agent touches the scope in the later edit only.

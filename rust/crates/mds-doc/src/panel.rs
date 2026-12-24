@@ -285,6 +285,7 @@ impl Document {
             .position(|a| a.slot == slot)
             .ok_or(not("no accessory in that slot"))?;
         let old = p.accessories.remove(at).order;
+        self.edit.accessories.remove(&slot);
         for a in &mut p.accessories {
             if a.order > old {
                 a.order -= 1;

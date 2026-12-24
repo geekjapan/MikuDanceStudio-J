@@ -251,15 +251,10 @@ impl Revisions {
     /// The accessories among `scopes` that are in `now` and were not there at the last look: what
     /// is on screen of them is new, and no value of the one before is there to compare it with.
     fn came(&self, scopes: &[Scope], now: &Document) -> Vec<u8> {
-        let of = |doc: &Document, slot| {
-            let mut accessories = doc.pmm.accessories.iter();
-            Some(accessories.find(|a| a.slot == slot)?.path.clone())
-        };
         let new = scopes.iter().filter_map(|scope| match (scope, &self.last) {
             (Scope::Accessory(slot), Some(last)) => {
-                let is = of(now, *slot);
-                let new = is.is_some() && is != of(&last.doc, *slot);
-                new.then_some(*slot)
+                let is = now.accessory_identity(*slot).is_some();
+                (is && !now.same_accessory(&last.doc, *slot)).then_some(*slot)
             }
             _ => None,
         });
@@ -556,7 +551,7 @@ impl Editor {
             let seen = r.clock;
             conn.reads(back.seen, seen);
             let frame = back.doc.pmm.timeline.current_frame.max(0) as u32;
-            self.settle(conn, back.doc, back.changes, back.mapping)?;
+            self.settle(conn, back.doc, back.changes, back.mapping, Vec::new())?;
             if !conn.dry_run {
                 self.took_back(gone.clone(), back.taken);
             }
@@ -571,7 +566,7 @@ impl Editor {
         if !mine.is_empty() {
             let now = Past::of(&back);
             let way = back.way_back(r, mine, &now, first.revision)?;
-            let built = Built::new(&back.doc, &way.doc, &way.changes, &back.dir);
+            let built = Built::new(&back.doc, &way.doc, &way.changes, &back.dir, Vec::new());
             let built = guarded(|| built)?;
             back.commit(way.doc, &way.changes, built, way.mapping)?;
             taken = way.taken;

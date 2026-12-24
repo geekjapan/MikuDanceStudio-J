@@ -6,11 +6,13 @@ use super::project::{choose, menu_in, Project, ANOTHER, FIT, LOCATE, MISMATCH, M
 use super::{fixtures, Rig};
 use mds_agent::rpc::Verb;
 use mds_app::agent::{Grants, Session};
+use mds_app::audio;
 use mds_app::editor::Editor;
 use mds_app::file::Prompt;
-use mds_app::ui::{file, Ctx};
-use mds_doc::Command;
+use mds_app::ui::{accessory_panel, background, file, model_panel, view, Ctx};
+use mds_doc::{Command, GlobalTrack, OutsideParent};
 use mds_formats::path::Access;
+use mds_formats::pmm::Pmm;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -334,4 +336,255 @@ fn unsaved_work_is_asked_for_as_in_the_window() {
             assert_eq!(answer["ok"], saved, "{answer}");
         }
     }
+}
+
+/// Files for the rows below, beside `swing600.pmm`.
+const LOADS: [&str; 13] = [
+    "swing600.pmm",
+    "chain8.pmd",
+    "chain8.pmx",
+    "chain8_ik.pmx",
+    "morph4.pmx",
+    "swing600.vmd",
+    "script/expected/camera/camera.vmd",
+    "accessory/cube.x",
+    "accessory/placed.vac",
+    "golden2/cube.bmp",
+    "media/wav/pcm16_mono_11025.wav",
+    "../../../rust/crates/mds-media/tests/fixtures/bgmovie/raw24_topdown.avi",
+    "../../../rust/crates/mds-media/tests/fixtures/bgmovie/picture.jpg",
+];
+
+/// What a row leaves in the scene, line by line, without where the person stands: a load of the
+/// window goes to its mode, selects what it loaded and marks its keys, and an edit must not.
+fn scene(editor: &Editor) -> Vec<String> {
+    let mut doc = editor.doc.clone();
+    let p = &mut doc.pmm;
+    (p.selected_model_slot, p.selected_accessory_slot) = (0, 0);
+    (p.settings.options[0], p.timeline.edit_mode) = (0, 0);
+    let text = format!("{:#?}", Pmm::read(&doc.save().unwrap()).unwrap());
+    // The marks of the keys of a model, and of those of the scene.
+    let mark = |line: &str| {
+        ["allocated:", "selected:"]
+            .iter()
+            .any(|m| line.starts_with(m))
+    };
+    let lines = text.lines().filter(|line| !mark(line.trim_start()));
+    let mut lines: Vec<_> = lines.map(str::to_owned).collect();
+    lines.push(format!("{:?} {}", editor.wave.is_some(), editor.modified));
+    lines.push(String::from_utf8_lossy(&editor.mme.save_emm(&doc)).into_owned());
+    lines
+}
+
+fn same_scene(rig: &mut Rig, session: &Session, name: &str) {
+    rig.editor.pump(0).unwrap();
+    let (window, agent) = (scene(&rig.editor), scene(session.scene().unwrap().0));
+    let differ = window.iter().zip(&agent).enumerate();
+    let differ: Vec<_> = differ.filter(|(_, (a, b))| a != b).take(20).collect();
+    assert!(
+        differ.is_empty() && window.len() == agent.len(),
+        "{name}: {differ:#?}"
+    );
+}
+
+#[test]
+fn a_load_is_that_of_the_window() {
+    let files = copies(&LOADS);
+    let there = |name: &str| files.0.join(name);
+    type Row<'a> = (&'a str, &'a str, Value);
+    let load = |op: &str, name: &str| json!({ "op": op, "path": there(name) });
+    let back = |kind: &str, name: &str| json!({ "op": "background.set", kind: there(name) });
+    let motion = |name: &str, model: &str| json!({ "op": "motion.load", "path": there(name), "model": model });
+    let rows: [Row; 15] = [
+        ("drop:pmd", "chain8.pmd", load("model.load", "chain8.pmd")),
+        ("drop:pmx", "morph4.pmx", load("model.load", "morph4.pmx")),
+        ("ctl:435", "morph4.pmx", load("model.load", "morph4.pmx")),
+        ("menu:209", "swing600.vmd", motion("swing600.vmd", "m1")),
+        ("drop:vmd", "swing600.vmd", motion("swing600.vmd", "m1")),
+        ("menu:209", "camera.vmd", motion("camera.vmd", "camera")),
+        ("drop:vmd", "camera.vmd", motion("camera.vmd", "camera")),
+        ("drop:x", "cube.x", load("accessory.load", "cube.x")),
+        ("ctl:472", "cube.x", load("accessory.load", "cube.x")),
+        (
+            "drop:vac",
+            "placed.vac",
+            load("accessory.load", "placed.vac"),
+        ),
+        ("drop:bmp", "cube.bmp", back("picture", "cube.bmp")),
+        ("menu:232", "cube.bmp", back("picture", "cube.bmp")),
+        ("drop:jpg", "picture.jpg", back("picture", "picture.jpg")),
+        (
+            "drop:avi",
+            "raw24_topdown.avi",
+            back("movie", "raw24_topdown.avi"),
+        ),
+        (
+            "menu:213",
+            "raw24_topdown.avi",
+            back("movie", "raw24_topdown.avi"),
+        ),
+    ];
+    for person in PERSONS {
+        for (row, name, op) in &rows {
+            let (mut rig, mut session) = twins(&there("swing600.pmm"), person);
+            let size = &rig.editor.doc.pmm.settings;
+            let size = [0, 0, size.render_width, size.render_height];
+            rig.editor.doc.edit.viewport = Some(mds_app::viewport::media_viewport(size));
+            let slot = rig.editor.doc.pmm.models[0].slot;
+            let to = match *name {
+                "camera.vmd" => Command::SelectCameraMode,
+                _ => Command::SelectModel(slot),
+            };
+            rig.editor.apply(to).unwrap();
+            let path = there(name);
+            match *row {
+                "ctl:435" => {
+                    let data = fs::read(&path).unwrap();
+                    rig.with(|c| model_panel::load(c, &path.to_string_lossy(), data))
+                }
+                "ctl:472" => {
+                    let stored = path.to_string_lossy().replace('/', "\\");
+                    rig.with(|c| accessory_panel::load_file(c, &stored, &path))
+                }
+                "menu:213" => rig.with(|c| background::load_movie_path(c, &path)),
+                "menu:232" => rig.with(|c| background::load_picture_path(c, &path)),
+                "menu:209" => {
+                    file::answer(Some(path));
+                    rig.run(row)
+                }
+                _ => {
+                    rig.with(|c| file::drop_files(c, &[path]));
+                    assert_eq!(rig.status, "", "{row}");
+                    Ok(())
+                }
+            }
+            .unwrap();
+            done(&mut session, Verb::Edit, op.clone());
+            same_scene(&mut rig, &session, &format!("{row} {name} {person:?}"));
+        }
+    }
+}
+
+/// The rows without a file, one after the other in one scene with something on everything.
+#[test]
+fn a_switch_and_a_delete_are_those_of_the_window() {
+    let files = copies(&LOADS);
+    let there = |name: &str| files.0.join(name);
+    let path = there("ready.pmm");
+    let mut editor = Editor::open(&there("swing600.pmm")).unwrap();
+    editor.doc.edit.viewport = Some(mds_app::viewport::media_viewport([0, 0, 640, 360]));
+    let mut ready = Rig::new(editor);
+    ready.with(|c| {
+        let loads = ["cube.x", "cube.x", "cube.bmp", "raw24_topdown.avi"];
+        file::drop_files(c, &loads.map(there));
+    });
+    assert_eq!(ready.status, "");
+    let slots: Vec<_> = ready.editor.doc.pmm.models.iter().map(|m| m.slot).collect();
+    for command in [
+        Command::SetAccessoryParentModel(Some(slots[0])),
+        Command::SetCameraParentModel(Some(slots[0])),
+        Command::RegisterGlobalKeys(vec![GlobalTrack::Camera, GlobalTrack::Accessory(1)]),
+        Command::SelectModel(slots[1]),
+        Command::RegisterOutsideParents(vec![
+            OutsideParent::None,
+            OutsideParent::Bone {
+                model: slots[0],
+                bone: 1,
+            },
+        ]),
+    ] {
+        ready.editor.apply(command).unwrap();
+    }
+    ready.editor.save_as(&path).unwrap();
+
+    let back = |name: &str, value: Value| json!({ "op": "background.set", name: value });
+    let rows = [
+        ("menu:216", back("movie_visible", json!(false))),
+        ("menu:233", back("picture_visible", json!(false))),
+        ("menu:216", back("movie_visible", json!(true))),
+        ("menu:233", back("picture_visible", json!(true))),
+        ("menu:282", back("black", json!(true))),
+        ("key:B", back("black", json!(false))),
+        ("menu:244", back("screen_capture", json!("full"))),
+        ("menu:245", back("screen_capture", json!("crop_4_3"))),
+        (
+            "menu:246",
+            back("screen_capture", json!("background_movie")),
+        ),
+        ("menu:243", back("screen_capture", json!("off"))),
+        (
+            "ctl:473",
+            json!({ "op": "accessory.delete", "accessory": "a2" }),
+        ),
+        ("ctl:437", json!({ "op": "model.delete", "model": "m1" })),
+    ];
+    for person in PERSONS {
+        let (mut rig, mut session) = twins(&path, person);
+        for (row, op) in &rows {
+            if let ("ctl:473", pmm) = (*row, &rig.editor.doc.pmm) {
+                let slot = pmm.accessories[1].slot;
+                rig.editor.apply(Command::SelectAccessory(slot)).unwrap();
+            }
+            // Without a context, its question is answered with OK.
+            run(&mut rig.editor, row).unwrap();
+            done(&mut session, Verb::Edit, op.clone());
+            same_scene(&mut rig, &session, &format!("{row} {op} {person:?}"));
+        }
+    }
+}
+
+/// The sound of the window and that of the agent are one in a test, so they take turns.
+#[test]
+fn the_sound_is_that_of_the_window() {
+    let files = copies(&LOADS);
+    let wave = files.0.join("pcm16_mono_11025.wav");
+    let start = || {
+        audio::set_muted(false);
+        audio::set_on_frame_move(false);
+        twins(&files.0.join("swing600.pmm"), &[])
+    };
+    let now = || (audio::muted(), audio::on_frame_move());
+    for (row, op) in [
+        ("menu:206", json!({ "path": wave })),
+        ("drop:wav", json!({ "path": wave })),
+        ("menu:284", json!({ "play_on_seek": true })),
+        ("menu:297", json!({ "muted": true })),
+        ("ctl:534", json!({ "volume": 30 })),
+    ] {
+        let (mut rig, _) = start();
+        match row {
+            "drop:wav" => rig.with(|c| file::drop_files(c, std::slice::from_ref(&wave))),
+            // The slider stands at 100 less the volume.
+            "ctl:534" => rig.with(|c| view::set_frame_volume(c, 70)).unwrap(),
+            _ => {
+                file::answer(Some(wave.clone()));
+                rig.run(row).unwrap();
+            }
+        }
+        let window = now();
+        let (_, mut session) = start();
+        let mut set = json!({ "op": "audio.set" });
+        for (name, value) in op.as_object().unwrap() {
+            set[name] = value.clone();
+        }
+        done(&mut session, Verb::Edit, set);
+        assert_eq!(now(), window, "{row}");
+        assert_eq!(
+            window != (false, false),
+            row.starts_with("menu:2") && row != "menu:206"
+        );
+        same_scene(&mut rig, &session, row);
+        let samples = |e: &Editor| e.wave.as_ref().map(|w| w.format.samples_per_sec);
+        let agent = samples(session.scene().unwrap().0);
+        assert_eq!(samples(&rig.editor), agent, "{row}");
+        let volume = |egui: &_, e: &Editor| view::options(egui, e).frame_normalization;
+        let (editor, egui) = session.scene().unwrap();
+        let agent = volume(egui, editor);
+        assert_eq!(volume(&rig.egui, &rig.editor), agent, "{row}");
+        assert_eq!(agent, if row == "ctl:534" { 30 } else { 100 });
+        let reads = json!({ "reads": [{ "op": "scene.get", "parts": ["audio"] }] });
+        let told = session.call(Verb::Read, &reads);
+        assert_eq!(told["results"][0]["audio"]["volume"], agent, "{told}");
+    }
+    let _ = start();
 }

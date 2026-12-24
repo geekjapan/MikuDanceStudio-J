@@ -141,7 +141,7 @@ pub mod vmd_save;
 pub use accessory::vac_mesh_name;
 pub use fit_model::ProjectModel;
 pub use global::{GlobalClipboard, GlobalTrack};
-pub use model::ModelClipboard;
+pub use model::{vmd_display_frames, ModelClipboard};
 pub use panel::{ModelFlag, ViewOption};
 pub use pmd_edit::{EnglishName, EnglishNames};
 
@@ -150,6 +150,7 @@ use mds_formats::pmd::Pmd;
 use mds_formats::pmm::Pmm;
 use mds_formats::pmx::Pmx;
 use model::{ModelEdit, Skeleton};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -185,6 +186,13 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// Whether there is no room for another key.
+    pub fn is_full(&self) -> bool {
+        matches!(self, Error::Edit(mds_edit::Error::Full { .. }))
+    }
+}
 
 impl From<mds_edit::Error> for Error {
     fn from(e: mds_edit::Error) -> Self {
@@ -960,12 +968,19 @@ pub struct EditState {
     pub access: AssetAccess,
     /// The last [`ModelEdit::visit`] given.
     pub(crate) visits: u64,
+    /// By slot, what [`ModelEdit::identity`] is for a model.
+    pub(crate) accessories: BTreeMap<u8, Arc<()>>,
 }
 
 impl EditState {
     fn next_visit(&mut self) -> u64 {
         self.visits += 1;
         self.visits
+    }
+
+    fn loaded_accessory(&mut self, slot: u8) {
+        self.access.loaded(Asset::Accessory(slot));
+        self.accessories.insert(slot, Arc::default());
     }
 
     /// The check boxes as the application starts: "auto interpolation"
@@ -1113,6 +1128,9 @@ impl Document {
             models: pmm.models.iter().map(|_| ModelEdit::default()).collect(),
             self_shadow_mode: shadow_mode_at(&pmm),
             access: AssetAccess::opened(),
+            accessories: (pmm.accessories.iter())
+                .map(|a| (a.slot, Arc::default()))
+                .collect(),
             ..EditState::startup()
         };
         Ok(Document {
@@ -1543,7 +1561,7 @@ impl Document {
             }
             Command::LoadAccessory { path, data } => {
                 let slot = accessory::load(&mut self.pmm, &path, &data)?;
-                self.edit.access.loaded(Asset::Accessory(slot));
+                self.edit.loaded_accessory(slot);
             }
             Command::LoadVac {
                 path,
@@ -1552,7 +1570,7 @@ impl Document {
                 mesh,
             } => {
                 let slot = accessory::load_vac(&mut self.pmm, &path, &vac, &mesh_path, &mesh)?;
-                self.edit.access.loaded(Asset::Accessory(slot));
+                self.edit.loaded_accessory(slot);
             }
             Command::LoadWave { path, data } => {
                 accessory::load_wave(&mut self.pmm, &path, &data);

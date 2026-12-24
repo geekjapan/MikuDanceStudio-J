@@ -1,7 +1,8 @@
 //! What the operations of one `edit` work on, and how several of them run as one.
 
 use super::handles::{fail, Handles, Names};
-use super::read::Source;
+use super::read::scene::Sound;
+use super::read::{gpu, name_blocked, size, Gpu, Source};
 use super::Fail;
 use crate::editor::Editor;
 use crate::revision::Conn;
@@ -11,22 +12,84 @@ use mds_doc::scope::Scope;
 use mds_doc::value::Value as Shown;
 use mds_doc::Document;
 use mds_formats::path::Access;
+use mds_media::wav::Wave;
 use serde_json::{json, Value};
+use std::cell::OnceCell;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The scene as the steps so far left it. Nothing of it is in the editor before the last one.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the first operations on it are those of AC-12")
-)]
-pub struct Draft<'a, 'd> {
+pub struct Draft<'a, 'd, 'b> {
     pub tx: &'a mut Tx<'d>,
     pub handles: &'a mut Handles,
+    pub beside: &'a mut Beside<'b>,
     pub warnings: Vec<Value>,
+    /// What this step was not allowed to read, so far.
+    blocked: Vec<PathBuf>,
+}
+
+/// What the steps of one edit know and set besides the document.
+pub struct Beside<'a> {
+    access: &'a Access,
+    gpu: &'a OnceCell<Option<Gpu>>,
+    /// The sound that the project was opened with.
+    pub named_wave: Option<&'a str>,
+    /// The sound of the scene. The edit loads it again when it is done.
+    pub wave: Option<Arc<Wave>>,
+    /// Holds from the end of the edit on.
+    pub sound: Sound,
+    /// The characters that the lists of names of all steps may still fill.
+    room: usize,
+}
+
+/// Of the 40,000 characters of an answer.
+const NAMES: usize = 20_000;
+
+impl Beside<'_> {
+    pub fn gpu(&self) -> Option<&Gpu> {
+        gpu(self.gpu)
+    }
+}
+
+impl Draft<'_, '_, '_> {
+    pub fn warn(&mut self, code: &str, message: &str, at: Option<&str>) {
+        let at = at.map(Into::into);
+        self.warnings.push(warning(code, message, at));
+    }
+
+    /// The files that this step was not allowed to read so far.
+    pub fn blocked(&mut self) -> &[PathBuf] {
+        let refused = self.beside.access.take_refused();
+        self.blocked.extend(refused.into_iter().map(|r| r.path));
+        &self.blocked
+    }
+
+    /// `names` for the list `at` of the result, as many as the answer has room for.
+    pub fn list(&mut self, at: &str, names: Vec<String>) -> Value {
+        let room = &mut self.beside.room;
+        let shown = names.iter().take_while(|name| {
+            let length = size(&json!(name)) + 1;
+            let fits = length <= *room;
+            *room = if fits { *room - length } else { 0 };
+            fits
+        });
+        let shown = shown.count();
+        if shown < names.len() {
+            let message = format!(
+                "{at} は全部で {} 件です。先頭の {shown} 件です",
+                names.len()
+            );
+            self.warn("TRUNCATED", &message, Some(at));
+        }
+        json!(names[..shown])
+    }
 }
 
 /// The editor, for an operation that is the only one of its edit.
 pub struct Stage<'a> {
     pub editor: &'a mut Editor,
+    pub egui: &'a egui::Context,
+    pub gpu: &'a OnceCell<Option<Gpu>>,
     pub conn: &'a mut Conn,
     /// Kept only when the edit is.
     pub handles: Handles,
@@ -61,23 +124,33 @@ pub fn warning(code: &str, message: &str, at: Option<String>) -> Value {
 pub type Step = Box<dyn FnOnce(&mut Draft) -> Result<Value, Fail>>;
 
 /// Runs all of `steps`, or changes nothing and says which one failed, if it was one.
-pub fn steps(
-    editor: &mut Editor,
-    conn: &mut Conn,
-    handles: &mut Handles,
-    steps: Vec<Step>,
-) -> Result<Vec<Value>, (Option<usize>, Fail)> {
+pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<usize>, Fail)> {
     let mut failed = None;
-    let done = editor.transact(conn, |tx| {
+    let sound = Sound::of(stage.egui, stage.editor);
+    let named_wave = stage.sources.last().and_then(|(_, s)| s.wave.as_deref());
+    let mut beside = Beside {
+        access: stage.access,
+        gpu: stage.gpu,
+        named_wave,
+        wave: stage.editor.wave.clone(),
+        sound,
+        room: NAMES,
+    };
+    let handles = &mut stage.handles;
+    let done = stage.editor.transact(stage.conn, |tx| {
         let mut results = Vec::new();
         for (i, step) in steps.into_iter().enumerate() {
+            let before = beside.sound;
             let mut draft = Draft {
                 tx: &mut *tx,
                 handles: &mut *handles,
+                beside: &mut beside,
                 warnings: Vec::new(),
+                blocked: Vec::new(),
             };
             let done = step(&mut draft);
-            let mut warnings = draft.warnings;
+            draft.blocked();
+            let (mut warnings, blocked) = (draft.warnings, draft.blocked);
             let mut result = done.map_err(|e| {
                 failed = Some((Some(i), e));
                 String::new()
@@ -87,16 +160,25 @@ pub fn steps(
                 let message = format!("画面上の値 {lost} 個は、キーに登録しなかったので残りません");
                 warnings.push(warning("NOT_KEPT", &message, None));
             }
-            result["changed"] = tx.close()?.into();
+            if !blocked.is_empty() {
+                let (named, cut) = name_blocked(blocked);
+                result["blocked"] = named;
+                warnings.extend(cut.map(|m| warning("TRUNCATED", &m, Some("blocked".into()))));
+            }
+            result["changed"] = (tx.close()? || beside.sound != before).into();
             result["warnings"] = warnings.into();
             results.push(result);
         }
         Ok(results)
     });
-    done.map_err(|refused| match (refused, failed) {
+    let results = done.map_err(|refused| match (refused, failed) {
         (Refused::Failed(_), Some(failed)) => failed,
-        (refused, _) => (None, why(refused, editor, handles)),
-    })
+        (refused, _) => (None, stage.refused(refused)),
+    })?;
+    if beside.sound != sound && !stage.is_dry() {
+        beside.sound.set(stage.egui, stage.editor);
+    }
+    Ok(results)
 }
 
 /// Why nothing may be edited now.

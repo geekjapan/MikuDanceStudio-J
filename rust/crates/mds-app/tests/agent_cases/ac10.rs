@@ -228,7 +228,7 @@ pub const CASES: &[Case] = &[
 
 // ---- scenes that no fixture has -------------------------------------------------------------------
 
-fn pmx_text(name: &str, like: &Pmx) -> PmxText {
+pub fn pmx_text(name: &str, like: &Pmx) -> PmxText {
     let raw = match like.globals[0] {
         0 => name.encode_utf16().flat_map(u16::to_le_bytes).collect(),
         _ => name.as_bytes().to_vec(),

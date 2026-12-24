@@ -28,12 +28,16 @@ args! {
     }
 }
 
+pub fn value_type(types: &mut Types) {
+    types.insert("AccessoryValue", "{position:Vec3, rotation_deg:Vec3, scale:real, opacity:real, visible:bool, shadow:bool, parent:BoneAt|null}".into());
+}
+
 impl Reading for AccessoryList {
     const NAME: &'static str = "accessory.list";
     const RETURNS: &'static str = "{accessories:[{accessory:Acc, name:str, path:str, missing:bool, order:int, before_models:bool, additive:bool, at:{frame:Frame, keyed:bool, value:AccessoryValue}, current:AccessoryValue, unregistered:bool, keys:int}], next?:str}";
     fn outputs(types: &mut Types) {
         shared!(types: Acc Frame Vec3 BoneAt);
-        types.insert("AccessoryValue", "{position:Vec3, rotation_deg:Vec3, scale:real, opacity:real, visible:bool, shadow:bool, parent:BoneAt|null}".into());
+        value_type(types);
     }
 
     fn read(self, view: &View) -> Result<Value, Fail> {
@@ -43,14 +47,11 @@ impl Reading for AccessoryList {
         let mut order: Vec<usize> = (0..p.accessories.len()).collect();
         order.sort_by_key(|&i| p.accessories[i].order);
         if let Some(one) = &self.accessory {
-            let one = view
-                .opened
-                .handles
-                .find_accessory(doc, one)
-                .map_err(|mut e| {
-                    e.at = "accessory".into();
-                    e
-                })?;
+            let one = view.opened.handles.find_accessory(doc, one);
+            let one = one.map_err(|mut e| {
+                e.at = "accessory".into();
+                e
+            })?;
             order.retain(|&i| i == one);
         }
         let page = view.page(&order, self.limit, &self.cursor, |&i| {
@@ -59,6 +60,7 @@ impl Reading for AccessoryList {
                 evaluate_accessory(&a.keys, a.slot, f64::from(frame)).ok_or_else(broken_track)
             };
             let current = state(a.slot, &a.state);
+            let of = |a: &Accessory| value(a, view.bone_at(a.parent_model, a.parent_bone));
             let (path, found) = view.asset(&a.path.text);
             Ok(json!({
                 "accessory": view.accessory(a.slot),
@@ -68,8 +70,8 @@ impl Reading for AccessoryList {
                 "order": a.order,
                 "before_models": i32::from(a.order) < p.physics.accessory_render_order,
                 "additive": a.state.additive != 0,
-                "at": at_frame(frame, has_key(&a.keys, frame), value(view, &keyed(frame)?)),
-                "current": value(view, &current),
+                "at": at_frame(frame, has_key(&a.keys, frame), of(&keyed(frame)?)),
+                "current": of(&current),
                 "unregistered": is_other(&current, &keyed(now)?),
                 "keys": a.keys.track(0).count(),
             }))
@@ -82,7 +84,7 @@ impl Reading for AccessoryList {
     }
 }
 
-fn state(slot: u8, s: &AccessoryState) -> Accessory {
+pub fn state(slot: u8, s: &AccessoryState) -> Accessory {
     Accessory {
         slot,
         visible: s.opacity_visible & 1,
@@ -97,7 +99,7 @@ fn state(slot: u8, s: &AccessoryState) -> Accessory {
 }
 
 /// `AccessoryValue`.
-fn value(view: &View, a: &Accessory) -> Value {
+pub fn value(a: &Accessory, parent: Value) -> Value {
     json!({
         "position": reals(&a.position),
         "rotation_deg": camera::plain_degrees(a.rotation),
@@ -105,7 +107,7 @@ fn value(view: &View, a: &Accessory) -> Value {
         "opacity": real(a.opacity),
         "visible": a.visible != 0,
         "shadow": a.shadow_enabled != 0,
-        "parent": view.bone_at(a.parent_model, a.parent_bone),
+        "parent": parent,
     })
 }
 

@@ -86,8 +86,7 @@ struct Back {
 /// Whether the model or accessory that `value` is of is in both, and not another one in its slot.
 fn same_thing(a: &Document, b: &Document, value: Value) -> bool {
     if let Value::Accessory(slot) = value {
-        let of = |p| scope::accessory(p, slot).map(|i| &p.accessories[i].path);
-        return of(&a.pmm).is_some() && of(&a.pmm) == of(&b.pmm);
+        return scope::accessory(&a.pmm, slot).is_some() && a.same_accessory(b, slot);
     }
     let there = |slot| scope::model(&a.pmm, slot).is_some() && a.same_model(b, slot);
     value.model().is_none_or(there)
@@ -298,10 +297,8 @@ impl<'a> TakeBack<'a> {
                 Scope::Model(slot) if !then.same_model(now, slot) => {
                     scope::model(&now.pmm, slot).map(|_| Command::DeleteModel(slot))
                 }
-                Scope::Accessory(slot) => {
-                    let of = |p| scope::accessory(p, slot).map(|i| &p.accessories[i].path);
-                    let (is, was) = (of(&now.pmm), of(&then.pmm));
-                    (is.is_some() && is != was).then_some(Command::DeleteAccessory(slot))
+                Scope::Accessory(slot) if !then.same_accessory(now, slot) => {
+                    scope::accessory(&now.pmm, slot).map(|_| Command::DeleteAccessory(slot))
                 }
                 _ => None,
             };

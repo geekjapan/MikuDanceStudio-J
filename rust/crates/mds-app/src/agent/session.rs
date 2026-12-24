@@ -659,21 +659,27 @@ impl Scene {
         if cancelled.get() {
             return Ok(None);
         }
-        let mut results = Vec::new();
+        let (mut results, mut failed) = (Vec::new(), None);
         for (i, op) in made.into_iter().enumerate() {
-            let done = guarded(|| export::write(op, &mut self.editor, &self.writing, jobs));
+            self.conn.ops = find(&steps[i].op).map(|op| op.name).into_iter().collect();
+            let (editor, conn) = (&mut self.editor, &mut self.conn);
+            let done = guarded(|| export::write(op, editor, conn, &self.writing, jobs));
             match done.and_then(|done| done) {
                 Ok(result) => results.push(result),
                 Err(e) => {
                     let mut errors = Errors::default();
                     errors.add(&At::Root, || placed(*e, Verb::Export, i, &steps[i].op));
-                    let mut answer = errors.to_json();
-                    // The files of the ones before stay.
-                    answer["applied"] = (!results.is_empty()).into();
-                    answer["results"] = results.into();
-                    return Ok(Some(answer));
+                    failed = Some(errors.to_json());
+                    break;
                 }
             }
+        }
+        self.look();
+        if let Some(mut answer) = failed {
+            // The files of the ones before stay.
+            answer["applied"] = (!results.is_empty()).into();
+            answer["results"] = results.into();
+            return Ok(Some(answer));
         }
         Ok(Some(
             json!({ "ok": true, "applied": true, "base": self.opened.base, "results": results }),
@@ -894,7 +900,8 @@ mod tests {
 
     #[test]
     fn help_leaves_out_the_forms_that_do_not_fit() {
-        let look = json!({ "search": "a" });
+        // A word of a few operations: the names of all of them alone fill the room below.
+        let look = json!({ "search": "bone" });
         let whole = help(&look, usize::MAX).unwrap();
         assert!(whole.get("warnings").is_none());
         let some = help(&look, 6000).unwrap();
@@ -1199,6 +1206,73 @@ mod tests {
         assert_eq!(answer["ok"], true, "{answer}");
         assert!(there("mark2") && there("a") && there("b"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// To write a model is not to read what the person changed in it, whether that is refused then
+    /// or not.
+    #[test]
+    fn a_saved_model_is_not_read_by_that() {
+        let dir = std::env::temp_dir().join(format!("mds-agent-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut scene = Editor::empty();
+        scene.apply(Command::NewScene).unwrap();
+        scene.load_model(&fixture("chain8.pmd")).unwrap();
+        let session = &mut Session::over(scene, Access::default());
+        let rename = |by: &str| json!({ "op": "model.edit_file", "english": { "name": by } });
+        let person = |session: &mut Session| {
+            let command = Command::SetEnglishName {
+                name: mds_doc::EnglishName::Model,
+                text: "person".into(),
+            };
+            editor(session).apply(command).unwrap();
+        };
+        let name = |session: &mut Session| editor(session).doc.pmm.models[0].name_en.text.clone();
+        for (i, save) in [false, true].into_iter().enumerate() {
+            let ops = [rename(&format!("own {i}"))];
+            let read = base(session);
+            let own = edit(session, json!({ "ops": ops, "base": read }));
+            assert_eq!(own["ok"], true, "{own}");
+            person(session);
+            if save {
+                let ops = json!([{ "op": "model.save", "path": dir.join("a.pmd") }]);
+                let answer = session.call(Verb::Export, &json!({ "ops": ops }));
+                assert_eq!(answer["ok"], true, "{answer}");
+            }
+            // Nor with what was read before the person came.
+            for edited in [
+                json!({ "ops": [rename("agent")] }),
+                json!({ "ops": [rename("agent")], "base": own["base"] }),
+            ] {
+                let answer = edit(session, edited);
+                assert_eq!(answer["errors"][0]["code"], "CONFLICT", "{answer}");
+                assert_eq!(name(session), "person", "{save}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Also when it comes back beside a change of the person, after which it is not the scene of
+    /// back then as a whole.
+    #[test]
+    fn an_edit_of_a_file_that_comes_back_is_unsaved_again() {
+        let session = &mut session();
+        let unsaved = |session: &mut Session| {
+            let answer = session.call(Verb::Read, &json!({ "reads": [{ "op": "project.get" }] }));
+            answer["results"][0]["unsaved_model_files"].clone()
+        };
+        let back = |session: &mut Session, revision: &Value| {
+            let restore = json!({ "op": "history.restore", "revision": revision });
+            let answer = edit(session, json!({ "ops": [restore] }));
+            assert_eq!(answer["ok"], true, "{answer}");
+        };
+        let rename = json!({ "op": "model.edit_file", "model": "m2", "english": { "name": "x" } });
+        let edited = edit(session, json!({ "ops": [rename] }))["revision"].clone();
+        assert_eq!(unsaved(session), json!(["m2"]));
+        back(session, &json!(1));
+        assert_eq!(unsaved(session), json!([]));
+        editor(session).options.stop_frame = 90;
+        back(session, &edited);
+        assert_eq!(unsaved(session), json!(["m2"]));
     }
 
     /// Those that stand alone, a wrong verb and wrong arguments: all of it is told at once, before

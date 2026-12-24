@@ -4,6 +4,11 @@
 use mds_formats::pmd::{Joint, Rigid};
 use mds_formats::text::{decode_sjis, FixedSjis};
 
+/// The truncated pi (`3.141592f`) that the edits of the dialog show degrees with, and that it reads
+/// the y angle limits of a joint with.
+#[allow(clippy::approx_constant)]
+pub(crate) const PI_SHORT: f32 = 3.141592;
+
 /// Both lists, bone-relative like in a PMD ([`mds_doc::ModelFile::physics_records`]).
 pub(crate) type Records = (Vec<Rigid>, Vec<Joint>);
 /// The row of the model file behind each record, for what only a PMX holds. Added records have

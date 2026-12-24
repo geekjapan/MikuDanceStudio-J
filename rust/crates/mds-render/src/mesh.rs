@@ -226,16 +226,27 @@ impl Mesh {
     /// The files that the materials name and [`Mesh::load_textures`] got no picture from. A shared
     /// toon is not among them: the built-in one stands for it.
     pub fn missing_textures(&self) -> BTreeSet<&str> {
-        let mut missing = BTreeSet::new();
+        self.named_textures(false)
+    }
+
+    /// Those that it got a picture from.
+    pub fn loaded_textures(&self) -> BTreeSet<&str> {
+        self.named_textures(true)
+    }
+
+    fn named_textures(&self, loaded: bool) -> BTreeSet<&str> {
+        let mut found = BTreeSet::new();
         for m in &self.materials {
             let (names, got) = (&m.names, &m.textures);
-            missing.extend(names.texture.as_ref().filter(|_| got.texture.is_none()));
-            let sphere = names.sphere.as_ref().filter(|_| got.sphere.is_none());
-            missing.extend(sphere.map(|(name, _)| name));
-            let toon = names.toon.as_ref().filter(|_| got.toon.is_none());
-            missing.extend(toon.filter(|name| !is_shared_toon(name)));
+            let texture = names.texture.as_deref();
+            found.extend(texture.filter(|_| got.texture.is_some() == loaded));
+            let sphere = names.sphere.as_ref().map(|(name, _)| name.as_str());
+            found.extend(sphere.filter(|_| got.sphere.is_some() == loaded));
+            let toon = names.toon.as_deref();
+            let toon = toon.filter(|_| got.toon.is_some() == loaded);
+            found.extend(toon.filter(|name| loaded || !is_shared_toon(name)));
         }
-        missing.into_iter().map(String::as_str).collect()
+        found
     }
 
     /// The model's edge thickness, `edge_scale` of its PMM model record (1 when a mesh is made).

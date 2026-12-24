@@ -541,13 +541,21 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 
 ### AC-17 モデル設定、物理 7 操作
 
-- [ ] 依存: AC-15。
-- [ ] ファイル: 新規 `agent/ops/{model,physics}.rs`、新規 `app/src/edit/bodies.rs`、`app/src/ui/{dialog,help,model_panel,physics}.rs`、`mds-doc/src/pose_file.rs`、`mds-physics/src/lib.rs`
-- [ ] 変更: 一覧の AC-17 の操作。重力の今の値を物理へ渡す。`model.save` は面の番号を正しく書く。
-- [ ] 見える結果: 剛体、英名、トゥーン、物理の設定を変えられる。
-- [ ] 単体: 剛体の削除でジョイントの番号が整う。`model.save` で書いた `chain8.pmd` の面が元と一致する。GUI の保存結果と `script_cli` は変わらない。
-- [ ] 実地: PMD の剛体を編集して保存し、開き直して同じ値になる。重力を横向きにすると髪の姿勢が変わる。
-- [ ] 性能: 剛体 300 個の一覧の応答が 100 ms 超なら不合格。
+- [x] 依存: AC-15。
+- [x] ファイル: 新規 `agent/ops/{model,physics}.rs` と `agent/ops/model/file.rs`、新規 `app/src/edit/bodies.rs`、`app/src/ui/dialog.rs`（切り出しだけ）、`agent/{edit,export,handles,session,values}.rs`、`agent/ops/{mod,playback,project}.rs`、`agent/ops/keys/set.rs`、`agent/read/{model,physics,project}.rs`、`app/src/{transact,scene,editor,revision}.rs`、`app/src/ui/help.rs`（保存の後に印を付ける 1 行）、`mds-doc/src/{lib,model,pose_file,pmd_edit,retarget,scope}.rs`、`mds-render/src/{mesh,accessory}.rs`（読めたテクスチャの名前）、新規 `app/tests/agent_cases/ac17.rs` と `app/tests/ui_dialog/agent/model.rs`、`app/tests/agent_coverage.rs`、`app/tests/transact/revision.rs`。`ui/{model_panel,physics}.rs` と `mds-physics` は変えなかった
+- [x] 変更: 一覧の AC-17 の操作。重力の今の値を物理へ渡す。`model.save` は面の番号を正しく書く。
+- [x] 見える結果: 剛体、英名、トゥーン、物理の設定を変えられる。
+- [x] 単体: 剛体の削除でジョイントの番号が整う（PMD と PMX）。`model.save` で書いた `chain8.pmd` の面が元と一致する。GUI の保存結果と `script_cli` は変わらない。物理ダイアログの全欄と全ボタン、ビューの剛体のドラッグ、英名、トゥーン、並べ順、モデルの切替、物理のメニュー、重力の欄を 1 つずつ動かし、操作の結果と比べた。
+- [x] 実地: PMD の剛体を編集して保存し、別のプロセスで開き直して同じ値になる。重力を横向きにすると髪の先が X=0 から 15.5 へ動く（`--agent api`、120 フレーム）。
+- [x] 性能: 剛体 300 個の一覧の応答が 100 ms 超なら不合格。1 頁（139 個）1.1 ms、3 頁の全部で 4 ms 以内 [実測]。
+- 未保存のファイルの印は、モデルごとに持つ（`Document::has_unsaved_file`）。`model.save` で消え、`project.new` と `app.quit` の確認もこれを見る。GUI の終了の確認が見る `enhanced_model_dirty` は、本家と同じく消えない。
+- `model.save` は、書いた中身と、同じファイルを使うほかのモデル、`history.restore` で戻れる版のモデルを比べ、違うものに未保存の印を付ける（`Editor::model_saved_in`）。印だけを版と一緒に戻すと、上書きしたファイルと場面が違っても気付けない [実測]。
+- 保存した場所は、モデルごとに持つ（`Document::saved_to`）。PMM のパスを探し直すと、読取り範囲の外へ同じ名前で書いたとき、プロジェクトのフォルダーの古いファイルに当たる [実測]。`model.get` の `path` と、トゥーンを探すフォルダーに使う。開き直した場面は、実際に読んだファイルを示す。
+- 書出しの後に場面を変える段は、人の変更を読んでいなくても断らない。読んだことにもしない（`Conn::unread_too`）。
+- `model.get` の `draw_index` と `calculate_index` は AC-10 で逆になっていたので直した。
+- 再生中に物理のモードを変えたとき、`transact` は剛体を戻さない。GUI と同じで、戻すと再生中の姿勢が飛ぶ。
+- GUI 一致で同じにしない所: 描画順はカメラモードへ切り替えない。モデルの切替は未保存になる。重力は動いている物理にも届く。形が使わない大きさ（球の高さなど）は変えない。GUI は前に選んだ剛体の値をそこへ書く。登録したキーに印を付けない。
+- `help` の試験 `help_leaves_out_the_forms_that_do_not_fit` は、操作が 65 個になると名前と説明だけで 6,000 文字の枠が埋まるので、検索語を `a` から `bone` に絞った。実際の枠は 36,000 文字。
 
 ### AC-18 選択、フレーム移動 2 操作
 
@@ -569,7 +577,7 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 - [x] 実地: 画面なしで 30 フレーム進めた姿勢が、同じ刻みの再生と一致する（全ボーンと全剛体をビットで比べた）。50 と 60 回/秒、1 回ずつの呼出し、繰返し、終わりでの停止、途中の `display.set` でも一致する。
 - [x] 性能: `playback.advance` 300 フレームが、`--mds-trace` の同じ範囲より 20% を超えて遅ければ不合格。64 体の場面で 602 ms と 982 ms、4 体で 23.3 ms と 44.0 ms（交互に 15 回の中央値 [実測]）。`--mds-trace` は文字の書出しを含むので、物理の計算だけとも比べた。64 体で 604 ms と 597 ms、4 体で 21.9 ms と 21.6 ms。
 - 画面なしの時刻は、最後に `Editor::pump` を呼んだ時刻。`playback.advance` だけが進め、ほかの編集の後の計算では進まない。整数ミリ秒への切上げの端数は次の呼出しへ持ち越し、再生の始めと繰返しで 0 に戻す。再生中の編集の後は `pump` を呼ばない。
-- 再生中の編集: 操作は一覧の「いつでも」で選び、`transact` は、変わった系列が設定、再生設定、媒体、キーの設定だけかをもう一度調べる。重力、影、エフェクトを再生中に変える操作（AC-17、AC-18、AC-22）は、この一覧に系列を足す。
+- 再生中の編集: 操作は一覧の「いつでも」で選び、`transact` は、変わった系列が設定、再生設定、媒体、キーの設定だけかをもう一度調べる。重力は AC-17 で足した。影、エフェクトを再生中に変える操作（AC-18、AC-22）は、この一覧に系列を足す。
 - 画面だけの値は `Beside` に書く（`audio.set` と同じ）。
 - AC-21 に残すもの: 画面に接続しているときの `HEADLESS_ONLY`、`antialias` に GPU が対応しない場合の `not_effective`、省エネモードの間の編集後の `Editor::message()`。どれも、画面に接続するまで起きない。
 - GUI 一致で同じにしない所は 2 つ。PMM に入る項目を変えると、GUI と違って未保存になる。再生パネルの範囲と繰返しは、GUI では `Editor::options` だけが変わり、エージェントが接続していなければ PMM に保存されない（以前からの動作）が、`playback.set` では保存される。

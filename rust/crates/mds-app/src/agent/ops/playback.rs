@@ -1,9 +1,7 @@
 //! `playback.set` and `playback.advance`: playing, and the time that passes without a window.
 
-use super::super::edit::busy;
 use super::super::handles::fail;
-use super::refused;
-use super::{alone, Alone, Fail, Op, Stage, When};
+use super::{alone, is_free, refused, Alone, Fail, Op, Stage, When};
 use crate::agent::read::scene::{playback_state, playback_type};
 use crate::agent::read::shared;
 use crate::agent::values::real;
@@ -42,12 +40,6 @@ args! {
         /// 1 秒あたりの回数。30 なら、1 回でタイムラインの 1 フレーム
         fps: real!(1.0, 1000.0) = 30.0,
     }
-}
-
-/// Playing is no bar to these two, as recording is.
-fn is_free(editor: &Editor) -> Result<(), Fail> {
-    let why = busy(editor).filter(|e| e.code != Code::Playing);
-    why.map_or(Ok(()), Err)
 }
 
 /// The time of the last pass of the scene, which is the time without a window.

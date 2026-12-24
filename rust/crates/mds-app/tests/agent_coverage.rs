@@ -188,13 +188,15 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, String> {
 }
 
 /// All that an edit can change: the document, what the editor and the window keep beside it,
-/// and the files.
+/// the pictures that the models got, and the files.
 fn state(session: &Session, dir: &Path) -> Vec<String> {
     let Some((editor, egui)) = session.scene() else {
         return vec!["no scene".into()];
     };
     let saved = Sha256::digest(editor.doc.save().unwrap());
     let world = &editor.physics;
+    let meshes = editor.assets.meshes.iter();
+    let pictures: Vec<_> = meshes.map(|m| m.loaded_textures()).collect();
     vec![
         format!("{saved:?}"),
         format!("{:?}", editor.doc.edit),
@@ -206,6 +208,7 @@ fn state(session: &Session, dir: &Path) -> Vec<String> {
             editor.shadow_map_display
         ),
         format!("{} {}", world.always_on_off, world.settling()),
+        format!("{pictures:?}"),
         format!("{} {:?}", world.floor(), world.body_poses()),
         format!("{:?}", view::options(egui, editor)),
         format!("{}", physics::bodies_shown(egui, editor)),

@@ -6,7 +6,7 @@ mod set;
 mod time;
 mod values;
 
-pub(super) use set::{link, no_rotation, selector};
+pub(super) use set::{chain, link, no_rotation, selector};
 
 use super::super::handles::fail;
 use super::super::lines;

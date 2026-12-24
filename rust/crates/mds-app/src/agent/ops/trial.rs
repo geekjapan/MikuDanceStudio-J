@@ -118,6 +118,7 @@ impl Export for Write {
                         pending.write(0, |_| Ok(())).map_err(|e| e.to_string())
                     })),
                     result: json!({}),
+                    after: None,
                 })
             }),
         })

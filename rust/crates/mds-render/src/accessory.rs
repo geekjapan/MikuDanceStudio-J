@@ -95,20 +95,29 @@ impl AccessoryMesh {
 
     /// The files that the materials name and [`AccessoryMesh::load_textures`] got no picture from.
     pub fn missing_textures(&self) -> BTreeSet<&str> {
-        let mut missing = BTreeSet::new();
+        self.named_textures(false)
+    }
+
+    /// Those that it got a picture from.
+    pub fn loaded_textures(&self) -> BTreeSet<&str> {
+        self.named_textures(true)
+    }
+
+    fn named_textures(&self, loaded: bool) -> BTreeSet<&str> {
+        let mut found = BTreeSet::new();
         for (m, got) in self.accessory.materials.iter().zip(&self.textures) {
             let t = &m.texture;
             let (plain, sphere) = (got.texture.is_some(), got.sphere.is_some());
             let (primary, second) = match t.kind {
-                TextureKind::Plain => (plain, true),
-                TextureKind::SphereMultiply | TextureKind::SphereAdd => (sphere, true),
-                TextureKind::SubMultiply | TextureKind::SubAdd => (plain, sphere),
-                TextureKind::Screen => (true, true),
+                TextureKind::Plain => (Some(plain), None),
+                TextureKind::SphereMultiply | TextureKind::SphereAdd => (Some(sphere), None),
+                TextureKind::SubMultiply | TextureKind::SubAdd => (Some(plain), Some(sphere)),
+                TextureKind::Screen => (None, None),
             };
-            missing.extend((!primary).then_some(t.primary.text.as_str()));
-            missing.extend((!second).then_some(t.sphere.text.as_str()));
+            found.extend((primary == Some(loaded)).then_some(t.primary.text.as_str()));
+            found.extend((second == Some(loaded)).then_some(t.sphere.text.as_str()));
         }
-        missing.remove("");
-        missing
+        found.remove("");
+        found
     }
 }

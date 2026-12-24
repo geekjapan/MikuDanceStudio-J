@@ -11,7 +11,7 @@ type Window = Box<dyn Fn(&mut Rig)>;
 
 /// The scene without what the person has selected: rows of the window select the bones that they
 /// pose, and an operation must not.
-fn unselected(editor: &Editor) -> Vec<String> {
+pub(super) fn unselected(editor: &Editor) -> Vec<String> {
     let mut doc = editor.doc.clone();
     let p = &mut doc.pmm;
     (p.selected_model_slot, p.settings.options[0]) = (0, 0);

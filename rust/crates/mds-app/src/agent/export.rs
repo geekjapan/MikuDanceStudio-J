@@ -11,6 +11,7 @@ use super::render::Studio;
 use super::{values, Fail};
 use crate::editor::Editor;
 use crate::file::{Outputs, Pending, Written};
+use crate::revision::Conn;
 use mds_agent::error::Code;
 use serde_json::{json, Value};
 use std::cell::{Cell, OnceCell};
@@ -54,11 +55,15 @@ pub struct Output {
 
 pub type Make = Box<dyn FnOnce(&Plan) -> Result<Made, Fail>>;
 type Write = Box<dyn FnOnce(&Editor, &mut Pending) -> Result<(), String>>;
+type After = Box<dyn FnOnce(&mut Editor, &mut Conn) -> Result<Value, Fail>>;
 
 pub struct Made {
     pub work: Work,
     /// `written` and `backups` come into it, for a job when that has ended.
     pub result: Value,
+    /// What the scene is once the files are there. The operations after this one write it as it is
+    /// then, and what this gives comes into the result. A job has none.
+    pub after: Option<After>,
 }
 
 pub enum Work {
@@ -158,6 +163,7 @@ fn place(file: &Path) -> PathBuf {
 pub fn write(
     ready: Ready<Made>,
     editor: &mut Editor,
+    conn: &mut Conn,
     writing: &Writing,
     jobs: &mut Jobs,
 ) -> Result<Value, Fail> {
@@ -171,6 +177,12 @@ pub fn write(
     let written = written.map_err(not_written)?;
     if let Some(path) = ready.project {
         editor.saved_in(path);
+    }
+    if let Some(after) = ready.contents.after {
+        let more = after(editor, conn)?;
+        for (key, value) in more.as_object().into_iter().flatten() {
+            result[key] = value.clone();
+        }
     }
     name(&mut result, "written", &written);
     Ok(result)

@@ -15,6 +15,7 @@ use mds_formats::key_pool::{Key, KeyPool};
 use mds_formats::pmm::{self, BoneKey};
 use mds_pose::model::{flag, kind, Model as PoseModel};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 /// What the editor needs of the model file, per bone.
@@ -215,6 +216,12 @@ pub struct ModelEdit {
     /// Made with the model and shared by its copies in other documents: tells it from another
     /// one that comes into its slot ([`crate::Document::same_model`]).
     pub(crate) identity: Arc<()>,
+    /// An enhancement dialog, or an agent like it, wrote to the model file since it was loaded or
+    /// saved ([`Document::has_unsaved_file`](crate::Document::has_unsaved_file)).
+    pub(crate) file_edited: bool,
+    /// Where the model file was written since it was loaded
+    /// ([`Document::saved_to`](crate::Document::saved_to)).
+    pub(crate) saved_to: Option<Arc<Path>>,
 }
 
 impl ModelEdit {

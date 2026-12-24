@@ -45,6 +45,7 @@
 - キーの操作の警告は、`CURRENT_NOT_TRACK`（登録した場面の値が、系列に従っていない視点やほかのフレームの値かもしれない）、`NOT_MOVABLE`（画面では移動できないボーンに 0 以外の position を入れた）、`OUT_OF_SLIDER`（表情に 0〜1 の外の値を入れた）。`tracks` と `skipped` が 20 件を超えると `TRUNCATED` で全部の件数を返す。どれも書込みは済んでいる。
 - 絵の警告は、`UNREGISTERED`（現在フレームに未登録の値がある。キーの値で描く照明、アクセサリ、セルフ影は、写っていないものの名前を挙げる）、`FRAME_BEFORE`（フレーム 15,363 から先で、照明、アクセサリ、セルフ影が 1 つ前のフレームの値になった。録画も同じ絵になる）、`SHRUNK`（250,000 バイトに収まるよう縮めた。`size` と `tile` は縮めた後の値）、`TRUNCATED`（`located` を途中で切った）、`PREROLL`（直前の 300 フレームだけ進めた）、`FRAMES_SKIPPED`（前の絵を使う効果のために途中を描くことを省いた）、`NO_EFFECTS`（この環境では効果を使えず、なしで描いた）、`EFFECT`（効果が出した警告か、効果を読めなかった理由。読めなければ、その効果なしで描く）。`PREROLL`、`FRAMES_SKIPPED`、`NO_EFFECTS` は試写だけで、`render` と `image.save` は省かず、効果を使えなければ `NO_EFFECTS` のエラーにする。
 - 姿勢とモーフの操作の警告は、`PHYSICS_WINS`（物理で動くボーンなので、画面では渡した値のとおりにならない）、`DEPENDS_ON_PHYSICS`（物理で動くボーンの姿勢を計算に使ったので、物理を動かすと画面の位置がずれることがある）、`ROOT_PARENT_LEFT_OUT`（親のないボーンの外部親を外すと、root の外部親に付いて位置がずれる）、`NOT_MOVABLE`、`OUT_OF_SLIDER`、`TRUNCATED`。
+- モデルと物理の操作の警告は、`FACES_WHOLE`（`model.save` が、画面の保存と違って面の番号を正しく書いた）、`MISSING_TEXTURES`（書いた場所の隣にテクスチャがない）、`MODEL_OUT_OF_SIGHT`（書いた PMD が読取り範囲の外で、この起動では開き直せない）、`TEXTURES_UNCHECKED`（書いた場所が読取り範囲の外で、テクスチャがあるかを確かめられない）、`NOT_EFFECTIVE`（描画順は場面に入るが、絵はまだ変わらない）、`TRACE_WITH_PMX`（PMD 用の `trace` を、PMX もある場面で選んだ）、`GRAVITY_KEYS_IDLE`（重力のキーは再生と録画に使われない）、`OUT_OF_SLIDER`（エッジの太さが 0〜2 の外）、`TRUNCATED`。
 - `edit` で範囲外のために読まなかったファイルも、`read` と同じく、その操作の結果の `blocked` に入る。`image.save` が描くときに読もうとした効果のファイルも同じ。`model.load` は、ないときも空の配列を返す。
 - 素材のパスは PMM にそのまま入る。Shift_JIS で 255 バイトを超えるモデル、アクセサリ、背景、音声のパスは、切らずに `BAD_ARGS`。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
@@ -103,7 +104,7 @@ project.get()
 → {revision:int, base:str, path:str|null, unsaved:bool, unsaved_model_files:[Model], mode:model|camera, frame:Frame, last_frame:Frame, render_size:[int,int], models:[{model:Model,name:str,file:str,missing:bool}], accessories:[{accessory:Acc,name:str}], playing:bool, job:{job:str,state:running|done|failed|cancelled,done:int,total:int}|null, can:Can, gui:GuiState|null, blocked?:[str]}
 ```
 
-注記: 引数はない。background、audio、display、playback の現在値は scene.get の parts で読む。window.set と app.set の現在値だけは読む操作がないので、GUI 接続時に gui へ同じ項目名で入れる。unsaved_model_files は EditState.enhanced_model_dirty(mds-doc/src/lib.rs:903)で、Editor.modified とは別の未保存。last_frame は timeline.last_registered_frame で、末尾のキーを消しても下がらない。ctl:555(現在フレームを入力欄へ写す)は frame が代わり。 base は「この時点まで読んだ」ことを示す文字列。読取りの応答は必ず返し、1 回ごとに接続する CLI は次の edit に渡す。
+注記: 引数はない。background、audio、display、playback の現在値は scene.get の parts で読む。window.set と app.set の現在値だけは読む操作がないので、GUI 接続時に gui へ同じ項目名で入れる。unsaved_model_files は、ファイル側の編集を model.save で書いていないモデルだけ(mds-doc/src/lib.rs の has_unsaved_file)で、Editor.modified とは別の未保存。last_frame は timeline.last_registered_frame で、末尾のキーを消しても下がらない。ctl:555(現在フレームを入力欄へ写す)は frame が代わり。 base は「この時点まで読んだ」ことを示す文字列。読取りの応答は必ず返し、1 回ごとに接続する CLI は次の edit に渡す。
 
 ### `project.new`
 
@@ -179,7 +180,7 @@ app.quit(discard_unsaved?:bool=false)
 → {closing:bool}
 ```
 
-注記: 1 回の edit に単独で置く。未保存の場面か、保存していない拡張編集モデルがあれば NEEDS_CONFIRMATION(GUI は後者を先に尋ねる。ui/file.rs:349)。enhanced_model_dirty は立てる処理しかなく、model.save の後も消えないため、model.save で保存済みかはエージェント側で記録して判定する。GUI では ViewportCommand::Close を送るが、rfd の確認画面が UI スレッドを止めるので確認だけ通さない。仕事の実行中は RECORDING で拒否し、job の取消を促す。CLI の api は応答の後に終わる。MCP は接続を保ち、次の呼出しが一度 SESSION_LOST になる。 起動中の画面に接続しているときの discard_unsaved:true は、画面を --allow-discard 付きで起動していなければ DISCARD_DENIED。
+注記: 1 回の edit に単独で置く。未保存の場面か、保存していない拡張編集モデルがあれば NEEDS_CONFIRMATION(GUI は後者を先に尋ねる。ui/file.rs:349)。enhanced_model_dirty は立てる処理しかなく、model.save の後も消えないため、モデルごとの印(has_unsaved_file)で判定する。GUI では ViewportCommand::Close を送るが、rfd の確認画面が UI スレッドを止めるので確認だけ通さない。仕事の実行中は RECORDING で拒否し、job の取消を促す。CLI の api は応答の後に終わる。MCP は接続を保ち、次の呼出しが一度 SESSION_LOST になる。 起動中の画面に接続しているときの discard_unsaved:true は、画面を --allow-discard 付きで起動していなければ DISCARD_DENIED。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -281,14 +282,14 @@ file.inspect(path:ReadPath, names?:bool=false, comment?:bool=false, limit?:int[1
 
 ### `model.save`
 
-英名・トゥーン・剛体を編集した PMD を書く。PMX は書けない。書出し、いつでも、AC-17。
+英名・トゥーン・剛体を編集した PMD を書く。PMX は書けない。書出し、停止中、AC-17。
 
 ```
 model.save(path:WritePath, model?:Model, overwrite?:bool=false)
-→ {written:[WritePath], model:Model, unresolved_textures:[str]}
+→ {written:[WritePath], model:Model, unresolved_textures:[str], blocked?:[str], warnings:[Warning]}
 ```
 
-注記: Document::save_pmd_with(mds-doc/src/lib.rs:1218)。拡張子がなければ .pmd。PMX は書く前に UNSUPPORTED_FILE。保存するとモデルの参照先が新しいファイルに変わるため、続けて project.save が要る。文書が変わるので revision は進む。現行は場面の未保存の印も拡張編集の未保存の印も変えないが、エージェント側では両方を記録する。テクスチャとトゥーンは新しい場所の隣から探すので、別フォルダーへ書くと欠ける。見つからないものを返す。罠: 現行の書き手は面の番号を [i0,0,i1,0,…] と前半だけ書くため(pose_file.rs:170)、GUI で保存した PMD は面が壊れる。エージェント経路では面の番号だけ正しく書き、GUI とは違うことを警告で知らせる。ほかの癖はそのまま残す: 英語の有無は常に 1、末尾の余分なデータは捨て、表情 0 番の座標で頂点を置き換える(開いているモデルも同じ値に変わる。pose_file.rs:142)。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
+注記: Document::save_pmd_with(mds-doc/src/lib.rs:1218)。拡張子がなければ .pmd。PMX は書く前に UNSUPPORTED_FILE。保存するとモデルの参照先が新しいファイルに変わるため、続けて project.save が要る(同じ export の後ろに並べてよい)。文書が変わるので revision は進み、場面は未保存になる。そのモデルの file_dirty は消える。同じファイルを使うほかのモデルと、history.restore で戻る先の版は、書いた中身と違えば file_dirty になる(mds-app/src/editor.rs の model_saved_in)。ファイルそのものは history.restore で戻らない。まだ読んでいない人の変更があっても書くが、それを読んだことにはしないので、続く編集は CONFLICT になる。GUI の終了の確認が見る印(enhanced_model_dirty)は、GUI の保存と同じく残す。テクスチャとトゥーンは新しい場所の隣から探すので、別フォルダーへ書くと欠ける。見つからないものを返し、MISSING_TEXTURES を警告する。書いた場所が読取り範囲の外なら、隣にあるかを確かめられないので、そのファイルを blocked に入れて TEXTURES_UNCHECKED を警告する。そのときは PMD 自体も、テクスチャの有無に関係なく blocked に入れて MODEL_OUT_OF_SIGHT を警告する。保存したプロジェクトをこの起動で開くと、モデルが見つからないか、プロジェクトのフォルダーにある同じ名前の別のファイルが開くため。場面の絵は元の場所のテクスチャのまま。罠: GUI の書き手は面の番号を [i0,0,i1,0,…] と前半だけ書くため、GUI で保存した PMD は面が壊れる。エージェント経路では面の番号を正しく書き(mds-doc/src/lib.rs の pmd_file)、GUI とは違うことを FACES_WHOLE で毎回知らせる。GUI の保存の結果は変えない。ほかの癖はそのまま残す: 英語の有無は常に 1、末尾の余分なデータは捨て、表情 0 番の座標で頂点を置き換える(開いているモデルも同じ値に変わる。pose_file.rs:142)。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -303,7 +304,7 @@ model.get(model?:Model, include?:[ik|outside_parents|english|toons|groups]=[ik,o
 → {model:Model, name:str, name_en:str, path:str, format:pmd|pmx|null, missing:bool, bones:int, morphs:int, visible:bool, shadow:bool, additive:bool, edge_thickness:real, draw_index:int, calculate_index:int, last_frame:Frame, ik?:[IkSwitch], outside_parents?:[{bone:Bone|root, parent:OutsideParent}], english?:EnglishNames, toons?:[ToonFile], groups?:[{group:str, name:str, bones:int}], file_dirty:bool, next?:str}
 ```
 
-注記: IK の一覧は ctl:443 の代わり(mds-app/src/ui/model_panel.rs:293)。outside_parents は、今どこかに付いているものだけ。付けられるのは "root" と、種別が移動か IK のボーン(mds-pose/src/model.rs:752、bone.list の outside_parent)。path は解決した絶対パスで、file.inspect に渡せる。english は mds-doc/src/pmd_edit.rs:69、モデル英名は PMM 側の値が正。file_dirty は mds-doc/src/lib.rs の enhanced_model_dirty で、model.save しないと消える編集があることを示す(文書に 1 つしかなくモデル別ではない)。ik、outside_parents、english、toons は model.set、outside_parent.set、model.edit_file にそのまま渡せる形。groups の group は "#番号"。ファイル欠損時は missing:true で、IK 名などは返せる分だけ返す。limit は english の bones、morphs、groups と、表示枠の groups を合わせて数える。comment は最初の 1 回だけ、8,000 文字まで。切ったときは TRUNCATED を警告するので、model.edit_file に渡さない
+注記: IK の一覧は ctl:443 の代わり(mds-app/src/ui/model_panel.rs:293)。outside_parents は、今どこかに付いているものだけ。付けられるのは "root" と、種別が移動か IK のボーン(mds-pose/src/model.rs:752、bone.list の outside_parent)。path は解決した絶対パスで、file.inspect に渡せる。model.save か GUI の保存の後は、同じ名前のファイルを探さずに書いた場所を返し、読取り範囲の外なら blocked にも入れる(mds-doc/src/lib.rs の saved_to)。範囲の外は file.inspect で読めない。english は mds-doc/src/pmd_edit.rs:69、モデル英名は PMM 側の値が正。file_dirty は、そのモデルのファイル側に、model.save で書かないと消える編集があることを示す(mds-doc/src/lib.rs の has_unsaved_file)。このセッションの保存でファイルの中身が場面と違うものになったときも付く。PMX は書けないので、編集すると付いたままになる。ik、outside_parents、english、toons は model.set、outside_parent.set、model.edit_file にそのまま渡せる形。groups の group は "#番号"。ファイル欠損時は missing:true で、IK 名などは返せる分だけ返す。limit は english の bones、morphs、groups と、表示枠の groups を合わせて数える。comment は最初の 1 回だけ、8,000 文字まで。切ったときは TRUNCATED を警告するので、model.edit_file に渡さない
 
 | GUI の行 | 引数 |
 |---|---|
@@ -345,10 +346,10 @@ model.delete(model:Model)
 
 ```
 model.set(model?:Model, visible?:bool, ik?:[IkSwitch], shadow?:bool, additive?:bool, edge_thickness?:real, frame?:Frame)
-→ {changed:[str], key?:KeyCount, unregistered?:[str]}
+→ {updated:[str], keys?:KeyCount, unregistered?:[str]}
 ```
 
-注記: frame が効くのは visible と ik だけ。表示キーとして登録し、指定していない表示、IK、外部親はそのフレームでのキーの値を入れる(1 個のキーが全部を持つ: mds-doc/src/model.rs:321)。shadow、additive、edge_thickness はキーにならずすぐ全フレームに効く。これらだけを frame 付きで送ると誤り。frame を省いた visible と ik は次の seek で消えるので unregistered に入れる。全部の IK を切り替えるなら model.get の ik を全部渡す(GUI にも一括の切替はない)。edge_thickness はスライダー 0..2 で 0.01 刻み(mds-app/src/ui/view.rs:268)、打込み欄は負の値も 2 を超える値も通る(mds-app/src/ui/dialog.rs:1132、mds-doc/src/lib.rs の SetEdgeScale に検査なし)ので受けて、0..2 の外は警告。shadow と additive は PMM に保存されるのに modified が立たない(mds-doc/src/lib.rs の marks_modified に SetModelFlag がない)ため実行側が立てる。表示キーは 1 モデル 1,000 個まで
+注記: updated は値が変わった項目の名前で、IK は "ik:<ボーン>"。frame が効くのは visible と ik だけ。表示キーとして登録し、指定していない表示、IK、外部親はそのフレームでのキーの値を入れる(1 個のキーが全部を持つ: mds-doc/src/model.rs:321)。shadow、additive、edge_thickness はキーにならずすぐ全フレームに効く。これらだけを frame 付きで送ると誤り。frame を省いた visible と ik は次の seek で消えるので unregistered に入れる。全部の IK を切り替えるなら model.get の ik を全部渡す(GUI にも一括の切替はない)。edge_thickness はスライダー 0..2 で 0.01 刻み(mds-app/src/ui/view.rs:268)、打込み欄は負の値も 2 を超える値も通る(mds-app/src/ui/dialog.rs:1132、mds-doc/src/lib.rs の SetEdgeScale に検査なし)ので受けて、0..2 の外は OUT_OF_SLIDER で警告。shadow と additive は PMM に保存されるのに modified が立たない(mds-doc/src/lib.rs の marks_modified に SetModelFlag がない)ため実行側が立てる。表示キーは 1 モデル 1,000 個まで
 
 | GUI の行 | 引数 |
 |---|---|
@@ -368,7 +369,7 @@ model.order(draw?:[Model], calculate?:[Model])
 → {draw:[Model], calculate:[Model]}
 ```
 
-注記: 少なくとも一方が必須。各配列は全モデルをちょうど 1 回ずつ含む(mds-doc/src/order.rs:14)。先頭が先。描画順のコマンドはカメラモードへ切り替え、視点のずれと未登録のカメラ系の値を捨てる(mds-doc/src/lib.rs SetModelDrawOrder)ので、実行側が控えて戻す。calculate は外部親の評価順。「上」「下」ボタンの隣同士の入替えは、並べ替えた配列を渡して表す。どちらも modified が立たないので実行側が立てる。現在の順は返り値と model.get で読む
+注記: 少なくとも一方が必須。各配列は全モデルをちょうど 1 回ずつ含む(mds-doc/src/order.rs:14)。先頭が先。描画順のコマンドはカメラモードへ切り替え、視点のずれと未登録のカメラ系の値を捨てる(mds-doc/src/lib.rs SetModelDrawOrder)ので、実行側が控えて戻す。calculate は外部親の評価順。「上」「下」ボタンの隣同士の入替えは、並べ替えた配列を渡して表す。どちらも modified が立たないので実行側が立てる。現在の順は返り値と model.get の draw_index、calculate_index(どちらも 0 が先頭)で読む。draw は PMM に入るが、このアプリはまだ読み込んだ順に描くので NOT_EFFECTIVE を警告する
 
 | GUI の行 | 引数 |
 |---|---|
@@ -381,10 +382,10 @@ model.order(draw?:[Model], calculate?:[Model])
 
 ```
 model.edit_file(model?:Model, english?:EnglishNames, toons?:[ToonFile], bodies?:[BodyEdit], joints?:[JointEdit])
-→ {changed:{english:int, toons:int, bodies_added:int, bodies_updated:int, bodies_deleted:int, joints_added:int, joints_updated:int, joints_deleted:int, joints_removed_with_body:int}, added:{bodies:[Body], joints:[Joint]}, saveable:bool}
+→ {counts:{english:int, toons:int, bodies_added:int, bodies_updated:int, bodies_deleted:int, joints_added:int, joints_updated:int, joints_deleted:int, joints_removed_with_body:int}, added:{bodies:[Body], joints:[Joint]}, saveable:bool}
 ```
 
-注記: 少なくとも一つの項目が必須。全項目を先に検査し、一つでも誤りなら何も変えない(現行は途中まで残る)。順序は、剛体の追加と更新(配列順)→ ジョイントの追加と更新(配列順)→ ジョイントの削除 → 剛体の削除。番号は最後まで呼出し前のもの。同じ呼出しでつなぎ替えたジョイントは、元の剛体を消しても残る。剛体を消すと、つながるジョイントも消えて残りの番号が詰まる(mds-app/src/ui/dialog.rs:3147 の 706)ので、次の呼出しの前に physics.get で読み直す。追加の初期値は剛体が BODY_n、bone=#0、球、半径 2、質量 1、減衰 0.5 / 0.5、反発 0、摩擦 0.5、group=1、mode=bone、no_collide_groups=[]\(同 new_body)、ジョイントは JOINT_n、body_a と body_b が #0、残りは全部 0(同 new_joint)。剛体が 1 個もなければジョイントは足せない。大きさは 0.1 以上(同 read_clamped)、y 角度制限は -90 と 90 を含まない(同 read_y_limit)。GUI は範囲外を 0.1 や ±80 に黙って直すが、ここでは BAD_ARGS。質量は Enter では 0.1 以上に直るが OK では直らない(同 read_body_box)ので 0 以上を受ける。no_collide_groups は画面の数字の並びそのもの。物理では mask のビットが立つと衝突する(mds-physics/src/lib.rs:245、mds-bullet-core/src/character.rs:155)ので、内部は !ビット。position は PMD も PMX もボーン相対で、bone=null のときはボーン #0 が基準(mds-doc/src/pmd_edit.rs:114)。bone を変えても position の数値は変わらない。英名: 日本語名は変えられない。モーフ #0 は PMD も PMX も変更不可、PMX では表示枠にモーフが 1 個もないとモーフ英名を変えられない(同 set_english_name)。固定の表示枠(PMX は先頭の 2 枠)も変更不可。長さを超えた文字と Shift-JIS にない文字は、GUI では切れるか ? になるが、ここでは BAD_ARGS。モデル英名だけは PMM にも入る。トゥーンは PMD だけで、既定名以外はモデルの隣にある必要がある(mds-app/src/ui/dialog.rs:2625)。GUI は見つかった分だけ書くが、ここでは全部をやめる。既定名に戻す null は現行コマンドが読み飛ばす(mds-doc/src/pmd_edit.rs set_toon_file_names)ため拡張が要る。トゥーンの見え方はメッシュの作り直しまで変わらないので実行側が作り直す。PMX: GUI の「モデル拡張」メニューは PMD だけ有効(mds-app/src/ui/help.rs の can_enhance)だが、ダイアログとコマンドは PMX も扱う。変更はこのセッションだけで保存手段がない(saveable:false)。PMX で行を消すときは EditState.physics_sources を渡さないと、英名とジョイントの種類が別の行に付く。PMD の剛体番号は現行コマンドが検査しないので実行側で検査する。enhanced_model_dirty を立てる。GUI の物理ダイアログが開いている間(physics_scratch が Some)は UI_BUSY。物理世界を作り直す。GUI の Undo では戻らない
+注記: 少なくとも一つの項目が必須。counts は中身が変わったものだけを数え、今と同じ値なら 0 で changed:false。全項目を先に検査し、一つでも誤りなら何も変えない(現行は途中まで残る)。順序は、剛体の追加と更新(配列順)→ ジョイントの追加と更新(配列順)→ ジョイントの削除 → 剛体の削除。番号は最後まで呼出し前のもの。同じ呼出しで足したものは名前で指し、最後の番号は added で返す。同じ呼出しで消す剛体やジョイントを変えるのは、順番によらず誤り。足すか変えるジョイントが、消す剛体につながったままになるのも誤り。同じ呼出しで別の剛体へつなぎ替えたジョイントは、元の剛体を消しても残る。剛体を消すと、つながるジョイントも消えて残りの番号が詰まる(mds-app/src/ui/dialog.rs:3147 の 706)ので、次の呼出しの前に physics.get で読み直す。追加の初期値は剛体が BODY_n、bone=#0、球、半径 2、質量 1、減衰 0.5 / 0.5、反発 0、摩擦 0.5、group=1、mode=bone、no_collide_groups=[]\(同 new_body)、ジョイントは JOINT_n、body_a と body_b が #0、残りは全部 0(同 new_joint)。剛体が 1 個もなければジョイントは足せない。大きさは 0.1 以上(同 read_clamped)、y 角度制限は -90 と 90 を含まない(同 read_y_limit)。GUI は範囲外を 0.1 や ±80 に黙って直すが、ここでは BAD_ARGS。質量は Enter では 0.1 以上に直るが OK では直らない(同 read_body_box)ので 0 以上を受ける。no_collide_groups は画面の数字の並びそのもの。物理では mask のビットが立つと衝突する(mds-physics/src/lib.rs:245、mds-bullet-core/src/character.rs:155)ので、内部は !ビット。position は PMD も PMX もボーン相対で、bone=null のときはボーン #0 が基準(mds-doc/src/pmd_edit.rs:114)。bone を変えても position の数値は変わらない。英名: 日本語名は変えられない。モーフ #0 は PMD も PMX も変更不可、PMX では表示枠にモーフが 1 個もないとモーフ英名を変えられない(同 set_english_name)。固定の表示枠(PMX は先頭の 2 枠)も変更不可。長さを超えた文字と Shift-JIS にない文字は、GUI では切れるか ? になるが、ここでは BAD_ARGS。今の値と同じなら調べずに残すので、PMX の長い英名も、読んだまま渡せる。PMM と同じモデル英名が長さか文字で入らなければ、ファイルの英名と違っていても残す。モデル英名だけは PMM にも入る。トゥーンは PMD だけで、既定名以外はモデルの隣にある必要がある(mds-app/src/ui/dialog.rs:2625)。GUI は見つかった分だけ書くが、ここでは全部をやめる。既定名に戻す null は GUI のコマンドが読み飛ばすので、別の入口(mds-doc/src/retarget.rs の set_toons)で書く。PMX の toons は UNSUPPORTED_FILE。トゥーンの見え方はメッシュの作り直しまで変わらないので実行側が作り直す。形を変えて使う大きさの数が増え、前の値が 0.1 未満なら size も要る。PMX: GUI の「モデル拡張」メニューは PMD だけ有効(mds-app/src/ui/help.rs の can_enhance)だが、ダイアログとコマンドは PMX も扱う。変更はこのセッションだけで保存手段がない(saveable:false)。PMX で行を消すときは EditState.physics_sources を渡さないと、英名とジョイントの種類が別の行に付く。PMD の剛体番号は現行コマンドが検査しないので実行側で検査する。enhanced_model_dirty を立てる。GUI の物理ダイアログが開いている間(physics_scratch が Some)は UI_BUSY。物理世界を作り直す。GUI の Undo では戻らない
 
 | GUI の行 | 引数 |
 |---|---|
@@ -399,10 +400,10 @@ model.edit_file(model?:Model, english?:EnglishNames, toons?:[ToonFile], bodies?:
 
 ```
 model.reload_textures()
-→ {reloaded:int, failed:[{file:str, reason:str}], missing:[str]}
+→ {reloaded:int, failed:[{file:str, reason:str}], missing:[str], blocked?:[str]}
 ```
 
-注記: 対象は常に全部(mds-app/src/scene.rs:229)。文書は変わらない。復号できないファイルはそのテクスチャが空になり、GUI は最初の 1 件だけ表示するが、ここでは全部返す。見つからないファイルは現行では報告されないので missing を足す
+注記: 対象は常に全部(mds-app/src/scene.rs:229)。文書は変わらない。復号できないファイルはそのテクスチャが空になり、GUI は最初の 1 件だけ表示するが、ここでは全部返す。見つからないファイルは現行では報告されないので missing を足す。reloaded は絵の読めたファイルの数(モデルごとに数える)。failed と missing は 100 件までで、超えると TRUNCATED。範囲外で読まなかったものは blocked。録画中は RECORDING
 
 | GUI の行 | 引数 |
 |---|---|
@@ -701,10 +702,10 @@ physics.get(include?:[settings|bodies|joints|live]=[settings], model?:Model, nam
 
 ```
 physics.set(mode?:off|always|on_off|trace, playback_on_off?:bool, floor?:bool, gravity?:Gravity, frame?:Frame)
-→ {changed:[str], gravity?:Gravity, key?:KeyCount, unregistered?:[str], settled:bool}
+→ {updated:[str], gravity?:Gravity, keys?:KeyCount, unregistered?:[str]}
 ```
 
-注記: frame は gravity と一緒のときだけ使え、書かない重力の項目はそのフレームのキーの値。mode、floor、playback_on_off はキーにならずすぐ効く。mode の番号は off=0、always=1、on_off=2、trace=3(mds-doc/src/lib.rs SetPhysicsMode)。trace は停止中だけで、GUI は選択中のモデルが PMX だと断る(mds-app/src/ui/physics.rs:330)。ここでは選択に依らず、PMD が 1 体もなければ誤り、PMX が混ざれば warnings。playback_on_off は「再生時は常にオン/オフモード」で、次の再生開始から効き PMM に保存されない(mds-physics/src/lib.rs:88,396)。floor は床との衝突で、絵には出ない。重力は既定 9.8、[0,-1,0]、noise 10、ノイズなし(mds-doc/src/new_scene.rs:88)。計算では 10 倍して使う。noise_enabled のときは 0.5 秒ごとに強さを 乱数(0..10)×noise + acceleration に変え、10 倍しない。向きも正規化せず、各成分に ±0.1 の乱数を足す(mds-physics/src/lib.rs:562)。noise:0 で有効にすると重力が 1/10 になる。向き 0 は GUI では Y=+0.1(上向き)に変わる(mds-doc/src/lib.rs SetGravityChannel)ため、null の軸を埋めた結果が [0,0,0] なら誤りにする。noise は整数。文書の重力は実行中の物理に届かない(コピーは世界を作るときだけ: 同 :185)ので、実行側が PhysicsScene へ渡す。frame を省いた重力は次の seek でキーの値に戻る。床と mode は modified が立たないので実行側が立てる。「登録」ボタンは画面の値をそのまま登録するので、同じことは gravity と frame を一緒に渡すか、gravity だけを送った後の keys.register(tracks:["gravity"])。mode=trace は再生中 PLAYING、ほかは再生中も効く(mds-app/src/ui/physics.rs:41)。録画中は RECORDING playback_on_off は文書にない値なので、history.restore では戻らない。
+注記: updated は変わった項目の名前。frame は gravity と一緒のときだけ使え、書かない重力の項目はそのフレームのキーの値。重力のキーは再生にも録画にも使われないので GRAVITY_KEYS_IDLE を警告する。剛体が落ち着いたかは次に時刻が進むまで決まらないので返さず、physics.get の settle_pending で読む。mode、floor、playback_on_off はキーにならずすぐ効く。mode の番号は off=0、always=1、on_off=2、trace=3(mds-doc/src/lib.rs SetPhysicsMode)。trace は停止中だけで、GUI は選択中のモデルが PMX だと断る(mds-app/src/ui/physics.rs:330)。ここでは選択に依らず、PMD が 1 体もなければ誤り、PMX が混ざれば TRACE_WITH_PMX を警告する。playback_on_off は「再生時は常にオン/オフモード」で、次の再生開始から効き PMM に保存されない(mds-physics/src/lib.rs:88,396)。floor は床との衝突で、絵には出ない。重力は既定 9.8、[0,-1,0]、noise 10、ノイズなし(mds-doc/src/new_scene.rs:88)。計算では 10 倍して使う。noise_enabled のときは 0.5 秒ごとに強さを 乱数(0..10)×noise + acceleration に変え、10 倍しない。向きも正規化せず、各成分に ±0.1 の乱数を足す(mds-physics/src/lib.rs:562)。noise:0 で有効にすると重力が 1/10 になる。向き 0 は GUI では Y=+0.1(上向き)に変わる(mds-doc/src/lib.rs SetGravityChannel)ため、null の軸を埋めた結果が [0,0,0] なら誤りにする。noise は整数。文書の重力は実行中の物理に届かない(コピーは世界を作るときだけ: 同 :185)ので、実行側が PhysicsScene へ渡す。frame を省いた重力は、場面の値は次の seek でキーの値に戻るが、物理の世界には次の変更まで残る。床と mode は modified が立たないので実行側が立てる。「登録」ボタンは画面の値をそのまま登録するので、同じことは gravity と frame を一緒に渡すか、gravity だけを送った後の keys.register(tracks:["gravity"])。mode=trace は再生中 PLAYING、ほかは再生中も効く(mds-app/src/ui/physics.rs:41)。録画中は RECORDING playback_on_off は文書にない値なので、history.restore では戻らない。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -726,7 +727,7 @@ physics.reset()
 → {settled:bool, pumps:int, reason?:str}
 ```
 
-注記: 対象は全モデル。Editor::reset_physics(mds-app/src/editor.rs:773)は予約だけで次の pump で動くため、停止中は実行側が 1 回 pump して settled:true を返す。mode=off では予約が残るだけなので settled:false と理由を返す。文書は変わらない
+注記: 対象は全モデル。Editor::reset_physics(mds-app/src/editor.rs:773)は予約だけで次の pump で動くため、停止中は実行側が 1 回 pump して settled:true を返す。mode=off と再生中は予約だけをして、pumps:0、settled:false と理由を返す。録画中は RECORDING。文書は変わらない
 
 | GUI の行 | 引数 |
 |---|---|

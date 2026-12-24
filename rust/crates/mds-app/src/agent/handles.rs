@@ -236,6 +236,11 @@ impl<'a> Names<'a> {
         }
     }
 
+    /// For what stands only in the model file.
+    pub fn of(what: &'static str, names: Vec<&'a str>) -> Names<'a> {
+        Names::new(what, None, names)
+    }
+
     pub fn bones(doc: &'a Document, model: usize) -> Names<'a> {
         let full = match &doc.models[model] {
             ModelFile::Pmx(p) => Some(p.bones.iter().map(|b| b.name.text.as_str()).collect()),

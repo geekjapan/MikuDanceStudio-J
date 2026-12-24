@@ -76,12 +76,8 @@ args! {
 /// What would be lost with the scene, `null` for nothing. Refused unless `allowed`.
 fn discard(stage: &Stage, allowed: bool) -> Result<Value, Fail> {
     let doc = &stage.editor.doc;
-    let files = match doc.edit.enhanced_model_dirty {
-        // The document has one flag for all of its models.
-        true => models(doc, &stage.handles),
-        false => Vec::new(),
-    };
-    if !stage.editor.modified && !doc.edit.enhanced_model_dirty {
+    let files = unsaved_files(doc, &stage.handles);
+    if !stage.editor.modified && files.is_empty() {
         return Ok(Value::Null);
     }
     if !allowed {
@@ -91,9 +87,11 @@ fn discard(stage: &Stage, allowed: bool) -> Result<Value, Fail> {
     Ok(json!({ "unsaved": stage.editor.modified, "model_files": files }))
 }
 
-fn models(doc: &Document, handles: &super::Handles) -> Vec<String> {
-    let slots = doc.pmm.models.iter().map(|m| m.slot);
-    slots.filter_map(|slot| handles.model(slot)).collect()
+/// The models whose files were edited and not written with `model.save` since.
+fn unsaved_files(doc: &Document, handles: &super::Handles) -> Vec<String> {
+    let models = doc.pmm.models.iter().enumerate();
+    let models = models.filter(|(i, _)| doc.has_unsaved_file(*i));
+    models.filter_map(|(_, m)| handles.model(m.slot)).collect()
 }
 
 impl Alone for ProjectNew {
@@ -250,20 +248,8 @@ impl Export for ProjectSave {
         })?;
         let mapping = editor.mme.switches.auto_save;
         let emm = mapping.then(|| mme::emm_path(&path));
-        let mut result = json!({
-            "path": values::path(&path),
-            "unsaved_model_files": match editor.doc.edit.enhanced_model_dirty {
-                true => models(&editor.doc, plan.handles),
-                false => Vec::new(),
-            },
-        });
-        let lost = left_behind(editor, path.parent().unwrap_or(Path::new(".")));
-        if lost > 0 {
-            let message = format!(
-                "素材 {lost} 件は PMM からの相対パスなので、この場所の PMM からは見つかりません"
-            );
-            result["warnings"] = json!([warning("NOT_BESIDE", &message, Some("path".into()))]);
-        }
+        let result = json!({ "path": values::path(&path) });
+        let folder = path.parent().unwrap_or(Path::new(".")).to_owned();
         let write = Box::new(move |editor: &Editor, pending: &mut Pending| {
             let bytes = |bytes: Vec<u8>| {
                 move |w: &mut std::io::BufWriter<std::fs::File>| {
@@ -282,9 +268,26 @@ impl Export for ProjectSave {
             files: [path.clone()].into_iter().chain(emm).collect(),
             overwrite: self.overwrite,
             project: Some(path),
-            make: Box::new(move |_| {
-                let work = Work::Now(write);
-                Ok(Made { work, result })
+            make: Box::new(move |plan| {
+                let handles = plan.handles.clone();
+                Ok(Made {
+                    work: Work::Now(write),
+                    result,
+                    // A `model.save` before this one may have written them.
+                    after: Some(Box::new(move |editor, _| {
+                        let left = unsaved_files(&editor.doc, &handles);
+                        let mut out = json!({ "unsaved_model_files": left });
+                        let lost = left_behind(editor, &folder);
+                        if lost > 0 {
+                            let message = format!(
+                                "素材 {lost} 件は PMM からの相対パスなので、この場所の PMM からは見つかりません"
+                            );
+                            let at = Some("path".into());
+                            out["warnings"] = json!([warning("NOT_BESIDE", &message, at)]);
+                        }
+                        Ok(out)
+                    })),
+                })
             }),
         })
     }

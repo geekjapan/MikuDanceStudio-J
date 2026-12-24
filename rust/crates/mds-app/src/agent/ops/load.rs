@@ -1,6 +1,7 @@
 //! `model.load`, `model.delete`, `motion.load`, `accessory.load`, `accessory.delete`,
 //! `background.set` and `audio.set`: the files that a scene is made of.
 
+use super::super::edit::warning;
 use super::super::handles::fail;
 use super::{refused, step, Draft, Fail, Op, Step, When, LAST_FRAME};
 use crate::agent::read::scene::{audio_state, audio_type, background, background_types};
@@ -133,9 +134,15 @@ fn taken(what: &str) -> Fail {
 /// Refuses a path that is longer than its field in a PMM, and warns of one with letters that the
 /// field does not hold: the scene works, and its file is not found when the project opens again.
 fn keeps(draft: &mut Draft, at: &str, stored: &str) -> Result<(), Fail> {
+    draft.warnings.extend(fits(at, stored)?);
+    Ok(())
+}
+
+/// The warning of [`keeps`].
+pub(super) fn fits(at: &str, stored: &str) -> Result<Option<Value>, Fail> {
     let field = mds_doc::fixed_path(stored);
     if mds_formats::text::decode_sjis(&field.raw) == stored {
-        return Ok(());
+        return Ok(None);
     }
     let bytes = |c: char| {
         let one = mds_doc::fixed_path(c.encode_utf8(&mut [0; 4])).raw;
@@ -148,8 +155,7 @@ fn keeps(draft: &mut Draft, at: &str, stored: &str) -> Result<(), Fail> {
         return Err(e);
     }
     let message = "パスに Shift_JIS にない文字があり、PMM に正しく書けません。保存して開き直すと、このファイルは見つかりません";
-    draft.warn("PATH_LOST", message, Some(at));
-    Ok(())
+    Ok(Some(warning("PATH_LOST", message, Some(at.into()))))
 }
 
 /// Refuses to load a file while the scene plays. The rest of the operation goes on.

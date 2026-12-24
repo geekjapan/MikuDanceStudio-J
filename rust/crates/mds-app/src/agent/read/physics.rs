@@ -2,7 +2,8 @@
 
 use super::{broken_track, differs, op, parts, shared, Fail, Op, Reading, View};
 use crate::agent::handles::{fail, matches};
-use crate::agent::values::{dialog_degrees, real, reals};
+use crate::agent::values::{dialog_degrees, limit_degrees, real, reals};
+use crate::editor::Editor;
 use mds_agent::args::{Check, Int, Rule, Types};
 use mds_agent::spec::Model;
 use mds_agent::{args, error::Code};
@@ -168,6 +169,40 @@ fn live(view: &View, m: usize) -> Result<Vec<Option<BodyPose>>, Fail> {
     Ok(i.and_then(|i| poses.into_iter().nth(i)).unwrap_or_default())
 }
 
+/// What the physics world goes by and no document holds.
+#[derive(Clone, Copy, PartialEq)]
+pub struct World {
+    pub playback_on_off: bool,
+    /// A project may be stored without the floor that its world starts with.
+    pub floor: bool,
+    /// That of the document once an edit is done. The window changes only the document, and a jump
+    /// to another frame does, too, so that the two can differ.
+    pub gravity: Gravity,
+}
+
+impl World {
+    pub fn of(editor: &Editor) -> World {
+        World {
+            playback_on_off: editor.physics.always_on_off,
+            floor: editor.physics.floor(),
+            gravity: editor.physics.gravity(),
+        }
+    }
+
+    pub fn set(self, editor: &mut Editor) -> Result<(), String> {
+        editor.physics.always_on_off = self.playback_on_off;
+        if self.floor != editor.physics.floor() {
+            editor.floor = self.floor;
+            editor.physics.set_floor_visible(self.floor)?;
+        }
+        match self.gravity == editor.physics.gravity() {
+            true => Ok(()),
+            // A later step may have changed the document again.
+            false => (editor.physics).change_gravity(Gravity::of(&editor.doc.pmm.physics)),
+        }
+    }
+}
+
 fn settings(view: &View) -> Value {
     let (p, physics) = (&view.doc().pmm, &view.editor.physics);
     json!({
@@ -202,7 +237,7 @@ pub fn is_gravity_unregistered(p: &Pmm, now: u32) -> Result<bool, Fail> {
         || (p.gravity_noise_enabled != 0) != (keyed.noise_enabled != 0))
 }
 
-pub(super) fn gravity(g: &Gravity) -> Value {
+pub fn gravity(g: &Gravity) -> Value {
     json!({ "acceleration": real(g.magnitude), "direction": reals(&g.direction),
         "noise": g.noise, "noise_enabled": g.noise_enabled })
 }
@@ -249,8 +284,8 @@ fn joint(i: usize, j: &Joint) -> Value {
         "rotation_deg": dialog_degrees(j.rotation),
         "move_min": reals(&j.translation_min),
         "move_max": reals(&j.translation_max),
-        "rotation_min_deg": dialog_degrees(j.rotation_min),
-        "rotation_max_deg": dialog_degrees(j.rotation_max),
+        "rotation_min_deg": limit_degrees(j.rotation_min),
+        "rotation_max_deg": limit_degrees(j.rotation_max),
         "spring_move": reals(&j.spring_translation),
         "spring_rotation": reals(&j.spring_rotation),
     })

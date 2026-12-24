@@ -139,7 +139,11 @@ impl Export for MotionSave {
             project: None,
             make: Box::new(move |_| {
                 let work = Work::Now(Box::new(write));
-                Ok(Made { work, result })
+                Ok(Made {
+                    work,
+                    result,
+                    after: None,
+                })
             }),
         })
     }

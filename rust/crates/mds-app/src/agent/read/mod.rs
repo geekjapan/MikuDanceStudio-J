@@ -10,7 +10,7 @@ pub mod camera;
 mod file;
 mod history;
 mod keys;
-mod model;
+pub mod model;
 mod morph;
 pub mod physics;
 mod pose;
@@ -46,6 +46,7 @@ use crate::editor::Editor;
 use mds_agent::args::{self, Arg, Types};
 use mds_agent::error::{Code, OpError};
 use mds_agent::rpc::Verb;
+use mds_doc::Document;
 use mds_formats::path::{is_refusal, Access, Reason};
 use mds_pose::model::Model as Posed;
 use mds_scene::frame::evaluate_model;
@@ -325,6 +326,16 @@ pub fn asset(dir: &Path, stored: &str) -> (PathBuf, bool) {
     let path: PathBuf = path.components().collect();
     let found = mds_formats::path::is_file(&path);
     (path, found)
+}
+
+/// Where the file of the model at `m` is. One that was written where it may not be read counts as
+/// refused, and no other file of its name stands for it.
+pub fn model_file(doc: &Document, dir: &Path, m: usize) -> PathBuf {
+    let Some(path) = doc.saved_to(m) else {
+        return asset(dir, &doc.pmm.models[m].path.text).0;
+    };
+    mds_formats::path::is_file(path);
+    path.to_owned()
 }
 
 pub fn gpu(cell: &OnceCell<Option<Gpu>>) -> Option<&Gpu> {

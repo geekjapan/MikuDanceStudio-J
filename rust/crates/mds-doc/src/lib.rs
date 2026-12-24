@@ -154,6 +154,7 @@ use mds_formats::pmx::Pmx;
 use model::{ModelEdit, Skeleton};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 
 /// The self-shadow key mode the C++ resets to on a device with
@@ -1283,15 +1284,54 @@ impl Document {
         path: &str,
         write: impl FnOnce(Vec<u8>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let result = write(pose_file::encode_pmd(self.read_selected_pmd()?)?)?;
+        let bytes = pose_file::encode_pmd(self.read_selected_pmd()?, pose_file::Faces::First)?;
+        let result = write(bytes)?;
+        self.model_saved(path)?;
+        Ok(result)
+    }
+
+    /// What [`Document::save_pmd`] writes, with all faces of the model: that writer, like the C++,
+    /// keeps half of the vertex indices, and the model opens broken. For the model at `model`,
+    /// whatever is selected. [`Bench::model_saved`](retarget::Bench::model_saved) is the rest.
+    pub fn pmd_file(&self, model: usize) -> Result<Vec<u8>, Error> {
+        match &self.models[model] {
+            ModelFile::Pmd(p) => pose_file::encode_pmd(p, pose_file::Faces::Whole),
+            _ => Err(not("the PMD writer on a model that is not a PMD")),
+        }
+    }
+
+    /// The selected PMD is in the file at `path` now.
+    pub(crate) fn model_saved(&mut self, path: &str) -> Result<(), Error> {
         let (i, pmd) = self.selected_pmd()?;
         pose_file::apply_base_morph(pmd);
         let slot = self.pmm.models[i].slot;
+        self.mark_file(i, false);
         self.apply(Command::SetModelPath {
             slot,
             path: path.to_string(),
         })?;
-        Ok(result)
+        self.edit.models[i].saved_to = Some(Path::new(path).into());
+        Ok(())
+    }
+
+    /// Where the file of the model at `model` was written, when it was since the model was loaded.
+    /// To look for the path that the PMM stores can end at another file of that name.
+    pub fn saved_to(&self, model: usize) -> Option<&Path> {
+        self.edit.models[model].saved_to.as_deref()
+    }
+
+    /// Whether the model at `model` has what its file has not, for one that was `edited` or whose
+    /// file was written.
+    pub fn mark_file(&mut self, model: usize, edited: bool) {
+        self.edit.models[model].file_edited = edited;
+        self.edit.enhanced_model_dirty |= edited;
+    }
+
+    /// Whether the file of the model at `model` was edited and not saved since. The mark of the
+    /// window for the question before it closes, [`EditState::enhanced_model_dirty`], is one for
+    /// all models and stays after a save.
+    pub fn has_unsaved_file(&self, model: usize) -> bool {
+        self.edit.enhanced_model_dirty && self.edit.models[model].file_edited
     }
 
     /// The model-mode name check of `LoadVmdMotion` (`src/model/vmd_load.cpp`

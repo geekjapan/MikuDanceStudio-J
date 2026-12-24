@@ -231,7 +231,11 @@ impl ImageSave {
                     list: "written",
                     run: Box::new(run),
                 });
-                return Ok(Made { work, result });
+                return Ok(Made {
+                    work,
+                    result,
+                    after: None,
+                });
             }
             film => film.map_err(Missed::fault)?,
         };
@@ -246,6 +250,7 @@ impl ImageSave {
         Ok(Made {
             work: Work::Now(Box::new(write)),
             result,
+            after: None,
         })
     }
 }

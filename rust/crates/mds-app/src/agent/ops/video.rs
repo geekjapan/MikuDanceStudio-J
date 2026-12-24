@@ -185,7 +185,11 @@ impl Export for VideoRecord {
                     list: "outputs",
                     run: Box::new(move |pending, progress| film.shoot(pending, progress)),
                 });
-                Ok(Made { work, result })
+                Ok(Made {
+                    work,
+                    result,
+                    after: None,
+                })
             }),
         })
     }

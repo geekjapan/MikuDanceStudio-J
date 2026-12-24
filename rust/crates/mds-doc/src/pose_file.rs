@@ -128,7 +128,7 @@ pub fn save_vpd(
 /// names are zero after their NUL; bytes after the joints are dropped.
 /// The vertex overwrite stays on `pmd`, as on the C++ model.
 pub fn save_pmd(pmd: &mut Pmd) -> Result<Vec<u8>, Error> {
-    let bytes = encode_pmd(pmd)?;
+    let bytes = encode_pmd(pmd, Faces::First)?;
     apply_base_morph(pmd);
     Ok(bytes)
 }
@@ -143,7 +143,15 @@ pub(crate) fn apply_base_morph(pmd: &mut Pmd) {
     }
 }
 
-pub(crate) fn encode_pmd(pmd: &Pmd) -> Result<Vec<u8>, Error> {
+/// Which vertex indices [`encode_pmd`] writes: all as they are, or what the C++ does, the first
+/// half with a 0 after each.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Faces {
+    Whole,
+    First,
+}
+
+pub(crate) fn encode_pmd(pmd: &Pmd, faces: Faces) -> Result<Vec<u8>, Error> {
     let mut p = pmd.clone();
     crate::pmd_edit::prepare_extensions(&mut p);
     apply_base_morph(&mut p);
@@ -168,9 +176,11 @@ pub(crate) fn encode_pmd(pmd: &Pmd) -> Result<Vec<u8>, Error> {
     for v in &mut p.vertices {
         v.edge_disabled = u8::from(v.edge_disabled != 0);
     }
-    p.indices = (0..p.indices.len())
-        .map(|i| if i % 2 == 0 { p.indices[i / 2] } else { 0 })
-        .collect();
+    if faces == Faces::First {
+        p.indices = (0..p.indices.len())
+            .map(|i| if i % 2 == 0 { p.indices[i / 2] } else { 0 })
+            .collect();
+    }
     for mat in &mut p.materials {
         let n = cstr(&mat.texture.raw).len();
         mat.texture.raw[n..].fill(0);

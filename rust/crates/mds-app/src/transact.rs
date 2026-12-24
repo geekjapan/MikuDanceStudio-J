@@ -288,16 +288,19 @@ impl Editor {
             changes.scopes.push(Scope::Effects);
         }
         let unread = self.revisions.unread(conn, &changes);
-        if !unread.is_empty() {
+        if !unread.is_empty() && !conn.unread_too {
             return Err(Refused::Conflict(unread));
         }
         if changes.scopes.is_empty() {
             return Ok(r);
         }
-        // The keys and the poses belong to the playback.
+        // The other keys and the poses belong to the playback, which goes by no gravity key.
         let still = |s: &Scope| {
-            use Scope::{KeyOptions, Media, Playback, Settings};
-            matches!(s, Settings | Playback | Media | KeyOptions)
+            use Scope::{Gravity, KeyOptions, Media, Playback, Settings, Shown};
+            matches!(
+                s,
+                Settings | Playback | Media | KeyOptions | Gravity | Shown(Value::Gravity)
+            )
         };
         if playing && !changes.scopes.iter().all(still) {
             return Err(Refused::Busy);
@@ -442,7 +445,8 @@ impl Editor {
         let mode = self.doc.pmm.physics.playback_mode;
         if mode != before.pmm.physics.playback_mode {
             self.physics.set_physics_mode(mode)?;
-            if mode != 0 {
+            // As in the window: a playback goes on without a jump, and its end settles.
+            if mode != 0 && !self.playing() {
                 self.physics.reset();
             }
         }

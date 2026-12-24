@@ -366,6 +366,7 @@ impl Document {
     pub(crate) fn set_english_name(&mut self, name: EnglishName, text: &str) -> Result<(), Error> {
         let i = self.active_model()?;
         self.check_english_name(name)?;
+        self.edit.models[i].file_edited = true;
         let limit = match name {
             EnglishName::Comment => 255,
             EnglishName::Group(_) => 49,
@@ -410,18 +411,26 @@ impl Document {
 
     /// [`crate::Command::SetToonFileNames`].
     pub(crate) fn set_toon_file_names(&mut self, names: &[String; 10]) -> Result<(), Error> {
+        self.put_toons(names, false)
+    }
+
+    /// The dialog of the C++ takes a name that is the default of its slot for one that was not
+    /// typed, so that nobody gets the default back. With `defaults` it is stored, too.
+    pub(crate) fn put_toons(&mut self, names: &[String; 10], defaults: bool) -> Result<(), Error> {
         let x = self.read_selected_pmd()?.extension.as_ref();
         let mut toons = x
             .ok_or(not("a PMD without the toon section"))?
             .toon_textures
             .clone();
         for (i, (name, slot)) in names.iter().zip(&mut toons).enumerate() {
-            if *name == format!("toon{:02}.bmp", i + 1) {
+            if !defaults && *name == format!("toon{:02}.bmp", i + 1) {
                 continue;
             }
             strcpy(slot, &cut(name, 255))?;
         }
-        let (model, pmd) = self.selected_pmd()?;
+        let model = self.active_model()?;
+        self.edit.models[model].file_edited = true;
+        let (_, pmd) = self.selected_pmd()?;
         let Some(x) = &mut pmd.extension else {
             return Ok(());
         };
@@ -470,6 +479,7 @@ impl Document {
             }
             ModelFile::Missing => return Err(not("the model file is missing")),
         }
+        self.edit.models[i].file_edited = true;
         self.skeletons[i] = crate::model::Skeleton::new(&self.models[i], &self.pmm.models[i]);
         Ok(())
     }

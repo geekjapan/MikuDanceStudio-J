@@ -626,6 +626,7 @@ impl Export for PoseSave {
                         pending.write(0, write).map_err(|e| e.to_string())
                     })),
                     result,
+                    after: None,
                 })
             }),
         })

@@ -118,6 +118,53 @@ pub(in super::super) fn selector(
     })
 }
 
+/// The IK chain that a switch means.
+pub(in super::super) fn chain(
+    sight: &Sight,
+    m: usize,
+    switch: &IkSwitch,
+    at: &str,
+) -> Result<usize, Fail> {
+    let all = &sight.doc().pmm.models[m].ik_bones;
+    let found = sight.bones(m).find(&switch.bone.0, switch.bone.number());
+    let bone = found.map_err(|mut e| {
+        e.at = format!("{at}.bone");
+        e
+    })?;
+    let chains = all.iter().enumerate();
+    let chains = chains.filter(|(_, ik)| usize::try_from(**ik) == Ok(bone));
+    let chains: Vec<usize> = chains.map(|(i, _)| i).collect();
+    let bad = |code, field: &str, message, got: Value, near: Vec<String>| {
+        let mut e = fail(code, &format!("{at}.{field}"), message);
+        *e = e.got(&got).candidates(near);
+        Err(e)
+    };
+    let numbers = (0..chains.len()).map(|n| n.to_string()).collect();
+    match (&chains[..], switch.chain) {
+        ([], _) => {
+            let message = "IK ボーンではありません";
+            let near = names(sight, m, all);
+            bad(Code::BadArgs, "bone", message, json!(switch.bone.0), near)
+        }
+        ([one], None) => Ok(*one),
+        (_, None) => {
+            let message = "このボーンには IK が複数あります。chain で選びます";
+            let bone = json!(switch.bone.0);
+            bad(Code::Ambiguous, "bone", message, bone, numbers)
+        }
+        (all, Some(n)) => {
+            let one = usize::try_from(n).ok().and_then(|n| all.get(n));
+            one.copied().map_or_else(
+                || {
+                    let message = "この番号の IK はありません";
+                    bad(Code::NotFound, "chain", message, json!(n), numbers)
+                },
+                Ok,
+            )
+        }
+    }
+}
+
 impl Setting<'_> {
     fn parent_or_none(&self, to: &Option<BoneAt>) -> Result<[i32; 2], Fail> {
         match to {
@@ -182,7 +229,8 @@ impl Setting<'_> {
         key.ik_enabled.resize(model.ik_bones.len(), 1);
         key.selectors.resize(model.selector_bones.len(), [-1, 0]);
         for (n, switch) in given.ik.iter().flatten().enumerate() {
-            let chain = self.chain(m, switch, &format!("ik[{n}]"))?;
+            let at = format!("keys[{}].ik[{n}]", self.i);
+            let chain = chain(self.sight, m, switch, &at)?;
             key.ik_enabled[chain] = switch.enabled.into();
         }
         for (n, link) in given.outside_parent.iter().flatten().enumerate() {
@@ -192,51 +240,6 @@ impl Setting<'_> {
             key.selectors[child] = to;
         }
         Ok(())
-    }
-
-    fn find_bone(&self, m: usize, bone: &spec::Bone, at: &str) -> Result<usize, Fail> {
-        let found = self.sight.bones(m).find(&bone.0, bone.number());
-        found.map_err(|mut e| {
-            e.at = format!("keys[{}].{at}.bone", self.i);
-            e
-        })
-    }
-
-    /// The IK chain that a switch means.
-    fn chain(&self, m: usize, switch: &IkSwitch, at: &str) -> Result<usize, Fail> {
-        let all = &self.sight.doc().pmm.models[m].ik_bones;
-        let bone = self.find_bone(m, &switch.bone, at)?;
-        let chains = all.iter().enumerate();
-        let chains = chains.filter(|(_, ik)| usize::try_from(**ik) == Ok(bone));
-        let chains: Vec<usize> = chains.map(|(i, _)| i).collect();
-        let bad = |code, field: &str, message, got| {
-            bad(code, self.i, &format!("{at}.{field}"), message, got)
-        };
-        let numbers = (0..chains.len()).map(|n| n.to_string());
-        match (&chains[..], switch.chain) {
-            ([], _) => {
-                let message = "IK ボーンではありません";
-                let mut e = bad(Code::BadArgs, "bone", message, json!(switch.bone.0));
-                *e = e.candidates(names(self.sight, m, all));
-                Err(e)
-            }
-            ([one], None) => Ok(*one),
-            (_, None) => {
-                let message = "このボーンには IK が複数あります。chain で選びます";
-                let mut e = bad(Code::Ambiguous, "bone", message, json!(switch.bone.0));
-                *e = e.candidates(numbers);
-                Err(e)
-            }
-            (all, Some(n)) => {
-                let one = usize::try_from(n).ok().and_then(|n| all.get(n));
-                one.copied().ok_or_else(|| {
-                    let message = "この番号の IK はありません";
-                    let mut e = bad(Code::NotFound, "chain", message, json!(n));
-                    *e = e.candidates(numbers);
-                    e
-                })
-            }
-        }
     }
 
     fn camera(&self, given: &spec::CameraKey, key: &mut CameraKey) -> Result<(), Fail> {

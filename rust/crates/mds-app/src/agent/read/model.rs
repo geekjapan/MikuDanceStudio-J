@@ -1,6 +1,6 @@
 //! `model.get`.
 
-use super::{comment, op, parts, shared, Fail, Op, Reading, View};
+use super::{comment, model_file, op, parts, shared, Fail, Op, Reading, View};
 use crate::agent::values::{path, real};
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
@@ -49,7 +49,7 @@ impl Reading for ModelGet {
             "model": view.model(m),
             "name": model.name.text,
             "name_en": model.name_en.text,
-            "path": path(&view.asset(&model.path.text).0),
+            "path": path(&model_file(doc, view.editor.mme.dir(), m)),
             "format": match file {
                 ModelFile::Pmd(_) => Some("pmd"),
                 ModelFile::Pmx(_) => Some("pmx"),
@@ -62,10 +62,10 @@ impl Reading for ModelGet {
             "shadow": model.toon != 0,
             "additive": model.post_load != 0,
             "edge_thickness": real(model.edge_scale),
-            "draw_index": model.display_order,
-            "calculate_index": model.selection.combo_index,
+            "draw_index": model.selection.combo_index.saturating_sub(1),
+            "calculate_index": model.display_order,
             "last_frame": model.selection.max_frame,
-            "file_dirty": doc.edit.enhanced_model_dirty,
+            "file_dirty": doc.has_unsaved_file(m),
         });
         let mut listed = Vec::new();
         let usual = [ModelPart::Ik, ModelPart::OutsideParents];
@@ -168,25 +168,29 @@ fn toons(file: &ModelFile) -> Value {
         .collect()
 }
 
-/// The groups that a person can rename, under the numbers of the English names.
-fn groups(file: &ModelFile) -> Vec<Value> {
-    let group = |(i, (name, bones)): (usize, (&str, usize))| json!({ "group": format!("#{i}"), "name": name, "bones": bones });
+/// The Japanese names of the groups that a person can rename.
+pub fn group_names(file: &ModelFile) -> Vec<&str> {
     match file {
-        ModelFile::Pmx(p) => {
-            let groups = p.frames.iter().skip(2).map(|f| {
-                let bones = f.entries.iter().filter(|e| e.0 == 0);
-                (f.name.text.as_str(), bones.count())
-            });
-            groups.enumerate().map(group).collect()
-        }
-        ModelFile::Pmd(p) => {
-            let groups = p.bone_groups.iter().enumerate().map(|(i, name)| {
-                let bones = p.bone_frames.iter();
-                let bones = bones.filter(|b| usize::from(b.group) == i + 1);
-                (name.text.as_str(), bones.count())
-            });
-            groups.enumerate().map(group).collect()
-        }
+        ModelFile::Pmx(p) => p.frames.iter().skip(2).map(|f| &*f.name.text).collect(),
+        ModelFile::Pmd(p) => p.bone_groups.iter().map(|name| &*name.text).collect(),
         ModelFile::Missing => Vec::new(),
     }
+}
+
+/// The groups that a person can rename, under the numbers of the English names.
+fn groups(file: &ModelFile) -> Vec<Value> {
+    let bones = |i: usize| match file {
+        ModelFile::Pmx(p) => {
+            let entries = p.frames[i + 2].entries.iter();
+            entries.filter(|e| e.0 == 0).count()
+        }
+        ModelFile::Pmd(p) => {
+            let bones = p.bone_frames.iter();
+            bones.filter(|b| usize::from(b.group) == i + 1).count()
+        }
+        ModelFile::Missing => 0,
+    };
+    let names = group_names(file).into_iter().enumerate();
+    let group = |(i, name)| json!({ "group": format!("#{i}"), "name": name, "bones": bones(i) });
+    names.map(group).collect()
 }

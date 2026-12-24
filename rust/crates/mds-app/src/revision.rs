@@ -20,7 +20,7 @@
 //! matter, and what they changed elsewhere stays. A value on screen that is no longer there, as
 //! after a change of frame, is left alone ([`TakeBack`]).
 
-use crate::editor::{Editor, Place};
+use crate::editor::{Editor, Place, SavedModel};
 use crate::mme::Mapping;
 use crate::transact::{guarded, Built, Refused};
 use mds_doc::retarget::Changes;
@@ -47,7 +47,7 @@ pub struct Conn {
     /// When it last asked for a value of the model in each slot, and so saw which one is there.
     /// To move the values with the frame is not to ask for them.
     met: BTreeMap<u8, u64>,
-    /// When it last changed each scope itself.
+    /// When it last changed each scope itself that it had read.
     wrote: BTreeMap<Scope, u64>,
     /// What [`Editor::checkpoints`] calls its next edit.
     pub ops: Vec<&'static str>,
@@ -56,6 +56,9 @@ pub struct Conn {
     /// Its edits run while the scene plays, too. Those that change more than the settings, the
     /// media, the play panel and the check boxes for keys are refused then.
     pub while_playing: bool,
+    /// Its edits are not refused for what it has not read, which stays unread: they go by the file
+    /// that it wrote.
+    pub unread_too: bool,
 }
 
 impl Conn {
@@ -69,6 +72,7 @@ impl Conn {
             ops: Vec::new(),
             dry_run: false,
             while_playing: false,
+            unread_too: false,
         }
     }
 
@@ -200,6 +204,19 @@ impl Revisions {
     pub(crate) fn written_over(&mut self, path: &Path) {
         let places = self.done.iter_mut().filter_map(|d| d.place.as_mut());
         places.for_each(|place| place.written_over(path));
+    }
+
+    /// The states of the models on the way back from the file that was `saved`. `dir`: the folder
+    /// of the project now.
+    pub(crate) fn model_saved(&mut self, saved: &mut SavedModel, dir: &Path) {
+        let mut dir = dir.to_owned();
+        for done in self.done.iter_mut().rev() {
+            saved.mark(&mut done.after.doc, &dir);
+            if let Some(place) = &mut done.place {
+                dir = place.mark(saved);
+            }
+            saved.mark(&mut done.before.doc, &dir);
+        }
     }
 
     /// `conn` put another project here, now `after`, and `place` keeps the one `before`.
@@ -344,9 +361,9 @@ impl Revisions {
         let unread = self.unread(conn, &edit);
         self.count(&scopes, &values, after.clone());
         self.now += 1;
+        edit.scopes.retain(|s| !unread.contains(s));
         conn.wrote
             .extend(edit.scopes.iter().map(|s| (*s, self.clock)));
-        edit.scopes.retain(|s| !unread.contains(s));
         conn.reads(edit.scopes, self.clock);
         self.push(conn, scopes, before, after, None);
     }

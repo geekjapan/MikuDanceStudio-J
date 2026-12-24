@@ -14,8 +14,10 @@ mod history;
 mod image;
 mod keys;
 mod load;
+mod model;
 mod morph;
 mod motion;
+mod physics;
 mod playback;
 mod pose;
 mod project;
@@ -29,8 +31,10 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     image::OPS,
     keys::OPS,
     load::OPS,
+    model::OPS,
     morph::OPS,
     motion::OPS,
+    physics::OPS,
     playback::OPS,
     pose::OPS,
     project::OPS,
@@ -39,10 +43,11 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     trial::OPS,
 ];
 
-use super::edit::{Draft, Stage};
+use super::edit::{busy, Draft, Stage};
 use super::export::{Output, Plan};
 use super::handles::{fail, Handles};
 use super::{Answer, Fail, Op, Prepared, When};
+use crate::editor::Editor;
 use mds_agent::args::{self, Arg, Types};
 use mds_agent::error::Code;
 use mds_agent::rpc::Verb;
@@ -58,6 +63,12 @@ fn refused(detail: String) -> Fail {
     let mut e = fail(Code::Internal, "", "場面を変えられません");
     e.detail = Some(detail);
     e
+}
+
+/// For an [`Alone`] that playing is no bar to, as recording is.
+fn is_free(editor: &Editor) -> Result<(), Fail> {
+    let why = busy(editor).filter(|e| e.code != Code::Playing);
+    why.map_or(Ok(()), Err)
 }
 
 /// An operation that others may stand beside. `changed` and `warnings` come into its result from

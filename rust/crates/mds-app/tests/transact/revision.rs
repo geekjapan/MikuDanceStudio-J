@@ -148,6 +148,27 @@ fn only_a_change_of_what_the_edit_changes_is_in_its_way() {
     }
 }
 
+/// Such as the edit that follows a file written: it is no look at what it goes over.
+#[test]
+fn what_an_edit_may_go_over_unread_stays_unread() {
+    let mut e = Person::Unregistered.editor();
+    let mut agent = e.connect();
+    persons_bone(&mut e, IK, 50);
+    agent.unread_too = true;
+    e.transact(&mut agent, |tx| {
+        bone(tx, IK, 45)?;
+        camera(tx, 45, -50.0)
+    })
+    .unwrap();
+    agent.unread_too = false;
+    let r = e.transact(&mut agent, |tx| bone(tx, IK, 55));
+    assert_eq!(r, Err(conflict(&[Scope::Model(IK)])));
+    // What nobody else had changed is its own.
+    e.transact(&mut agent, |tx| camera(tx, 55, -51.0)).unwrap();
+    e.saw(&mut agent, &[Scope::Model(IK)]);
+    e.transact(&mut agent, |tx| bone(tx, IK, 55)).unwrap();
+}
+
 #[test]
 fn of_two_agents_the_one_that_has_not_read_the_edit_of_the_other_is_refused() {
     let mut e = Person::Model.editor();

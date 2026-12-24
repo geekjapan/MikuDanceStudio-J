@@ -37,8 +37,7 @@ impl Reading for ProjectGet {
         let accessories = p.accessories.iter();
         let accessories = accessories
             .map(|a| json!({ "accessory": view.accessory(a.slot), "name": a.name.text }));
-        // The document has one flag for all of its models.
-        let edited = (0..p.models.len()).filter(|_| doc.edit.enhanced_model_dirty);
+        let edited = (0..p.models.len()).filter(|&i| doc.has_unsaved_file(i));
         view.block(&view.opened.source.blocked);
         Ok(json!({
             "revision": view.opened.revision,

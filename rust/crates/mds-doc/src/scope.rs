@@ -398,6 +398,9 @@ impl Document {
         let (file, skeleton) = (from.models[j].clone(), from.skeletons[j].clone());
         let search_cursor = from.edit.models[j].search_cursor;
         let identity = from.edit.models[j].identity.clone();
+        let file_edited = from.edit.models[j].file_edited;
+        let saved_to = from.edit.models[j].saved_to.clone();
+        self.edit.enhanced_model_dirty |= from.has_unsaved_file(j);
         if let Some(i) = model(&self.pmm, slot) {
             let old = &mut self.pmm.models[i];
             let max_frame = new.selection.max_frame;
@@ -412,6 +415,8 @@ impl Document {
             self.models[i] = file;
             self.skeletons[i] = skeleton;
             self.edit.models[i].search_cursor = search_cursor;
+            self.edit.models[i].file_edited = file_edited;
+            self.edit.models[i].saved_to = saved_to;
             return;
         }
         let i = self.pmm.models.partition_point(|m| m.slot < slot);
@@ -421,6 +426,8 @@ impl Document {
         let edit = crate::model::ModelEdit {
             search_cursor,
             identity,
+            file_edited,
+            saved_to,
             ..Default::default()
         };
         self.edit.models.insert(i, edit);

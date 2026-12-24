@@ -50,7 +50,8 @@ use super::camera_panel::{atof, atol, euler_degrees, in_camera_mode, window_text
 use super::viewport::{self, RecordTarget};
 use super::{bone_panel, help, model_panel, timeline, Ctx};
 use crate::actions::{self, Action};
-use crate::edit::{bodies, bone::typed};
+use crate::edit::bodies::{self, PI_SHORT};
+use crate::edit::bone::typed;
 pub use crate::record::{AviFormat, AviSettings};
 use egui::{Align2, Context, Id, Key};
 use mds_doc::{Command, EnglishName, GlobalTrack, ModelFile, OutsideParent};
@@ -2585,10 +2586,8 @@ fn ok_toon(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
 
 // ---- 262: the physics model -----------------------------------------------------------------
 
-/// `kPiF` and the truncated pi (`3.141592f`) the edits show degrees with.
+/// `kPiF`.
 const PI_F: f32 = std::f32::consts::PI;
-#[allow(clippy::approx_constant)]
-const PI_SHORT: f32 = 3.141592;
 
 // The edit boxes of `Form::t`, in the order of the C++ records: the body page, then the joint page.
 const B_NAME: usize = 0;

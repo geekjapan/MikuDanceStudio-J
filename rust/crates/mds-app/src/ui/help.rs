@@ -189,6 +189,8 @@ pub fn save_enhanced(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
             })
         })
         .map_err(|e| e.to_string())?;
+    let slot = ctx.editor.doc.pmm.selected_model_slot;
+    ctx.editor.model_saved_in(slot, path);
     *ctx.status = format!("saved {}", path.display());
     Ok(())
 }

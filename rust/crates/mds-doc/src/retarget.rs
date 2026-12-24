@@ -16,6 +16,7 @@ use crate::scope::{self, Content, Scope};
 use crate::value::Value;
 use crate::{not, refresh, Command, Document, Error, OutsideParent};
 use mds_formats::key_pool::KeyPool;
+use mds_formats::pmd::{Joint, Rigid};
 use mds_formats::pmm;
 use mds_media::background::Viewport;
 use mds_pose::model::Model as PoseModel;
@@ -559,6 +560,38 @@ impl Bench {
         self.doc.pmm.settings.options[0] = 0;
         self.doc.apply(Command::LoadModel { path, data })?;
         Ok(self.doc.pmm.selected_model_slot)
+    }
+
+    /// The rigid bodies and joints of the model here. `rows` are the rows of its file that they
+    /// were, in order, for what only a PMX holds of them; those after the last one are new.
+    pub fn set_bodies(
+        &mut self,
+        rigids: Vec<Rigid>,
+        joints: Vec<Joint>,
+        rows: [Vec<usize>; 2],
+    ) -> Result<(), Error> {
+        self.doc.edit.physics_sources = Some(rows);
+        let set = Edit::new(Command::SetPhysicsModel { rigids, joints });
+        let done = set.and_then(|set| self.apply(set));
+        self.doc.edit.physics_sources = None;
+        done
+    }
+
+    /// The toon files of the PMD here. Unlike [`Command::SetToonFileNames`] it also brings a
+    /// default name back.
+    pub fn set_toons(&mut self, names: &[String; 10]) -> Result<(), Error> {
+        self.doc.put_toons(names, true)
+    }
+
+    /// The question that the window asks before it closes covers the file of the model here, as
+    /// after OK in one of the dialogs that edit it.
+    pub fn file_edited(&mut self) {
+        self.doc.edit.enhanced_model_dirty = true;
+    }
+
+    /// The PMD here was written to `path` ([`Document::pmd_file`]): the file of the model now.
+    pub fn model_saved(&mut self, path: &str) -> Result<(), Error> {
+        self.doc.model_saved(path)
     }
 
     /// Whether the steps since the last call changed anything that stays.

@@ -78,6 +78,7 @@ use mds_media::movie::PlaybackState;
 use mds_media::wav::Wave;
 use mds_physics::{Live, PhysicsScene};
 use mds_render::{CameraFrame, Frame, Light, Mesh, ShadowMapSize, Stage};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -121,7 +122,7 @@ pub struct Editor {
     /// The folder model paths resolve against.
     pub(crate) dir: PathBuf,
     /// The meshes, accessories and picture of the document's files.
-    pub(crate) assets: Assets,
+    pub assets: Assets,
     pub physics: PhysicsScene,
     /// How many times the physics world was built for this editor.
     pub physics_opens: usize,
@@ -200,6 +201,51 @@ impl Place {
             _ => own == path,
         };
         self.scene.modified |= self.path.as_ref().is_some_and(same);
+    }
+
+    /// Marks the models from the file that was `saved`. Returns the folder of the project.
+    pub(crate) fn mark(&mut self, saved: &mut SavedModel) -> PathBuf {
+        saved.mark(&mut self.scene.doc, &self.dir);
+        self.dir.clone()
+    }
+}
+
+/// The model file that was written just now. What every other state of the model has, and every
+/// other model from that file, may be in no file any more.
+pub(crate) struct SavedModel {
+    path: PathBuf,
+    data: Vec<u8>,
+    /// Whether a stored path leads to it from a folder, and whether it is as a model.
+    paths: HashMap<(PathBuf, String), bool>,
+    models: Vec<(ModelFile, bool)>,
+}
+
+impl SavedModel {
+    /// Marks the models of `doc` from this file, those that it is as and the others. `dir`: the
+    /// folder of its project.
+    pub(crate) fn mark(&mut self, doc: &mut Document, dir: &Path) {
+        for i in 0..doc.models.len() {
+            let (file, stored) = (&doc.models[i], &doc.pmm.models[i].path.text);
+            if matches!(file, ModelFile::Missing) || !self.is_at(dir, stored) {
+                continue;
+            }
+            let known = self.models.iter().find(|(known, _)| known.shares(file));
+            let same = known.map(|(_, same)| *same).unwrap_or_else(|| {
+                let same = doc.pmd_file(i).is_ok_and(|data| data == self.data);
+                self.models.push((file.clone(), same));
+                same
+            });
+            doc.mark_file(i, !same);
+        }
+    }
+
+    fn is_at(&mut self, dir: &Path, stored: &str) -> bool {
+        let at = (dir.to_owned(), stored.to_owned());
+        *self.paths.entry(at).or_insert_with(|| {
+            // It need not be in a folder to read in, and nobody is told.
+            let path = Access::default().enter(|| scene::resolve(dir, stored));
+            path.canonicalize().is_ok_and(|path| path == self.path)
+        })
     }
 }
 
@@ -1406,6 +1452,26 @@ impl Editor {
         self.revisions.written_over(&path);
         self.path = Some(path);
         self.modified = false;
+    }
+
+    /// The file at `path` was written with the PMD in `slot`, which has that path now.
+    pub(crate) fn model_saved_in(&mut self, slot: u8, path: &Path) {
+        let mut models = self.doc.pmm.models.iter();
+        let Some(i) = models.position(|m| m.slot == slot) else {
+            return;
+        };
+        if let (Ok(path), Ok(data)) = (path.canonicalize(), self.doc.pmd_file(i)) {
+            let mut saved = SavedModel {
+                path,
+                data,
+                paths: HashMap::new(),
+                models: Vec::new(),
+            };
+            saved.mark(&mut self.doc, &self.dir);
+            self.revisions.model_saved(&mut saved, &self.dir);
+        }
+        // The PMM may not hold its path.
+        self.doc.mark_file(i, false);
     }
 
     /// The light of `frame` on screen; see the module doc.

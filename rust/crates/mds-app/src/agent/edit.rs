@@ -1,6 +1,7 @@
 //! What the operations of one `edit` work on, and how several of them run as one.
 
 use super::handles::{fail, Handles, Names};
+use super::read::physics::World;
 use super::read::scene::{Screen, Sound};
 use super::read::{gpu, name_blocked, size, Gpu, Source};
 use super::Fail;
@@ -39,9 +40,10 @@ pub struct Beside<'a> {
     pub playing: bool,
     /// The frame on screen, that of the playhead while playing.
     pub frame: u32,
-    /// These two hold from the end of the edit on.
+    /// These three hold from the end of the edit on.
     pub sound: Sound,
     pub screen: Screen,
+    pub world: World,
     /// The characters that the lists of names of all steps may still fill.
     room: usize,
 }
@@ -141,6 +143,7 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
     let mut failed = None;
     let sound = Sound::of(stage.egui, stage.editor);
     let screen = Screen::of(stage.egui, stage.editor);
+    let world = World::of(stage.editor);
     let named_wave = stage.sources.last().and_then(|(_, s)| s.wave.as_deref());
     let mut beside = Beside {
         access: stage.access,
@@ -151,13 +154,14 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
         frame: stage.editor.shown_frame(),
         sound,
         screen,
+        world,
         room: NAMES,
     };
     let handles = &mut stage.handles;
     let done = stage.editor.transact(stage.conn, |tx| {
         let mut results = Vec::new();
         for (i, step) in steps.into_iter().enumerate() {
-            let before = (beside.sound, beside.screen);
+            let before = (beside.sound, beside.screen, beside.world);
             let mut draft = Draft {
                 tx: &mut *tx,
                 handles: &mut *handles,
@@ -182,7 +186,8 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
                 result["blocked"] = named;
                 warnings.extend(cut.map(|m| warning("TRUNCATED", &m, Some("blocked".into()))));
             }
-            result["changed"] = (tx.close()? || (beside.sound, beside.screen) != before).into();
+            let after = (beside.sound, beside.screen, beside.world);
+            result["changed"] = (tx.close()? || after != before).into();
             result["warnings"] = warnings.into();
             results.push(result);
         }
@@ -198,6 +203,10 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
         }
         if beside.screen != screen {
             beside.screen.set(stage.egui, stage.editor);
+        }
+        if beside.world != world {
+            let set = beside.world.set(stage.editor);
+            set.map_err(|e| (None, stage.refused(Refused::Failed(e))))?;
         }
     }
     Ok(results)

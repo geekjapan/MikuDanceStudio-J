@@ -1,8 +1,10 @@
 //! The numbers of the document as JSON, with the units and signs of the panels.
 
+use crate::edit::bodies::PI_SHORT;
 use crate::ui::camera_panel::{euler_degrees, PI_READOUT};
 use mds_math::Quat;
 use serde_json::{json, Value};
+use std::f32::consts::PI;
 use std::path::Path;
 
 /// Whole numbers without `.0`.
@@ -48,9 +50,44 @@ pub fn degrees(radians: f32) -> Value {
 pub fn dialog_degrees(rotation: [f32; 3]) -> Value {
     let one = |radians: f32| {
         let exact = f64::from(radians).to_degrees();
-        shortest(exact, radians, |d| d as f32 / 180.0 * std::f32::consts::PI)
+        shortest(exact, radians, |d| from_dialog(d as f32, PI))
     };
     rotation.map(one).into_iter().collect()
+}
+
+/// `f32` degrees to radians as the physics model dialog turns them, by its π for the value.
+fn from_dialog(degrees: f32, pi: f32) -> f32 {
+    degrees / 180.0 * pi
+}
+
+/// As [`dialog_degrees`] for the limits of a joint, where the dialog reads the Y axis with a
+/// shorter π. A file from elsewhere has the longer one there, too.
+pub fn limit_degrees(rotation: [f32; 3]) -> Value {
+    let mut degrees = dialog_degrees(rotation);
+    let y = f64::from(rotation[1]) / f64::from(PI_SHORT) * 180.0;
+    let y = shortest(y, rotation[1], |d| from_dialog(d as f32, PI_SHORT));
+    if y.to_string().len() < degrees[1].to_string().len() {
+        degrees[1] = y;
+    }
+    degrees
+}
+
+/// The radians for `given` degrees of the physics model dialog. `now` where nothing is given or
+/// where it shows as this.
+pub fn dialog_radians(given: [Option<f32>; 3], now: [f32; 3]) -> [f32; 3] {
+    dialog_axes(given, now, dialog_degrees(now), [PI; 3])
+}
+
+/// The same for the limits of a joint.
+pub fn limit_radians(given: [Option<f32>; 3], now: [f32; 3]) -> [f32; 3] {
+    dialog_axes(given, now, limit_degrees(now), [PI, PI_SHORT, PI])
+}
+
+fn dialog_axes(given: [Option<f32>; 3], now: [f32; 3], shown: Value, pi: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| match given[axis] {
+        Some(degrees) if !is_shown(&shown[axis], degrees) => from_dialog(degrees, pi[axis]),
+        _ => now[axis],
+    })
 }
 
 /// `rotation` in degrees, with the sign of the camera panel: X goes the other way.

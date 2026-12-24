@@ -19,6 +19,7 @@ use mds_render::{
     Stage, PIXEL_OFFSET_D3D9,
 };
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -100,6 +101,13 @@ fn beside(file: &Path) -> impl Fn(&str) -> Option<Vec<u8>> + '_ {
         };
         texture_lookup(name, is_pmd(file), read)
     }
+}
+
+/// The textures of the model `mesh` that are not beside its file.
+pub(crate) fn missing_beside(mut mesh: Mesh, file: &Path) -> BTreeSet<String> {
+    mesh.load_textures(beside(file));
+    let missing = mesh.missing_textures().into_iter();
+    missing.map(str::to_owned).collect()
 }
 
 /// [`beside`] the file of `model`, each texture under its own access.

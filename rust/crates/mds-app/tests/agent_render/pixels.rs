@@ -301,7 +301,9 @@ fn the_scene_does_not_move() {
         json!({ "frames": [400], "physics": "preroll" }),
     ] {
         let answer = ok(&mut session, Verb::Render, args);
-        assert_eq!(answer["base"], base);
+        // On a busy machine it can be a job.
+        let answer = session.finish(answer);
+        assert_eq!(answer["base"], base, "{answer}");
     }
     saved(&mut session, &dir, json!({}));
     saved(

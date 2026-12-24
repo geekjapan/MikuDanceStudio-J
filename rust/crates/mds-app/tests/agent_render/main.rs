@@ -110,6 +110,9 @@ fn saved(session: &mut Session, dir: &Scratch, args: Value) -> (Vec<u8>, Value) 
         .unwrap()
         .extend(args.as_object().unwrap().clone());
     let answer = ok(session, Verb::Export, json!({ "ops": [op] }));
+    // On a busy machine it can be a job.
+    let answer = session.finish(answer);
+    assert_eq!(answer["ok"], true, "{answer}");
     let bytes = std::fs::read(path).unwrap();
     (decode(&bytes).rgba, answer["results"][0].clone())
 }

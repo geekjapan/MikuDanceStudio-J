@@ -176,7 +176,7 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
         (refused, _) => (None, stage.refused(refused)),
     })?;
     if beside.sound != sound && !stage.is_dry() {
-        beside.sound.set(stage.egui, stage.editor);
+        beside.sound.set(stage.egui);
     }
     Ok(results)
 }

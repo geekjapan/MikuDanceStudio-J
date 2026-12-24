@@ -3,8 +3,7 @@
 //! boxes (551, 552, 557), the frame volume slider 534, and the V, Shift+V, Alt+Enter and Esc keys
 //! (`src/app/key_ladder.cpp:68` and `:79`, `src/app/pump_edit_keys.cpp:298`).
 //!
-//! 表示上限は PMM の値を参照し、メニューからも同じ値を変更する。
-//! PMM に保存する表示フラグはメニューとパネルで同じ文書コマンドを使う。
+//! PMM に保存する表示フラグと表示上限は文書だけに置き、メニューとパネルで同じ文書コマンドを使う。
 //! 画面固有の設定は egui のメモリに保持する。
 //! ビューポートのアンチエイリアスはメニュー 277 で切り替える。
 //!
@@ -99,64 +98,41 @@ impl Sidebar {
 
 pub(super) fn set_sidebar(ctx: &Ctx, sidebar: Sidebar) {
     if let Some(egui) = &ctx.egui {
-        with(egui, ctx.editor, |o| o.sidebar = Some(sidebar));
+        with(egui, |o| o.sidebar = Some(sidebar));
     }
 }
 
-impl ViewOptions {
-    /// What a freshly opened document and the application start-up give. `previous` carries the
-    /// options that are no document's: they stay across New and Open.
-    fn seed(editor: &Editor, previous: Option<&ViewOptions>) -> ViewOptions {
-        let p = &editor.doc.pmm;
-        let mut o = previous.cloned().unwrap_or_else(|| ViewOptions {
-            antialias: true,
-            mipmap: true,
-            frame_normalization: 100,
-            ..ViewOptions::default()
-        });
-        o.info = p.view.fps_overlay != 0;
-        o.axes = p.view.ground_grid != 0;
-        o.ground_shadow = p.view.ground_shadow != 0;
-        o.ground_shadow_transparent = p.physics.projected_shadow_blend != 0;
-        o.self_shadow = p.self_shadow_mode != 0;
-        o
-    }
-}
-
-/// The options in egui's memory, with the document-seeded ones reloaded when the editor built a
-/// new world (open, new scene).
-#[derive(Clone)]
-struct Slot {
-    opens: usize,
-    options: ViewOptions,
-}
-
-fn with<R>(egui: &egui::Context, editor: &Editor, f: impl FnOnce(&mut ViewOptions) -> R) -> R {
-    let id = Id::unique("view-options");
+/// The options that no document holds, in egui's memory: they stay across New and Open.
+fn with<R>(egui: &egui::Context, f: impl FnOnce(&mut ViewOptions) -> R) -> R {
     egui.data_mut(|d| {
-        let slot = d.get_temp_mut_or_insert_with(id, || Slot {
-            opens: editor.physics_opens,
-            options: ViewOptions::seed(editor, None),
-        });
-        if slot.opens != editor.physics_opens {
-            slot.options = ViewOptions::seed(editor, Some(&slot.options));
-            slot.opens = editor.physics_opens;
-        }
-        f(&mut slot.options)
+        f(
+            d.get_temp_mut_or_insert_with(Id::unique("view-options"), || ViewOptions {
+                antialias: true,
+                mipmap: true,
+                frame_normalization: 100,
+                ..ViewOptions::default()
+            }),
+        )
     })
 }
 
 /// The current options: what the window shell and the renderer read.
 pub fn options(egui: &egui::Context, editor: &Editor) -> ViewOptions {
+    let p = &editor.doc.pmm;
     ViewOptions {
-        fps_limit: editor.doc.pmm.view.fps_limit,
-        ..with(egui, editor, |o| o.clone())
+        info: p.view.fps_overlay != 0,
+        axes: p.view.ground_grid != 0,
+        ground_shadow: p.view.ground_shadow != 0,
+        ground_shadow_transparent: p.physics.projected_shadow_blend != 0,
+        self_shadow: p.self_shadow_mode != 0,
+        fps_limit: p.view.fps_limit,
+        ..with(egui, |o| o.clone())
     }
 }
 
 fn update<R>(ctx: &mut Ctx, f: impl FnOnce(&mut ViewOptions) -> R) -> Result<R, String> {
     let egui = ctx.egui.as_ref().ok_or("no window")?;
-    Ok(with(egui, ctx.editor, f))
+    Ok(with(egui, f))
 }
 
 macro_rules! flip {
@@ -167,8 +143,7 @@ macro_rules! flip {
             c.editor.apply(Command::SetViewOption {
                 option: mds_doc::ViewOption::$option,
                 on,
-            })?;
-            update(c, |o| o.$field = on)
+            })
         }
     };
     ($field:ident) => {
@@ -286,8 +261,8 @@ pub fn set_outline_color(ctx: &mut Ctx, rgb: [u8; 3]) -> Result<(), String> {
 }
 
 /// MicWndProc の WM_CLOSE は 280 のチェックだけを外す。
-pub(super) fn close_separate_window(egui: &egui::Context, editor: &Editor) {
-    with(egui, editor, |o| o.separate_window = false);
+pub(super) fn close_separate_window(egui: &egui::Context) {
+    with(egui, |o| o.separate_window = false);
 }
 
 fn send(ctx: &Ctx, cmd: ViewportCommand) {
@@ -319,13 +294,13 @@ fn leave_fullscreen(ctx: &mut Ctx) -> Result<(), String> {
 /// (`ui_scroll_mouse.cpp:108`).
 pub fn set_frame_volume(ctx: &mut Ctx, position: u8) -> Result<(), String> {
     let egui = ctx.egui.as_ref().ok_or("no window")?;
-    set_volume(egui, ctx.editor, 100 - position.min(100));
+    set_volume(egui, 100 - position.min(100));
     Ok(())
 }
 
 /// `FrameNormalization`, 0 to 100.
-pub(crate) fn set_volume(egui: &egui::Context, editor: &Editor, level: u8) {
-    with(egui, editor, |o| o.frame_normalization = level);
+pub(crate) fn set_volume(egui: &egui::Context, level: u8) {
+    with(egui, |o| o.frame_normalization = level);
     crate::audio::set_volume(level);
 }
 
@@ -457,12 +432,12 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     };
     // The window can leave full screen by itself (the system button).
     if let Some(real) = ui.input(|i| i.viewport().fullscreen) {
-        with(&egui, ctx.editor, |o| o.fullscreen = real);
+        with(&egui, |o| o.fullscreen = real);
     }
     let esc = super::viewport_active(ui.ctx())
         && !egui.egui_wants_keyboard_input()
         && ui.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none());
-    if esc && with(&egui, ctx.editor, |o| o.fullscreen) {
+    if esc && with(&egui, |o| o.fullscreen) {
         ctx.run("key:Esc@fullscreen");
     }
     let mut o = options(&egui, ctx.editor);
@@ -491,7 +466,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 }
             });
         });
-        with(&egui, ctx.editor, |s| {
+        with(&egui, |s| {
             s.ground_shadow_gray = o.ground_shadow_gray;
             s.ground_shadow_position = o.ground_shadow_position;
             s.ground_shadow_text = o.ground_shadow_text;
@@ -510,7 +485,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
 /// selected model goes (camera mode, `DestroyWindow` of the C++ is the close button).
 fn edge_dialog(egui: &egui::Context, ctx: &mut Ctx) {
     let Some(edge) = ctx.editor.doc.selected_model().map(|m| m.edge_scale) else {
-        with(egui, ctx.editor, |o| o.edge_dialog = false);
+        with(egui, |o| o.edge_dialog = false);
         return;
     };
     let mut position = ((f64::from(edge) * 100.0) as i64).clamp(0, 200) as u32;
@@ -527,7 +502,7 @@ fn edge_dialog(egui: &egui::Context, ctx: &mut Ctx) {
         }
         ui.label(format!("{:3.2}", f64::from(position) / 100.0));
     });
-    with(egui, ctx.editor, |o| o.edge_dialog = open);
+    with(egui, |o| o.edge_dialog = open);
 }
 
 /// Window of menu 286: the picker with OK and cancel.
@@ -549,7 +524,5 @@ fn outline_dialog(egui: &egui::Context, ctx: &mut Ctx, mut rgb: [u8; 3]) {
             *ctx.status = e;
         }
     }
-    with(egui, ctx.editor, |o| {
-        o.outline_dialog = (!ok && !cancel).then_some(rgb)
-    });
+    with(egui, |o| o.outline_dialog = (!ok && !cancel).then_some(rgb));
 }

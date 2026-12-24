@@ -44,7 +44,7 @@ impl WindowConfig {
         if let Ok(bytes) = std::fs::read(&path) {
             let values = fields(&bytes);
             let get = |i: usize| values.get(i).and_then(|b| number(b));
-            with(context, editor, |o| {
+            with(context, |o| {
                 o.sidebar = get(7).map(|width| {
                     let width = width.max(250);
                     let ratio = values

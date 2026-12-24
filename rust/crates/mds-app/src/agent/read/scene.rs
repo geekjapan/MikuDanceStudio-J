@@ -7,6 +7,7 @@ use super::{
 use crate::agent::values::{self, real, reals, shadow_range};
 use crate::audio;
 use crate::editor::Editor;
+use crate::playback::Options;
 use crate::ui::{mocap, physics, view as display_options};
 use mds_agent::args;
 use mds_agent::args::Types;
@@ -59,18 +60,18 @@ impl Reading for SceneGet {
     const NAME: &'static str = "scene.get";
     const RETURNS: &'static str = "{light?:{at:{frame:Frame, keyed:bool, value:LightValue}, current:LightValue, unregistered:bool, drawn_from:track|current}, shadow?:{at:{frame:Frame, keyed:bool, value:ShadowValue}, current:ShadowValue, unregistered:bool, map_size:2048|4096, show_map:bool, drawn:bool, not_drawn_because?:str}, background?:BackgroundState, audio?:AudioState, display?:DisplayState, playback?:PlaybackState, mocap?:MocapState}";
     fn outputs(types: &mut Types) {
-        shared!(types: Model Frame Vec3 Color);
+        shared!(types: Model Frame Vec3);
         for (name, form) in [
             ("LightValue", "{color:[real,real,real], direction:Vec3}"),
             ("ShadowValue", "{mode:off|mode1|mode2, range:real}"),
-            ("DisplayState", "{information:bool, coordinate_axis:bool, ground_shadow:bool, ground_shadow_brightness:real, ground_shadow_transparent:bool, self_shadow:bool, outline_color:Color, fps_limit:real|\"unlimited\", transparent_models:bool, hide_models:bool, wireframe:bool, antialias:bool, mipmap:bool, low_power:bool, rigid_bodies:bool}"),
-            ("PlaybackState", "{playing:bool, frame:int, start_frame:int, stop_frame:int, end_frame:int, from_current:bool, stop_at_playhead:bool, loop:bool} — end_frame は stop_frame が 0 のときの終わりも入れた値"),
             ("MocapState", "{running:bool, tracking:bool, source:virtual|device|null, model:Model|null, recording:null|{state:waiting|countdown|recording, samples:int}, mirror:bool, reset_lost_bones:bool, show_performer:bool}"),
         ] {
             types.insert(name, form.into());
         }
         background_types(types);
         audio_type(types);
+        display_type(types);
+        playback_type(types);
     }
 
     fn read(self, view: &View) -> Result<Value, Fail> {
@@ -84,8 +85,16 @@ impl Reading for SceneGet {
                     ("background", background(view.doc(), view.editor.mme.dir()))
                 }
                 ScenePart::Audio => ("audio", audio(view)),
-                ScenePart::Display => ("display", display(view)),
-                ScenePart::Playback => ("playback", playback(view)),
+                ScenePart::Display => {
+                    let screen = Screen::of(view.egui, view.editor);
+                    ("display", display_state(view.doc(), screen))
+                }
+                ScenePart::Playback => {
+                    let e = view.editor;
+                    let last = e.doc.pmm.timeline.last_registered_frame;
+                    let state = playback_state(&e.options, last, e.playing(), e.shown_frame());
+                    ("playback", state)
+                }
                 ScenePart::Mocap => ("mocap", mocap_state(view)),
             };
             out[key] = value;
@@ -221,10 +230,10 @@ impl Sound {
         }
     }
 
-    pub fn set(self, egui: &egui::Context, editor: &Editor) {
+    pub fn set(self, egui: &egui::Context) {
         audio::set_muted(self.muted);
         audio::set_on_frame_move(self.play_on_seek);
-        display_options::set_volume(egui, editor, self.volume);
+        display_options::set_volume(egui, self.volume);
     }
 }
 
@@ -258,36 +267,72 @@ pub fn audio_state(
     })
 }
 
-fn display(view: &View) -> Value {
-    let p = &view.doc().pmm;
-    let o = display_options::options(view.egui, view.editor);
+pub fn display_type(types: &mut Types) {
+    shared!(types: Color);
+    types.insert("DisplayState", "{information:bool, coordinate_axis:bool, ground_shadow:bool, ground_shadow_brightness:real, ground_shadow_transparent:bool, self_shadow:bool, outline_color:Color, fps_limit:real|\"unlimited\", transparent_models:bool, hide_models:bool, wireframe:bool, antialias:bool, mipmap:bool, low_power:bool, rigid_bodies:bool}".into());
+}
+
+/// How the window draws: what no document holds.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Screen {
+    pub transparent_models: bool,
+    pub hide_models: bool,
+    pub wireframe: bool,
+    pub antialias: bool,
+    pub mipmap: bool,
+    pub low_power: bool,
+    pub rigid_bodies: bool,
+}
+
+impl Screen {
+    pub fn of(egui: &egui::Context, editor: &Editor) -> Screen {
+        let o = display_options::options(egui, editor);
+        Screen {
+            transparent_models: o.transparent_models,
+            hide_models: o.hide_models,
+            wireframe: o.wireframe,
+            antialias: o.antialias,
+            mipmap: o.mipmap,
+            low_power: o.low_power,
+            rigid_bodies: physics::bodies_shown(egui, editor),
+        }
+    }
+}
+
+/// `DisplayState`.
+pub fn display_state(doc: &Document, screen: Screen) -> Value {
+    let p = &doc.pmm;
     let color = p.appearance.outline_color.map(|c| c as f32 / 255.0);
+    let limit = p.view.fps_limit;
     json!({
-        "information": o.info,
-        "coordinate_axis": o.axes,
-        "ground_shadow": o.ground_shadow,
+        "information": p.view.fps_overlay != 0,
+        "coordinate_axis": p.view.ground_grid != 0,
+        "ground_shadow": p.view.ground_shadow != 0,
         "ground_shadow_brightness": real(p.physics.projected_shadow_ambient),
-        "ground_shadow_transparent": o.ground_shadow_transparent,
-        "self_shadow": o.self_shadow,
+        "ground_shadow_transparent": p.physics.projected_shadow_blend != 0,
+        "self_shadow": p.self_shadow_mode != 0,
         "outline_color": reals(&color),
         // The menu's "no limit".
-        "fps_limit": if o.fps_limit == 1000.0 { "unlimited".into() } else { real(o.fps_limit) },
-        "transparent_models": o.transparent_models,
-        "hide_models": o.hide_models,
-        "wireframe": o.wireframe,
-        "antialias": o.antialias,
-        "mipmap": o.mipmap,
-        "low_power": o.low_power,
-        "rigid_bodies": physics::bodies_shown(view.egui, view.editor),
+        "fps_limit": if limit == 1000.0 { "unlimited".into() } else { real(limit) },
+        "transparent_models": screen.transparent_models,
+        "hide_models": screen.hide_models,
+        "wireframe": screen.wireframe,
+        "antialias": screen.antialias,
+        "mipmap": screen.mipmap,
+        "low_power": screen.low_power,
+        "rigid_bodies": screen.rigid_bodies,
     })
 }
 
-fn playback(view: &View) -> Value {
-    let o = &view.editor.options;
-    let last = view.doc().pmm.timeline.last_registered_frame;
+pub fn playback_type(types: &mut Types) {
+    types.insert("PlaybackState", "{playing:bool, frame:int, start_frame:int, stop_frame:int, end_frame:int, from_current:bool, stop_at_playhead:bool, loop:bool} — end_frame は stop_frame が 0 のときの終わりも入れた値".into());
+}
+
+/// `PlaybackState` with `frame` on screen. `last` is the last frame with a key.
+pub fn playback_state(o: &Options, last: i32, playing: bool, frame: u32) -> Value {
     json!({
-        "playing": view.editor.playing(),
-        "frame": view.editor.shown_frame(),
+        "playing": playing,
+        "frame": frame,
         "start_frame": o.start_frame,
         "stop_frame": o.stop_frame,
         "end_frame": if o.stop_frame == 0 { last } else { o.stop_frame },

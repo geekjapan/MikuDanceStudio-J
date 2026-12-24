@@ -1386,7 +1386,7 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
                 let info = child.input(|i| i.viewport().clone());
                 remember_placement(child, id.0, &info);
                 if info.close_requested() {
-                    super::view::close_separate_window(child.ctx(), ctx.editor);
+                    super::view::close_separate_window(child.ctx());
                 }
                 if child.input(|i| !i.events.is_empty()) {
                     ctx.editor.message();

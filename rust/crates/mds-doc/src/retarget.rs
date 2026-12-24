@@ -14,7 +14,7 @@ use crate::history::{snapshot, Entry};
 use crate::model::ModelEdit;
 use crate::scope::{self, Content, Scope};
 use crate::value::Value;
-use crate::{not, refresh, Command, Document, Error, OutsideParent};
+use crate::{camera_anchors, not, refresh, Command, Document, Error, OutsideParent};
 use mds_formats::key_pool::KeyPool;
 use mds_formats::pmd::{Joint, Rigid};
 use mds_formats::pmm;
@@ -200,6 +200,22 @@ impl Edit {
             }),
         }
     }
+
+    /// The commands that move the view of the person, for one who asks for just that. They go where
+    /// the person stands: after [`Bench::here`] with `None`.
+    pub fn view(command: Command) -> Result<Edit, Error> {
+        use Command::*;
+        match command {
+            ResetViewPreset { .. }
+            | NumpadViewPreset(_)
+            | SetViewOffset(_)
+            | SetCameraReference(_) => Ok(Edit {
+                command,
+                kind: Kind::Value,
+            }),
+            _ => Err(not("the command does not move the view")),
+        }
+    }
 }
 
 /// The slot of no model and no accessory: `LoadModelFile` and `LoadAccessoryFile` give 0 to 254.
@@ -212,6 +228,8 @@ pub struct Bench {
     /// The document of the person with what the edit did up to the last [`Bench::fold`].
     screen: Document,
     doc: Document,
+    /// `screen` as of the last [`Bench::close`].
+    closed: Document,
     /// The steps write the values on screen ([`Bench::here`]).
     here: bool,
     /// The bench before the first step since the last [`Bench::at`] that wrote a value.
@@ -281,6 +299,7 @@ impl Bench {
         let mut bench = Bench {
             before: before.clone(),
             screen: before.clone(),
+            closed: before.clone(),
             doc,
             here: false,
             unwritten: None,
@@ -485,7 +504,9 @@ impl Bench {
                 doc.edit.models[i].physics_pose = Some(pose);
             }
             // Reads the pose of another model.
-            Command::ApplyOutsideParent { .. } => self.bring_others()?,
+            Command::ApplyOutsideParent { .. } | Command::SetCameraParentModel(_) => {
+                self.bring_others()?
+            }
             _ => {}
         }
         let doc = &mut self.doc;
@@ -505,7 +526,10 @@ impl Bench {
         if let Some(o) = options {
             (e.auto_interpolation, e.physics_checkbox) = (o.auto_interpolation, o.physics);
         }
-        let done = doc.apply(command);
+        // The camera leaves a bone where the person sees it, also one that the physics moves.
+        let stepped = self.here;
+        let mut anchors = |doc: &Document, _| Ok(camera_anchors(doc, &doc.posed_models(stepped)));
+        let done = doc.apply_with_camera_pose(command, &mut anchors);
         if options.is_some() {
             (doc.edit.auto_interpolation, doc.edit.physics_checkbox) = theirs;
         }
@@ -524,8 +548,9 @@ impl Bench {
 
     /// The other models as their keys have them at the frame of the bench, away from the screen.
     fn bring_others(&mut self) -> Result<(), Error> {
-        let i = self.doc.active_model()?;
-        for other in (0..self.doc.models.len()).filter(|other| !self.here && *other != i) {
+        let own = self.doc.active();
+        let others = (0..self.doc.models.len()).filter(|other| Some(*other) != own);
+        for other in others.filter(|_| !self.here) {
             self.doc.seek(other);
         }
         Ok(())
@@ -598,7 +623,9 @@ impl Bench {
     pub fn close(&mut self) -> Result<bool, Error> {
         let files = |b: &Bench| (b.loaded.len(), b.deleted.len());
         let were = files(self);
-        let before = self.fold()?;
+        self.fold()?;
+        // A step may have folded before.
+        let before = std::mem::replace(&mut self.closed, self.screen.clone());
         Ok(files(self) != were
             || !self.screen.changed(&before).is_empty()
             || !self.screen.changed_values(&before).is_empty())
@@ -639,8 +666,8 @@ impl Bench {
     }
 
     /// Brings the content of the bench into `screen`, and the values that the steps wrote if they
-    /// were for the screen. Returns the document that `screen` was.
-    fn fold(&mut self) -> Result<Document, Error> {
+    /// were for the screen.
+    fn fold(&mut self) -> Result<(), Error> {
         let bench = &self.doc;
         let values = match self.here {
             true => bench.changed_values(&self.screen),
@@ -678,7 +705,8 @@ impl Bench {
         }
         self.written.extend(values);
         self.deleted.extend(deleted);
-        Ok(std::mem::replace(&mut self.screen, doc))
+        self.screen = doc;
+        Ok(())
     }
 
     /// `undo` writes the undo rings of the new document. It gets the one before too, and the
@@ -916,11 +944,11 @@ impl Document {
         }
     }
 
-    /// The model `i` as its keys show it at the current frame.
-    fn keyed_model(&self, i: usize) -> pmm::Model {
+    /// The model `i` as its keys show it at `frame`.
+    pub(crate) fn keyed_model(&self, i: usize, frame: u32) -> pmm::Model {
         let mut m = self.pmm.models[i].clone();
         let mode = self.pmm.physics.playback_mode;
-        refresh::seek_model(&mut m, &self.models[i], self.frame(), mode);
+        refresh::seek_model(&mut m, &self.models[i], frame, mode);
         m
     }
 
@@ -933,7 +961,7 @@ impl Document {
             if !scopes.contains(&Scope::Model(self.pmm.models[i].slot)) {
                 continue;
             }
-            let now = self.keyed_model(i);
+            let now = self.keyed_model(i, self.frame());
             let m = &mut self.pmm.models[i];
             let Some(&(_, j)) = kept.iter().find(|k| k.0 == i) else {
                 // A new model, as it stands after a load.
@@ -944,7 +972,7 @@ impl Document {
                 m.selection.selected_bone = 0;
                 continue;
             };
-            let was = before.keyed_model(j);
+            let was = before.keyed_model(j, before.frame());
             for ((b, was), now) in m
                 .bone_pose
                 .iter_mut()

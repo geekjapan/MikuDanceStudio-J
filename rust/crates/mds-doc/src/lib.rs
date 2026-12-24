@@ -971,6 +971,12 @@ pub struct EditState {
     pub access: AssetAccess,
     /// The last [`ModelEdit::visit`] given.
     pub(crate) visits: u64,
+    /// How often the person had the camera on screen come from its keys again. What was there went
+    /// with it. In model mode the picture cannot tell: where it comes to depends on the pose of the
+    /// frame before, too.
+    pub(crate) camera_visits: u64,
+    /// How often the view of model mode moved to its center again.
+    pub(crate) centerings: u64,
     /// By slot, what [`ModelEdit::identity`] is for a model.
     pub(crate) accessories: BTreeMap<u8, Arc<()>>,
 }
@@ -1247,6 +1253,14 @@ impl Document {
             .map_err(|e| Error::Format(e.to_string()))
     }
 
+    /// [`Document::save`], but the opacity of the accessories stays as it is. There each save takes
+    /// a percent from half of the values ([`save::opacity_byte`]).
+    pub fn save_opacity_as_is(&self) -> Result<Vec<u8>, Error> {
+        save::normalize_with(&self.pmm, |byte| byte)
+            .write()
+            .map_err(|e| Error::Format(e.to_string()))
+    }
+
     /// "Save pose" (menu 203, `CmdSavePose`, `command_impl.cpp`): the VPD
     /// bytes of the selected bones of the selected model.
     pub fn save_pose(&mut self) -> Result<Vec<u8>, Error> {
@@ -1488,7 +1502,7 @@ impl Document {
     fn refresh_context(&mut self) {
         let frame = self.frame();
         if self.camera_mode() {
-            refresh::camera(&mut self.pmm);
+            self.refresh_camera();
             refresh::light(&mut self.pmm);
             refresh::self_shadow(&mut self.pmm, &mut self.edit.self_shadow_mode);
             refresh::gravity(&mut self.pmm);
@@ -2070,7 +2084,7 @@ impl Document {
                     return r;
                 }
                 let r = global::load_vmd(&mut self.pmm, &vmd);
-                refresh::camera(&mut self.pmm);
+                self.refresh_camera();
                 refresh::light(&mut self.pmm);
                 refresh::self_shadow(&mut self.pmm, &mut self.edit.self_shadow_mode);
                 refresh::gravity(&mut self.pmm);
@@ -2175,7 +2189,7 @@ impl Document {
                 mds_ops::multiply_camera_frames(&mut self.pmm, &p).map_err(ops)?;
                 // `ReloadModels` (`timeline_advance.cpp` 178): the camera
                 // follows its keys.
-                refresh::camera(&mut self.pmm);
+                self.refresh_camera();
             }
             Command::MultiplyBone(p) => {
                 let (i, _) = self.ops_model()?;
@@ -2484,7 +2498,7 @@ impl Document {
                     ..EditState::default()
                 };
                 // The refresh tail of `ResetAppState`.
-                refresh::camera(&mut self.pmm);
+                self.refresh_camera();
                 refresh::light(&mut self.pmm);
                 refresh::self_shadow(&mut self.pmm, &mut self.edit.self_shadow_mode);
                 refresh::gravity(&mut self.pmm);

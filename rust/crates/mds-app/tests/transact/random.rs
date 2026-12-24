@@ -533,11 +533,11 @@ fn check(swaps: bool, least: [usize; 2], most: [[usize; 2]; 2]) {
 /// what comes back as in the twin is counted too.
 #[test]
 fn random_orders_leave_what_the_person_did() {
-    check(false, [111, 3978], [[38, 1], [2018, 25]]);
+    check(false, [111, 4132], [[38, 1], [1793, 24]]);
 }
 
 /// The same, and the agents delete the models of the person and put others into their slots.
 #[test]
 fn random_orders_with_other_models_leave_what_the_person_did() {
-    check(true, [63, 2458], [[57, 1], [2626, 23]]);
+    check(true, [63, 2491], [[57, 1], [2569, 21]]);
 }

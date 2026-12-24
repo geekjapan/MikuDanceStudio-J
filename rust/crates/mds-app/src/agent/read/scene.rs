@@ -19,7 +19,7 @@ use mds_media::movie::Movie;
 use mds_media::picture;
 use mds_media::wav::Wave;
 use mds_render::scene::{light_at, stage_at};
-use mds_render::Light;
+use mds_render::{Light, ShadowMapSize};
 use mds_scene::track::evaluate_self_shadow;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -61,13 +61,9 @@ impl Reading for SceneGet {
     const NAME: &'static str = "scene.get";
     const RETURNS: &'static str = "{light?:{at:{frame:Frame, keyed:bool, value:LightValue}, current:LightValue, unregistered:bool, drawn_from:track|current}, shadow?:{at:{frame:Frame, keyed:bool, value:ShadowValue}, current:ShadowValue, unregistered:bool, map_size:2048|4096, show_map:bool, drawn:bool, not_drawn_because?:str}, background?:BackgroundState, audio?:AudioState, display?:DisplayState, playback?:PlaybackState, mocap?:MocapState}";
     fn outputs(types: &mut Types) {
-        shared!(types: Model Frame Vec3);
-        for (name, form) in [
-            ("LightValue", "{color:[real,real,real], direction:Vec3}"),
-            ("ShadowValue", "{mode:off|mode1|mode2, range:real}"),
-        ] {
-            types.insert(name, form.into());
-        }
+        shared!(types: Model Frame);
+        light_type(types);
+        shadow_type(types);
         background_types(types);
         audio_type(types);
         display_type(types);
@@ -116,10 +112,21 @@ fn panel_light(p: &Pmm) -> Light {
     }
 }
 
+pub fn light_type(types: &mut Types) {
+    shared!(types: Vec3);
+    let form = "{color:[real,real,real], direction:Vec3}";
+    types.insert("LightValue", form.into());
+}
+
+/// `LightValue`.
+pub fn light_value(color: [f32; 3], direction: [f32; 3]) -> Value {
+    json!({ "color": reals(&color), "direction": reals(&direction) })
+}
+
 fn light(view: &View, frame: u32) -> Result<Value, Fail> {
     let p = &view.doc().pmm;
     let now = view.editor.current_frame();
-    let value = |l: &Light| json!({ "color": reals(&l.color), "direction": reals(&l.direction) });
+    let value = |l: &Light| light_value(l.color, l.direction);
     let keyed = light_at(p, frame).ok_or_else(broken_track)?;
     let camera_mode = p.settings.options[0] != 0;
     let track = camera_mode || p.appearance.follow_camera != 0 && view.editor.playing();
@@ -152,15 +159,57 @@ pub fn is_shadow_unregistered(doc: &Document, now: u32) -> Result<bool, Fail> {
 fn shadow(view: &View, frame: u32) -> Result<Value, Fail> {
     let p = &view.doc().pmm;
     let now = view.editor.current_frame();
-    let value = |(mode, distance): (u8, f32)| json!({ "mode": keys::shadow_mode(mode), "range": shadow_range(distance) });
-    let current = (view.doc().edit.self_shadow_mode, p.physics_interval);
+    let (mode, distance) = shadow_keyed(p, frame)?;
+    let current = shadow_value(view.doc().edit.self_shadow_mode, p.physics_interval);
+    let mut out = shadow_drawn(view.doc(), now, ShadowMap::of(view.editor));
+    let more = json!({
+        "at": at_frame(frame, has_key(&p.self_shadow, frame), shadow_value(mode, distance)),
+        "current": current,
+        "unregistered": is_shadow_unregistered(view.doc(), now)?,
+    });
+    if let (Value::Object(out), Value::Object(more)) = (&mut out, more) {
+        out.extend(more);
+    }
+    Ok(out)
+}
+
+pub fn shadow_type(types: &mut Types) {
+    let form = "{mode:off|mode1|mode2, range:real}";
+    types.insert("ShadowValue", form.into());
+}
+
+/// `ShadowValue`.
+pub fn shadow_value(mode: u8, distance: f32) -> Value {
+    json!({ "mode": keys::shadow_mode(mode), "range": shadow_range(distance) })
+}
+
+/// How the shadow is drawn: what no document holds.
+#[derive(Clone, Copy, PartialEq)]
+pub struct ShadowMap {
+    pub size: ShadowMapSize,
+    pub shown: bool,
+}
+
+impl ShadowMap {
+    pub fn of(editor: &Editor) -> ShadowMap {
+        ShadowMap {
+            size: editor.shadow_map,
+            shown: editor.shadow_map_display,
+        }
+    }
+
+    pub fn set(self, editor: &mut Editor) {
+        (editor.shadow_map, editor.shadow_map_display) = (self.size, self.shown);
+    }
+}
+
+/// `map`, and whether the frame `now` has a self shadow or why not.
+pub fn shadow_drawn(doc: &Document, now: u32, map: ShadowMap) -> Value {
+    let p = &doc.pmm;
     let drawn = stage_at(p, now).self_shadow.is_some();
     let mut out = json!({
-        "at": at_frame(frame, has_key(&p.self_shadow, frame), value(shadow_keyed(p, frame)?)),
-        "current": value(current),
-        "unregistered": is_shadow_unregistered(view.doc(), now)?,
-        "map_size": view.editor.shadow_map.texels(),
-        "show_map": view.editor.shadow_map_display,
+        "map_size": map.size.texels(),
+        "show_map": map.shown,
         "drawn": drawn,
     });
     if !drawn {
@@ -170,7 +219,7 @@ fn shadow(view: &View, frame: u32) -> Result<Value, Fail> {
         };
         out["not_drawn_because"] = reason.into();
     }
-    Ok(out)
+    out
 }
 
 pub fn background_types(types: &mut Types) {

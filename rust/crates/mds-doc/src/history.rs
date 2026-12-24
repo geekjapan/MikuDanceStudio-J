@@ -66,6 +66,18 @@ impl Entry {
         )
     }
 
+    /// The pose that the step found.
+    fn pose(&self) -> &[PoseSnapshot] {
+        match self {
+            Entry::Empty => &[],
+            Entry::BonePose(pose)
+            | Entry::BonePoseWithFrame { pose, .. }
+            | Entry::Pose { pose, .. }
+            | Entry::BoneKeys { pose, .. }
+            | Entry::ChainedBoneKeys { pose, .. } => pose,
+        }
+    }
+
     fn pose_mut(&mut self) -> impl Iterator<Item = &mut PoseSnapshot> {
         let (pose, after) = match self {
             Entry::Empty => (None, None),
@@ -106,6 +118,15 @@ pub(crate) struct Left {
     pub(crate) stands: PoseSnapshot,
     /// The same at the next visit of the frame, if the keys bring `pose` again.
     pub(crate) again: Option<PoseSnapshot>,
+}
+
+/// The pose that an entry holds, and where the person was when it was pushed.
+#[derive(Clone, Copy)]
+pub(crate) struct Found<'a> {
+    pub(crate) number: u64,
+    pub(crate) visit: u64,
+    pub(crate) frame: u32,
+    pub(crate) pose: &'a [PoseSnapshot],
 }
 
 /// What else is known of the entry in a slot.
@@ -416,6 +437,18 @@ impl History {
             stale: false,
         };
         slots.map(step).collect()
+    }
+
+    pub(crate) fn found(&self) -> impl Iterator<Item = Found<'_>> {
+        self.steps().into_iter().map(|Step { ring, slot, .. }| {
+            let mark = &ring.marks[slot];
+            Found {
+                number: mark.number,
+                visit: mark.visit,
+                frame: mark.frame,
+                pose: ring.undo[slot].pose(),
+            }
+        })
     }
 
     /// The entries that stay hold whole poses, also what edits taken back left on them.

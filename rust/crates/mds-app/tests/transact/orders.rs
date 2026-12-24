@@ -5,13 +5,13 @@ use super::scene::{accessory, Person, CHAIN, FACE, HAIR, IK};
 use super::shown::{
     bone, differ, key_at, keys, keys_bone, person_at, person_poses, pose, poses, state, view, Steps,
 };
-use super::{apply, files, key, run};
+use super::{apply, files, key, run, spread};
 use mds_app::editor::Editor;
 use mds_app::transact::{Refused, Tx};
 use mds_doc::retarget::Target;
 use mds_doc::scope::Scope;
 use mds_doc::value::Value as V;
-use mds_doc::{Command as C, EnglishName, GlobalTrack as G, ModelFlag, ViewOption};
+use mds_doc::{CameraControls, Command as C, EnglishName, GlobalTrack as G, ModelFlag, ViewOption};
 
 const FACE_VALUE: f32 = 0.9;
 
@@ -587,6 +587,247 @@ fn the_camera_goes_back_in_whichever_mode_the_person_is() {
             does(&mut twin);
             assert_eq!(e.revert(&mut agent, revision), Ok(1), "{name}");
             assert_eq!(differ(&e.doc, &twin.doc), [""; 0], "{name}");
+        }
+    }
+}
+
+/// The view that an agent gave goes back in every mode, with each center, wherever the person went
+/// since. What they moved themselves stays, and what the agent wrote of it is a conflict.
+#[test]
+fn the_view_goes_back_in_whichever_mode_the_person_is() {
+    fn turn(tx: &mut Tx, change: fn(&mut CameraControls)) -> Result<(), String> {
+        let mut camera = tx.doc().camera_controls();
+        change(&mut camera);
+        run(tx, [camera.into()])
+    }
+    fn view(tx: &mut Tx, command: C) -> Result<(), String> {
+        tx.view(command).map_err(|e| e.to_string())
+    }
+    fn selected(e: &Editor) -> &mds_formats::pmm::Model {
+        let slot = e.doc.pmm.selected_model_slot;
+        let mut models = e.doc.pmm.models.iter();
+        models.find(|m| m.slot == slot).unwrap()
+    }
+    const PAN: [f32; 2] = [7.0, 8.0];
+    let acts: [(&str, Act); 11] = [
+        ("nothing", |_| {}),
+        ("another frame", |e| e.seek(50).unwrap()),
+        ("the edit again elsewhere", |e| e.seek(50).unwrap()),
+        ("another frame and back", |e| {
+            e.seek(50).unwrap();
+            e.seek(30).unwrap();
+        }),
+        ("camera mode", |e| apply(e, [C::SelectCameraMode])),
+        ("camera mode and back", |e| {
+            apply(e, [C::SelectCameraMode, C::SelectModel(IK)])
+        }),
+        ("follow twice", |e| {
+            switch_follow(e);
+            switch_follow(e);
+        }),
+        ("pan", |e| apply(e, [C::SetViewOffset(PAN)])),
+        // The center is elsewhere then, and the view stays until the frame changes.
+        ("another bone", |e| {
+            let bone = u32::from(selected(e).selection.selected_bone != 3) * 3;
+            apply(e, [C::SelectBones(vec![bone])]);
+        }),
+        ("the bone moves", |e| {
+            let bone = selected(e).selection.selected_bone.max(0) as u32;
+            apply(e, [pose(0, 4.0), pose(bone, 9.0)]);
+        }),
+        ("another model", |e| {
+            let slot = if selected(e).slot == IK { HAIR } else { IK };
+            apply(e, [C::SelectModel(slot)]);
+        }),
+    ];
+    let edits: [(&str, Steps); 9] = [
+        ("key", |tx| {
+            tx.at(Target::Scene, 30)?;
+            turn(tx, |c| c.rotation[1] = 0.5)?;
+            run(tx, [C::RegisterGlobalKeys(vec![G::Camera])])?;
+            tx.here(None)?;
+            turn(tx, |c| c.rotation[1] = 0.5)
+        }),
+        ("view angle", |tx| turn(tx, |c| c.fov_deg = 50.0)),
+        ("rotation", |tx| turn(tx, |c| c.rotation[1] = 0.5)),
+        ("distance", |tx| turn(tx, |c| c.distance = -80.0)),
+        ("offset", |tx| view(tx, C::SetViewOffset([5.0, 6.0]))),
+        ("preset", |tx| view(tx, C::NumpadViewPreset(6))),
+        ("no center", |tx| view(tx, C::SetCameraReference(0))),
+        ("the model", |tx| view(tx, C::SetCameraReference(1))),
+        ("the bone", |tx| view(tx, C::SetCameraReference(2))),
+    ];
+    let persons: [(Person, Act); 8] = [
+        (Person::Model, |_| {}),
+        (Person::Unregistered, |_| {}),
+        (Person::CameraHangsBehind, |_| {}),
+        (Person::Model, switch_follow),
+        // The camera hangs on the model that is selected, and then on another one.
+        (Person::CameraFollows, |_| {}),
+        (Person::CameraFollows, |e| apply(e, [C::SelectModel(IK)])),
+        (Person::Scene, |_| {}),
+        (Person::CameraFollows, |e| apply(e, [C::SelectCameraMode])),
+    ];
+    let of = |p| [0, 1, 2].map(|c| (p, c));
+    let mut wrong = Vec::new();
+    for ((person, other), center) in persons.into_iter().flat_map(of) {
+        let [mut e, mut twin] = [(); 2].map(|()| person_at(person));
+        other(&mut e);
+        apply(&mut e, [C::SetCameraReference(center)]);
+        if e.doc.pmm.appearance.follow_camera != 0 {
+            // The view stands where the keys have it with that center.
+            e.seek(50).unwrap();
+            e.seek(30).unwrap();
+        }
+        let start = e.snapshot();
+        let p = &e.doc.pmm;
+        let camera_mode = p.settings.options[0] != 0;
+        let follows = p.appearance.follow_camera != 0;
+        let (from, name) = (p.selected_model_slot, format!("{person:?} {follows}"));
+        let place = |e: &Editor| {
+            let (p, a) = (&e.doc.pmm, &e.doc.pmm.appearance);
+            let at = p.camera_state[3..5].to_vec();
+            (at, a.camera_attachment_basis, a.suppress_camera_transform)
+        };
+        let at_first = place(&e);
+        for (edit, steps) in edits {
+            for (act, does) in acts {
+                let in_model_mode = ["pan", "another bone", "the bone moves", "another model"];
+                if camera_mode && (edit == "offset" || in_model_mode.contains(&act)) {
+                    continue;
+                }
+                let name = format!("{name} on {from}, center {center}, {edit}, {act}");
+                e.restore(start.clone()).unwrap();
+                twin.restore(start.clone()).unwrap();
+                e.pump(0).unwrap();
+                twin.pump(0).unwrap();
+                let mut agent = e.connect();
+                let revision = e.revision();
+                let done = e.transact(&mut agent, |tx| {
+                    tx.here(None)?;
+                    steps(tx)
+                });
+                done.unwrap();
+                // Without a parent that is selected the offset is the person's.
+                let own = !follows || !e.doc.camera_follows_selected_model(false);
+                let moved = own && place(&e) != at_first;
+                does(&mut e);
+                // Where the keys take the view depends on the pose of the frame before: there it is
+                // as if the person had gone the same way.
+                let center_of = |e: &Editor| e.doc.pmm.timeline.camera_reference_mode;
+                // The camera of camera mode becomes the view, and then it is no longer the same.
+                let writes =
+                    ["key", "view angle", "rotation", "distance", "preset"].contains(&edit);
+                let through_keys = ["camera mode and back", "follow twice"].contains(&act);
+                let kept = camera_mode && writes || edit == "key" && !follows;
+                if kept && through_keys {
+                    continue;
+                }
+                // The view comes from the keys again when the model that the camera hangs on goes
+                // out of the selection.
+                let on_keys = act == "another model" && from == CHAIN;
+                let stays = in_model_mode.contains(&act) && !on_keys;
+                let theirs = !camera_mode && !stays && center_of(&e) != center;
+                if theirs && act != "nothing" && follows {
+                    apply(&mut twin, [C::SetCameraReference(center_of(&e))]);
+                    does(&mut twin);
+                    twin.pump(0).unwrap();
+                    apply(&mut twin, [C::SetCameraReference(center)]);
+                } else {
+                    does(&mut twin);
+                }
+                e.pump(0).unwrap();
+                if act == "the edit again elsewhere" {
+                    e.saw(&mut agent, &[V::Camera, V::View].map(Scope::Shown));
+                    let done = e.transact(&mut agent, |tx| {
+                        tx.here(None)?;
+                        steps(tx)
+                    });
+                    done.unwrap();
+                }
+                let r = e.revert(&mut agent, revision);
+                if act == "pan" && moved {
+                    let conflict = Err(Refused::Conflict(vec![Scope::Shown(V::View)]));
+                    if r != conflict {
+                        wrong.push(format!("{name}: {r:?}"));
+                    }
+                    continue;
+                }
+                // The way over another center rounds.
+                let mut doc = e.doc.clone();
+                let (state, want) = (&mut doc.pmm.camera_state, &twin.doc.pmm.camera_state);
+                if spread(state, want) <= 1e-4 {
+                    *state = *want;
+                }
+                let differ = differ(&doc, &twin.doc);
+                let same = doc.save().unwrap() == twin.doc.save().unwrap();
+                if r.is_err() || !differ.is_empty() || !same {
+                    wrong.push(format!("{name}: {r:?} {differ:?} {same}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The person sees a camera key of the agent when it turns their view, and both edits go back at
+/// once: the camera is as if that key had never been there.
+#[test]
+fn a_view_turned_on_a_key_that_goes_does_not_keep_it() {
+    type Turn = fn(&mut CameraControls);
+    let turns: [(&str, Option<Turn>); 3] = [
+        ("preset", None),
+        ("rotation", Some(|c| c.rotation[0] = 0.25)),
+        ("view angle", Some(|c| c.fov_deg = 50.0)),
+    ];
+    for person in [Person::Model, Person::CameraFollows] {
+        for frame in [45, 50] {
+            for (turn, change) in turns {
+                let name = format!("{person:?}, {frame}, {turn}");
+                let [mut e, mut twin] = [(); 2].map(|()| {
+                    let mut e = person_at(person);
+                    apply(&mut e, [C::SetFollowCamera(true), C::SetCameraReference(0)]);
+                    e.seek(30).unwrap();
+                    e
+                });
+                let mut agent = e.connect();
+                let revision = e.revision();
+                e.transact(&mut agent, |tx| {
+                    tx.at(Target::Scene, 50)?;
+                    let mut camera = tx.doc().camera_controls();
+                    (camera.rotation[1], camera.distance) = (0.5, -77.0);
+                    run(tx, [camera.into(), C::RegisterGlobalKeys(vec![G::Camera])])
+                })
+                .unwrap();
+                e.seek(frame).unwrap();
+                twin.seek(frame).unwrap();
+                assert_ne!(
+                    e.doc.camera_controls(),
+                    twin.doc.camera_controls(),
+                    "{name}"
+                );
+                e.saw(&mut agent, &[V::Camera, V::View].map(Scope::Shown));
+                e.transact(&mut agent, |tx| {
+                    tx.here(None)?;
+                    let mut camera = tx.doc().camera_controls();
+                    match change {
+                        Some(change) => {
+                            change(&mut camera);
+                            run(tx, [camera.into()])
+                        }
+                        None => tx.view(C::NumpadViewPreset(6)).map_err(|e| e.to_string()),
+                    }
+                })
+                .unwrap();
+                assert_eq!(e.revert(&mut agent, revision), Ok(2), "{name}");
+                let shown = [&e, &twin].map(|e| e.doc.camera_controls());
+                assert_eq!(shown[0], shown[1], "{name}");
+            }
         }
     }
 }

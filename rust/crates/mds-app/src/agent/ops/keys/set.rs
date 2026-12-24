@@ -56,7 +56,11 @@ pub(in super::super) fn no_rotation(at: &str, q: [f32; 4]) -> Fail {
 }
 
 /// The model slot and the bone to be attached to.
-fn parent(sight: &Sight, parent: &BoneAt, at: &str) -> Result<[i32; 2], Fail> {
+pub(in super::super) fn parent_bone(
+    sight: &Sight,
+    parent: &BoneAt,
+    at: &str,
+) -> Result<[i32; 2], Fail> {
     let located = |mut e: Fail, field: &str| {
         e.at = format!("{at}.{field}");
         e
@@ -80,7 +84,7 @@ pub(in super::super) fn link(
     match to {
         None => Ok([-1, 0]),
         Some(ParentBone::Ground) => Ok([-2, 0]),
-        Some(ParentBone::Bone(bone)) => parent(sight, bone, at),
+        Some(ParentBone::Bone(bone)) => parent_bone(sight, bone, at),
     }
 }
 
@@ -168,7 +172,7 @@ pub(in super::super) fn chain(
 impl Setting<'_> {
     fn parent_or_none(&self, to: &Option<BoneAt>) -> Result<[i32; 2], Fail> {
         match to {
-            Some(to) => parent(self.sight, to, &format!("keys[{}].parent", self.i)),
+            Some(to) => parent_bone(self.sight, to, &format!("keys[{}].parent", self.i)),
             None => Ok([-1, 0]),
         }
     }
@@ -362,13 +366,16 @@ fn light(given: &spec::LightKey, key: &mut LightKey) {
     key.direction = given.direction.unwrap_or(key.direction);
 }
 
+pub(in super::super) fn shadow_mode(mode: &ShadowMode) -> u8 {
+    match mode {
+        ShadowMode::Off => 0,
+        ShadowMode::Mode1 => 1,
+        ShadowMode::Mode2 => 2,
+    }
+}
+
 fn shadow(given: &spec::ShadowKey, key: &mut SelfShadowKey) {
-    key.mode = match given.mode {
-        None => key.mode,
-        Some(ShadowMode::Off) => 0,
-        Some(ShadowMode::Mode1) => 1,
-        Some(ShadowMode::Mode2) => 2,
-    };
+    key.mode = given.mode.as_ref().map_or(key.mode, shadow_mode);
     if let Some(range) = given.range {
         key.distance = values::shadow_distance(range, key.distance);
     }

@@ -54,7 +54,8 @@ pub struct Conn {
     /// Its edits go as far as they can without a change, and are refused as they would be.
     pub dry_run: bool,
     /// Its edits run while the scene plays, too. Those that change more than the settings, the
-    /// media, the play panel and the check boxes for keys are refused then.
+    /// media, the play panel and the check boxes for keys are refused then, but for
+    /// [`crate::transact::Tx::over_playback`].
     pub while_playing: bool,
     /// Its edits are not refused for what it has not read, which stays unread: they go by the file
     /// that it wrote.
@@ -315,7 +316,10 @@ impl Revisions {
     /// since someone else changed them.
     pub(crate) fn unread(&self, conn: &Conn, edit: &Changes) -> Vec<Scope> {
         let at = |scope: &Scope| self.changed.get(scope).copied().unwrap_or(0);
-        let changed = edit.scopes.iter().copied();
+        // The view stands off its center.
+        let of_view = edit.scopes.contains(&Scope::Shown(Value::View));
+        let center = of_view.then_some(Scope::Shown(Value::Reference));
+        let changed = edit.scopes.iter().copied().chain(center);
         let changed = changed.filter(|s| at(s).max(self.project) > conn.read_at(*s));
         let replaced = edit.named.iter().filter(|slot| {
             let met = conn.met.get(slot).copied().unwrap_or(0);

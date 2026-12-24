@@ -3,7 +3,7 @@
 use super::handles::{fail, Handles, Names};
 use super::job::Jobs;
 use super::read::physics::World;
-use super::read::scene::{Screen, Sound};
+use super::read::scene::{Screen, ShadowMap, Sound};
 use super::read::{gpu, name_blocked, size, Gpu, Source};
 use super::Fail;
 use crate::editor::Editor;
@@ -41,9 +41,12 @@ pub struct Beside<'a> {
     pub playing: bool,
     /// The frame on screen, that of the playhead while playing.
     pub frame: u32,
-    /// These three hold from the end of the edit on.
+    /// Whether the scene draws through effects.
+    pub effects: bool,
+    /// These hold from the end of the edit on.
     pub sound: Sound,
     pub screen: Screen,
+    pub shadow_map: ShadowMap,
     pub world: World,
     /// The characters that the lists of names of all steps may still fill.
     room: usize,
@@ -56,12 +59,23 @@ impl Beside<'_> {
     pub fn gpu(&self) -> Option<&Gpu> {
         gpu(self.gpu)
     }
+
+    fn shown(&self) -> (Sound, Screen, ShadowMap, World) {
+        (self.sound, self.screen, self.shadow_map, self.world)
+    }
 }
 
 impl Draft<'_, '_, '_> {
     pub fn warn(&mut self, code: &str, message: &str, at: Option<&str>) {
         let at = at.map(Into::into);
         self.warnings.push(warning(code, message, at));
+    }
+
+    /// Tells that what the step set on screen is not in a picture.
+    pub fn not_drawn(&mut self) {
+        let message =
+            "絵はキーから描くので、登録していないこの値は写りません。frame を渡すとキーになります";
+        self.warn("NOT_DRAWN", message, None);
     }
 
     /// The files that this step was not allowed to read so far.
@@ -146,6 +160,7 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
     let sound = Sound::of(stage.egui, stage.editor);
     let screen = Screen::of(stage.egui, stage.editor);
     let world = World::of(stage.editor);
+    let shadow_map = ShadowMap::of(stage.editor);
     let named_wave = stage.sources.last().and_then(|(_, s)| s.wave.as_deref());
     let mut beside = Beside {
         access: stage.access,
@@ -154,16 +169,18 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
         wave: stage.editor.wave.clone(),
         playing: stage.editor.playing(),
         frame: stage.editor.shown_frame(),
+        effects: stage.editor.mme.active(),
         sound,
         screen,
         world,
+        shadow_map,
         room: NAMES,
     };
     let handles = &mut stage.handles;
     let done = stage.editor.transact(stage.conn, |tx| {
         let mut results = Vec::new();
         for (i, step) in steps.into_iter().enumerate() {
-            let before = (beside.sound, beside.screen, beside.world);
+            let before = beside.shown();
             let mut draft = Draft {
                 tx: &mut *tx,
                 handles: &mut *handles,
@@ -188,8 +205,7 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
                 result["blocked"] = named;
                 warnings.extend(cut.map(|m| warning("TRUNCATED", &m, Some("blocked".into()))));
             }
-            let after = (beside.sound, beside.screen, beside.world);
-            result["changed"] = (tx.close()? || after != before).into();
+            result["changed"] = (tx.close()? || beside.shown() != before).into();
             result["warnings"] = warnings.into();
             results.push(result);
         }
@@ -206,6 +222,7 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
         if beside.screen != screen {
             beside.screen.set(stage.egui, stage.editor);
         }
+        beside.shadow_map.set(stage.editor);
         if beside.world != world {
             let set = beside.world.set(stage.editor);
             set.map_err(|e| (None, stage.refused(Refused::Failed(e))))?;
@@ -239,9 +256,10 @@ pub fn why(refused: Refused, editor: &Editor, handles: &Handles) -> Fail {
         Refused::Conflict(scopes) => {
             let message = "読んだ後に、ほかの人が変えたものがあります。読み直し、その応答の base を edit に渡します";
             let mut e = fail(Code::Conflict, "", message);
-            let names = scopes.iter().take(20);
-            let names = names.map(|s| scope_name(*s, &editor.doc, handles));
-            *e = e.candidates(names);
+            let names = scopes.iter().map(|s| scope_name(*s, &editor.doc, handles));
+            let mut names: Vec<String> = names.collect();
+            names.dedup();
+            *e = e.candidates(names.into_iter().take(20));
             e
         }
         Refused::Failed(detail) => with(Code::File, "場面を変えられません", detail),
@@ -253,7 +271,7 @@ pub fn why(refused: Refused, editor: &Editor, handles: &Handles) -> Fail {
 }
 
 /// What a caller has to read again, as it writes it itself.
-fn scope_name(scope: Scope, doc: &Document, handles: &Handles) -> String {
+pub fn scope_name(scope: Scope, doc: &Document, handles: &Handles) -> String {
     let model = |slot| handles.model(slot).unwrap_or(format!("slot {slot}"));
     let accessory = |slot| handles.accessory(slot).unwrap_or(format!("slot {slot}"));
     let of = |slot, line: &dyn Fn(usize) -> String| {
@@ -270,6 +288,7 @@ fn scope_name(scope: Scope, doc: &Document, handles: &Handles) -> String {
         Scope::Model(slot) => model(slot),
         Scope::Accessory(slot) | Scope::Shown(Shown::Accessory(slot)) => accessory(slot),
         Scope::Camera | Scope::Shown(Shown::Camera) => "camera".into(),
+        Scope::Shown(Shown::View | Shown::Reference) => "view".into(),
         Scope::Light | Scope::Shown(Shown::Light) => "light".into(),
         Scope::SelfShadow | Scope::Shown(Shown::SelfShadow) => "shadow".into(),
         Scope::Gravity | Scope::Shown(Shown::Gravity) => "gravity".into(),

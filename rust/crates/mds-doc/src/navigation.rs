@@ -38,6 +38,15 @@ impl Document {
             && !playing
     }
 
+    /// Whether the picture takes the distance and the offset of the view from where the camera is on
+    /// its parent ([`Document::prepare_camera_frame`]), whatever they are.
+    pub(crate) fn is_seen_from_parent(&self) -> bool {
+        let parent = self.pmm.appearance.camera_parent_model;
+        let mut models = self.pmm.models.iter();
+        models.any(|m| i32::from(m.slot) == parent)
+            && (self.camera_mode() || self.camera_follows_selected_model(false))
+    }
+
     /// The view edit made by one held-button pass of the viewport pump.
     pub fn viewport_drag(
         &self,

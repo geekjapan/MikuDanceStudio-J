@@ -1,13 +1,13 @@
 //! `camera.get`.
 
 use super::{
-    at_frame, broken_track, differs, has_key, op, project, shared, Fail, Op, Reading, View,
+    at_frame, broken_track, differs, has_key, op, project, shared, Fail, Op, Reading, Sight, View,
 };
 use crate::agent::values::{camera_degrees, degrees, real, reals};
 use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::spec::Frame;
-use mds_doc::Document;
+use mds_doc::{CameraControls, Document};
 use mds_scene::frame::Camera;
 use mds_scene::track::{evaluate_camera, CameraMode};
 use serde_json::{json, Value};
@@ -26,43 +26,57 @@ impl Reading for CameraGet {
     const NAME: &'static str = "camera.get";
     const RETURNS: &'static str = "{at:{frame:Frame, keyed:bool, value:CameraValue}, current:CameraValue, unregistered:bool, view:ViewValue, follows_model:bool, follow_in_model_mode:bool, mode:model|camera}";
     fn outputs(types: &mut Types) {
-        shared!(types: Frame Vec3 BoneAt);
-        types.insert("CameraValue", "{position:Vec3, rotation_deg:Vec3, distance?:real, fov_deg:real, orthographic:bool, parent:BoneAt|null} — 親があるときの position は [右, 上, 距離] で、distance はない".into());
-        types.insert("ViewValue", "{rotation_deg:Vec3, distance:real, offset:[real,real], reference:none|model|bone} — 画面の視点。offset は [右, 上]".into());
+        shared!(types: Frame);
+        value_type(types);
+        view_type(types);
     }
 
     fn read(self, view: &View) -> Result<Value, Fail> {
         let (doc, now) = (view.doc(), view.editor.current_frame());
         let p = &doc.pmm;
         let frame = self.frame.map_or(now, |f| f as u32);
-        let controls = doc.camera_controls();
         // In model mode the same numbers are the view of the person at the window.
         let camera_mode = p.settings.options[0] != 0;
         let unregistered = camera_mode && is_unregistered(doc, now)?;
-        let offset = match camera_mode {
-            true => [0.0; 2],
-            false => [p.camera_state[3], p.camera_state[4]],
-        };
-        let [x, y, z] = controls.rotation;
         Ok(json!({
             "at": at_frame(frame, has_key(&p.camera, frame), value(view, &keyed(doc, frame)?)),
             "current": value(view, &current(doc)),
             "unregistered": unregistered,
-            "view": {
-                "rotation_deg": camera_degrees([x, y, z]),
-                "distance": real(-controls.distance),
-                "offset": reals(&offset),
-                "reference": match p.timeline.camera_reference_mode {
-                    0 => "none",
-                    1 => "model",
-                    _ => "bone",
-                },
-            },
+            "view": view_value(doc),
             "follows_model": doc.camera_follows_selected_model(view.editor.playing()),
             "follow_in_model_mode": p.appearance.follow_camera != 0,
             "mode": project::mode(view),
         }))
     }
+}
+
+pub fn value_type(types: &mut Types) {
+    shared!(types: Vec3 BoneAt);
+    types.insert("CameraValue", "{position:Vec3, rotation_deg:Vec3, distance?:real, fov_deg:real, orthographic:bool, parent:BoneAt|null} — 親があるときの position は [右, 上, 距離] で、distance はない".into());
+}
+
+pub fn view_type(types: &mut Types) {
+    shared!(types: Vec3);
+    types.insert("ViewValue", "{rotation_deg:Vec3, distance:real, offset:[real,real], reference:none|model|bone} — 画面の視点。offset は [右, 上]".into());
+}
+
+/// `ViewValue`.
+pub fn view_value(doc: &Document) -> Value {
+    let (p, controls) = (&doc.pmm, doc.camera_controls());
+    let offset = match p.settings.options[0] != 0 {
+        true => [0.0; 2],
+        false => [p.camera_state[3], p.camera_state[4]],
+    };
+    json!({
+        "rotation_deg": camera_degrees(controls.rotation),
+        "distance": real(-controls.distance),
+        "offset": reals(&offset),
+        "reference": match p.timeline.camera_reference_mode {
+            0 => "none",
+            1 => "model",
+            _ => "bone",
+        },
+    })
 }
 
 fn keyed(doc: &Document, frame: u32) -> Result<Camera, Fail> {
@@ -71,15 +85,21 @@ fn keyed(doc: &Document, frame: u32) -> Result<Camera, Fail> {
 }
 
 fn current(doc: &Document) -> Camera {
-    let (c, a) = (doc.camera_controls(), &doc.pmm.appearance);
+    let a = &doc.pmm.appearance;
+    let parent = [a.camera_parent_model, a.camera_parent_bone];
+    of(doc.camera_controls(), parent)
+}
+
+/// The camera `c` on the bone `parent`, a slot and a number.
+pub fn of(c: CameraControls, [parent_model, parent_bone]: [i32; 2]) -> Camera {
     Camera {
         position: c.target,
         rotation: c.rotation,
         distance: c.distance,
         fov: c.fov_deg,
         perspective: c.orthographic.into(),
-        parent_model: a.camera_parent_model,
-        parent_bone: a.camera_parent_bone,
+        parent_model,
+        parent_bone,
     }
 }
 
@@ -89,8 +109,8 @@ pub fn is_unregistered(doc: &Document, now: u32) -> Result<bool, Fail> {
 }
 
 /// `CameraValue`.
-fn value(view: &View, c: &Camera) -> Value {
-    let parent = view.bone_at(c.parent_model, c.parent_bone);
+pub fn value(sight: &Sight, c: &Camera) -> Value {
+    let parent = sight.bone_at(c.parent_model, c.parent_bone);
     let mut out = json!({
         "position": position(c.position, !parent.is_null()),
         "rotation_deg": camera_degrees(c.rotation),

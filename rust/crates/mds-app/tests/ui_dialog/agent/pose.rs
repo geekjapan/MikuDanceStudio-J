@@ -72,7 +72,7 @@ fn compare(
 }
 
 /// As a person comes to `place`, with the world at rest there.
-fn seek(editor: &mut Editor, place: Place) {
+pub(super) fn seek(editor: &mut Editor, place: Place) {
     stand(editor, place);
     editor.seek(editor.current_frame()).unwrap();
     // The matrices of a model that hangs on a later one take another pass.

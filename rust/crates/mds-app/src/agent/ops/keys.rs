@@ -6,7 +6,7 @@ mod set;
 mod time;
 mod values;
 
-pub(super) use set::{chain, link, no_rotation, selector};
+pub(super) use set::{chain, link, no_rotation, parent_bone, selector, shadow_mode};
 
 use super::super::handles::fail;
 use super::super::lines;
@@ -17,7 +17,7 @@ use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::error::Code;
 use mds_agent::spec::{self, Model, Rebuild, Select, Tracks};
-use mds_doc::keys::{AnyKey, Held, Line};
+use mds_doc::keys::{AnyKey, Held, Keys, Line};
 use mds_doc::retarget::{Edit, KeyOptions, Target};
 use mds_doc::{Command, Document, GlobalTrack, ModelFile, Track};
 use serde_json::{json, Value};
@@ -118,6 +118,20 @@ fn rebuild(curve: &Rebuild) -> KeyOptions {
         auto_interpolation: *curve == Rebuild::Auto,
         physics: true,
     }
+}
+
+/// Writes the one key in `keys` to `line` at `frame`. Gives `key` of the result.
+pub(super) fn put_key(
+    draft: &mut Draft,
+    line: Line,
+    frame: u32,
+    keys: Keys,
+) -> Result<Value, Fail> {
+    let old = draft.tx.doc().keys_of(line);
+    let replaced = old.iter().any(|(_, key)| key.frame() == frame);
+    let put = draft.tx.bench().put_keys(line, keys, &[]);
+    put.map_err(keys_fault)?;
+    Ok(json!({ "frame": frame, "replaced": replaced }))
 }
 
 /// Refuses to touch keys of a model whose file is not there: what its bones are is not known.

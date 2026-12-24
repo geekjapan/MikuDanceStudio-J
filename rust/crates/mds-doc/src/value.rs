@@ -18,6 +18,10 @@ pub enum Value {
     /// Whether a model is shown.
     Visible(u8),
     Camera,
+    /// Where the picture stands in model mode besides the camera.
+    View,
+    /// What that is taken from. No key holds it, and it is the same in every mode.
+    Reference,
     Light,
     SelfShadow,
     Gravity,
@@ -93,24 +97,39 @@ impl Keyed {
     /// Whether `value` of `doc` is what the keys say. In model mode without camera follow the
     /// camera, the light and so on follow no key.
     pub(crate) fn has(&self, doc: &Document, value: Value) -> bool {
-        (self.globals || value.model().is_some()) && doc.same_value(&self.doc, value, false)
+        let follows = self.globals && value != Value::Reference;
+        (follows || value.model().is_some()) && doc.same_value(&self.doc, value, false)
     }
 }
 
 impl Document {
-    /// Whether both have the same thing with the same value. The view offset of the camera, which
-    /// moves with the selected bone, does not count.
+    /// Whether both have the same thing with the same value.
     pub(crate) fn same_value(&self, other: &Document, value: Value, mark: bool) -> bool {
         let (p, q) = (&self.pmm, &other.pmm);
         match value {
             Value::Camera => {
                 let (a, b) = (&p.appearance, &q.appearance);
+                let no_distance = self.is_seen_from_parent() && other.is_seen_from_parent();
                 eq(&p.camera_state[..3], &q.camera_state[..3])
-                    && eq(&p.camera_state[5..], &q.camera_state[5..])
+                    && (no_distance || eq(&p.camera_state[5..6], &q.camera_state[5..6]))
+                    && eq(&p.camera_state[6..], &q.camera_state[6..])
                     && eq(&[p.settings.camera_fov], &[q.settings.camera_fov])
                     && p.camera_perspective == q.camera_perspective
                     && a.camera_parent_model == b.camera_parent_model
                     && a.camera_parent_bone == b.camera_parent_bone
+            }
+            Value::View => {
+                let (a, b) = (&p.appearance, &q.appearance);
+                // Camera mode has them from the camera.
+                let model_mode = !self.camera_mode() && !other.camera_mode();
+                let no_offset = self.is_seen_from_parent() && other.is_seen_from_parent();
+                a.suppress_camera_transform == b.suppress_camera_transform
+                    && (!model_mode
+                        || (no_offset || eq(&p.camera_state[3..5], &q.camera_state[3..5]))
+                            && eq(&a.camera_attachment_basis, &b.camera_attachment_basis))
+            }
+            Value::Reference => {
+                p.timeline.camera_reference_mode == q.timeline.camera_reference_mode
             }
             Value::Light => eq(&p.light_state, &q.light_state),
             Value::SelfShadow => {
@@ -147,6 +166,8 @@ impl Document {
         let p = &self.pmm;
         let mut values = vec![
             Value::Camera,
+            Value::View,
+            Value::Reference,
             Value::Light,
             Value::SelfShadow,
             Value::Gravity,
@@ -184,15 +205,28 @@ impl Document {
 
     /// Takes `value` over from `from`, which has the same thing.
     pub(crate) fn put_value(&mut self, value: Value, from: &Document) {
+        let camera_mode = self.camera_mode();
         let (p, q) = (&mut self.pmm, &from.pmm);
         match value {
             Value::Camera => {
-                p.camera_state = q.camera_state;
+                p.camera_state[..3].copy_from_slice(&q.camera_state[..3]);
+                p.camera_state[5..].copy_from_slice(&q.camera_state[5..]);
                 p.camera_perspective = q.camera_perspective;
                 p.settings.camera_fov = q.settings.camera_fov;
                 let (a, b) = (&mut p.appearance, &q.appearance);
                 a.camera_parent_model = b.camera_parent_model;
                 a.camera_parent_bone = b.camera_parent_bone;
+                // There the view is the camera, and in model mode it is the person's.
+                if camera_mode {
+                    self.put_value(Value::View, from);
+                }
+            }
+            Value::Reference => {
+                p.timeline.camera_reference_mode = q.timeline.camera_reference_mode;
+            }
+            Value::View => {
+                let (a, b) = (&mut p.appearance, &q.appearance);
+                p.camera_state[3..5].copy_from_slice(&q.camera_state[3..5]);
                 a.camera_attachment_basis = b.camera_attachment_basis;
                 a.suppress_camera_transform = b.suppress_camera_transform;
             }
@@ -239,12 +273,13 @@ impl Document {
     }
 
     /// The values on screen that are not as in `before` and not what the keys say either: more than
-    /// a change of frame led to them.
+    /// a change of frame led to them. The view, which no save needs, is not among them.
     pub fn set_since(&self, before: &Document) -> Vec<Value> {
         let mut values = self.changed_values(before);
         let slots: Vec<u8> = values.iter().filter_map(|v| v.model()).collect();
         let keyed = self.by_keys(&slots);
-        values.retain(|v| !keyed.has(self, *v));
+        let of_view = |v: &Value| matches!(v, Value::View | Value::Reference);
+        values.retain(|v| !of_view(v) && !keyed.has(self, *v));
         values
     }
 
@@ -262,9 +297,9 @@ impl Document {
         let globals = doc.follows_global_keys();
         if globals {
             doc.pmm.camera_state[3..5].fill(0.0);
+            doc.pmm.appearance.suppress_camera_transform = 0;
             doc.refresh_global_tracks();
             if !doc.camera_mode() {
-                doc.pmm.appearance.suppress_camera_transform = 0;
                 // A model whose file is missing gives none.
                 if let Ok(anchors) = camera::saved_camera_anchors(&doc, CameraPoseRequest::Current)
                 {

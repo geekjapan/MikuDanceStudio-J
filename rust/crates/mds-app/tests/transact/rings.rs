@@ -60,6 +60,40 @@ pub fn walk(e: &mut Editor, twin: &mut Editor, undo: usize, name: &str) {
     }
 }
 
+/// The keys of an agent move a bone at the frames in between, too. A step that the person makes
+/// there holds every bone, and is as if the keys had never been, taken back at once or one by one.
+#[test]
+fn a_step_from_where_the_keys_of_an_agent_showed_forgets_them() {
+    for frames in [[40, 60, 45], [35, 50, 40]] {
+        for bones in [[1, 1, 1], [1, 2, 1]] {
+            for at_once in [true, false] {
+                let name = format!("keys of {bones:?} at {frames:?}, at once {at_once}");
+                let [mut e, mut twin] = [(); 2].map(|()| at_ik());
+                let mut agent = e.connect();
+                let mut revisions = Vec::new();
+                for (n, seen) in [34, 47, 55].into_iter().enumerate() {
+                    revisions.push(e.revision());
+                    let x = 100.5 + n as f32;
+                    let done =
+                        e.transact(&mut agent, |tx| keys_bone(tx, IK, bones[n], frames[n], x));
+                    done.unwrap();
+                    for e in [&mut e, &mut twin] {
+                        e.seek(seen).unwrap();
+                        person_poses(e, IK, 5, n as f32 + 0.5);
+                        e.seek(30).unwrap();
+                    }
+                }
+                revisions.truncate(if at_once { 1 } else { 3 });
+                for revision in revisions.into_iter().rev() {
+                    e.revert(&mut agent, revision).unwrap();
+                }
+                same(&e, &twin, &name);
+                walk(&mut e, &mut twin, 6, &name);
+            }
+        }
+    }
+}
+
 /// The ring is full of the person's keys when the agent comes, and they go on after it.
 #[test]
 fn no_step_is_missing_between_those_that_an_agent_pushed_out() {

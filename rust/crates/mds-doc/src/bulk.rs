@@ -198,7 +198,7 @@ impl Document {
         } else if morph {
             refresh::light(&mut self.pmm);
         } else {
-            refresh::camera(&mut self.pmm);
+            self.refresh_camera();
         }
         Ok(())
     }

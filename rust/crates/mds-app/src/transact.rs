@@ -51,6 +51,7 @@ pub struct Tx<'a> {
     bench: Bench,
     dir: &'a Path,
     made: Vec<Made>,
+    over_playback: bool,
 }
 
 /// The mesh of a model that the edit loaded. A later step may change the file or its path again.
@@ -78,6 +79,13 @@ impl Tx<'_> {
         self.bench.here(target).map_err(|e| e.to_string())
     }
 
+    /// The edit also runs while the scene plays when it changes the view, the self shadow or what
+    /// else of the scene is on screen, as those controls of the window do. The next frame may show
+    /// what the keys say again.
+    pub fn over_playback(&mut self) {
+        self.over_playback = true;
+    }
+
     /// The values on screen that the steps since the last [`Tx::at`] set and registered no key
     /// from, so that nothing of them stays. They need not be of its target.
     pub fn dropped(&self) -> Vec<Value> {
@@ -91,6 +99,11 @@ impl Tx<'_> {
     /// As [`Tx::apply`], with the reason why the document does not take `command`.
     pub fn run(&mut self, command: Command) -> Result<(), Error> {
         self.bench.apply(Edit::new(command)?)
+    }
+
+    /// As [`Tx::run`] for the commands that move the view, after [`Tx::here`] with `None`.
+    pub fn view(&mut self, command: Command) -> Result<(), Error> {
+        self.bench.apply(Edit::view(command)?)
     }
 
     /// The document of the person as the steps before the current one left it, with what they
@@ -267,12 +280,13 @@ impl Editor {
                 bench,
                 dir: &self.dir,
                 made: Vec::new(),
+                over_playback: false,
             };
             let r = steps(&mut tx).inspect_err(|_| named = tx.bench.named())?;
             let (doc, changes) = tx.bench.finish().map_err(|e| e.to_string())?;
-            Ok((r, doc, changes, tx.made))
+            Ok((r, doc, changes, tx.made, tx.over_playback))
         });
-        let (r, doc, mut changes, made) = done.map_err(|e| {
+        let (r, doc, mut changes, made, over_playback) = done.map_err(|e| {
             // They may have failed only because the model is another one than the agent read.
             let edit = Changes {
                 named,
@@ -287,7 +301,18 @@ impl Editor {
         if self.mme.mapping().changed(&mapping) {
             changes.scopes.push(Scope::Effects);
         }
-        let unread = self.revisions.unread(conn, &changes);
+        let runs = |s: &Scope| match s {
+            Scope::SelfShadow => true,
+            // The playback goes by no gravity key, so that it is what somebody set.
+            Scope::Shown(Value::Gravity) => false,
+            Scope::Shown(value) => value.model().is_none(),
+            _ => false,
+        };
+        let runs = |s: &Scope| playing && over_playback && runs(s);
+        let mut unread = self.revisions.unread(conn, &changes);
+        // What moves on screen with every frame is nobody's work.
+        let moves = |s: &Scope| matches!(s, Scope::Shown(v) if *v != Value::Reference) && runs(s);
+        unread.retain(|s| !moves(s));
         if !unread.is_empty() && !conn.unread_too {
             return Err(Refused::Conflict(unread));
         }
@@ -300,7 +325,7 @@ impl Editor {
             matches!(
                 s,
                 Settings | Playback | Media | KeyOptions | Gravity | Shown(Value::Gravity)
-            )
+            ) || runs(s)
         };
         if playing && !changes.scopes.iter().all(still) {
             return Err(Refused::Busy);

@@ -125,8 +125,9 @@ fn is_other(a: &Accessory, b: &Accessory) -> bool {
         let parent = (a.parent_model >= 0).then_some((a.parent_model, a.parent_bone));
         (a.visible != 0, a.shadow_enabled != 0, parent)
     };
-    // Between two keys the evaluated opacity has more steps than the stored one.
-    let same_opacity = (a.opacity - b.opacity).abs() < 0.01;
+    // The window takes whole percents from the keys, and one less of half of them.
+    let from_key = opacity(mds_doc::save::opacity_visible(b.opacity, 0));
+    let same_opacity = a.opacity == from_key || (a.opacity - b.opacity).abs() < 0.01;
     let (mut left, right) = (numbers(a), numbers(b));
     if same_opacity {
         left[7] = right[7];

@@ -9,10 +9,13 @@
 //!   editor itself.
 //! * [`Export`]: it writes files. It says beforehand which ones.
 
+mod accessory;
+mod camera;
 mod display;
 mod history;
 mod image;
 mod keys;
+mod light;
 mod load;
 pub(super) mod mocap;
 mod model;
@@ -27,10 +30,13 @@ pub(super) mod trial;
 mod video;
 
 pub(super) const FAMILIES: &[&[Op]] = &[
+    accessory::OPS,
+    camera::OPS,
     display::OPS,
     history::OPS,
     image::OPS,
     keys::OPS,
+    light::OPS,
     load::OPS,
     mocap::OPS,
     model::OPS,

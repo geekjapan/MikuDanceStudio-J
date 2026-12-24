@@ -5,7 +5,7 @@
 //! leaves the mode that shows it, and then there is nothing to take back of it. Whether they
 //! changed it is told by comparing it with what the edit left, and not by counting.
 
-use crate::history::{Gone, Left, PoseSnapshot, Without};
+use crate::history::{Found, Gone, Left, PoseSnapshot, Without};
 use crate::model::ModelEdit;
 use crate::retarget::{Bench, Changes, Edit};
 use crate::scope::{self, Scope};
@@ -92,6 +92,14 @@ fn same_thing(a: &Document, b: &Document, value: Value) -> bool {
     value.model().is_none_or(there)
 }
 
+/// Where the picture is seen from. In model mode the keys and the center give both together.
+const VIEW: [Value; 2] = [Value::Camera, Value::View];
+
+/// Whether the camera on screen in `now` came from the keys after `left`.
+fn came_again(left: &Document, now: &Document, value: Value) -> bool {
+    VIEW.contains(&value) && now.edit.camera_visits != left.edit.camera_visits
+}
+
 fn marked(doc: &Document, value: Value) -> bool {
     doc.bone_snapshot(value).is_some_and(|b| b.edited != 0)
 }
@@ -111,6 +119,9 @@ pub struct TakeBack<'a> {
     unmark: Vec<Value>,
     /// Of the light only the color goes back.
     color_alone: bool,
+    /// The center goes back, and the view that is on screen then moved to this one after an edit
+    /// gave it: the picture is to stay where it is.
+    center: Option<u8>,
     /// The edits moved the frame, as an undo does, and nobody else did: it goes back too.
     turned: bool,
 }
@@ -139,7 +150,8 @@ impl<'a> TakeBack<'a> {
                     run.written |= turn.written;
                     continue;
                 }
-                if !turn.keyed[0] && turn.written {
+                let gone = turn.keyed[0] || came_again(left, before, turn.value);
+                if !gone && turn.written {
                     late.push(Scope::Shown(turn.value));
                 }
             }
@@ -168,19 +180,37 @@ impl<'a> TakeBack<'a> {
             values: Vec::new(),
             unmark: Vec::new(),
             color_alone: false,
+            center: None,
         };
         for (value, run) in runs
             .iter()
             .flat_map(|(v, of)| of.iter().map(move |r| (v, r)))
         {
+            let left = back.edits[run.last].after;
+            if came_again(left, now, *value) {
+                // The keys may be others without the edits. In camera mode nothing else is left of
+                // the view than whether it is turned off the parent of the camera.
+                let turned = *value == Value::View && now.camera_mode();
+                if VIEW.iter().all(|v| keyed.has(now, *v)) {
+                    back.view_by_keys(run.first);
+                } else if turned && now.same_value(left, *value, true) {
+                    back.values.push(Back {
+                        value: *value,
+                        first: run.first,
+                        keyed: false,
+                    });
+                }
+                continue;
+            }
             if back.stands(*value, run, [&keyed, &scene], &mut late) {
                 back.values.push(Back {
                     value: *value,
                     first: run.first,
-                    keyed: run.was_keyed,
+                    keyed: run.was_keyed && !back.stood(*value, run),
                 });
             }
         }
+        back.recenter(&keyed);
         back.returned(&runs);
         if back.turned {
             // They follow the keys at the frame that they go back to.
@@ -192,6 +222,52 @@ impl<'a> TakeBack<'a> {
         match late.is_empty() {
             true => Ok(back),
             false => Err(late),
+        }
+    }
+
+    /// The view goes to what the keys that stay show, all of it: its offset hangs on the camera.
+    fn view_by_keys(&mut self, first: usize) {
+        self.values.retain(|b| !VIEW.contains(&b.value));
+        self.values.extend(VIEW.map(|value| Back {
+            value,
+            first,
+            keyed: true,
+        }));
+    }
+
+    /// Whether the view of model mode never came from its keys or to its center since but by the
+    /// edits. The center may have moved on without it, and then the keys would give another view
+    /// than the one before them. A view after an edit of the camera keys may come from one that goes
+    /// with it, and has not stood.
+    fn stood(&self, value: Value, run: &Run) -> bool {
+        let came = |doc: &Document| (doc.edit.camera_visits, doc.edit.centerings);
+        let edits = &self.edits[run.first..];
+        let next = edits.iter().skip(1).map(|e| e.before).chain([self.now]);
+        let mut earlier = self.edits[..run.first].iter();
+        VIEW.contains(&value)
+            && !self.now.camera_mode()
+            && !earlier.any(|e| e.scopes.contains(&Scope::Camera))
+            && (edits.iter().zip(next)).all(|(e, next)| came(e.after) == came(next))
+    }
+
+    /// The center goes back: so does a view that moved to it since.
+    fn recenter(&mut self, keyed: &Keyed) {
+        let now = self.now;
+        let find = |v: Value| self.values.iter().find(|b| b.value == v);
+        let Some(first) = find(Value::Reference).map(|b| b.first) else {
+            return;
+        };
+        let left = self.edits[first].after.edit.centerings;
+        let moved = |doc: &Document| !doc.camera_mode() && doc.edit.centerings != left;
+        if moved(now) && VIEW.iter().all(|v| keyed.has(now, *v)) {
+            // From the keys it comes by way of the center that is there then.
+            self.view_by_keys(first);
+            return;
+        }
+        let shown = find(Value::View).or(find(Value::Camera));
+        let shown = shown.map_or(now, |b| self.edits[b.first].before);
+        if moved(shown) {
+            self.center = Some(shown.pmm.timeline.camera_reference_mode);
         }
     }
 
@@ -213,7 +289,7 @@ impl<'a> TakeBack<'a> {
         let mut gone = keyed.has(now, value) && !(run.is_keyed && untouched && same_frame);
         if value.model().is_none() && !untouched {
             // Since then the person may have left the mode that shows the keys.
-            gone |= scene.has(now, value);
+            gone |= value != Value::View && scene.has(now, value);
             if value == Value::Light && direction_set(now) {
                 let color = |doc: &Document| [0, 1, 2].map(|i| doc.pmm.light_state[i].to_bits());
                 gone |= color(now) == color(&scene.doc);
@@ -319,6 +395,10 @@ impl<'a> TakeBack<'a> {
             self.put_values(doc);
             // The bench does not move the person.
             doc.pmm.timeline.current_frame = frame;
+            if let Some(center) = self.center {
+                let to = std::mem::replace(&mut doc.pmm.timeline.camera_reference_mode, center);
+                bench.apply(Edit::view(Command::SetCameraReference(to))?)?;
+            }
         }
         let mut gone = Vec::new();
         let (mut doc, changes) = bench.merge(|doc, _, _| {
@@ -336,27 +416,31 @@ impl<'a> TakeBack<'a> {
 
     fn put_values(&self, doc: &mut Document) {
         let slots: Vec<u8> = self.values.iter().filter_map(|b| b.value.model()).collect();
-        let (keyed, scene) = (doc.by_keys(&slots), doc.scene_by_keys());
+        let mut center = self.values.iter();
+        if let Some(back) = center.find(|b| b.value == Value::Reference) {
+            doc.put_value(back.value, self.edits[back.first].before);
+        }
+        let keyed = doc.by_keys(&slots);
         for back in &self.values {
             let was = self.edits[back.first].before;
             // Another one came back into the slot.
             if !same_thing(doc, was, back.value) {
                 continue;
             }
-            let state = &doc.pmm.camera_state;
-            let (offset, direction) = ([state[3], state[4]], doc.pmm.light_state);
+            let direction = doc.pmm.light_state;
             let from = match (back.keyed, back.value.model()) {
                 (true, Some(_)) => &keyed.doc,
-                (true, None) if doc.follows_global_keys() => &scene.doc,
+                (true, None) if doc.follows_global_keys() => &keyed.doc,
                 // The person left the mode that shows the keys.
                 _ => was,
             };
+            if back.value == Value::View && doc.camera_mode() != from.camera_mode() {
+                let of = from.pmm.appearance.suppress_camera_transform;
+                doc.pmm.appearance.suppress_camera_transform = of;
+                continue;
+            }
             doc.put_value(back.value, from);
             match back.value {
-                // In model mode the view stands off the camera by an offset of its own.
-                Value::Camera if !doc.camera_mode() && (back.keyed || was.camera_mode()) => {
-                    doc.pmm.camera_state[3..5].copy_from_slice(&offset);
-                }
                 Value::Light if self.color_alone => {
                     doc.pmm.light_state[3..].copy_from_slice(&direction[3..]);
                 }
@@ -414,7 +498,7 @@ impl<'a> TakeBack<'a> {
                 }
             }
         }
-        for (model, left) in self.poses(doc) {
+        for (model, left) in self.poses(doc).into_iter().chain(self.passed(doc)) {
             let known = out.iter_mut().find(|t| Arc::ptr_eq(&t.model, model));
             let poses = &mut known.expect("of an edit").gone.poses;
             poses.entry(left.pose.bone).or_default().push(left);
@@ -473,6 +557,79 @@ impl<'a> TakeBack<'a> {
                         again,
                     };
                     (&was.identity, left)
+                }));
+            }
+        }
+        out
+    }
+
+    /// The poses that the keys of the edits gave at the frames where the person went since, as the
+    /// steps of others from there hold them, each with its model.
+    fn passed<'d>(&'d self, doc: &'d Document) -> Vec<(&'d Arc<()>, Left)> {
+        let mut out = Vec::new();
+        for (i, ModelEdit { identity, .. }) in doc.edit.models.iter().enumerate() {
+            let of = |doc: &Document| {
+                let mut models = doc.edit.models.iter();
+                models.position(|e| Arc::ptr_eq(&e.identity, identity))
+            };
+            // The number of the last step before each edit of the keys, the model before and after
+            // it, and the bones whose keys it changed.
+            let edits = self.edits.iter().filter_map(|Done { before, after, .. }| {
+                let (j, k) = (of(before)?, of(after)?);
+                let [was, is] = [&before.pmm.models[j], &after.pmm.models[k]].map(|m| &m.bone_keys);
+                let mut bones: Vec<u32> = Vec::new();
+                if !scope::same_pool(was, is) {
+                    bones.extend(0..is.heads().len() as u32);
+                    bones.retain(|bone| !scope::same_track(was, is, *bone));
+                }
+                let since = before.edit.models[j].history.pushed;
+                (!bones.is_empty()).then_some((since, [(*before, j), (*after, k)], bones))
+            });
+            let edits: Vec<_> = edits.collect();
+            if edits.is_empty() {
+                continue;
+            }
+            let steps = self
+                .states(identity)
+                .flat_map(|(_, e, _)| e.history.found());
+            let steps: BTreeMap<u64, Found> = steps.map(|step| (step.number, step)).collect();
+            for (number, step) in steps {
+                let ends = edits.iter().rev().filter(|(since, ..)| *since < number);
+                let pose = |(doc, i): (&Document, usize)| doc.keyed_model(i, step.frame).bone_pose;
+                let same = |p: &PoseSnapshot, b: &pmm::BonePose| {
+                    p.translation == b.translation && p.rotation == b.rotation
+                };
+                // Those that the keys that stay give are right already.
+                let mut left: Vec<_> = step.pose.iter().map(|p| (p, p.clone())).collect();
+                left.retain(|(p, _)| ends.clone().any(|(.., bones)| bones.contains(&p.bone)));
+                if !left.is_empty() {
+                    let stays = pose((doc, i));
+                    left.retain(|(p, _)| !same(p, &stays[p.bone as usize]));
+                }
+                // The way back over the edits before the step, the last one first.
+                for (_, [before, after], bones) in ends {
+                    if !left.iter().any(|(p, _)| bones.contains(&p.bone)) {
+                        continue;
+                    }
+                    let (was, is) = (pose(*before), pose(*after));
+                    for (_, p) in &mut left {
+                        let n = p.bone as usize;
+                        if bones.contains(&p.bone) && same(p, &is[n]) {
+                            (p.translation, p.rotation) = (was[n].translation, was[n].rotation);
+                        }
+                    }
+                }
+                let changed = left.into_iter().filter(|(p, stands)| *p != stands);
+                out.extend(changed.map(|(pose, stands)| {
+                    let left = Left {
+                        since: number - 1,
+                        visit: step.visit,
+                        frame: step.frame,
+                        pose: pose.clone(),
+                        stands,
+                        again: None,
+                    };
+                    (identity, left)
                 }));
             }
         }

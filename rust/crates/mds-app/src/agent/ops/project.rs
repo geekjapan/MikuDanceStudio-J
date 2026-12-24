@@ -256,7 +256,8 @@ impl Export for ProjectSave {
                     w.write_all(&bytes).map_err(|e| e.to_string())
                 }
             };
-            let pmm = editor.doc.save().map_err(|e| e.to_string())?;
+            let pmm = editor.doc.save_opacity_as_is();
+            let pmm = pmm.map_err(|e| e.to_string())?;
             pending.write(0, bytes(pmm)).map_err(|e| e.to_string())?;
             if mapping {
                 let emm = editor.mme.save_emm(&editor.doc);

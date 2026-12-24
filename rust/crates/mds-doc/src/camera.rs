@@ -300,7 +300,7 @@ impl Document {
     fn reload_view(&mut self, pose: &mut super::CameraPoseProvider<'_>) -> Result<(), Error> {
         self.pmm.appearance.suppress_camera_transform = 0;
         self.pmm.camera_state[3..5].fill(0.0);
-        crate::refresh::camera(&mut self.pmm);
+        self.refresh_camera();
         self.post_model_reload(pose(self, CameraPoseRequest::Current)?);
         Ok(())
     }

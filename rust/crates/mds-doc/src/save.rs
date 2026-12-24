@@ -82,6 +82,11 @@ fn zeroed_path(path: &FixedSjis<256>) -> [u8; 256] {
 
 /// The scene as `SaveSceneFile` writes it.
 pub fn normalize(src: &Pmm) -> Pmm {
+    normalize_with(src, opacity_byte)
+}
+
+/// [`normalize`] with `opacity` for the transparency bytes of the accessories.
+pub(crate) fn normalize_with(src: &Pmm, opacity: fn(u8) -> u8) -> Pmm {
     let mut p = src.clone();
     p.header = [0; 30];
     p.header[..24].copy_from_slice(b"Polygon Movie maker 0002");
@@ -153,14 +158,14 @@ pub fn normalize(src: &Pmm) -> Pmm {
     for a in &mut p.accessories {
         a.path = fixed(text.path(&a.path));
         let key = |k: &mut mds_formats::pmm::AccessoryKey| {
-            k.opacity_visible = opacity_byte(k.opacity_visible);
+            k.opacity_visible = opacity(k.opacity_visible);
             flag(&mut k.shadow);
             flag(&mut k.selected);
         };
         a.keys.heads_mut().iter_mut().for_each(key);
         for_records(&mut a.keys, key);
         let s = &mut a.state;
-        s.opacity_visible = opacity_byte(s.opacity_visible);
+        s.opacity_visible = opacity(s.opacity_visible);
         flag(&mut s.shadow);
         flag(&mut s.additive);
     }

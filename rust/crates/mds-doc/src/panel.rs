@@ -501,6 +501,7 @@ impl Document {
         if on {
             p.camera_state[3] = 0.0;
             p.camera_state[4] = 0.0;
+            self.edit.camera_visits += 1;
             refresh::camera(p);
             refresh::light(p);
             refresh::self_shadow(p, &mut self.edit.self_shadow_mode);

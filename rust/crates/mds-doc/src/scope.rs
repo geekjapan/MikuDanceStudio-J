@@ -106,6 +106,17 @@ pub(crate) fn same_pool<K: Content>(a: &KeyPool<K>, b: &KeyPool<K>) -> bool {
     same
 }
 
+/// Whether the track of `head` has the same keys in both, wherever their records are.
+pub(crate) fn same_track<K: Content>(a: &KeyPool<K>, b: &KeyPool<K>, head: u32) -> bool {
+    let key = |k: &K| {
+        let mut k = k.clone();
+        k.relink(k.frame(), 0, 0);
+        k
+    };
+    let same = |(a, b): (&K, &K)| key(a).same(&key(b));
+    a.track(head).count() == b.track(head).count() && a.track(head).zip(b.track(head)).all(same)
+}
+
 fn same_model(a: &pmm::Model, b: &pmm::Model) -> bool {
     // The names and tables of its bones and morphs are those of the file.
     a.path == b.path

@@ -941,9 +941,12 @@ mod tests {
         let look = json!({ "search": "bone" });
         let whole = help(&look, usize::MAX).unwrap();
         assert!(whole.get("warnings").is_none());
-        let some = help(&look, 6000).unwrap();
+        // The names of all operations, and the forms of some.
+        let names: Vec<_> = ops().map(short).collect();
+        let room = size(&json!(names)) + 2000;
+        let some = help(&look, room).unwrap();
         // The warning comes on top.
-        assert!(size(&some) < 6400, "{}", size(&some));
+        assert!(size(&some) < room + 400, "{}", size(&some));
         assert_eq!(some["warnings"][0]["code"], "TRUNCATED");
         let (some, whole) = [&some, &whole].map(|v| v["ops"].as_array().unwrap()).into();
         assert_eq!(some.len(), whole.len());
@@ -989,6 +992,53 @@ mod tests {
             format!("{:?}", doc.edit),
             editor.modified,
         )
+    }
+
+    /// What the playback of the person moves is nobody's work, and what they set is.
+    #[test]
+    fn the_view_moves_while_the_person_plays() {
+        let modes = [(true, false), (true, true), (false, false), (false, true)];
+        for (camera_mode, follow) in modes {
+            for theirs in [false, true] {
+                let mut person = session();
+                let e = editor(&mut person);
+                e.apply(Command::SelectCameraMode).unwrap();
+                for (frame, distance) in [(0, -20.0), (60, -80.0)] {
+                    e.seek(frame).unwrap();
+                    e.edit_camera_controls(|c| c.distance = distance).unwrap();
+                    let tracks = vec![mds_doc::GlobalTrack::Camera];
+                    e.apply(Command::RegisterGlobalKeys(tracks)).unwrap();
+                }
+                e.seek(0).unwrap();
+                e.apply(Command::SetCameraReference(0)).unwrap();
+                e.apply(Command::SetFollowCamera(follow)).unwrap();
+                if !camera_mode {
+                    let slot = e.doc.pmm.models[0].slot;
+                    e.apply(Command::SelectModel(slot)).unwrap();
+                }
+                let session =
+                    &mut Session::over(std::mem::replace(e, Editor::empty()), Access::default());
+                let e = editor(session);
+                if theirs {
+                    e.apply(Command::SetCameraReference(1)).unwrap();
+                }
+                e.toggle_play(0).unwrap();
+                (1..=10).for_each(|n| e.pump(n * 33).unwrap());
+                let view =
+                    json!({ "op": "view.set", "rotation_deg": [0, 30, 0], "reference": "bone" });
+                let answer = edit(session, json!({ "ops": [view] }));
+                let name = format!("{camera_mode} {follow} {theirs}: {answer}");
+                assert!(editor(session).playing(), "{name}");
+                match theirs {
+                    true => {
+                        assert_eq!(answer["errors"][0]["code"], "CONFLICT", "{name}");
+                        let names = &answer["errors"][0]["candidates"];
+                        assert_eq!(names, &json!(["view"]), "{name}");
+                    }
+                    false => assert_eq!(answer["ok"], true, "{name}"),
+                }
+            }
+        }
     }
 
     fn key(frame: u32) -> Value {
@@ -1405,6 +1455,28 @@ mod tests {
         assert!(!editor.playing());
         let options = editor.options;
         assert_eq!((options.start_frame, options.stop_frame), (0, 90));
+    }
+
+    /// The person moves the view after the agent read it, by the shift or by what it goes around.
+    #[test]
+    fn a_view_that_a_person_moved_since_is_a_conflict() {
+        for command in [
+            Command::SetViewOffset([2.0, 3.0]),
+            Command::SetCameraReference(1),
+        ] {
+            let session = &mut session();
+            base(session);
+            editor(session).apply(command).unwrap();
+            let left = all(session);
+            let mut turn = json!({ "ops": [{ "op": "view.set", "offset": [5, 6] }] });
+            let answer = edit(session, turn.clone());
+            assert_eq!(answer["errors"][0]["code"], "CONFLICT", "{answer}");
+            assert_eq!(answer["errors"][0]["candidates"], json!(["view"]));
+            assert_eq!(all(session), left);
+            turn["base"] = base(session);
+            let answer = edit(session, turn);
+            assert_eq!(answer["ok"], true, "{answer}");
+        }
     }
 
     /// The person changes something after the agent read it.

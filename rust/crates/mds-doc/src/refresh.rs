@@ -262,9 +262,15 @@ impl crate::Document {
         }
     }
 
+    /// [`camera`], as a step of the person does it.
+    pub(crate) fn refresh_camera(&mut self) {
+        self.edit.camera_visits += 1;
+        camera(&mut self.pmm);
+    }
+
     pub(crate) fn refresh_global_tracks(&mut self) {
+        self.refresh_camera();
         let p = &mut self.pmm;
-        camera(p);
         light(p);
         self_shadow(p, &mut self.edit.self_shadow_mode);
         gravity(p);
@@ -277,6 +283,7 @@ impl crate::Document {
     /// `PostModelReload` (`src/window/ui_model_reload.cpp`, VA 0x0041A650).
     pub(crate) fn post_model_reload(&mut self, anchors: crate::CameraAnchors) {
         use mds_math::Mat4;
+        self.edit.centerings += 1;
         let s = &self.pmm.camera_state;
         let mut r = Mat4::multiply(&Mat4::rotation_y(s[7]), &Mat4::rotation_x(s[6]));
         r = Mat4::multiply(&r, &Mat4::rotation_z(s[8]));
@@ -358,7 +365,7 @@ impl crate::Document {
         {
             self.pmm.camera_state[3..5].fill(0.0);
             self.pmm.appearance.suppress_camera_transform = 0;
-            camera(&mut self.pmm);
+            self.refresh_camera();
             self.post_model_reload(pose(self, crate::CameraPoseRequest::Current)?);
         }
         Ok(())

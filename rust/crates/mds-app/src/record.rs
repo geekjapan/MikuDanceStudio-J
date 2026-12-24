@@ -27,14 +27,37 @@
 
 use crate::audio;
 use crate::editor::Step;
-use crate::ui::dialog::{AviFormat, AviSettings};
 use mds_media::avi::{AudioFormat, AviWriter, Config};
 use mds_media::wav::Wave;
 use mds_render::Gpu;
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// What the recorder needs to start a recording: the settings of `AviOutDlgProc`
+/// (`command_file_menu.cpp:556`) without the codec choice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AviSettings {
+    /// `AviRecordStartFrame()` and `AviRecordEndFrame()`.
+    pub start_frame: i32,
+    pub end_frame: i32,
+    /// `AviRecordFps()`.
+    pub fps: f32,
+    /// The render size at OK; the C++ shows it greyed out.
+    pub width: i32,
+    pub height: i32,
+    /// `AviIncludeWave()`: offered only when a WAVE is loaded.
+    pub include_wave: bool,
+    pub format: AviFormat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AviFormat {
+    /// The built-in uncompressed AVI writer.
+    UncompressedAvi,
+    PngSequence,
+}
 
 /// The frame-step target in frames after N passes (x64 0x7FF7CB44B92E): single precision, in
 /// this order; the start frame unsigned.
@@ -94,18 +117,27 @@ pub fn output_paths(settings: &AviSettings, path: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Opens the file of recorded frame `n`; an AVI is all in that of frame 0. It says what is wrong
+/// with the name in it.
+pub(crate) type Open = Box<dyn FnMut(u32) -> Result<File, String> + Send>;
+
 enum Sink {
     Avi {
         writer: Box<AviWriter<BufWriter<File>>>,
         /// The WAV and the byte of the data chunk at the start frame.
         sound: Option<(Arc<Wave>, usize)>,
     },
-    Png(PathBuf),
+    Png {
+        open: Open,
+        /// That of frame 0, which is there from the start.
+        first: Option<File>,
+    },
 }
 
 /// A running recording.
 pub struct Recording {
     pub settings: AviSettings,
+    path: PathBuf,
     /// `recordedFrameCount`, N: the frames written.
     pub n: u32,
     /// `PlaybackCursorSeconds`.
@@ -133,13 +165,31 @@ impl Recording {
         path: &Path,
         wave: Option<&Arc<Wave>>,
     ) -> Result<Recording, String> {
+        let (format, out) = (settings.format, path.to_path_buf());
+        let open = move |n| {
+            let file = match format {
+                AviFormat::PngSequence => png_path(&out, n),
+                AviFormat::UncompressedAvi => out.clone(),
+            };
+            File::create(&file).map_err(|e| format!("{}: {e}", file.display()))
+        };
+        Recording::into(settings, path, wave, Box::new(open))
+    }
+
+    /// The same into the files that `open` gives. `path` names them in what goes wrong.
+    pub(crate) fn into(
+        settings: &AviSettings,
+        path: &Path,
+        wave: Option<&Arc<Wave>>,
+        mut open: Open,
+    ) -> Result<Recording, String> {
         let [width, height] = [settings.width, settings.height].map(|n| n.max(1) as u32);
         let gpu = Gpu::new()?.ok_or("no wgpu adapter")?;
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let sink = match settings.format {
             AviFormat::PngSequence => {
-                std::fs::write(png_path(path, 0), []).map_err(|e| fail(&e))?;
-                Sink::Png(path.to_path_buf())
+                let first = Some(open(0)?);
+                Sink::Png { open, first }
             }
             AviFormat::UncompressedAvi => {
                 let sound = match wave.filter(|_| settings.include_wave) {
@@ -168,8 +218,8 @@ impl Recording {
                         bits: w.format.bits_per_sample,
                     }),
                 };
-                let file = File::create(path).map_err(|e| fail(&e))?;
-                let writer = AviWriter::new(BufWriter::new(file), config).map_err(|e| fail(&e))?;
+                let writer =
+                    AviWriter::new(BufWriter::new(open(0)?), config).map_err(|e| fail(&e))?;
                 Sink::Avi {
                     writer: Box::new(writer),
                     sound,
@@ -178,6 +228,7 @@ impl Recording {
         };
         Ok(Recording {
             settings: settings.clone(),
+            path: path.to_path_buf(),
             n: 0,
             cursor: crate::playback::frame_to_seconds(settings.start_frame),
             pending: true,
@@ -198,10 +249,12 @@ impl Recording {
     pub fn write(&mut self, rgba: &[u8]) -> Result<(), String> {
         let [w, h] = self.size();
         match &mut self.sink {
-            Sink::Png(path) => {
-                let file = png_path(path, self.n);
-                std::fs::write(&file, mds_render::encode_png(w, h, rgba))
-                    .map_err(|e| format!("{}: {e}", file.display()))
+            Sink::Png { open, first } => {
+                let png = mds_render::encode_png(w, h, rgba);
+                let mut file = first.take().map_or_else(|| open(self.n), Ok)?;
+                let name = png_path(&self.path, self.n);
+                file.write_all(&png)
+                    .map_err(|e| format!("{}: {e}", name.display()))
             }
             Sink::Avi { writer, sound } => {
                 if let Some((wave, start)) = sound {
@@ -225,7 +278,7 @@ impl Recording {
     pub fn finish(self) -> Result<(), String> {
         match self.sink {
             Sink::Avi { writer, .. } => writer.finish().map(drop).map_err(|e| e.to_string()),
-            Sink::Png(_) => Ok(()),
+            Sink::Png { .. } => Ok(()),
         }
     }
 }

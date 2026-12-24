@@ -51,6 +51,7 @@ use super::viewport::{self, RecordTarget};
 use super::{bone_panel, help, model_panel, timeline, Ctx};
 use crate::actions::{self, Action};
 use crate::edit::bone::typed;
+pub use crate::record::{AviFormat, AviSettings};
 use egui::{Align2, Context, Id, Key};
 use mds_doc::{Command, EnglishName, GlobalTrack, ModelFile, OutsideParent};
 use mds_formats::pmd::{Joint, Rigid};
@@ -844,30 +845,6 @@ fn ok_screen(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
 }
 
 // ---- 223: AVI output ------------------------------------------------------------------------
-
-/// What the recorder needs to start a recording: the settings of `AviOutDlgProc`
-/// (`command_file_menu.cpp:556`) without the codec choice.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AviSettings {
-    /// `AviRecordStartFrame()` and `AviRecordEndFrame()`.
-    pub start_frame: i32,
-    pub end_frame: i32,
-    /// `AviRecordFps()`.
-    pub fps: f32,
-    /// The render size at OK; the C++ shows it greyed out.
-    pub width: i32,
-    pub height: i32,
-    /// `AviIncludeWave()`: offered only when a WAVE is loaded.
-    pub include_wave: bool,
-    pub format: AviFormat,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AviFormat {
-    /// The built-in uncompressed AVI writer.
-    UncompressedAvi,
-    PngSequence,
-}
 
 fn take<T: Clone + Send + Sync + 'static>(egui: &Context, id: Id) -> Option<T> {
     egui.data_mut(|d| {

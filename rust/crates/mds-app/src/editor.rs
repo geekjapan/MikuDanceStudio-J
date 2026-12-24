@@ -68,10 +68,9 @@
 
 use crate::mme::{self, Mme, View};
 use crate::playback::{self, Options, Pass, Playback};
-use crate::record::{self, Recording};
+use crate::record::{self, AviSettings, Recording};
 use crate::revision::Revisions;
 use crate::scene::{self, read_model, Assets, Shot};
-use crate::ui::dialog::AviSettings;
 use crate::{audio, file};
 use mds_doc::{Asset, Command, Document, ModelFile};
 use mds_formats::path::Access;
@@ -1227,14 +1226,19 @@ impl Editor {
     /// `FrameDriver`), the one after writes the first frame. The current frame stays.
     pub fn start_recording(&mut self, settings: &AviSettings, path: &Path) -> Result<(), String> {
         self.stopped()?;
-        let r = Recording::new(settings, path, self.wave.as_ref())?;
+        self.record_with(Recording::new(settings, path, self.wave.as_ref())?);
+        Ok(())
+    }
+
+    /// The stopped scene goes into `r` from the next pass on.
+    pub(crate) fn record_with(&mut self, r: Recording) {
+        let settings = &r.settings;
         if settings.start_frame != self.doc.pmm.timeline.current_frame {
             self.physics.seek(settings.start_frame.max(0) as u32);
         }
         audio::stop();
         self.recording = Some(r);
         self.refresh_camera();
-        Ok(())
     }
 
     /// Esc while recording (`PumpEscStop`): `FinishAviRecord` now.
@@ -1250,7 +1254,7 @@ impl Editor {
     /// One pass of a recording: the frame at the cursor written, N counted, then the frame step
     /// to the next target, or `false` past the end frame.
     fn record_pass(&mut self, r: &mut Recording) -> Result<bool, String> {
-        let png = matches!(r.settings.format, crate::ui::dialog::AviFormat::PngSequence);
+        let png = matches!(r.settings.format, record::AviFormat::PngSequence);
         let px = self.draw_step(r.step(), r.size(), None, |e, f, stage, view| {
             if e.mme.active() {
                 e.mme

@@ -63,7 +63,8 @@ pub fn bone_degrees(rotation: [f32; 4]) -> Value {
     reals(&shown_rotation(rotation))
 }
 
-fn shown_rotation(rotation: [f32; 4]) -> [f32; 3] {
+/// What the bone readout shows of it.
+pub fn shown_rotation(rotation: [f32; 4]) -> [f32; 3] {
     let length = rotation.iter().map(|v| v * v).sum::<f32>();
     // The readout has no angles for the longer ones, which old files hold.
     let rotation = match (length - 1.0).abs() > 1e-3 {
@@ -105,6 +106,20 @@ pub fn bone_rotation(given: [f32; 3], now: [f32; 4]) -> [f32; 4] {
     match shown_rotation(now) == given {
         true => now,
         false => mds_doc::bone_rotation(given),
+    }
+}
+
+/// `q` as a rotation, `None` when it is too short to be one. One of the right length stays as it
+/// is, so that what a reading gave comes back unchanged.
+pub fn unit(q: [f32; 4]) -> Option<[f32; 4]> {
+    match q.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() {
+        n if (n - 1.0).abs() <= 1e-3 => Some(q),
+        n if n > 1e-12 && n.is_finite() => {
+            let scale = n.sqrt();
+            let q = q.map(|v| (f64::from(v) / scale) as f32);
+            Some(Quat(q).normalize().0)
+        }
+        _ => None,
     }
 }
 

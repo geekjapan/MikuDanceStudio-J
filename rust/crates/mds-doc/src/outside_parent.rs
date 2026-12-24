@@ -11,6 +11,7 @@
 
 use crate::{model, not, Document, Error, OutsideParent};
 use mds_math::{Mat4, Quat};
+use mds_pose::model::Model as PoseModel;
 
 /// `D3DXMatrixInverse`, which the C++ calls without checking the result.
 fn inverse(m: &Mat4) -> Result<Mat4, Error> {
@@ -48,7 +49,7 @@ impl Document {
         &mut self,
         selector: u32,
         parent: OutsideParent,
-        models: &[mds_pose::model::Model],
+        models: &[PoseModel],
     ) -> Result<(), Error> {
         self.edit.reported = None;
         let i = self.outside_parent_model()?;
@@ -61,9 +62,44 @@ impl Document {
             .and_then(|&b| usize::try_from(b).ok())
             .filter(|&b| b < m.bone_pose.len())
             .ok_or(not("no such selector bone"))?;
+        let (translation, rotation) = self.pose_under(i, b, parent, models)?;
+        let frame = self.frame();
+        let m = &mut self.pmm.models[i];
+        for (k, pose) in m.bone_pose.iter_mut().enumerate() {
+            if k == b {
+                (pose.translation, pose.rotation) = (translation, rotation);
+            }
+            pose.flags[2] = u8::from(k == b);
+        }
+        let physics = model::Physics {
+            checkbox: self.edit.physics_checkbox,
+            mode,
+        };
+        let r = model::register_bones(
+            m,
+            &skeleton,
+            &mut self.edit.models[i],
+            self.edit.auto_interpolation,
+            physics,
+            frame,
+        );
+        self.bump_last_registered(i);
+        self.edit.outside_parent_applied = true;
+        r
+    }
+
+    /// The translation and the rotation that leave bone `b` of the model at `i` where it is in
+    /// `models` when it comes to hang on `parent`.
+    pub fn pose_under(
+        &self,
+        i: usize,
+        b: usize,
+        parent: OutsideParent,
+        models: &[PoseModel],
+    ) -> Result<([f32; 3], [f32; 4]), Error> {
         let missing = || not("the model file is missing or does not match the PMM");
         let by_slot = |slot| models.iter().find(|m| m.slot == slot).ok_or_else(missing);
-        let pose = by_slot(m.slot)?;
+        let pose = by_slot(self.pmm.models[i].slot)?;
         let bone = pose.bones.get(b).ok_or_else(missing)?;
         let p = bone.position;
         let x = match parent {
@@ -90,29 +126,8 @@ impl Document {
         let out = transform(p, &x);
         let mut r = x;
         r.0[12..15].fill(0.0);
-        let frame = self.frame();
-        let m = &mut self.pmm.models[i];
-        let pose = &mut m.bone_pose[b];
-        pose.translation = std::array::from_fn(|c| out[c] - p[c]);
-        pose.rotation = Quat::from_matrix(&r).0;
-        for (k, pose) in m.bone_pose.iter_mut().enumerate() {
-            pose.flags[2] = u8::from(k == b);
-        }
-        let physics = model::Physics {
-            checkbox: self.edit.physics_checkbox,
-            mode,
-        };
-        let r = model::register_bones(
-            m,
-            &skeleton,
-            &mut self.edit.models[i],
-            self.edit.auto_interpolation,
-            physics,
-            frame,
-        );
-        self.bump_last_registered(i);
-        self.edit.outside_parent_applied = true;
-        r
+        let translation = std::array::from_fn(|c| out[c] - p[c]);
+        Ok((translation, Quat::from_matrix(&r).0))
     }
 
     /// [`crate::Command::RegisterOutsideParents`], `ResetModelSelection`

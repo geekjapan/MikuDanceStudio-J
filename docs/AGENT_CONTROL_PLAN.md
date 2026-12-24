@@ -490,7 +490,7 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 - [x] ファイル: 新規 `agent/render.rs`、新規 `agent/render/sheet.rs`（一覧の画像）、新規 `agent/ops/image.rs`、新規 `tools/agent_eval/{judge.rs,run.py}`、`agent/{mod,session,export,open,cli}.rs`、`agent/ops/{mod,trial}.rs`、`agent/read/{mod,camera}.rs`、`app/src/{editor,mme,record,scene,transact}.rs` と `app/src/ui/model_panel.rs`（複製、1 フレームの描画の切り出し、素材の共有）、`agent/read/{accessory,scene}.rs`（登録していない値）、`agent/ops/{keys,project}.rs`、`mds-render/src/{mesh,accessory,still,texture}.rs`、`mds-mmert/src/{exec,host,lib}.rs`（コンパイルしたシェーダーの共有）、`mds-agent/src/{child,mcp,rpc}.rs`（固まった子、取り消し）、`mds-agent/tests/{child,fake/server}.rs`、新規 `app/tests/agent_render/`、新規 `app/tests/agent_cases/ac13.rs`、`app/tests/agent_cases/mod.rs`、`app/tests/agent_coverage.rs`、`app/tests/ui_dialog/agent.rs`（GUI 一致）、`app/Cargo.toml` と `rust/Cargo.lock`（`base64` の直接の依存。版は前からあるもの）、`mds-formats/Cargo.toml`（判定器のビルド）
 - [x] 変更: 3.5 の試写、`image.save`、`render.size`、ボーンの画面座標（`locate`）。評価の課題と判定器。固まった子の扱いを決める（3.6 の制限）。取り消された呼出しが 10 分たっても終わらなければ、親が子を終わらせて `SESSION_LOST` にする。決め方は 3.6。CLI に `render`、`export`、`--out` を足す。
 - [x] 見える結果: 編集の応答に試写が付く。
-- [x] 単体: 元の `Editor` が変わらない。**`frame` なしの `pose.set` に付けた試写で、画素が変わる。** `pose.set` は AC-15 なので、ここでは試験用の操作 `trial.bow` で確かめた。AC-15 で `pose.set` でも行う。 効果なし、効果あり、前のフレームをためる効果、`from` が途中の範囲で、`render` と `image.save` の画素差 0。テクスチャ、`#include`、効果の画像、アクセサリの変更後も、新しいデバイスで描いた絵と差 0。`locate` は 1.0 px 以内で、平行投影でもカメラの後ろを除く。効果のある場面の `settled` と `none` で 9 フレームを断らない。失われたデバイスの次の呼出しが描ける。`locate` が多くても、応答は 40,000 文字に収まる。GPU がない CI では、描画の試験を成功扱いにしない。
+- [x] 単体: 元の `Editor` が変わらない。**`frame` なしの `pose.set` に付けた試写で、画素が変わる。** `pose.set` は AC-15 なので、はじめは試験用の操作で確かめ、AC-15 で `pose.set` に替えた。効果なし、効果あり、前のフレームをためる効果、`from` が途中の範囲で、`render` と `image.save` の画素差 0。テクスチャ、`#include`、効果の画像、アクセサリの変更後も、新しいデバイスで描いた絵と差 0。`locate` は 1.0 px 以内で、平行投影でもカメラの後ろを除く。効果のある場面の `settled` と `none` で 9 フレームを断らない。失われたデバイスの次の呼出しが描ける。`locate` が多くても、応答は 40,000 文字に収まる。GPU がない CI では、描画の試験を成功扱いにしない。
 - [x] 実地: 下の評価のうち「読込みと保存」と「上書きの拒否」を、Claude Code と Codex で各 1 回行う。ツールの形の合否には使わない。
 - [x] 性能（llvmpipe、4 コア）: 4,114 頂点のモデルの 1 枚が 60 ms 超、98,496 頂点の 9 枚が 6 秒超、9 枚の一覧が 250 KB 超なら不合格。
 - 足し方: 絵を作る操作は `agent/render.rs` の `Take` を作って `Studio::draw` に渡す。連番の動画（AC-20）は、1 フレームずつ進める `Editor::arm_steps`、`take_step`、`draw_step` を GUI の録画と共用できる。
@@ -511,13 +511,15 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 
 ### AC-15 姿勢、表情、外部親 11 操作
 
-- [ ] 依存: AC-14。
-- [ ] ファイル: 新規 `agent/ops/{pose,morph}.rs`、新規 `app/src/edit/bone.rs`、`mds-doc/src/{readout,outside_parent,pose_file}.rs`、`app/src/ui/{dialog,viewport,bone_panel,morph_panel}.rs`
-- [ ] 変更: 一覧の AC-15 の操作。ドラッグの計算を、画素から角度と距離の引数へ分ける。外部親の適用は、予備の場面で姿勢を 2 回計算する。`pose.load` は、剛体ボーンにもファイルの値を登録する。
-- [ ] 見える結果: 姿勢と口パクを作れる。
-- [ ] 単体: 各軸を 1 つずつ動かし、GUI の欄に同じ値を入れた結果と符号まで一致する。剛体ボーンを含む VPD の値が、そのままキーに入る。度と四元数の往復。親が通常のボーンの外部親で、GUI との差 0（試作は 12 通り）。親が剛体ボーンのときは結果が物理に依存すると警告する。
-- [ ] 実地: 5 個の表情のキーを打ち、保存、再読込みの後も一致し、口の部分の画素が変わる。
-- [ ] 性能: 400 ボーンの `pose.set` が 50 ms 超なら不合格。
+- [x] 依存: AC-14。
+- [x] ファイル: 新規 `agent/ops/{pose,morph}.rs`、新規 `app/src/edit/bone.rs`（数値欄とドラッグの計算）、`agent/{lines,session,values}.rs`、`agent/ops/{keys,mod,trial}.rs`、`agent/ops/keys/set.rs`、`app/src/editor.rs`、`app/src/ui/{dialog,viewport}.rs`、`mds-doc/src/{keys,lib,outside_parent,panel,pose_file,retarget}.rs`、`mds-ops/src/{blink,facial,lib}.rs`、試験は新規 `app/tests/agent_cases/ac15.rs`、新規 `app/tests/ui_dialog/agent/pose.rs`（GUI 一致）
+- [x] 変更: 一覧の AC-15 の操作。ドラッグの計算を、画素から角度と距離の引数へ分けた。外部親の適用は、予備の場面で姿勢を求める。後の順番のモデルに付いたモデルがあるときだけ、行列が動かなくなるまで計算を重ねる（上限はモデル数。2 回では、外部親が 2 段つながると足りない）。`pose.load` は、剛体ボーンにもファイルの値を登録する。
+- [x] 見える結果: 姿勢と口パクを作れる。
+- [x] 単体: 6 つの欄を 1 軸ずつ、正負の値で、移動できるボーン、回るだけのボーン、剛体ボーンに入れ、GUI と保存バイトまで一致する。画面のハンドル 12 種（ボーンの軸と世界の軸の両方）は 675 通りのドラッグで、同じ角度か距離を渡した結果との差が 2e-5 以下。この中には、物理が動かしている途中の髪、捩れ軸固定のボーン、ローカル軸のあるボーンを含む。角度を足すと、同じ軸の `rotation_deg` が同じ符号で増える。`view_deg` の 3 つの角度は、カメラの絵の右、上、奥行きと合う。剛体ボーンを含む VPD の値がそのままキーに入る。度と四元数は往復する。読んだ値を書き戻しても何も変わらず、開いた直後でも版と取消しは増えない。外部親は 100 通り以上で GUI との差 0。2 段つながった外部親を外しても、ボーンの位置は変わらない。親が剛体ボーンのときは、外部親をいくつたどった先でも `DEPENDS_ON_PHYSICS` で警告する。符号を逆にする、計算の繰返しを省く、剛体ボーンを飛ばす、の 4 つの壊し方で試験が落ちることを確かめた。
+- [x] 実地: 合成した顔のモデルに「あいうえお」の 5 個のキーを打って保存し、別のプロセスで開くと値が一致した。キーのない場面と比べて変わった画素は 143〜507 個で、すべて口とその影の範囲にある（640×360、lavapipe）。
+- [x] 性能: 400 ボーンの `pose.set` は、画面の値へ 0.9 ms、新しいキーへ 4 ms（リリース、31 回の中央値 [実測]）。不合格の線は 50 ms。費用は既にあるキーの数で増え、1 万キーで 8 ms、4 万キーで 22 ms（最大 28 ms）。
+- 同じフレームにキーがあるとき、`pose.set` は元の補間曲線を残す。GUI の「登録」は自動補間がオンなら曲線を作り直す。値は同じ。
+- GUI 一致で同じにしない所: 値が変わらないボーンに、編集済みの印を付けない（GUI は付けるので、取消しが 1 段増える）。同じモデルの中の `pose.copy` は、名前でなく番号で対応づける。別のモデルでは、同名のボーンのうち先のものを写す（GUI は後のもので上書きする）。向きのない軸では回さずに断る（GUI は、回転にならない四元数をキーに入れる）。
 
 ### AC-16 ★ カメラ、視点、照明、影、アクセサリ 7 操作
 

@@ -90,6 +90,21 @@ pub fn shift_lip_frames(pmm: &mut Pmm, facts: &ModelFacts, shift: i32) -> Result
     })
 }
 
+/// [`shift_lip_frames`] for the tracks of `morphs` of the model at `model`,
+/// whose links are whole afterwards.
+pub fn shift_morph_frames(pmm: &mut Pmm, model: usize, morphs: &[u32], shift: i32) -> Result<()> {
+    atomic(&mut pmm.models[model].morph_keys, |p| {
+        for &morph in morphs {
+            shift_track(p, morph, shift)?;
+            let first = links(p, morph)?.2;
+            if first != 0 {
+                slot(p, first)?.previous = morph;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// `PurgeMorphFrames` (`command_file_menu.cpp` 372-411). Every key of the
 /// track is cleared except the last one, which stays with its frame, its
 /// `previous` and its value although no head reaches it any more: the head's

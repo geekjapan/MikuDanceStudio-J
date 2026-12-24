@@ -14,7 +14,9 @@ mod history;
 mod image;
 mod keys;
 mod load;
+mod morph;
 mod playback;
+mod pose;
 mod project;
 #[cfg(test)]
 pub(super) mod trial;
@@ -25,7 +27,9 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     image::OPS,
     keys::OPS,
     load::OPS,
+    morph::OPS,
     playback::OPS,
+    pose::OPS,
     project::OPS,
     #[cfg(test)]
     trial::OPS,

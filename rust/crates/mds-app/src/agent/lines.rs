@@ -222,7 +222,7 @@ pub fn is_base(sight: &Sight, model: usize, i: usize) -> bool {
     i == 0 && matches!(sight.doc().models[model], ModelFile::Pmd(_))
 }
 
-fn in_morph_set(sight: &Sight, model: usize, i: usize, set: MorphSet) -> bool {
+pub fn in_morph_set(sight: &Sight, model: usize, i: usize, set: MorphSet) -> bool {
     let lane = |n| morph_lane(sight.doc(), model, i as u32) == Some(n);
     let kind = |n| match &sight.doc().models[model] {
         ModelFile::Pmx(p) => p.morphs.get(i).is_some_and(|m| m.kind == n),

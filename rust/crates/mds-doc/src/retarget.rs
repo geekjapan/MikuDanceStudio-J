@@ -18,6 +18,7 @@ use crate::{not, refresh, Command, Document, Error, OutsideParent};
 use mds_formats::key_pool::KeyPool;
 use mds_formats::pmm;
 use mds_media::background::Viewport;
+use mds_pose::model::Model as PoseModel;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -483,14 +484,10 @@ impl Bench {
                 doc.edit.models[i].physics_pose = Some(pose);
             }
             // Reads the pose of another model.
-            Command::ApplyOutsideParent { .. } if !self.here => {
-                let i = doc.active_model()?;
-                (0..doc.models.len())
-                    .filter(|&other| other != i)
-                    .for_each(|other| doc.seek(other));
-            }
+            Command::ApplyOutsideParent { .. } => self.bring_others()?,
             _ => {}
         }
+        let doc = &mut self.doc;
         let deleted = match command {
             Command::DeleteModel(slot) => Some(Scope::Model(slot)),
             Command::DeleteAccessory(slot) => Some(Scope::Accessory(slot)),
@@ -522,6 +519,37 @@ impl Bench {
             self.doc.put_values(&self.screen);
         }
         Ok(())
+    }
+
+    /// The other models as their keys have them at the frame of the bench, away from the screen.
+    fn bring_others(&mut self) -> Result<(), Error> {
+        let i = self.doc.active_model()?;
+        for other in (0..self.doc.models.len()).filter(|other| !self.here && *other != i) {
+            self.doc.seek(other);
+        }
+        Ok(())
+    }
+
+    /// Every model as it stands where the bench is. The physics is that of the screen, and away
+    /// from there the bones that it moves have their own pose.
+    pub fn posed(&mut self) -> Result<Vec<PoseModel>, Error> {
+        self.bring_others()?;
+        Ok(self.doc.posed_models(self.here))
+    }
+
+    /// The first frame of each random blink between two frames. With a `seed` they are the same
+    /// ones every time, and those that a person draws next are as without them.
+    pub fn draw_blinks(&mut self, start: u32, end: u32, seed: Option<u32>) -> Vec<u32> {
+        let edit = &mut self.doc.edit;
+        let (mut rand, mut phase) = match seed {
+            Some(seed) => (mds_ops::MsvcRand(seed), 0),
+            None => (edit.rand, edit.blink_phase),
+        };
+        let blinks = mds_ops::draw_blinks(start as i32, end as i32, &mut rand, &mut phase);
+        if seed.is_none() {
+            (edit.rand, edit.blink_phase) = (rand, phase);
+        }
+        blinks.into_iter().map(|frame| frame as u32).collect()
     }
 
     /// Adds the model of the file `data`, stored as `path`. Returns its slot; the steps after go

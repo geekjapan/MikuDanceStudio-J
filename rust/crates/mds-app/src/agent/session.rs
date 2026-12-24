@@ -585,7 +585,7 @@ fn prepare(verb: Verb, steps: &[Step], mut errors: Errors) -> Result<Vec<Prepare
                 let message = format!("{} の操作です。{0} で呼びます", op.verb.name());
                 OpError::new(Code::BadArgs, message).got(&json!(op.name))
             }),
-            None => errors.add(&At::Key(&at, "op"), || unknown(&step.op)),
+            None => errors.add(&At::Key(&at, "op"), || unknown(&step.op, Some(verb))),
         }
     }
     match errors.total() {
@@ -628,9 +628,15 @@ fn only(e: Fail) -> Errors {
     errors
 }
 
-fn unknown(name: &str) -> OpError {
+/// The candidates are those that `verb` takes, if there are any.
+fn unknown(name: &str, verb: Option<Verb>) -> OpError {
     let word = name.split_once('.').map_or(name, |(family, _)| family);
     let near = ops().filter(|op| op.name.split('.').any(|part| part == word));
+    let mut near: Vec<_> = near.collect();
+    if near.iter().any(|op| Some(op.verb) == verb) {
+        near.retain(|op| Some(op.verb) == verb);
+    }
+    let near = near.into_iter();
     let e = OpError::new(Code::BadArgs, "ない操作です。help で一覧を見られます");
     e.got(&json!(name)).candidates(near.map(|op| op.name))
 }
@@ -684,7 +690,7 @@ fn help(params: &Value, room: usize) -> Result<Value, Errors> {
         if !ops().any(|op| op.name == name) {
             errors.add(&At::Index(&list, i), || OpError {
                 code: Code::NotFound,
-                ..unknown(name)
+                ..unknown(name, None)
             });
         }
     }
@@ -879,7 +885,8 @@ mod tests {
         let session = &mut session();
         let before = edit(session, json!({ "ops": [key(30)], "preview": {} }));
         assert_eq!(before["preview"]["warnings"], json!([]), "{before}");
-        let bow = json!([{ "op": "trial.bow", "model": "m1" }]);
+        let bones = json!([{ "bone": "#1", "rotation_quat": [0.0, 0.0, 0.6, 0.8] }]);
+        let bow = json!([{ "op": "pose.set", "model": "m1", "bones": bones }]);
         let after = edit(session, json!({ "ops": bow, "preview": {} }));
         let preview = &after["preview"];
         assert_eq!(preview["warnings"][0]["code"], "UNREGISTERED", "{after}");

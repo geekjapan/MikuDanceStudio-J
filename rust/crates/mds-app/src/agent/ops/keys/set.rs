@@ -1,6 +1,6 @@
 //! `keys.set`: the values of `keys.get` back into a track.
 
-use super::{has_file, key_edit, keys_fault, refuse_base, Done};
+use super::{has_file, key_edit, keys_fault, refuse_base, Done, NOT_MOVABLE, OUT_OF_SLIDER};
 use super::{Draft, Fail, Step};
 use crate::agent::handles::fail;
 use crate::agent::lines;
@@ -9,12 +9,11 @@ use crate::agent::values;
 use mds_agent::args::Types;
 use mds_agent::error::Code;
 use mds_agent::spec::{self, BoneAt, BoneCurve, CameraCurve, ChildBone, Curve, KeysSet};
-use mds_agent::spec::{IkSwitch, ParentBone, ParentLink, ShadowMode};
+use mds_agent::spec::{IkSwitch, ParentBone, ShadowMode};
 use mds_doc::keys::{opacity_byte, Keys, Lane, Line};
 use mds_doc::Track;
 use mds_formats::pmm::{AccessoryKey, BoneKey, CameraKey, DisplayKey};
 use mds_formats::pmm::{GravityKey, LightKey, SelfShadowKey};
-use mds_math::Quat;
 use serde_json::{json, Value};
 
 /// More candidates would not help a caller to choose.
@@ -49,27 +48,80 @@ fn points(curve: &Curve) -> Option<[u8; 4]> {
     }
 }
 
-impl Setting<'_> {
-    /// The model slot and the bone to be attached to.
-    fn parent(&self, parent: &BoneAt, at: &str) -> Result<[i32; 2], Fail> {
-        let sight = self.sight;
-        let located = |mut e: Fail, field: &str| {
-            e.at = format!("keys[{}].{at}.{field}", self.i);
-            e
-        };
-        let model = Some(parent.model.clone());
-        let model = sight.handles.find_model(sight.doc(), &model);
-        let model = model.map_err(|e| located(e, "model"))?;
-        let bone = &parent.bone;
-        let bone = sight.bones(model).find(&bone.0, bone.number());
-        let bone = bone.map_err(|e| located(e, "bone"))?;
-        let slot = sight.doc().pmm.models[model].slot;
-        Ok([i32::from(slot), bone as i32])
-    }
+pub(in super::super) fn no_rotation(at: &str, q: [f32; 4]) -> Fail {
+    let message = "長さが 0 に近く、回転になりません";
+    let mut e = fail(Code::BadArgs, at, message);
+    *e = e.got(&json!(q));
+    e
+}
 
-    fn parent_or_none(&self, parent: &Option<BoneAt>) -> Result<[i32; 2], Fail> {
-        match parent {
-            Some(parent) => self.parent(parent, "parent"),
+/// The model slot and the bone to be attached to.
+fn parent(sight: &Sight, parent: &BoneAt, at: &str) -> Result<[i32; 2], Fail> {
+    let located = |mut e: Fail, field: &str| {
+        e.at = format!("{at}.{field}");
+        e
+    };
+    let model = Some(parent.model.clone());
+    let model = sight.handles.find_model(sight.doc(), &model);
+    let model = model.map_err(|e| located(e, "model"))?;
+    let bone = &parent.bone;
+    let bone = sight.bones(model).find(&bone.0, bone.number());
+    let bone = bone.map_err(|e| located(e, "bone"))?;
+    let slot = sight.doc().pmm.models[model].slot;
+    Ok([i32::from(slot), bone as i32])
+}
+
+/// What the display keys hold for an outside parent.
+pub(in super::super) fn link(
+    sight: &Sight,
+    to: &Option<ParentBone>,
+    at: &str,
+) -> Result<[i32; 2], Fail> {
+    match to {
+        None => Ok([-1, 0]),
+        Some(ParentBone::Ground) => Ok([-2, 0]),
+        Some(ParentBone::Bone(bone)) => parent(sight, bone, at),
+    }
+}
+
+/// The names of the bones of `some`, the whole model as `root`.
+fn names(sight: &Sight, m: usize, some: &[i32]) -> Vec<String> {
+    let some = some.iter().take(CANDIDATES);
+    some.map(|bone| sight.child_bone(m, *bone)).collect()
+}
+
+/// The place of a bone among those that can hang on an outside parent.
+pub(in super::super) fn selector(
+    sight: &Sight,
+    m: usize,
+    child: &ChildBone,
+    at: &str,
+) -> Result<usize, Fail> {
+    let all = &sight.doc().pmm.models[m].selector_bones;
+    let bone = match child {
+        ChildBone::Root => -1,
+        ChildBone::Bone(bone) => {
+            let found = sight.bones(m).find(&bone.0, bone.number());
+            found.map_err(|mut e| {
+                e.at = at.into();
+                e
+            })? as i32
+        }
+    };
+    all.iter().position(|b| *b == bone).ok_or_else(|| {
+        let message = "外部親を受けられないボーンです。受けられるのは、モデル全体 (root) と、移動か IK のボーンです";
+        let mut e = fail(Code::BadArgs, at, message);
+        *e = e
+            .got(&json!(sight.child_bone(m, bone)))
+            .candidates(names(sight, m, all));
+        e
+    })
+}
+
+impl Setting<'_> {
+    fn parent_or_none(&self, to: &Option<BoneAt>) -> Result<[i32; 2], Fail> {
+        match to {
+            Some(to) => parent(self.sight, to, &format!("keys[{}].parent", self.i)),
             None => Ok([-1, 0]),
         }
     }
@@ -87,20 +139,8 @@ impl Setting<'_> {
             key.rotation = values::bone_rotation(degrees, key.rotation);
         }
         if let Some(q) = given.rotation_quat {
-            let length = q.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
-            key.rotation = match length {
-                // As `keys.get` gives them; the last digits are not to change.
-                n if (n - 1.0).abs() <= 1e-3 => q,
-                n if n > 1e-12 && n.is_finite() => {
-                    let scale = n.sqrt();
-                    Quat(q.map(|v| (f64::from(v) / scale) as f32)).normalize().0
-                }
-                _ => {
-                    let message = "長さが 0 に近く、回転になりません";
-                    let at = "rotation_quat";
-                    return Err(bad(Code::BadArgs, self.i, at, message, json!(q)));
-                }
-            };
+            key.rotation = values::unit(q)
+                .ok_or_else(|| no_rotation(&format!("keys[{}].rotation_quat", self.i), q))?;
         }
         if let Some(on) = given.physics {
             if !self.sight.is_physical(m, b) {
@@ -146,13 +186,10 @@ impl Setting<'_> {
             key.ik_enabled[chain] = switch.enabled.into();
         }
         for (n, link) in given.outside_parent.iter().flatten().enumerate() {
-            let at = format!("outside_parent[{n}]");
-            let selector = self.selector(m, link, &at)?;
-            key.selectors[selector] = match &link.parent {
-                None => [-1, 0],
-                Some(ParentBone::Ground) => [-2, 0],
-                Some(ParentBone::Bone(parent)) => self.parent(parent, &format!("{at}.parent"))?,
-            };
+            let at = format!("keys[{}].outside_parent[{n}]", self.i);
+            let child = selector(self.sight, m, &link.bone, &format!("{at}.bone"))?;
+            let to = self::link(self.sight, &link.parent, &format!("{at}.parent"))?;
+            key.selectors[child] = to;
         }
         Ok(())
     }
@@ -163,12 +200,6 @@ impl Setting<'_> {
             e.at = format!("keys[{}].{at}.bone", self.i);
             e
         })
-    }
-
-    /// The names of the bones of `some`, the whole model as `root`.
-    fn names(&self, m: usize, some: &[i32]) -> Vec<String> {
-        let some = some.iter().take(CANDIDATES);
-        some.map(|bone| self.sight.child_bone(m, *bone)).collect()
     }
 
     /// The IK chain that a switch means.
@@ -186,7 +217,7 @@ impl Setting<'_> {
             ([], _) => {
                 let message = "IK ボーンではありません";
                 let mut e = bad(Code::BadArgs, "bone", message, json!(switch.bone.0));
-                *e = e.candidates(self.names(m, all));
+                *e = e.candidates(names(self.sight, m, all));
                 Err(e)
             }
             ([one], None) => Ok(*one),
@@ -206,22 +237,6 @@ impl Setting<'_> {
                 })
             }
         }
-    }
-
-    /// The place of a bone among those that can hang on an outside parent.
-    fn selector(&self, m: usize, link: &ParentLink, at: &str) -> Result<usize, Fail> {
-        let all = &self.sight.doc().pmm.models[m].selector_bones;
-        let bone = match &link.bone {
-            ChildBone::Root => -1,
-            ChildBone::Bone(bone) => self.find_bone(m, bone, at)? as i32,
-        };
-        all.iter().position(|b| *b == bone).ok_or_else(|| {
-            let message = "外部親を受けられないボーンです。受けられるのは、モデル全体 (root) と、移動か IK のボーンです";
-            let got = json!(self.sight.child_bone(m, bone));
-            let mut e = bad(Code::BadArgs, self.i, &format!("{at}.bone"), message, got);
-            *e = e.candidates(self.names(m, all));
-            e
-        })
     }
 
     fn camera(&self, given: &spec::CameraKey, key: &mut CameraKey) -> Result<(), Fail> {
@@ -412,12 +427,10 @@ impl Step for KeysSet {
             ..
         } = setting;
         if unmovable {
-            let message = "画面では移動できないボーンに、0 以外の position を入れました";
-            draft.warn("NOT_MOVABLE", message, Some("keys"));
+            draft.warn("NOT_MOVABLE", NOT_MOVABLE, Some("keys"));
         }
         if out_of_slider {
-            let message = "画面のスライダーの範囲（0 から 1）の外の値を入れました";
-            draft.warn("OUT_OF_SLIDER", message, Some("keys"));
+            draft.warn("OUT_OF_SLIDER", OUT_OF_SLIDER, Some("keys"));
         }
         let mut done = Done::new(draft, Vec::new());
         if !frames.is_empty() {

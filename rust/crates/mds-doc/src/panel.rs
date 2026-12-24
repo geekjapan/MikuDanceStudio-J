@@ -65,7 +65,8 @@ pub(crate) fn posed(
     file: &crate::ModelFile,
     m: &pmm::Model,
     mode: u8,
-    others: &[PoseModel],
+    others: [&[PoseModel]; 2],
+    bodies: Option<&[([f32; 4], [f32; 3])]>,
 ) -> Option<PoseModel> {
     let mut pose = match file {
         crate::ModelFile::Pmx(p) => PoseModel::from_pmx(m.slot, p).ok()?,
@@ -73,41 +74,74 @@ pub(crate) fn posed(
         crate::ModelFile::Missing => return None,
     };
     pose.apply_pmm(m).ok()?;
+    for (b, (rotation, translation)) in pose.bones.iter_mut().zip(bodies.unwrap_or_default()) {
+        b.ik_backup[..3].copy_from_slice(translation);
+        b.ik_backup[3..].copy_from_slice(rotation);
+    }
     for s in &mut pose.selectors {
         let known = s.linked_model == i32::from(m.slot)
-            || others.iter().any(|o| i32::from(o.slot) == s.linked_model);
+            || others
+                .iter()
+                .any(|others| others.iter().any(|o| i32::from(o.slot) == s.linked_model));
         if s.linked_model >= 0 && !known {
             s.linked_model = -1;
         }
     }
     mds_pose::pose::apply_morphs(&mut pose);
-    let others = mds_pose::pose::Others {
-        models: [others, &[]],
-    };
+    let others = mds_pose::pose::Others { models: others };
     mds_pose::pose::set_physics_mode(&mut pose, 0, &others, i32::from(mode));
     Some(pose)
 }
 
 /// Every model in its saved pose ([`posed`]), by model index, posed in
 /// calculation order as the frame loop poses them: an outside parent reads
-/// the bones of a model posed before its own.
-// ponytail: a parent later in the order counts as none, where the frame
-// loop reads that model's matrices of the previous frame; pose twice when a
-// script needs it.
-pub(crate) fn posed_scene(doc: &Document) -> Vec<Option<PoseModel>> {
+/// the bones of a model posed before its own, and those that the pass before
+/// left of a later one. As in a stopped frame loop, the passes go on until
+/// nothing moves. `bodies` holds for each model the poses of the bones that
+/// the physics moves, which have none otherwise.
+fn posed_with(doc: &Document, bodies: &[Vec<([f32; 4], [f32; 3])>]) -> Vec<Option<PoseModel>> {
     let mode = doc.pmm.physics.playback_mode;
-    let mut order: Vec<usize> = (0..doc.pmm.models.len()).collect();
-    order.sort_by_key(|&i| doc.pmm.models[i].display_order);
-    let mut done: Vec<PoseModel> = Vec::new();
-    let mut out = vec![None; order.len()];
-    for i in order {
-        let pose = posed(&doc.models[i], &doc.pmm.models[i], mode, &done);
-        if let Some(p) = &pose {
-            done.push(p.clone());
+    let models = &doc.pmm.models;
+    let mut order: Vec<usize> = (0..models.len()).collect();
+    order.sort_by_key(|&i| models[i].display_order);
+    let pass = |last: &[PoseModel]| {
+        let mut done: Vec<PoseModel> = Vec::new();
+        for &i in &order {
+            let bodies = bodies.get(i).map(Vec::as_slice);
+            let others = [&done[..], last];
+            done.extend(posed(&doc.models[i], &models[i], mode, others, bodies));
         }
-        out[i] = pose;
+        done
+    };
+    let waits = |(at, &i): (usize, &usize)| {
+        let later = |slot| {
+            order[at + 1..]
+                .iter()
+                .any(|&j| i32::from(models[j].slot) == slot)
+        };
+        models[i].selector_pose.iter().any(|s| later(s[2]))
+    };
+    let mut scene = pass(&[]);
+    if order.iter().enumerate().any(waits) {
+        // Two that hang on each other in a circle never come to rest.
+        for _ in 0..order.len() {
+            let next = pass(&scene);
+            let still = scene.iter().zip(&next).all(|(a, b)| {
+                let mut bones = a.bones.iter().zip(&b.bones);
+                bones.all(|(a, b)| a.mat_init.0 == b.mat_init.0)
+            });
+            scene = next;
+            if still {
+                break;
+            }
+        }
     }
-    out
+    let of = |m: &pmm::Model| scene.iter().find(|p| p.slot == m.slot).cloned();
+    models.iter().map(of).collect()
+}
+
+pub(crate) fn posed_scene(doc: &Document) -> Vec<Option<PoseModel>> {
+    posed_with(doc, &[])
 }
 
 /// The world position of a model's bone in the saved pose ([`posed`]), as
@@ -115,6 +149,28 @@ pub(crate) fn posed_scene(doc: &Document) -> Vec<Option<PoseModel>> {
 /// double, the Y term first, rounded once. `ApplyCameraReferenceModeChange`
 /// sums X first in float (`camera_reference.rs`); each matches its own C++.
 impl Document {
+    /// Every model with a file in its saved pose. The bones that the physics moves are where its
+    /// last step left them, or else in their own saved pose, too.
+    pub fn posed_models(&self, stepped: bool) -> Vec<PoseModel> {
+        let models = self.pmm.models.iter().zip(&self.edit.models);
+        let bodies = models.map(|(m, e)| {
+            let own = m.bone_pose.iter().map(|b| (b.rotation, b.translation));
+            let left = e.physics_pose.clone().filter(|_| stepped);
+            left.unwrap_or_else(|| own.collect())
+        });
+        let bodies: Vec<_> = bodies.collect();
+        posed_with(self, &bodies).into_iter().flatten().collect()
+    }
+
+    /// The bone of the model at `model` that takes a copied pose of the bone called `name`: the
+    /// first of that name, or `mirrored` the one of the other side, if there is one.
+    pub fn paste_target(&self, model: usize, name: &[u8], mirrored: bool) -> Option<usize> {
+        let m = &self.pmm.models[model];
+        let own = m.bone_names.iter().position(|n| cstr(&n.raw) == name)?;
+        let other = mirrored.then(|| mirror_target(m, name)).flatten();
+        Some(other.unwrap_or(own))
+    }
+
     /// The frame-strip click (`HandleLButtonDown_FrameStripHit`,
     /// `ui_editor_click.cpp` 791-923): every model with an edited bone
     /// pushes `SnapshotPoseBeforeFrameChange` at the frame it leaves and
@@ -334,37 +390,31 @@ impl Document {
         }
         let i = self.active_model()?;
         let clip = self.edit.bone_pose_clipboard.clone();
+        let targets: Vec<_> = clip
+            .iter()
+            .map(|(name, ..)| self.paste_target(i, name, mirror))
+            .collect();
         let m = &mut self.pmm.models[i];
         m.bone_pose.iter_mut().for_each(|p| p.flags[2] = 0);
-        let named =
-            |m: &pmm::Model, name: &[u8]| m.bone_names.iter().position(|n| cstr(&n.raw) == name);
         let mut snaps = Vec::with_capacity(clip.len());
-        for (name, t, r) in &clip {
+        for ((_, t, r), target) in clip.iter().zip(targets) {
             let zero = PoseSnapshot {
                 bone: 0,
                 translation: [0.0; 3],
                 rotation: [0.0; 4],
                 edited: 0,
             };
-            let Some(source) = named(m, name) else {
+            let Some(target) = target else {
                 snaps.push(zero);
                 continue;
-            };
-            let target = if mirror {
-                mirror_target(m, name).unwrap_or(source)
-            } else {
-                source
             };
             snaps.push(snapshot(m, [target].into_iter()).remove(0));
             let p = &mut m.bone_pose[target];
             p.flags[2] = 1;
-            if mirror {
-                p.translation = [-t[0], t[1], t[2]];
-                p.rotation = [r[0], -r[1], -r[2], r[3]];
-            } else {
-                p.translation = *t;
-                p.rotation = *r;
-            }
+            (p.translation, p.rotation) = match mirror {
+                true => mirrored(*t, *r),
+                false => (*t, *r),
+            };
             p.flags[1] = 1;
             m.selection.selected_bone = target as i32;
         }
@@ -624,6 +674,11 @@ impl Document {
         }
         Ok(())
     }
+}
+
+/// A pose of a bone as the one of the other side has it.
+pub fn mirrored(t: [f32; 3], r: [f32; 4]) -> ([f32; 3], [f32; 4]) {
+    ([-t[0], t[1], t[2]], [r[0], -r[1], -r[2], r[3]])
 }
 
 /// The bone named as `name` with 左 and 右 swapped (`bone_pose_clipboard.cpp`

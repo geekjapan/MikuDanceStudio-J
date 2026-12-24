@@ -6,6 +6,8 @@ mod set;
 mod time;
 mod values;
 
+pub(super) use set::{link, no_rotation, selector};
+
 use super::super::handles::fail;
 use super::super::lines;
 use super::super::read::{accessory, camera, physics, scene, shared};
@@ -94,10 +96,14 @@ fn key_edit(types: &mut Types) {
 /// The entries of `tracks` and of `skipped`.
 const SHOWN: usize = 20;
 
+/// Also of `pose.set`.
+pub(super) const NOT_MOVABLE: &str = "画面では移動できないボーンに、0 以外の position を入れました";
+pub(super) const OUT_OF_SLIDER: &str = "画面のスライダーの範囲（0 から 1）の外の値を入れました";
+
 const NOT_APPLICABLE: &str = "not_applicable";
 const NO_MATCH: &str = "no_match";
 
-fn keys_fault(e: mds_doc::Error) -> Fail {
+pub(super) fn keys_fault(e: mds_doc::Error) -> Fail {
     match e.is_full() {
         true => {
             let message = "キーの空きが足りません。使わないキーを消してから、もう一度呼びます";
@@ -115,7 +121,7 @@ fn rebuild(curve: &Rebuild) -> KeyOptions {
 }
 
 /// Refuses to touch keys of a model whose file is not there: what its bones are is not known.
-fn has_file(doc: &Document, model: usize) -> Result<(), Fail> {
+pub(super) fn has_file(doc: &Document, model: usize) -> Result<(), Fail> {
     match doc.models[model] {
         ModelFile::Missing => {
             let message = "モデルのファイルが見つからないので、キーを変えられません";
@@ -206,11 +212,11 @@ impl Picked {
 }
 
 /// What a step did to the keys, for `KeyEdit`.
-struct Done {
+pub(super) struct Done {
     before: Document,
     matched: usize,
-    added: usize,
-    replaced: usize,
+    pub added: usize,
+    pub replaced: usize,
     removed: usize,
     tracks: Vec<(Line, usize)>,
     skipped: Vec<(Line, &'static str)>,
@@ -218,7 +224,7 @@ struct Done {
 
 impl Done {
     /// At the start of a step.
-    fn new(draft: &Draft, skipped: Vec<(Line, &'static str)>) -> Done {
+    pub fn new(draft: &Draft, skipped: Vec<(Line, &'static str)>) -> Done {
         Done {
             before: draft.tx.screen().clone(),
             matched: 0,
@@ -232,7 +238,7 @@ impl Done {
 
     /// Counts what became of the keys of `line` at `frames`, which are in order. The curve of a key
     /// beside them may have changed, too, and does not count.
-    fn count(&mut self, draft: &Draft, line: Line, frames: &[u32]) {
+    pub fn count(&mut self, draft: &Draft, line: Line, frames: &[u32]) {
         if frames.is_empty() {
             return;
         }

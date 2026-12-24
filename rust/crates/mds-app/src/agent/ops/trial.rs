@@ -17,7 +17,6 @@ pub(super) const OPS: &[Op] = &[
     step::<Fails>(),
     step::<Panics>(),
     step::<Loose>(),
-    step::<Bow>(),
     export::<Write>(),
 ];
 
@@ -36,11 +35,6 @@ args! {
     pub struct Panics {}
     /// 登録しない値を変える
     pub struct Loose {}
-    /// 画面上の姿勢を変える
-    pub struct Bow {
-        /// モデル
-        model: Option<Model>,
-    }
     /// ファイルを書く
     pub struct Write {
         /// 書くファイル
@@ -101,25 +95,6 @@ impl Step for Loose {
             direction: [0.0, -1.0, 0.0],
         };
         apply(draft, light)?;
-        Ok(json!({}))
-    }
-}
-
-impl Step for Bow {
-    const NAME: &'static str = "trial.bow";
-    const RETURNS: &'static str = "{}";
-    fn step(self, draft: &mut Draft) -> Result<Value, Fail> {
-        let model = draft.handles.find_model(draft.tx.doc(), &self.model)?;
-        let slot = draft.tx.doc().pmm.models[model].slot;
-        let here = draft.tx.here(Some(Target::Model(slot)));
-        here.map_err(failed)?;
-        apply(draft, Command::SelectBones(vec![1]))?;
-        let bent = Command::SetBonePose {
-            bone: 1,
-            translation: [0.0; 3],
-            rotation: [0.0, 0.0, 0.6, 0.8],
-        };
-        apply(draft, bent)?;
         Ok(json!({}))
     }
 }

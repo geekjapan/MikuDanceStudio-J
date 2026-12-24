@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-19 の 3 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-15 の 11 個、AC-19 の 3 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -44,6 +44,7 @@
 - `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。`render.size` の `TOO_LARGE` は、書出しの上限の 8,192 px を超えたこと。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。
 - キーの操作の警告は、`CURRENT_NOT_TRACK`（登録した場面の値が、系列に従っていない視点やほかのフレームの値かもしれない）、`NOT_MOVABLE`（画面では移動できないボーンに 0 以外の position を入れた）、`OUT_OF_SLIDER`（表情に 0〜1 の外の値を入れた）。`tracks` と `skipped` が 20 件を超えると `TRUNCATED` で全部の件数を返す。どれも書込みは済んでいる。
 - 絵の警告は、`UNREGISTERED`（現在フレームに未登録の値がある。キーの値で描く照明、アクセサリ、セルフ影は、写っていないものの名前を挙げる）、`FRAME_BEFORE`（フレーム 15,363 から先で、照明、アクセサリ、セルフ影が 1 つ前のフレームの値になった。録画も同じ絵になる）、`SHRUNK`（250,000 バイトに収まるよう縮めた。`size` と `tile` は縮めた後の値）、`TRUNCATED`（`located` を途中で切った）、`PREROLL`（直前の 300 フレームだけ進めた）、`FRAMES_SKIPPED`（前の絵を使う効果のために途中を描くことを省いた）、`NO_EFFECTS`（この環境では効果を使えず、なしで描いた）、`EFFECT`（効果が出した警告か、効果を読めなかった理由。読めなければ、その効果なしで描く）。`PREROLL`、`FRAMES_SKIPPED`、`NO_EFFECTS` は試写だけで、`render` と `image.save` は省かず、効果を使えなければ `NO_EFFECTS` のエラーにする。
+- 姿勢とモーフの操作の警告は、`PHYSICS_WINS`（物理で動くボーンなので、画面では渡した値のとおりにならない）、`DEPENDS_ON_PHYSICS`（物理で動くボーンの姿勢を計算に使ったので、物理を動かすと画面の位置がずれることがある）、`ROOT_PARENT_LEFT_OUT`（親のないボーンの外部親を外すと、root の外部親に付いて位置がずれる）、`NOT_MOVABLE`、`OUT_OF_SLIDER`、`TRUNCATED`。
 - `edit` で範囲外のために読まなかったファイルも、`read` と同じく、その操作の結果の `blocked` に入る。`image.save` が描くときに読もうとした効果のファイルも同じ。`model.load` は、ないときも空の配列を返す。
 - 素材のパスは PMM にそのまま入る。Shift_JIS で 255 バイトを超えるモデル、アクセサリ、背景、音声のパスは、切らずに `BAD_ARGS`。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
@@ -409,7 +410,7 @@ outside_parent.set(model?:Model, bone:Bone|root, parent:OutsideParent, frame:Fra
 → {bone:Bone|root, parent:OutsideParent, frame:Frame, keys:{display:int, bone:int}, relative:{position:Vec3, rotation_deg:Vec3}|null}
 ```
 
-注記: frame は必須。登録しない設定が GUI にもコマンドにもない。write は 2 つのボタンに対応する: link=「外親登録」(表示キー。mds-doc/src/outside_parent.rs:119)、pose=「ﾌﾚｰﾑ登録」(見た目の位置を保つ相対姿勢をボーンキーに登録。同 :33)、both=pose の後に link。省略時は both、bone="root" だけは link で、both か pose を渡すと誤り(root に pose は使えない: mds-app/src/ui/dialog.rs op_body)。"root" は画面の「ルート」で、root という名前のボーンは "#12" の形で指す。bone は "root" か、種別が移動か IK のボーンだけ(mds-pose/src/model.rs:752)。親のボーンは種別 7 と 9 以外(mds-app/src/ui/bone_panel.rs:205)。コマンドはどちらも検査しないので実行側で検査する。RegisterOutsideParents は全ボーン分の記録を求めるため、そのフレームのキーの値を読んで 1 件だけ差し替える。表示と IK も同じキーに入るので、同様にキーの値を使う。複数のボーンをまとめて変えるなら、同じ frame で操作を並べる(GUI の「外親登録」1 回と同じキーになる)。relative は画面の自動計算欄で、書かずに見るには edit の dry_run を使う。pose は実行中の行列を読むので、フレームへ移して 1 回 pump してから計算し、元のフレームへ戻す。親が自分自身のモデルでも GUI は許す。relative は root では null。剛体付きで物理 ON のボーンは、現行の登録が相対姿勢ではなく物理の姿勢をキーに入れる(mds-edit/src/register.rs の bone_pose)ので、実行側は計算した値を直接書く。解除は parent:null。見た目を保って解除するなら write は both のまま
+注記: frame は必須。登録しない設定が GUI にもコマンドにもない。write は 2 つのボタンに対応する: link=「外親登録」(表示キー。mds-doc/src/outside_parent.rs:119)、pose=「ﾌﾚｰﾑ登録」(見た目の位置を保つ相対姿勢をボーンキーに登録。同 :33)、both=pose の後に link。省略時は both、bone="root" だけは link で、both か pose を渡すと誤り(root に pose は使えない: mds-app/src/ui/dialog.rs op_body)。"root" は画面の「ルート」で、root という名前のボーンは "#12" の形で指す。bone は "root" か、種別が移動か IK のボーンだけ(mds-pose/src/model.rs:752)。親のボーンは種別 7 と 9 以外(mds-app/src/ui/bone_panel.rs:205)。コマンドはどちらも検査しないので実行側で検査する。RegisterOutsideParents は全ボーン分の記録を求めるため、そのフレームのキーの値を読んで 1 件だけ差し替える。表示と IK も同じキーに入るので、同様にキーの値を使う。複数のボーンをまとめて変えるなら、同じ frame で操作を並べる(GUI の「外親登録」1 回と同じキーになる)。relative は画面の自動計算欄で、書かずに見るには edit の dry_run を使う。pose は、予備の場面でそのフレームの姿勢を求めて計算する。計算順が後のモデルに付いているものは、画面では前のパスの行列を読むので、行列が動かなくなるまで姿勢を求め直す(mds-doc/src/panel.rs posed_scene)。物理は計算しないので、親か子が物理で動くボーンかその下にあるときは `DEPENDS_ON_PHYSICS` で警告する。上へたどるときは、そのフレームの外部親（ほかのモデルのもの、root のものも）を通り、付け替える前の親も、外した後に付くものも見る。relative は write が link でも返す。ボーンのキーの曲線は、「自動補間」を入れたボタンと同じ。親が自分自身のモデルでも GUI は許す。relative は root では null。剛体付きで物理 ON のボーンは、現行の登録が相対姿勢ではなく物理の姿勢をキーに入れる(mds-edit/src/register.rs の bone_pose)ので、実行側は計算した値を直接書く。解除は parent:null。見た目を保って解除するなら write は both のまま。ただし、ファイル上の親がないボーン（全ての親や、PMD のセンター）は、外すと root の外部親に付く。relative は画面と同じ式で、root の外部親を含まないので、root がボーンに付いていると位置がずれ、`ROOT_PARENT_LEFT_OUT` で警告する。その場に残すなら parent:"ground"、root と一緒に動かすなら root と同じ付け先を渡す
 
 | GUI の行 | 引数 |
 |---|---|
@@ -465,7 +466,7 @@ pose.save(path:WritePath, model?:Model, bones?:[Bone]|selected, frame?:Frame, ov
 → {written:[WritePath], bones:int, frame:Frame, from_physics:[Bone]}
 ```
 
-注記: Document::save_pose(mds-doc/src/lib.rs:1203)と pose_file.rs:82。拡張子がなければ .vpd。bones の省略時は全ボーン、"selected" は GUI と同じく選択中だけ。空なら NOT_FOUND。frame は書き出す姿勢を選ぶだけで、キーは登録しない。省略時は今の姿勢で、登録していない変更も入る。frame を渡すと写しの上でそのフレームへ移り、物理を静定させて書く。物理で動くボーンは、物理モードが 2 以上だとシミュレーション結果を書く(pose_file.rs:96)。一度も pump していないとその値がないので、先に物理を 1 回進める。モーフは VPD に入らない。値は VPD の形式のまま(四元数と MMD 単位)。選択は書いた後に戻す。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
+注記: Document::save_pose(mds-doc/src/lib.rs:1203)と pose_file.rs:82。拡張子がなければ .vpd。bones の省略時は全ボーン、"selected" は GUI と同じく選択中だけ。空なら NOT_FOUND。frame は書き出す姿勢を選ぶだけで、キーは登録しない。省略時は今の姿勢で、登録していない変更も入る。frame を渡すと写しの上でそのフレームへ移り、物理を静定させて書く。物理で動くボーンは、物理モードが 2 以上だとシミュレーション結果を書く(pose_file.rs:96)。frame を省いたときは、画面で最後に求めた物理の姿勢を書く。モーフは VPD に入らない。値は VPD の形式のまま(四元数と MMD 単位)。選択は変えない。from_physics は、物理の姿勢を書いたボーン。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -488,10 +489,10 @@ pose.get(source:edited|keyed|displayed, model?:Model, bones?:[Bone]|changed|all=
 
 ```
 pose.set(bones:[BonePose], model?:Model, frame?:Frame)
-→ {changed:int, keys?:KeyCount, unregistered?:[Bone]}
+→ {bones:int, keys?:KeyCount, unregistered?:[Bone]}
 ```
 
-注記: 指定しない成分と null の軸は元の値を保つ。元の値は、frame があればそのフレームのキーの値、なければ編集中の値。回転の一部の軸だけを渡すと、残りの軸は元の回転を度に直した値を使い、四元数を作り直す(mds-app/src/ui/dialog.rs:1356 の apply_bone_fields。角度の換算は :1267,:1291)。回転を何も渡さなければ四元数は 1 ビットも変わらない。同じボーンを 2 回書くと誤り。position はどのボーンにも効く: 画面の欄と「登録」ボタンは移動できないボーンの位置も受けてキーに入れ(mds-edit/src/register.rs の bone_pose)、姿勢の計算も使う(mds-pose/src/pose.rs の finish_local)。罠: 貼付けと VMD 用の書き手 register_bone_key は、種別が 2 を超えるボーンの位置を捨て(同 :282)、捩れ軸が固定のボーンの回転を軸へ投影する(同 :252)。「登録」ボタンはどちらもしない。GUI と同じにするには、frame を渡したときも「登録」ボタンと同じ値を書き、移動できないボーンの 0 以外の位置は警告に留める。rotation_quat は長さ 1±0.001 を要求して正規化する。物理で動くボーン(剛体あり、物理 ON)は値を登録しても画面では物理が勝つので警告する。「登録」ボタンのコマンドは physics_pose の値を書くので、そこへ同じ値を入れてから登録する(試作で 160 通りが一致)。物理を切るのは keys.physics。全件を検査してから書く。SetBonePose の GUI 履歴は選択中のボーンしか控えない(mds-doc/src/history.rs)ので、対象を一時的に選んで元に戻す。modified は GUI では立たないので実行側が立てる。補間は新規キーが linear、既存キーは保つ。曲線も決めるなら keys.set、画面の自動補間で登録するなら frame を省いて keys.register。画面のカメラ欄(ctl:537〜542、544〜549)は、モデルモードでは選択ボーンのこの値を変える(mds-app/src/ui/camera_panel.rs:239,265)。物理モードが trace のとき、その欄だけは残りの軸を物理の姿勢から取る(mds-doc/src/lib.rs BoneReadoutEdit)
+注記: 指定しない成分と null の軸は元の値を保つ。元の値は、frame があればそのフレームのキーの値、なければ編集中の値。回転の一部の軸だけを渡すと、残りの軸は元の回転を度に直した値を使い、四元数を作り直す(mds-app/src/ui/dialog.rs:1356 の apply_bone_fields。角度の換算は :1267,:1291)。回転を何も渡さなければ四元数は 1 ビットも変わらない。同じボーンを 2 回書くと誤り。position はどのボーンにも効く: 画面の欄と「登録」ボタンは移動できないボーンの位置も受けてキーに入れ(mds-edit/src/register.rs の bone_pose)、姿勢の計算も使う(mds-pose/src/pose.rs の finish_local)。罠: 貼付けと VMD 用の書き手 register_bone_key は、種別が 2 を超えるボーンの位置を捨て(同 :282)、捩れ軸が固定のボーンの回転を軸へ投影する(同 :252)。「登録」ボタンはどちらもしない。GUI と同じにするには、frame を渡したときも「登録」ボタンと同じ値を書き、移動できないボーンの 0 以外の位置は警告に留める。rotation_quat は長さ 1±0.001 ならそのまま使い、外れていれば正規化し、0 に近ければ誤り。画面に出ている角度と同じ値を渡した軸は、触っていない欄と同じ扱い。位置も四元数も今と同じボーンは変更に数えない(GUI は編集済みの印を付ける)。ほかの姿勢の操作も同じ。物理で動くボーン(剛体あり、物理 ON)は、値を登録しても画面では物理が勝つので `PHYSICS_WINS` で警告する。「登録」ボタンのコマンドは物理の姿勢を書くので使わず、渡した値をキーに直接書く。物理を切るのは keys.physics。全件を検査してから書く。bones は書いたボーンの数。keys の replaced は、値が変わったキーだけを数える。補間は新規キーが linear、既存キーは保つ。曲線も決めるなら keys.set、画面の自動補間で登録するなら frame を省いて keys.register。画面のカメラ欄(ctl:537〜542、544〜549)は、モデルモードでは選択ボーンのこの値を変える(mds-app/src/ui/camera_panel.rs:239,265)。物理モードが trace のとき、その欄だけは残りの軸を物理の姿勢から取る(mds-doc/src/lib.rs BoneReadoutEdit)
 
 | GUI の行 | 引数 |
 |---|---|
@@ -529,10 +530,10 @@ pose.set(bones:[BonePose], model?:Model, frame?:Frame)
 
 ```
 pose.transform(bones:[Bone], rotate?:Rotation, move?:Translation, pivot?:Bone, model?:Model, frame?:Frame)
-→ {changed:[BonePose], skipped:[{bone:Bone, reason:str}], keys?:KeyCount, unregistered?:[Bone]}
+→ {poses:[BonePose], skipped:[{bone:Bone, reason:not_move_or_ik|parent_in_bones}], keys?:KeyCount, unregistered?:[Bone]}
 ```
 
-注記: rotate か move のどちらか一方。pivot は GUI の「選択ボーン」に当たり、bones に含まれるものだけ。rotate は pivot(既定は bones の先頭)が種別に関係なく必ず回り、残りのうち移動か IK 種別で、直接の親が bones にないものが pivot を中心に回って移動する(mds-app/src/ui/viewport.rs:665,342)。それ以外は黙って飛ばされるので skipped で返す。move も同じ条件のボーンだけが動く(同 :814)。local の軸は PMX のローカル軸、なければ腕・ひじ・手首・指はボーンの向き、ほかは単位軸(同 :602)で、pivot の軸を全体に使う。捩れ軸固定のボーンは axis を無視する。画面のドラッグは 1 px が約 0.57 度(0.01 rad)と 0.05 単位で、Shift と Ctrl は刻みだけを変える。ローカル軸の回転に座標系の切替(ローカル / グローバル)は効かず、常に local(同 mode 4〜6)。視点の移動と回転はカメラの傾き(Z 角)を見ないので、GUI と同じ結果には view_deg の Z を 0 にする。視点の軸は隠れた現在のカメラではなく view_deg で渡す。GUI の画面 X 軸回転は cos(縦角) を使う癖があり(同 rotate の mode 2)、縦角と横角の絶対値が違うと軸の長さが 1 でなくなる。ここでは正しい単位軸を使う。行列は pump で更新されるので実行側が先に更新する。相対操作なので再送すると 2 回効く。再送してよい形にしたいなら pose.set
+注記: rotate か move のどちらか一方。pivot は GUI の「選択ボーン」に当たり、bones に含まれるものだけ。rotate は pivot(既定は bones の先頭)が種別に関係なく必ず回り、残りのうち移動か IK 種別で、直接の親が bones にないものが pivot を中心に回って移動する(mds-app/src/ui/viewport.rs:665,342)。それ以外は黙って飛ばされるので skipped で返す。move も同じ条件のボーンだけが動く(同 :814)。local の軸は PMX のローカル軸、なければ腕・ひじ・手首・指はボーンの向き、ほかは単位軸(同 :602)で、pivot の軸を全体に使う。捩れ軸固定のボーンは axis を無視する。画面のドラッグは 1 px が約 0.57 度(0.01 rad)と 0.05 単位で、Shift と Ctrl は刻みだけを変える。ローカル軸の回転に座標系の切替(ローカル / グローバル)は効かず、常に local(同 mode 4〜6)。視点の移動と回転はカメラの傾き(Z 角)を見ないので、GUI と同じ結果には view_deg の Z を 0 にする。視点の軸は隠れた現在のカメラではなく view_deg で渡す。GUI の画面 X 軸回転は cos(縦角) を使う癖があり(同 rotate の mode 2)、縦角と横角の絶対値が違うと軸の長さが 1 でなくなり、横に回した画面では軸の奥行きの符号も逆になる。ここでは正しい単位軸を使うので、GUI と一致するのは縦角も横角も 0 のとき。view_deg の Z は画面を傾けた分だけ軸も回す。角度は rotation_deg の同じ軸が増える向きが正で、捩れ軸固定のボーンではその軸まわりの右ねじが正。使う軸の長さがモデルで 0 なら BAD_ARGS(GUI は、回転にならない四元数を入れる)。行列は予備の場面で求める。物理は計算せず、frame を渡すと物理で動く前の姿勢、省くと画面で物理が最後に動かした姿勢を使う(物理で動くボーンか、外部親も含めてその下なら `DEPENDS_ON_PHYSICS` で警告する)。poses は変えた後の姿勢で、先頭 100 件まで。相対操作なので再送すると 2 回効く。再送してよい形にしたいなら pose.set
 
 | GUI の行 | 引数 |
 |---|---|
@@ -555,10 +556,10 @@ pose.transform(bones:[Bone], rotate?:Rotation, move?:Translation, pivot?:Bone, m
 
 ```
 pose.reset(bones:[Bone]|all, what?:pose|rotation=pose, model?:Model, frame?:Frame)
-→ {changed:int, keys?:KeyCount, unregistered?:[Bone]}
+→ {bones:int, keys?:KeyCount, unregistered?:[Bone]}
 ```
 
-注記: what=pose は「初期化」ボタン(mds-doc/src/panel.rs:181): 親のあるボーンは位置も角度も 0。ボーン #0 は Y と角度だけが 0 になり X と Z は残る。親のない他のボーンは #0 に付いた位置と角度になり、結果が直前の角度に依存するので 1 回目と 2 回目で変わりうる。完全な 0 が要るなら pose.set。ボーン #0 は変わっても編集済みの印が付かない(同 :209)ので、unregistered はキーの値との比較で決める。what=rotation は menu:302 で、位置を残して角度だけ 0。物理は初期化しない(physics.reset)
+注記: what=pose は「初期化」ボタン(mds-doc/src/panel.rs:181): 親のあるボーンは位置も角度も 0。ボーン #0 は Y と角度だけが 0 になり X と Z は残る。親のない他のボーンは #0 に付いた位置と角度になり、結果が直前の角度に依存するので 1 回目と 2 回目で変わりうる。完全な 0 が要るなら pose.set。ボーン #0 は変わっても編集済みの印が付かない(同 :209)ので、unregistered はキーの値との比較で決める。frame を渡すと、挙げたボーン全部をそのフレームに登録する。what=rotation は menu:302 で、位置を残して角度だけ 0。物理は初期化しない(physics.reset)
 
 | GUI の行 | 引数 |
 |---|---|
@@ -574,7 +575,7 @@ pose.copy(bones:[Bone]|all, model?:Model, from_frame?:Frame, to_model?:Model, mi
 → {copied:int, unmatched:[str], mirrored_onto_itself:[Bone], keys?:KeyCount, unregistered?:[Bone]}
 ```
 
-注記: model と from_frame が写し元(from_frame を省くと編集中の値)、to_model(既定は model)と frame が写し先。名前で対応づけ、同名は最初の 1 本(mds-doc/src/panel.rs:327)。mirror は「左」と「右」を入れ替えた名前へ写し、位置 X と、内部の回転 Y、Z を反転する(画面の角度でも Y と Z が反転)。相手は「左」「右」より後ろの文字だけで探し、最初に合う 1 本を使う(同 :630)ので、前に付く文字が違うボーンに当たることがある。写し元の名前が to_model になければ、反対側があっても unmatched。左右のないボーンは自分自身へ反転して写す。反対側が見つからない場合も自分自身に写る。GUI のコピー内容は変えない。写す値は編集中(または from_frame のキー)のローカル姿勢で、物理の揺れは含まない
+注記: model と from_frame が写し元(from_frame を省くと編集中の値)、to_model(既定は model)と frame が写し先。同じモデルでは同じ番号のボーンへ、別のモデルでは同じ名前の最初の 1 本へ写す(GUI は同じモデルでも名前で引き、同名は後のものが残る: mds-doc/src/panel.rs:327)。mirror は「左」と「右」を入れ替えた名前へ写し、位置 X と、内部の回転 Y、Z を反転する(画面の角度でも Y と Z が反転)。相手は「左」「右」より後ろの文字だけで探し、最初に合う 1 本を使う(同 :630)ので、前に付く文字が違うボーンに当たることがある。写し元の名前が to_model になければ、反対側があっても unmatched。左右のないボーンは自分自身へ反転して写す。反対側が見つからない場合も自分自身に写る。GUI のコピー内容は変えない。写し元の 2 本以上が同じボーンに当たれば、先のものを写し、後のものは unmatched に入れる。unmatched は写し元の名前で、同名が複数なら "#12" の形。写す値は編集中(または from_frame のキー)のローカル姿勢で、物理の揺れは含まない
 
 | GUI の行 | 引数 |
 |---|---|
@@ -591,7 +592,7 @@ pose.load(path:ReadPath, model?:Model, frame?:Frame)
 → {matched:int, unmatched_bones:[str], file_model_name:str, keys?:KeyCount, unregistered?:[Bone]}
 ```
 
-注記: 同名のボーンすべてに当てる(mds-doc/src/pose_file.rs:26)。VPD にないボーンはそのまま。捩れ軸固定のボーンの回転は軸へ投影される(同 :60)。ファイルのモデル名が違っても GUI は確認しない。GUI の履歴は、名前が合わない行がある VPD を戻すとボーン #0 に 0 を書く癖があるので、戻すときは history.restore。カメラモードではコマンドが何もせず成功を返すため、実行側がモデルモードで呼ぶ。modified は実行側が立てる 剛体の付いたボーンは、VPD に書かれた値をそのままキーにする。GUI は物理の計算結果を登録するため、待ち時間で値が変わる。
+注記: 同名のボーンすべてに当てる(mds-doc/src/pose_file.rs:26)。VPD にないボーンはそのまま。matched は VPD の行のうち、同名のボーンがあった数。捩れ軸固定のボーンの回転は軸へ投影される(同 :60)。ファイルのモデル名が違っても GUI は確認しない。画面がカメラモードでも読み込む(GUI は何もしない)。数でない値があれば UNSUPPORTED_FILE。剛体の付いたボーンは、VPD に書かれた値をそのままキーにする。GUI は物理の計算結果を登録するため、待ち時間で値が変わる。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -614,10 +615,10 @@ morph.list(model?:Model, names?:[str], category?:eyebrow|eye|lip|other, nonzero?
 
 ```
 morph.set(values:[MorphWeight], reset_others?:bool=false, model?:Model, frame?:Frame)
-→ {changed:int, keys?:KeyCount, unregistered?:[Morph]}
+→ {morphs:int, keys?:KeyCount, unregistered?:[Morph]}
 ```
 
-注記: reset_others:true は、書いていない全モーフを 0 にする。values:[] と合わせると「全ての表情リセット」(mds-ops/src/facial.rs:159)。frame を渡すと、書いたモーフと 0 にしたモーフを登録する。reset_others なしの values:[] は誤り。PMD の #0 は土台なので誤り(スライダーは無視し、キーにもならない: mds-app/src/ui/morph_panel.rs:125。打込み欄 :135 には同じ検査がないが、#0 は画面のどの一覧にも出ない)。範囲外の値は打込み欄と同じく受ける(同 :135)。GUI の履歴に入らないので history.restore で戻す。モーフキーは 1 モデル 20,000 個まで。画面の一覧は同名のモーフの最初の 1 個しか選べない(同 :107)が、ここでは "#12" で残りも指せる
+注記: reset_others:true は、書いていない全モーフを 0 にする。values:[] と合わせると「全ての表情リセット」(mds-ops/src/facial.rs:159)。frame を渡すと、書いたモーフと 0 にしたモーフを登録する。reset_others なしの values:[] は誤り。PMD の #0 は土台なので誤り(スライダーは無視し、キーにもならない: mds-app/src/ui/morph_panel.rs:125。打込み欄 :135 には同じ検査がないが、#0 は画面のどの一覧にも出ない)。範囲外の値は打込み欄と同じく受け(同 :135)、`OUT_OF_SLIDER` で警告する。同じモーフを 2 回書くと誤り。GUI の履歴には入らない。モーフキーは 1 モデル 20,000 個まで。画面の一覧は同名のモーフの最初の 1 個しか選べない(同 :107)が、ここでは "#12" で残りも指せる
 
 | GUI の行 | 引数 |
 |---|---|
@@ -637,10 +638,10 @@ morph.set(values:[MorphWeight], reset_others?:bool=false, model?:Model, frame?:F
 
 ```
 morph.blink(from:Frame, to:Frame, seed?:int[0..4294967295], model?:Model)
-→ {blinks:int, added:int, replaced:int, first_frame:Frame, last_frame:Frame, seed:int|null}
+→ {blinks:int, added:int, replaced:int, first_frame:Frame|null, last_frame:Frame|null, seed:int|null}
 ```
 
-注記: from < to が必要(GUI は 0 回で成功)。名前が正確に「まばたき」のモーフがなければ NOT_FOUND(mds-ops/src/blink.rs:43)。1 回は 0、+2 で 1、+3 で 1、+6 で 0 の 4 キー。最後の 1 回は to を越えることがある(最大でおよそ +235)。seed を渡すと乱数を seed、間隔の状態を 0 にするので同じ結果になる。省くと文書の乱数の続き(GUI と同じ)で毎回変わり、再現できないので seed:null を返す。再現したいなら渡す。seed:1 は起動直後の GUI の 1 回目と同じ列(乱数の初期値 1、間隔 0: mds-ops/src/blink.rs の MsvcRand)。既存のまばたきキーは消さない。まばたきの現在値は 0 になる。乱数の状態は重力のノイズと別(mds-doc/src/lib.rs EditState.rand)
+注記: from < to が必要(GUI は 0 回で成功)。名前が正確に「まばたき」のモーフがなければ NOT_FOUND(mds-ops/src/blink.rs:43)。1 回は 0、+2 で 1、+3 で 1、+6 で 0 の 4 キー。最後の 1 回は to を越えることがある(最大でおよそ +235)。seed を渡すと乱数を seed、間隔の状態を 0 にするので同じ結果になる。省くと文書の乱数の続き(GUI と同じ)で毎回変わり、再現できないので seed:null を返す。再現したいなら渡す。seed:1 は起動直後の GUI の 1 回目と同じ列(乱数の初期値 1、間隔 0: mds-ops/src/blink.rs の MsvcRand)。既存のまばたきキーは消さない。GUI は現在値を 0 にするが、ここでは画面の値はキーに従う。最後のキーが Frame の上限を超えるなら LIMIT。seed を渡した後も、GUI の乱数の続きは変わらない。1 回も入らなければ first_frame と last_frame は null。乱数の状態は重力のノイズと別(mds-doc/src/lib.rs EditState.rand)
 
 | GUI の行 | 引数 |
 |---|---|
@@ -652,10 +653,10 @@ VSQ の歌詞から口の形のキーを登録する。編集、停止中、AC-1
 
 ```
 morph.lip_sync(path:ReadPath, model?:Model)
-→ {added:int, replaced:int, by_morph:{あ:int, い:int, う:int, お:int}, dropped:int, last_frame:Frame, log:str, log_truncated:bool}
+→ {added:int, replaced:int, by_morph:{あ:int, い:int, う:int, お:int}, dropped:int, last_frame:Frame|null, log:str, log_truncated:bool}
 ```
 
-注記: 使うモーフは「あ」「い」「う」「お」の 4 つで「え」はない(mds-vsq/src/lib.rs:45)。一つでもなければ NOT_FOUND。SysEx を含む VSQ と解析できない VSQ は UNSUPPORTED_FILE。位置は VSQ の時刻どおりで、ずらすなら morph.shift_lips。GUI は VSQ の隣に .txt を書くが、edit は書かずに log で返す(長ければ 8,000 文字で切る)。GUI は現在フレームを曲の終わりへ動かしキーの印を消すが、どちらも元に戻す。時刻 0 の音符はフレーム -2 が符号なしの 4294967294 として登録される(mds-doc/src/lip_sync.rs:17)ため、負のフレームは登録せず dropped に数える
+注記: 使うモーフは「あ」「い」「う」「お」の 4 つで「え」はない(mds-vsq/src/lib.rs:45)。一つでもなければ NOT_FOUND。SysEx を含む VSQ と解析できない VSQ は UNSUPPORTED_FILE。位置は VSQ の時刻どおりで、ずらすなら morph.shift_lips。GUI は VSQ の隣に .txt を書くが、edit は書かずに log で返す(長ければ 8,000 文字で切る)。GUI は現在フレームを曲の終わりへ動かしキーの印を消すが、ここではどちらも変えない。同じフレームに 2 回出る値は、GUI と同じく最後のものが残り、by_morph はその後のキーの数。時刻 0 の音符はフレーム -2 が符号なしの 4294967294 として登録される(mds-doc/src/lip_sync.rs:17)ため、負のフレームは登録せず dropped に数える
 
 | GUI の行 | 引数 |
 |---|---|
@@ -667,7 +668,7 @@ morph.lip_sync(path:ReadPath, model?:Model)
 
 ```
 morph.shift_lips(frames:int[-9999999..9999999], pick?:category|kind_uv=category, model?:Model)
-→ {changed:bool, moved:int, deleted:int, morphs:[Morph], reason?:str}
+→ {moved:int, deleted:int, morphs:[Morph], reason?:str}
 ```
 
 注記: 正で後ろへ。0 なら changed:false。選んだ種類のモーフは全部が対象で、選択は見ない。移動後のフレームが 0 以下になるキーは消え、Frame の上限を超えるなら LIMIT(GUI は i32 で回り込む)。フレーム 0 の先頭キーは動かない(mds-ops/src/facial.rs:34)。注意: GUI の機能は「口」の区分ではなく PMX のモーフ種類 3(UV モーフ)を動かす(mds-ops/src/lib.rs:85)。普通のモデルと全 PMD では何も動かない。pick=category は画面の「口」区分を動かす本来の意味、kind_uv は GUI と同じ対象。対象が 0 個なら changed:false と理由を返す。category は新しい処理で、選んだ系列だけなら keys.move でも同じことができる。GUI の実装は消した後のキーに古い前リンクを残すので category では残さない

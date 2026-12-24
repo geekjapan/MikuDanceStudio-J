@@ -2,6 +2,8 @@
 //! stand in for: two editors that a person left alike, the window moves one and the operation the
 //! other, with the same answers to the same questions.
 
+mod pose;
+
 use super::project::{choose, menu_in, Project, ANOTHER, FIT, LOCATE, MISMATCH, MISSING, SKIP};
 use super::{fixtures, Rig};
 use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, TreeId};

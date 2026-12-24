@@ -75,7 +75,7 @@ pub fn load_vpd(
     Ok(())
 }
 
-/// `SaveVpdFile` of `m`: the selected bones in bone order, each with the
+/// `SaveVpdFile` of `m`: the bones that are `picked` in bone order, each with the
 /// physics pose when physics drives it (a rigid body, `physicsDisabled` 0,
 /// physics mode 2 or 3), else the saved pose. The file is opened in text
 /// mode, so lines end in CRLF.
@@ -84,13 +84,14 @@ pub fn save_vpd(
     s: &Skeleton,
     e: &ModelEdit,
     physics_mode: u8,
+    picked: impl Fn(usize, &pmm::BonePose) -> bool,
 ) -> Result<Vec<u8>, Error> {
     let mut bones = Vec::new();
     for (i, p) in m
         .bone_pose
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.flags[2] != 0)
+        .filter(|(i, p)| picked(*i, p))
     {
         let (translation, rotation) =
             if s.bones.get(i).is_some_and(|b| b.2) && p.flags[0] == 0 && physics_mode >= 2 {

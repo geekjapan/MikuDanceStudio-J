@@ -114,10 +114,10 @@ mod select;
 mod unused;
 
 pub use bias::{center_position_bias, set_physics_on_off};
-pub use blink::{random_blinks, MsvcRand};
+pub use blink::{blink_morph, draw_blinks, random_blinks, MsvcRand, BLINK};
 pub use facial::{
     delete_eye_frames, delete_eyebrow_frames, delete_lip_frames, register_all_morph_frames,
-    reset_morphs, shift_lip_frames,
+    reset_morphs, shift_lip_frames, shift_morph_frames,
 };
 pub use frame_line::{
     delete_bone_camera_frame_line, delete_bone_camera_frame_lines, delete_morph_light_frame_line,

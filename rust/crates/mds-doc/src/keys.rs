@@ -1116,6 +1116,19 @@ impl Bench {
         Ok(merged + u32::from(over_first))
     }
 
+    /// Shifts every key of `morphs` but the first of each track by `by` frames, which must not
+    /// lead past the last one. Those that would come to frame 0 or before it go.
+    pub fn shift_morphs(&mut self, model: usize, morphs: &[u32], by: i32) -> Result<(), Error> {
+        let doc = self.keys_mut(Some(model))?;
+        mds_ops::shift_morph_frames(&mut doc.pmm, model, morphs, by).map_err(bulk::ops)?;
+        let m = &mut doc.pmm.models[model];
+        let keys = morphs.iter().flat_map(|&morph| m.morph_keys.track(morph));
+        let last = keys.map(|key| key.frame).max().unwrap_or(0);
+        m.selection.max_frame = m.selection.max_frame.max(last);
+        doc.bump_last_registered(model);
+        Ok(())
+    }
+
     /// [`Command::FrameLine`] `count` times at the current frame.
     pub fn frame_lines(
         &mut self,

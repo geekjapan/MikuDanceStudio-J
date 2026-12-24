@@ -143,7 +143,7 @@ pub use accessory::vac_mesh_name;
 pub use fit_model::ProjectModel;
 pub use global::{GlobalClipboard, GlobalTrack};
 pub use model::{vmd_display_frames, ModelClipboard};
-pub use panel::{ModelFlag, ViewOption};
+pub use panel::{mirrored, ModelFlag, ViewOption};
 pub use pmd_edit::{EnglishName, EnglishNames};
 pub use readout::bone_rotation;
 
@@ -1254,7 +1254,22 @@ impl Document {
         }
         let (i, s) = self.keyed()?;
         let mode = self.pmm.physics.playback_mode;
-        pose_file::save_vpd(&self.pmm.models[i], &s, &self.edit.models[i], mode)
+        pose_file::save_vpd(
+            &self.pmm.models[i],
+            &s,
+            &self.edit.models[i],
+            mode,
+            |_, p| p.flags[2] != 0,
+        )
+    }
+
+    /// The VPD of `bones` of the model at `model`, whatever is selected.
+    pub fn pose_of(&self, model: usize, bones: &[usize]) -> Result<Vec<u8>, Error> {
+        let (m, e) = (&self.pmm.models[model], &self.edit.models[model]);
+        let s = self.skeletons[model].as_ref();
+        let s = s.ok_or(not("the model file is missing"))?;
+        let mode = self.pmm.physics.playback_mode;
+        pose_file::save_vpd(m, s, e, mode, |i, _| bones.contains(&i))
     }
 
     /// Menu 263 writes the selected PMD, then replaces its path.

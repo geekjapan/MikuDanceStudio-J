@@ -1090,10 +1090,21 @@ impl Editor {
         self.message_seen != 0
     }
 
+    /// `doc` with the poses that the physics gives its bones once they are at rest there.
+    pub(crate) fn at_rest(&self, mut doc: Document) -> Result<Document, String> {
+        let mut physics = self.new_world(&doc)?;
+        physics.tick(0.0)?;
+        Self::take_physics_pose(&mut doc, &physics);
+        Ok(doc)
+    }
+
     fn sync_physics_pose(&mut self) {
-        for (m, e) in self.doc.pmm.models.iter().zip(&mut self.doc.edit.models) {
-            e.physics_pose = self
-                .physics
+        Self::take_physics_pose(&mut self.doc, &self.physics);
+    }
+
+    fn take_physics_pose(doc: &mut Document, physics: &PhysicsScene) {
+        for (m, e) in doc.pmm.models.iter().zip(&mut doc.edit.models) {
+            e.physics_pose = physics
                 .scene
                 .models
                 .iter()

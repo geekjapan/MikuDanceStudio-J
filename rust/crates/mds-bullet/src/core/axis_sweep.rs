@@ -42,7 +42,7 @@ pub struct Handle {
 
 /// Inputs are internal: finite ordered AABBs, live keys and available capacity.
 /// Handle zero is reserved. UIDs are handle indices, including after LIFO reuse.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AxisSweep<const BITS: u32> {
     world: Aabb,
     requested: Vec<Aabb>,

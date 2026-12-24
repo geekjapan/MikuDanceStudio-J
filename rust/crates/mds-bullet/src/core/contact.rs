@@ -61,6 +61,7 @@ impl ContactPoint {
 }
 
 /// 通常の形状対ではタグはゼロサイズ。メッシュでは接触点に三角形番号などを対応付ける。
+#[derive(Clone)]
 pub struct PairManifold<S = Shape, T = ()> {
     shapes: [S; 2],
     tags: [T; 4],

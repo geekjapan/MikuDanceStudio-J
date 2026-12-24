@@ -32,7 +32,7 @@ pub struct DiscreteDynamicsWorld {
     dynamics: DynamicsState,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct DynamicsState {
     islands: SimulationIslands,
     solver: SolverWorkspace,

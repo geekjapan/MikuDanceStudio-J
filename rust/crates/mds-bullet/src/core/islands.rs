@@ -8,7 +8,7 @@ pub struct Element {
     pub size_or_body_index: usize,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct UnionFind {
     elements: Vec<Element>,
 }
@@ -150,7 +150,7 @@ pub enum SolverEvent<'a> {
     AllSolved,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct SimulationIslands {
     pub union_find: UnionFind,
     ordered_manifolds: Vec<usize>,

@@ -83,7 +83,7 @@ pub struct SolverRow {
 }
 
 /// Initialized backing slots outlive each group's native live prefix.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct SolverWorkspace {
     slots: Vec<SolverBody>,
     live_len: usize,

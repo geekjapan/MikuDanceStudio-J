@@ -26,6 +26,7 @@ pub struct BodyHandle {
 }
 
 // Handles stay stable while Bullet swaps the last body into each vacated position.
+#[derive(Clone)]
 struct BodySlot {
     index: usize,
     generation: u64,
@@ -91,6 +92,7 @@ pub struct BodyDesc {
     pub filter: Option<[i16; 2]>,
 }
 
+#[derive(Clone)]
 pub struct BodyData {
     pub shape: Shape,
     pub motion: MotionState,
@@ -125,6 +127,7 @@ pub struct JointData {
     pub mmd_uid: Option<i32>,
 }
 
+#[derive(Clone)]
 pub struct WorldObjects {
     identity: u64,
     gravity: Vec3,

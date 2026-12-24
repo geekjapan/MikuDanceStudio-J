@@ -29,6 +29,7 @@ use pose::Others;
 /// `kModelSlotCount` of the x64 build.
 const SLOT_COUNT: usize = 255;
 
+#[derive(Clone)]
 pub struct Scene {
     /// Loaded models in slot order.
     pub models: Vec<Model>,

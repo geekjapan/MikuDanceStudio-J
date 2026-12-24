@@ -59,6 +59,7 @@ enum Op {
 }
 
 /// MSVC `rand()` with the CRT's default seed 1 (the app never calls `srand`).
+#[derive(Clone)]
 struct MsvcRand(u32);
 
 impl MsvcRand {
@@ -117,6 +118,7 @@ struct LiveBody {
     kinematic: bool,
 }
 
+#[derive(Clone)]
 pub struct PhysicsScene {
     pub scene: Scene,
     world: MmdWorld,

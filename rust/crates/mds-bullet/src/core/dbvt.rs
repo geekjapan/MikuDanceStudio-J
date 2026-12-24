@@ -133,7 +133,7 @@ enum Kind {
     Leaf(ProxyKey),
     Branch([NodeId; 2]),
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[repr(align(16))]
 struct Node {
     volume: Aabb,
@@ -141,7 +141,7 @@ struct Node {
     kind: Kind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Dbvt {
     policy: DbvtPolicy,
     nodes: Vec<Option<Box<Node>>>,

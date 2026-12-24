@@ -9,6 +9,7 @@ use crate::raycast::{Ray, RayHit};
 use crate::world_objects::{BodyDesc, BodyHandle, JointDesc};
 use crate::{InvalidArgument, MmdStepClock};
 
+#[derive(Clone)]
 pub struct MmdWorld {
     collision: MmdCollisionWorld,
     dynamics: DynamicsState,

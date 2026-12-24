@@ -50,7 +50,7 @@ impl Pair {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HashedPairCache {
     pairs: Vec<Pair>,
     buckets: Vec<Option<usize>>,

@@ -18,11 +18,13 @@ pub struct DispatchObject<'a> {
     pub processing_threshold: f32,
 }
 
+#[derive(Clone)]
 struct Algorithm {
     input_bodies: [usize; 2],
     manifold_index: Option<usize>,
 }
 
+#[derive(Clone)]
 pub struct DispatcherManifold {
     owner: AlgorithmKey,
     pub bodies: [usize; 2],
@@ -50,7 +52,7 @@ impl DispatcherManifold {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct CollisionDispatcher {
     simplex: VoronoiSimplexSolver,
     algorithms: Vec<Option<Algorithm>>,

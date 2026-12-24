@@ -4,7 +4,7 @@
 use crate::{time::Step, InvalidArgument};
 
 /// Fractional simulation time carried between MMD window pumps.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MmdStepClock {
     local_time: f32,
 }

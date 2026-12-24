@@ -13,11 +13,13 @@ use super::pair_cache::ProxyKey;
 use super::world_objects::{BodyDesc, BodyHandle, JointDesc, WorldObjects};
 use super::InvalidArgument;
 
+#[derive(Clone)]
 pub(crate) struct MmdCollisionWorld {
     objects: WorldObjects,
     collision: MmdCollisionState,
 }
 
+#[derive(Clone)]
 struct MmdCollisionState {
     sweep: AxisSweep32,
     proxy_by_body: Vec<ProxyKey>,

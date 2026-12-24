@@ -948,14 +948,21 @@ impl Document {
 
     /// The marks of the keys that the commands of the current mode act on.
     fn clear_marks(&mut self) {
-        let (camera_mode, slot) = (self.camera_mode(), self.pmm.selected_model_slot);
+        match (self.camera_mode(), self.active()) {
+            (true, _) => self.clear_marks_of(None),
+            (false, Some(model)) => self.clear_marks_of(Some(model)),
+            (false, None) => {}
+        }
+    }
+
+    /// Clears the marks of all keys of the model at `model` in `pmm.models`, or else of the scene.
+    pub fn clear_marks_of(&mut self, model: Option<usize>) {
         let p = &mut self.pmm;
-        if !camera_mode {
-            for m in p.models.iter_mut().filter(|m| m.slot == slot) {
-                clear_marks(&mut m.bone_keys);
-                clear_marks(&mut m.morph_keys);
-                clear_marks(&mut m.display_keys);
-            }
+        if let Some(m) = model {
+            let m = &mut p.models[m];
+            clear_marks(&mut m.bone_keys);
+            clear_marks(&mut m.morph_keys);
+            clear_marks(&mut m.display_keys);
             return;
         }
         clear_marks(&mut p.camera);

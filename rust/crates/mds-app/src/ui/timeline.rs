@@ -28,8 +28,7 @@
 //!
 //! # Key marks
 //!
-//! The document has `ClearKeySelection` and `SelectKeys`, which only add marks. Every change of
-//! the mark set therefore reads the marks ([`marks`]), computes the wanted set and, when it
+//! Every change of the mark set reads the marks ([`marks`]), computes the wanted set and, when it
 //! differs, clears and marks again ([`set_marks`]); the C++ range sweep that replaces the marks of
 //! the swept tracks only is [`replace_marks`].
 //!
@@ -55,10 +54,13 @@
 
 use super::Ctx;
 use crate::actions::{self, Action, Mode};
+use crate::editor::Editor;
 use crate::navigation::{KeyState, Repeat};
 use egui::{Align2, Color32, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Vec2};
+use mds_doc::keys::Line;
 use mds_doc::{Command, Document, GlobalTrack, ModelFile, Track};
 use mds_formats::key_pool::{Key as PoolKey, KeyPool};
+use std::collections::HashSet;
 
 const ACTIONS: &[Action] = &[
     Action::run("ctl:400", |ctx| ctx.editor.apply(Command::UndoButton), true)
@@ -196,10 +198,13 @@ pub fn panel_id() -> Id {
 }
 
 pub fn panel(ctx: &Ctx) -> Panel {
-    ctx.egui
-        .as_ref()
-        .and_then(|e| e.data(|d| d.get_temp(panel_id())))
-        .unwrap_or_default()
+    let kept = ctx.egui.as_ref().and_then(panel_in);
+    kept.unwrap_or_default()
+}
+
+/// The panel that a window keeps in `egui`; none before its first draw.
+pub(crate) fn panel_in(egui: &egui::Context) -> Option<Panel> {
+    egui.data(|d| d.get_temp(panel_id()))
 }
 
 pub fn set_panel(ctx: &Ctx, p: Panel) {
@@ -354,6 +359,11 @@ fn order(t: &Track) -> (u8, u32) {
     }
 }
 
+fn sort_marks(marks: &mut Vec<(Track, u32)>) {
+    marks.sort_by_key(|(t, f)| (order(t), *f));
+    marks.dedup();
+}
+
 /// Every marked key of the document as `(track, frame)`, sorted.
 pub fn marks(doc: &Document) -> Vec<(Track, u32)> {
     let mut out: Vec<(Track, u32)> = Vec::new();
@@ -371,20 +381,25 @@ pub fn marks(doc: &Document) -> Vec<(Track, u32)> {
 
 /// Makes `want` the set of marked keys.
 pub fn set_marks(ctx: &mut Ctx, mut want: Vec<(Track, u32)>) -> Result<(), String> {
-    want.sort_by_key(|(t, f)| (order(t), *f));
-    want.dedup();
+    sort_marks(&mut want);
     if marks(&ctx.editor.doc) == want {
         return Ok(());
     }
     ctx.editor.apply(Command::ClearKeySelection)?;
-    for (track, frame) in want {
-        ctx.editor.apply(Command::SelectKeys {
-            track,
-            from: frame,
-            to: frame,
-        })?;
-    }
+    mark(&mut ctx.editor.doc, &want);
     Ok(())
+}
+
+/// Marks in each track of `want`, which is sorted, these keys and no other.
+pub(crate) fn mark(doc: &mut Document, want: &[(Track, u32)]) {
+    let model = active(doc);
+    for keys in want.chunk_by(|a, b| a.0 == b.0) {
+        let track = keys[0].0;
+        let model = model.filter(|_| !matches!(track, Track::Global(_)));
+        doc.mark_keys(Line { model, track }, |frame, _| {
+            keys.binary_search_by_key(&frame, |k| k.1).is_ok()
+        });
+    }
 }
 
 /// The sweep of range selection: the marks of `tracks` become the keys with a frame in
@@ -392,9 +407,10 @@ pub fn set_marks(ctx: &mut Ctx, mut want: Vec<(Track, u32)>) -> Result<(), Strin
 /// byte of its own track first, `command_frame_edit.cpp:696`).
 pub fn replace_marks(ctx: &mut Ctx, tracks: &[Track], from: u32, to: u32) -> Result<(), String> {
     let doc = &ctx.editor.doc;
+    let swept: HashSet<_> = tracks.iter().collect();
     let mut want: Vec<_> = marks(doc)
         .into_iter()
-        .filter(|(t, _)| !tracks.contains(t))
+        .filter(|(t, _)| !swept.contains(t))
         .collect();
     for &t in tracks {
         want.extend(
@@ -679,18 +695,25 @@ fn select_range(ctx: &mut Ctx) -> Result<(), String> {
     replace_marks(ctx, &tracks, p.range[0], p.range[1])
 }
 
-/// 416: every marked frame is marked in the other tracks too (`SyncKeyframeSelection`).
+/// 416.
 fn sync_marks(ctx: &mut Ctx) -> Result<(), String> {
-    let doc = &ctx.editor.doc;
+    let want = synced_marks(&ctx.editor.doc);
+    set_marks(ctx, want)
+}
+
+/// The marks when every marked frame is marked in the other tracks of the mode too
+/// (`SyncKeyframeSelection`), sorted.
+pub(crate) fn synced_marks(doc: &Document) -> Vec<(Track, u32)> {
     let tracks = if camera_mode(doc) {
         global_tracks(doc)
     } else {
         model_tracks(doc)
     };
     let marked = marks(doc);
-    let frames: Vec<u32> = marked
+    let side: HashSet<_> = tracks.iter().collect();
+    let frames: HashSet<u32> = marked
         .iter()
-        .filter(|(t, _)| tracks.contains(t))
+        .filter(|(t, _)| side.contains(t))
         .map(|k| k.1)
         .collect();
     let mut want = marked;
@@ -702,7 +725,8 @@ fn sync_marks(ctx: &mut Ctx) -> Result<(), String> {
                 .map(|k| (t, k.0)),
         );
     }
-    set_marks(ctx, want)
+    sort_marks(&mut want);
+    want
 }
 
 fn copy(ctx: &mut Ctx) -> Result<(), String> {
@@ -811,20 +835,18 @@ fn show_current(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 /// The tracks whose keys the keyframe jumps follow: the selected rows.
-fn active_tracks(ctx: &Ctx) -> Vec<Track> {
-    let doc = &ctx.editor.doc;
-    let p = panel(ctx);
+pub(crate) fn active_tracks(doc: &Document, p: &Panel) -> Vec<Track> {
     if camera_mode(doc) {
         return global_tracks(doc)
             .into_iter()
-            .filter(|t| matches!(t, Track::Global(g) if is_global_selected(&p, *g)))
+            .filter(|t| matches!(t, Track::Global(g) if is_global_selected(p, *g)))
             .collect();
     }
     let mut v = Vec::new();
     if p.display_row {
         v.push(Track::Display);
     }
-    v.extend(selected_morphs(doc, &p).into_iter().map(Track::Morph));
+    v.extend(selected_morphs(doc, p).into_iter().map(Track::Morph));
     v.extend(selected_bones(doc).into_iter().map(Track::Bone));
     v
 }
@@ -833,7 +855,7 @@ fn active_tracks(ctx: &Ctx) -> Vec<Track> {
 /// one, forward stays and backward goes to frame 0 (`JumpPrevKeyframe` starts from 0).
 fn jump(ctx: &mut Ctx, forward: bool) -> Result<(), String> {
     let current = ctx.editor.current_frame();
-    let frames = active_tracks(ctx)
+    let frames = active_tracks(&ctx.editor.doc, &panel(ctx))
         .into_iter()
         .flat_map(|t| keys_of(&ctx.editor.doc, t))
         .map(|k| k.0);
@@ -842,16 +864,21 @@ fn jump(ctx: &mut Ctx, forward: bool) -> Result<(), String> {
     } else {
         frames.filter(|&f| f < current).max().or(Some(0))
     };
-    let Some(f) = target else {
-        return Ok(());
-    };
+    match target {
+        Some(f) => seek_selected(ctx.editor, f),
+        None => Ok(()),
+    }
+}
+
+/// [`Editor::seek`] that keeps the bone selection of the selected model.
+pub(crate) fn seek_selected(editor: &mut Editor, frame: u32) -> Result<(), String> {
     // `SetFrame` clears the bone selection (mds-doc reads it as the C++ edit flags, which the
     // frame change clears); the rows selected by name stay selected, so a second jump finds them.
-    let selected = selected_bones(&ctx.editor.doc);
-    ctx.editor.seek(f)?;
+    let selected = selected_bones(&editor.doc);
+    editor.seek(frame)?;
     match selected.is_empty() {
         true => Ok(()),
-        false => ctx.editor.apply(Command::SelectBones(selected)),
+        false => editor.apply(Command::SelectBones(selected)),
     }
 }
 

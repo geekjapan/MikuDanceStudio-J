@@ -148,6 +148,20 @@ fn track<K: Key>(pool: &KeyPool<K>, head: u32) -> impl Iterator<Item = (u32, &K)
     })
 }
 
+/// Marks the keys of a track that `marked` says of their frame and of whether they are marked now.
+fn mark_track<K: Content>(pool: &mut KeyPool<K>, head: u32, marked: impl Fn(u32, bool) -> bool) {
+    let other = track(pool, head).filter_map(|(i, key)| {
+        let now = key.mark() != 0;
+        let then = marked(key.frame(), now);
+        (then != now).then_some((i, then))
+    });
+    // Leaves a pool where nothing changes shared.
+    for (i, then) in other.collect::<Vec<_>>() {
+        let key = pool.get_mut(i).expect("listed above");
+        key.set_mark(then.into());
+    }
+}
+
 /// A track of the two keys around a frame alone, for the functions that walk there from its head.
 fn around<K: Content>(left: &K, right: Option<&K>) -> KeyPool<K> {
     let (mut head, mut end) = (left.clone(), right.cloned());
@@ -386,6 +400,30 @@ impl Document {
             })
         };
         Ok(lines.iter().map(counterpart).collect())
+    }
+
+    /// Marks those keys of `line`, and no other of its keys, that `marked` says of their frame and
+    /// of whether they are marked now.
+    pub fn mark_keys(&mut self, line: Line, marked: impl Fn(u32, bool) -> bool) {
+        let p = &mut self.pmm;
+        let model = line.model.and_then(|m| p.models.get_mut(m));
+        match (line.track, model) {
+            (Track::Bone(b), Some(m)) => mark_track(&mut m.bone_keys, b, marked),
+            (Track::Morph(n), Some(m)) => mark_track(&mut m.morph_keys, n, marked),
+            (Track::Display, Some(m)) => mark_track(&mut m.display_keys, 0, marked),
+            (Track::Global(GlobalTrack::Camera), _) => mark_track(&mut p.camera, 0, marked),
+            (Track::Global(GlobalTrack::Light), _) => mark_track(&mut p.light, 0, marked),
+            (Track::Global(GlobalTrack::SelfShadow), _) => {
+                mark_track(&mut p.self_shadow, 0, marked)
+            }
+            (Track::Global(GlobalTrack::Gravity), _) => mark_track(&mut p.gravity, 0, marked),
+            (Track::Global(GlobalTrack::Accessory(slot)), _) => {
+                if let Ok(a) = global::accessory(p, slot) {
+                    mark_track(&mut a.keys, 0, marked);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The keys of `line` in the order of their frames, each with its place in the pool. None for

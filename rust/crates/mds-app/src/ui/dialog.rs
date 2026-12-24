@@ -46,15 +46,15 @@
 //!
 //! `MDS_APP_DIALOG=<name>` opens a dialog when the window starts, for screenshots.
 
-use super::camera_panel::{atof, atol, in_camera_mode, window_text};
+use super::camera_panel::{atof, atol, euler_degrees, in_camera_mode, window_text};
 use super::viewport::{self, RecordTarget};
 use super::{bone_panel, help, model_panel, timeline, Ctx};
 use crate::actions::{self, Action};
+use crate::edit::bone::typed;
 use egui::{Align2, Context, Id, Key};
 use mds_doc::{Command, EnglishName, GlobalTrack, ModelFile, OutsideParent};
 use mds_formats::pmd::{Joint, Rigid};
 use mds_formats::text::{decode_sjis, FixedSjis};
-use mds_math::{Mat4, Quat};
 
 /// How a dialog's action may be opened.
 #[derive(Clone, Copy)]
@@ -1262,40 +1262,6 @@ fn degrees_of(rad: f32) -> f32 {
     (f64::from(rad) / PI_LIT * 180.0) as f32
 }
 
-/// The readout degrees `(x, y, z)` of a bone rotation: `PostViewRefresh`
-/// (`src/window/ui_view_refresh.cpp:200` to `:260`), the same as the camera panel's readout.
-fn euler_degrees(q: [f32; 4]) -> [f32; 3] {
-    let m = Mat4::rotation_quaternion(Quat(q)).0;
-    let d = f64::from;
-    let mut rz = d(m[1]).atan2(d(m[5])) as f32;
-    let mut rx = (-d(m[9])).asin() as f32;
-    let mut ry = d(m[8]).atan2(d(m[10])) as f32;
-    if d(d(rx).cos() as f32).abs() < d(1e-6f32) {
-        rz = (d(rz) + if m[1] > 0.0 { PI_LIT } else { -PI_LIT }) as f32;
-        ry = (d(ry) + if m[8] > 0.0 { PI_LIT } else { -PI_LIT }) as f32;
-    }
-    for a in [&mut rx, &mut ry, &mut rz] {
-        if d(*a).abs() < d(1e-6f32) {
-            *a = 0.0;
-        }
-    }
-    let snap = |v: f32| if d(v).abs() < d(1e-7f32) { 0.0 } else { v };
-    [
-        snap((d(rx) / PI_LIT * 180.0) as f32),
-        snap((-d(ry) / PI_LIT * 180.0) as f32),
-        snap((180.0 * (-d(rz) / PI_LIT)) as f32),
-    ]
-}
-
-/// `ComposeEulerToBone`: `Rz * Rx * Ry` with the readout's signs.
-fn quaternion_of(deg: [f64; 3]) -> [f32; 4] {
-    let ex = (deg[0] * PI_LIT / 180.0) as f32;
-    let ey = (-deg[1] * PI_LIT / 180.0) as f32;
-    let ez = (PI_LIT * -deg[2] / 180.0) as f32;
-    let r = Mat4::multiply(&Mat4::rotation_z(ez), &Mat4::rotation_x(ex));
-    Quat::from_matrix(&Mat4::multiply(&r, &Mat4::rotation_y(ey))).0
-}
-
 fn bone_numeric_init(ctx: &Ctx) -> Form {
     let Some(m) = ctx.editor.doc.selected_model() else {
         return Form::default();
@@ -1364,15 +1330,7 @@ pub(super) fn apply_bone_fields(
         .selected_model()
         .and_then(|m| m.bone_pose.get(bone))
         .ok_or("no such bone")?;
-    let translation = std::array::from_fn(|i| values[i].map_or(pose.translation[i], |v| v as f32));
-    let rotation = if values[3..].iter().any(Option::is_some) {
-        let degrees = euler_degrees(pose.rotation);
-        quaternion_of(std::array::from_fn(|i| {
-            values[3 + i].unwrap_or(f64::from(degrees[i]))
-        }))
-    } else {
-        pose.rotation
-    };
+    let (translation, rotation) = typed(pose, values);
     ctx.editor.apply(Command::SetBonePose {
         bone: bone as u32,
         translation,

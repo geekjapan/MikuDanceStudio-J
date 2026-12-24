@@ -1,3 +1,4 @@
 //! What the window and an agent do to a scene in the same way.
 
+pub(crate) mod bone;
 pub(crate) mod load;

@@ -34,13 +34,15 @@ mod information;
 
 use super::{button, Ctx};
 use crate::actions::Action;
+use crate::edit::bone::{self, Pose};
 use crate::editor::Editor;
 use crate::navigation::{self, KeyState, Modifiers, ViewButton, WHEEL_DELTA};
 use egui::{Color32, Event, MouseWheelUnit, PointerButton, Rect, Sense, Stroke, Vec2};
 use mds_doc::navigation::DragButton;
 use mds_doc::CameraControls as Camera;
-use mds_doc::{Command, ModelFile, PhysicsField};
-use mds_math::{Mat4, Quat, Vec3};
+use mds_doc::{Command, PhysicsField};
+use mds_math::Mat4;
+use mds_pose::model::{flag, kind};
 use mds_render::View;
 
 const ACTIONS: &[Action] = &[
@@ -224,57 +226,7 @@ fn view_drag(ctx: &mut Ctx, button: DragButton, dx: i32, dy: i32, m: Modifiers) 
 
 // ---- the selected model ----------------------------------------------------------------------
 
-/// `BoneType` values (`mds_pose::model::kind`).
-mod kind {
-    pub const MOVE: u8 = 1;
-    pub const IK: u8 = 2;
-    pub const UNDER_IK: u8 = 4;
-    pub const EFFECTOR: u8 = 6;
-    pub const INERT_TIP: u8 = 7;
-    pub const FIXED_AXIS: u8 = 8;
-}
-
-/// `kBoneFlag*` (`mds_pose::model::flag`).
-mod flag {
-    pub const VISIBLE: u16 = 0x0008;
-    pub const FIXED_AXIS: u16 = 0x0400;
-}
-
-/// One bone as picking and the drags read it: the live `BoneRecord` fields and the document's
-/// saved pose and selection mark.
-#[derive(Clone, Debug, Default)]
-pub struct BoneState {
-    pub parent: i32,
-    pub kind: u8,
-    pub flags: u16,
-    pub rigid: bool,
-    pub physics_disabled: bool,
-    /// The rest position.
-    pub position: [f32; 3],
-    pub tail_bone: i32,
-    /// The fixed axis (PMX).
-    pub axis: [f32; 3],
-    /// The PMX local X and Z axes, zero without them.
-    pub local_axes: [f32; 6],
-    /// The SJIS name.
-    pub name: Vec<u8>,
-    pub mat_init: [f32; 16],
-    pub mat_world: [f32; 16],
-    pub selected: bool,
-    pub translation: [f32; 3],
-    pub rotation: [f32; 4],
-}
-
-/// The selected model in model mode.
-#[derive(Clone, Debug, Default)]
-pub struct Rig {
-    /// `physicsMode == 2`: a PMX model.
-    pub pmx: bool,
-    /// `PlaybackPhysicsMode`.
-    pub physics_mode: u8,
-    pub selected_bone: i32,
-    pub bones: Vec<BoneState>,
-}
+pub use crate::edit::bone::{local_axes, world_point, BoneState, Rig};
 
 /// The [`Rig`] of the editor's selected model, `None` in camera mode or when the live model does
 /// not match the document.
@@ -288,82 +240,14 @@ pub fn rig(editor: &Editor) -> Option<Rig> {
         .models
         .iter()
         .find(|x| x.slot == m.slot)?;
-    if live.bones.len() != m.bone_pose.len() || m.bone_names.len() != m.bone_pose.len() {
-        return None;
-    }
-    let pmx_bones = match doc.models.get(i) {
-        Some(ModelFile::Pmx(p)) => Some(&p.bones),
-        _ => None,
-    };
-    let bones = live
-        .bones
-        .iter()
-        .zip(&m.bone_pose)
-        .enumerate()
-        .map(|(k, (b, p))| BoneState {
-            parent: b.parent,
-            kind: b.kind,
-            flags: b.flags,
-            rigid: b.has_rigid_body != 0,
-            physics_disabled: b.physics_disabled != 0,
-            position: b.position,
-            tail_bone: b.tail_bone,
-            axis: b.axis,
-            local_axes: pmx_bones.and_then(|a| a.get(k)).map_or([0.0; 6], |x| {
-                let [a, z] = x.local_axes;
-                [a[0], a[1], a[2], z[0], z[1], z[2]]
-            }),
-            name: m.bone_names[k].raw.clone(),
-            mat_init: b.mat_init.0,
-            mat_world: b.mat_world.0,
-            selected: p.flags[2] != 0,
-            translation: p.translation,
-            rotation: p.rotation,
-        })
-        .collect();
-    Some(Rig {
-        pmx: live.pmx,
-        physics_mode: doc.pmm.physics.playback_mode,
-        selected_bone: m.selection.selected_bone,
-        bones,
-    })
+    Rig::new(doc, i, live)
 }
 
 impl Rig {
-    fn selected(&self) -> Option<&BoneState> {
-        usize::try_from(self.selected_bone)
-            .ok()
-            .and_then(|i| self.bones.get(i))
-    }
-
     /// The physics filter of the markers and the pick (`frame_modes.cpp:424`).
     fn simulated(&self, b: &BoneState) -> bool {
         b.rigid && (self.physics_mode == 1 || (self.physics_mode == 2 && !b.physics_disabled))
     }
-
-    /// `IsSelectedRoot` (`frame_modes_bone.cpp:102`).
-    fn selected_root(&self, i: usize, exclude_selected: bool) -> bool {
-        let b = &self.bones[i];
-        if !b.selected || (exclude_selected && i as i32 == self.selected_bone) {
-            return false;
-        }
-        if b.kind != kind::MOVE && b.kind != kind::IK {
-            return false;
-        }
-        usize::try_from(b.parent).map_or(true, |p| !self.bones.get(p).is_some_and(|p| p.selected))
-    }
-}
-
-/// `BoneWorldPoint` (`frame_modes_bone.cpp:124`): the rest position through `matInit`.
-pub fn world_point(b: &BoneState) -> [f32; 3] {
-    let m = &b.mat_init;
-    let p = b.position;
-    std::array::from_fn(|j| m[j] * p[0] + m[4 + j] * p[1] + m[8 + j] * p[2] + m[12 + j])
-}
-
-/// `TransformBoneVector` (`frame_modes_bone.cpp:117`): `v` times the upper 3x3 of `m`.
-fn transform(m: &[f32; 16], v: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|j| m[j] * v[0] + m[4 + j] * v[1] + m[8 + j] * v[2])
 }
 
 /// `ProjectBonePoint` (`src/render/sprite_overlay.cpp:87`) with the viewport at the origin and
@@ -586,77 +470,12 @@ pub struct Pointer {
     pub ctrl: bool,
 }
 
-/// A bone's new saved pose.
-pub type Pose = (u32, [f32; 3], [f32; 4]);
-
 const ANGLE_BASE: f64 = 0.004999999888241291;
 const COARSE: f64 = 5.0;
 const FINE: f64 = 0.10000000149011612;
 /// The image stores 6.28 (dbl 0x52E8E8), not 2 pi.
 #[allow(clippy::approx_constant)]
 const WRAP: f64 = 6.28;
-
-/// `BoneLocalAxes` (`frame_modes_bone.cpp:318`): the local-axis basis of the selected bone, rows
-/// X, Y, Z. Identity, unless the bone has PMX local axes, or is an arm, elbow, wrist or finger
-/// bone, whose X follows the bone towards its tail in the XY plane.
-pub fn local_axes(rig: &Rig) -> [f32; 16] {
-    let mut out = Mat4::IDENTITY.0;
-    let Some(b) = rig.selected() else {
-        return out;
-    };
-    let la = b.local_axes;
-    if !(la[0] == 0.0 && la[1] == 0.0 && la[2] == 0.0) && rig.pmx {
-        let a = Vec3([la[0], la[1], la[2]]).normalize().0;
-        let bz = Vec3([la[3], la[4], la[5]]).normalize().0;
-        let c = Vec3([
-            bz[1] * a[2] - bz[2] * a[1],
-            bz[2] * a[0] - bz[0] * a[2],
-            bz[0] * a[1] - bz[1] * a[0],
-        ])
-        .normalize()
-        .0
-        .map(|v| -v);
-        let e = Vec3([
-            c[2] * a[1] - c[1] * a[2],
-            a[2] * c[0] - c[2] * a[0],
-            a[0] * c[1] - c[0] * a[1],
-        ])
-        .normalize()
-        .0;
-        out[..3].copy_from_slice(&a);
-        out[4..7].copy_from_slice(&c);
-        out[8..11].copy_from_slice(&e);
-    } else if arm_name(&b.name) {
-        let Some(p) = usize::try_from(b.tail_bone)
-            .ok()
-            .and_then(|t| rig.bones.get(t))
-        else {
-            return out;
-        };
-        let dx = p.position[0] - b.position[0];
-        let dy = p.position[1] - b.position[1];
-        let len = (dx * dx + dy * dy).sqrt();
-        out[0] = dx / len;
-        out[1] = dy / len;
-        out[4] = -out[1];
-        out[5] = out[0];
-    }
-    out
-}
-
-/// The SJIS names `BoneLocalAxes` compares with (`.rdata 0x52B7F0..0x52B81C`): 右手首, 右ひじ,
-/// 右腕 and the left ones whole, or 指 anywhere.
-fn arm_name(name: &[u8]) -> bool {
-    const NAMES: [&[u8]; 6] = [
-        b"\x89\x45\x8E\xE8\x8E\xF1",
-        b"\x89\x45\x82\xD0\x82\xB6",
-        b"\x89\x45\x98\x72",
-        b"\x8D\xB6\x8E\xE8\x8E\xF1",
-        b"\x8D\xB6\x82\xD0\x82\xB6",
-        b"\x8D\xB6\x98\x72",
-    ];
-    NAMES.contains(&name) || name.windows(2).any(|w| w == b"\x8E\x77")
-}
 
 /// Modes 1..6 of `BoneEditModes` (`frame_modes_bone.cpp:401..549`): the selected bone turned by
 /// the drag, and every other selected root bone turned about its world point. Modes 1 and 2 turn
@@ -666,7 +485,6 @@ pub fn rotate(rig: &Rig, mode: u8, p: &Pointer, rotation: [f32; 3]) -> Vec<Pose>
     let Some(b) = rig.selected() else {
         return Vec::new();
     };
-    let sel = rig.selected_bone as usize;
     let scale = |base: f32| -> f32 {
         if p.shift {
             (COARSE * f64::from(base)) as f32
@@ -676,35 +494,22 @@ pub fn rotate(rig: &Rig, mode: u8, p: &Pointer, rotation: [f32; 3]) -> Vec<Pose>
             base
         }
     };
-    let (w, i) = (&b.mat_world, &b.mat_init);
     let a_x = -f64::from(rotation[0]);
     let a_y = -f64::from(rotation[1]);
-    let view_axis = |ax: f32, ay: f32, az: f32| {
-        [
-            w[1] * ax + w[0] * ay + w[2] * az,
-            w[6] * az + w[4] * ay + w[5] * ax,
-            w[10] * az + w[9] * ax + w[8] * ay,
-        ]
-    };
-    let (ang, mut axis) = match mode {
+    let (half, axis) = match mode {
         1 => {
             let base = (f64::from(p.prev[0] - p.cur[0]) * ANGLE_BASE) as f32;
-            let axis = view_axis(
-                a_x.cos() as f32,
+            let axis = [
                 (a_y.sin() * a_x.sin()) as f32,
+                a_x.cos() as f32,
                 (a_y.cos() * a_x.sin()) as f32,
-            );
-            (scale(base), axis)
+            ];
+            (base, bone::world_axis(b, axis))
         }
         2 => {
             let base = (f64::from(p.prev[1] - p.cur[1]) * ANGLE_BASE) as f32;
-            let (ax, az) = (a_x.cos() as f32, a_y.sin() as f32);
-            let axis = [
-                w[0] * ax + w[2] * az,
-                w[4] * ax + w[6] * az,
-                w[8] * ax + w[10] * az,
-            ];
-            (scale(base), axis)
+            let axis = [a_x.cos() as f32, 0.0, a_y.sin() as f32];
+            (base, bone::world_axis(b, axis))
         }
         3 => {
             let angle = |q: [i32; 2]| {
@@ -718,93 +523,20 @@ pub fn rotate(rig: &Rig, mode: u8, p: &Pointer, rotation: [f32; 3]) -> Vec<Pose>
             if f64::from(ang1) - f64::from(ang2) < -WRAP {
                 ang1 = (f64::from(ang1) + WRAP) as f32;
             }
-            let axis = view_axis(
-                -(a_x.sin() as f32),
+            let axis = [
                 (a_y.sin() * a_x.cos()) as f32,
+                -(a_x.sin() as f32),
                 (a_y.cos() * a_x.cos()) as f32,
-            );
-            (scale(ang1 - ang2), axis)
+            ];
+            (ang1 - ang2, bone::world_axis(b, axis))
         }
         4..=6 => {
             let base = (f64::from(p.prev[1] - p.cur[1]) * ANGLE_BASE) as f32;
-            let basis = local_axes(rig);
-            let r = usize::from(mode - 4) * 4;
-            let (mx, my, mz) = (basis[r], basis[r + 1], basis[r + 2]);
-            let mid0 = i[8] * mz + i[0] * mx + i[4] * my;
-            let mid1 = i[9] * mz + i[1] * mx + i[5] * my;
-            let mid2 = i[10] * mz + i[6] * my + i[2] * mx;
-            let axis = Vec3([
-                w[1] * mid1 + w[0] * mid0 + w[2] * mid2,
-                w[6] * mid2 + w[4] * mid0 + w[5] * mid1,
-                mid2 * w[10] + w[9] * mid1 + w[8] * mid0,
-            ])
-            .normalize()
-            .0;
-            (scale(base), axis)
+            (base, bone::local_axis(rig, b, usize::from(mode - 4)))
         }
         _ => return Vec::new(),
     };
-    if b.flags & flag::FIXED_AXIS == flag::FIXED_AXIS
-        && (b.kind == kind::UNDER_IK || b.kind == kind::FIXED_AXIS)
-    {
-        if rig.pmx {
-            axis = b.axis;
-        } else if let Some(t) = usize::try_from(b.tail_bone)
-            .ok()
-            .and_then(|t| rig.bones.get(t))
-        {
-            axis = Vec3(std::array::from_fn(|k| t.position[k] - b.position[k]))
-                .normalize()
-                .0;
-        }
-    }
-    // The full drag angle: the instruction stream has no half-angle multiply (0x476D6D).
-    let (s, c) = (ang.sin(), ang.cos());
-    let dq = Quat([s * axis[0], s * axis[1], s * axis[2], c]);
-    let mut out = vec![(
-        sel as u32,
-        b.translation,
-        Quat::multiply(Quat(b.rotation), dq).0,
-    )];
-    let pivot = world_point(b);
-    let inv = Quat([-dq.0[0], -dq.0[1], -dq.0[2], dq.0[3]]);
-    for (k, ch) in rig.bones.iter().enumerate() {
-        if !rig.selected_root(k, true) {
-            continue;
-        }
-        let point = world_point(ch);
-        let off = [
-            point[0] - pivot[0],
-            point[1] - pivot[1],
-            point[2] - pivot[2],
-            0.0,
-        ];
-        let r2 = Quat::multiply(Quat::multiply(inv, Quat(off)), dq).0;
-        let t = std::array::from_fn(|j| ch.translation[j] + (r2[j] - off[j]));
-        out.push((k as u32, t, Quat::multiply(Quat(ch.rotation), dq).0));
-    }
-    out
-}
-
-/// `ApplySelectedRootTranslation` (`frame_modes_bone.cpp:132`): `delta` through each selected
-/// root bone's `matWorld` onto its translation, as poses from `base` (the poses so far).
-fn move_roots(rig: &Rig, base: &mut [[f32; 3]], delta: [f32; 3]) {
-    for (i, b) in rig.bones.iter().enumerate() {
-        if rig.selected_root(i, false) {
-            let local = transform(&b.mat_world, delta);
-            base[i] = std::array::from_fn(|j| base[i][j] + local[j]);
-        }
-    }
-}
-
-fn moved(rig: &Rig, translations: &[[f32; 3]]) -> Vec<Pose> {
-    rig.bones
-        .iter()
-        .zip(translations)
-        .enumerate()
-        .filter(|(_, (b, t))| b.translation != **t)
-        .map(|(i, (b, t))| (i as u32, *t, b.rotation))
-        .collect()
+    bone::turn(rig, axis, scale(half))
 }
 
 /// The camera a screen-plane move reads.
@@ -835,7 +567,7 @@ pub fn move_screen(rig: &Rig, mode: u8, p: &Pointer, lens: &Lens) -> Vec<Pose> {
     };
     let clip_w = f64::from(lens.clip_w);
     let [vw, vh] = lens.size.map(f64::from);
-    let mut t: Vec<[f32; 3]> = rig.bones.iter().map(|b| b.translation).collect();
+    let mut ways = Vec::new();
     if mode == 7 || mode == 9 {
         let mut amount = f64::from(p.cur[0] - p.prev[0]);
         amount *= clip_w / vw;
@@ -845,12 +577,11 @@ pub fn move_screen(rig: &Rig, mode: u8, p: &Pointer, lens: &Lens) -> Vec<Pose> {
         }
         amount *= precision;
         let yaw = f64::from(lens.rotation[1]);
-        let delta = [
+        ways.push([
             (yaw.cos() * amount) as f32,
             0.0,
             (yaw.sin() * amount) as f32,
-        ];
-        move_roots(rig, &mut t, delta);
+        ]);
     }
     if mode == 8 || mode == 9 {
         let mut amount = f64::from(p.prev[1] - p.cur[1]);
@@ -863,14 +594,13 @@ pub fn move_screen(rig: &Rig, mode: u8, p: &Pointer, lens: &Lens) -> Vec<Pose> {
         amount *= precision;
         let pitch = -f64::from(lens.rotation[0]);
         let yaw = -f64::from(lens.rotation[1]);
-        let delta = [
+        ways.push([
             (yaw.sin() * pitch.sin() * amount) as f32,
             (pitch.cos() * amount) as f32,
             (yaw.cos() * pitch.sin() * amount) as f32,
-        ];
-        move_roots(rig, &mut t, delta);
+        ]);
     }
-    moved(rig, &t)
+    bone::shift(rig, &ways)
 }
 
 /// Modes 10..12, `ApplyLocalAxisBoneMove` (`frame_modes_bone.cpp:280`): the selected root bones
@@ -895,16 +625,13 @@ pub fn move_local(rig: &Rig, mode: u8, p: &Pointer, coordinate: u8) -> Vec<Pose>
         p.prev[1] - p.cur[1]
     };
     let axis = usize::from(mode - 10);
-    let mut delta = [0.0; 3];
-    delta[axis] = (f64::from(d) * step) as f32;
+    let amount = (f64::from(d) * step) as f32;
+    let mut way = [0.0; 3];
+    way[axis] = amount;
     if coordinate != 1 {
-        let basis = local_axes(rig);
-        let local = std::array::from_fn(|j| basis[axis * 4 + j] * delta[axis]);
-        delta = transform(&b.mat_init, local);
+        way = bone::local_way(rig, b, axis, amount);
     }
-    let mut t: Vec<[f32; 3]> = rig.bones.iter().map(|b| b.translation).collect();
-    move_roots(rig, &mut t, delta);
-    moved(rig, &t)
+    bone::shift(rig, &[way])
 }
 
 /// Shift, Ctrl and plain scales of the camera tool rows (`frame_modes.cpp:574`).

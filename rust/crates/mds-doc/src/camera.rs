@@ -1,5 +1,5 @@
 //! Camera transition inputs independent of rendering.
-use crate::{Document, Error};
+use crate::{Document, Error, Pmm};
 use mds_math::Mat4;
 
 #[derive(Clone, Copy, Debug)]
@@ -147,17 +147,67 @@ pub struct CameraControls {
     pub fov_deg: f32,
     pub orthographic: bool,
 }
+fn controls(p: &Pmm) -> CameraControls {
+    let s = p.camera_state;
+    CameraControls {
+        target: [s[0], s[1], s[2]],
+        rotation: [s[6], s[7], s[8]],
+        distance: s[5],
+        fov_deg: p.settings.camera_fov,
+        orthographic: p.camera_perspective != 0,
+    }
+}
 impl Document {
     pub fn camera_controls(&self) -> CameraControls {
-        let p = &self.pmm;
-        let s = p.camera_state;
-        CameraControls {
-            target: [s[0], s[1], s[2]],
-            rotation: [s[6], s[7], s[8]],
-            distance: s[5],
-            fov_deg: p.settings.camera_fov,
-            orthographic: p.camera_perspective != 0,
+        controls(&self.pmm)
+    }
+}
+
+/// A camera as model mode takes it from its keys: the distance is that to the center of the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CenteredCamera {
+    pub controls: CameraControls,
+    /// The slot and the bone.
+    pub parent: [i32; 2],
+}
+impl CenteredCamera {
+    fn of(p: &Pmm) -> Self {
+        let a = &p.appearance;
+        CenteredCamera {
+            controls: controls(p),
+            parent: [a.camera_parent_model, a.camera_parent_bone],
         }
+    }
+}
+
+/// Whether model mode takes the camera from its keys.
+fn is_followed(p: &Pmm) -> bool {
+    p.settings.options[0] == 0 && p.appearance.follow_camera != 0
+}
+
+impl Document {
+    /// The camera that is on screen in model mode if nobody has changed it since it came from its
+    /// keys. `None` where it does not follow them, and in camera mode, where it is that of the keys.
+    pub fn centered_camera(&self) -> Option<CenteredCamera> {
+        self.edit.centered.filter(|_| is_followed(&self.pmm))
+    }
+
+    /// The camera that the keys give now, with the center where it is now. The one on screen can
+    /// have come by way of another center: that of a bone is where it was in the frame before.
+    pub fn centered_by_keys(&self) -> Option<CenteredCamera> {
+        let keyed = || self.by_keys(&[]).doc.edit.centered;
+        is_followed(&self.pmm).then(keyed).flatten()
+    }
+
+    pub(crate) fn note_centered(&mut self) {
+        self.edit.centered = is_followed(&self.pmm).then(|| CenteredCamera::of(&self.pmm));
+    }
+
+    /// Once somebody has set another camera, the one before does not come from the keys any more
+    /// when they set it again.
+    pub(crate) fn forget_centered(&mut self) {
+        let shown = CenteredCamera::of(&self.pmm);
+        self.edit.centered = self.edit.centered.filter(|c| *c == shown);
     }
 }
 impl From<CameraControls> for crate::Command {

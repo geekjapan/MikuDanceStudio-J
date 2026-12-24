@@ -141,8 +141,13 @@ fn light(view: &View, frame: u32) -> Result<Value, Fail> {
 /// Whether the light on screen at the frame `now` is not what the keys say.
 pub fn is_light_unregistered(p: &Pmm, now: u32) -> Result<bool, Fail> {
     let keyed = light_at(p, now).ok_or_else(broken_track)?;
-    let current = panel_light(p);
-    Ok(differs(&current.color, &keyed.color) || differs(&current.direction, &keyed.direction))
+    Ok(differs(&panel_light(p).color, &keyed.color) || is_light_turned(p, now)?)
+}
+
+/// The same for its direction alone.
+pub fn is_light_turned(p: &Pmm, now: u32) -> Result<bool, Fail> {
+    let keyed = light_at(p, now).ok_or_else(broken_track)?;
+    Ok(differs(&panel_light(p).direction, &keyed.direction))
 }
 
 fn shadow_keyed(p: &Pmm, frame: u32) -> Result<(u8, f32), Fail> {

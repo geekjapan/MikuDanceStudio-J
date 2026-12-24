@@ -216,6 +216,7 @@ impl Document {
                 let (a, b) = (&mut p.appearance, &q.appearance);
                 a.camera_parent_model = b.camera_parent_model;
                 a.camera_parent_bone = b.camera_parent_bone;
+                self.edit.centered = from.edit.centered;
                 // There the view is the camera, and in model mode it is the person's.
                 if camera_mode {
                     self.put_value(Value::View, from);

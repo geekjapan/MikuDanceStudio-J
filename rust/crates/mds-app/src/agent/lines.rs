@@ -8,7 +8,7 @@ use mds_agent::args::Arg;
 use mds_agent::error::Code;
 use mds_agent::spec::{self, Model, MorphSet, Select, SelectPart, TrackGlob, Tracks};
 use mds_doc::keys::{AnyKey, Line};
-use mds_doc::{GlobalTrack, ModelFile, Track};
+use mds_doc::{Document, GlobalTrack, ModelFile, Track};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const SCENE: [(&str, GlobalTrack); 4] = [
@@ -35,6 +35,12 @@ pub fn of_model(sight: &Sight, model: usize) -> Vec<Line> {
         track,
     };
     tracks.into_iter().map(of_it).collect()
+}
+
+/// The line of a track that the timeline shows or keeps marks of.
+pub fn of_shown(doc: &Document, track: Track) -> Line {
+    let model = active(doc).filter(|_| !matches!(track, Track::Global(_)));
+    Line { model, track }
 }
 
 /// The name of a track that finds it again.
@@ -250,10 +256,33 @@ pub fn keys<'a>(
     model: &Option<Model>,
     select: &Select,
 ) -> Result<Vec<Held<'a>>, Fail> {
+    if let Select::Selected = select {
+        return marked(sight, model);
+    }
+    let one_model = || sight.handles.find_model(sight.doc(), model);
+    let held = keys_of(sight, select, "select", &one_model)?;
+    needs(model, "model", held.iter().map(|(line, _)| line))?;
+    Ok(held)
+}
+
+/// [`keys`] with the tracks of a model being those of `one_model`, which is asked for only when a
+/// track needs it. `at` is the argument.
+pub fn keys_of<'a>(
+    sight: &Sight<'a>,
+    select: &Select,
+    at: &str,
+    one_model: &dyn Fn() -> Result<usize, Fail>,
+) -> Result<Vec<Held<'a>>, Fail> {
     match select {
-        Select::Selected => marked(sight, model),
-        Select::Part(part) => within(sight, model, std::slice::from_ref(part), "select.tracks"),
-        Select::Parts(parts) => within(sight, model, parts, ""),
+        Select::Selected => marked(sight, &None),
+        Select::Part(part) => {
+            let at = |_| format!("{at}.tracks");
+            within(sight, std::slice::from_ref(part), &at, one_model)
+        }
+        Select::Parts(parts) => {
+            let at = |i| format!("{at}[{i}].tracks");
+            within(sight, parts, &at, one_model)
+        }
     }
 }
 
@@ -277,19 +306,14 @@ fn marked<'a>(sight: &Sight<'a>, model: &Option<Model>) -> Result<Vec<Held<'a>>,
 /// Every key that one of `parts` holds, once.
 fn within<'a>(
     sight: &Sight<'a>,
-    model: &Option<Model>,
     parts: &[SelectPart],
-    at: &str,
+    at: &dyn Fn(usize) -> String,
+    one_model: &dyn Fn() -> Result<usize, Fail>,
 ) -> Result<Vec<Held<'a>>, Fail> {
     let mut lines: Vec<(Line, Vec<usize>)> = Vec::new();
     let mut places = HashMap::new();
     for (i, part) in parts.iter().enumerate() {
-        let at = match at {
-            "" => format!("select[{i}].tracks"),
-            at => at.into(),
-        };
-        let one = || Ok(vec![sight.handles.find_model(sight.doc(), model)?]);
-        for line in select(sight, &part.tracks, &at, one)? {
+        for line in select(sight, &part.tracks, &at(i), || Ok(vec![one_model()?]))? {
             let place = *places.entry(line).or_insert(lines.len());
             match lines.get_mut(place) {
                 Some((_, parts)) => parts.push(i),
@@ -297,7 +321,6 @@ fn within<'a>(
             }
         }
     }
-    needs(model, "model", lines.iter().map(|(line, _)| line))?;
     let frames = |part: &SelectPart| {
         let frames = part.frames.iter().flatten();
         frames.copied().collect::<BTreeSet<i64>>()

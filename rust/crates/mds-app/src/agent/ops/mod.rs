@@ -26,6 +26,7 @@ mod physics;
 mod playback;
 mod pose;
 mod project;
+mod selection;
 #[cfg(test)]
 pub(super) mod trial;
 mod video;
@@ -48,6 +49,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     playback::OPS,
     pose::OPS,
     project::OPS,
+    selection::OPS,
     video::OPS,
     #[cfg(test)]
     trial::OPS,

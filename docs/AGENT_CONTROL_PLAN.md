@@ -580,13 +580,18 @@ GUI の動作は変えない。エージェントの操作だけを次のよう�
 
 ### AC-18 選択、フレーム移動 2 操作
 
-- [ ] 依存: AC-16。
-- [ ] ファイル: 新規 `agent/ops/selection.rs`、`app/src/ui/{timeline,bone_panel,viewport}.rs`
-- [ ] 変更: `selection.set`、`timeline.seek`。未登録の姿勢が消える移動は、`discard_unregistered:true` がなければ断る。
-- [ ] 見える結果: 人の画面の選択とフレームを、エージェントが動かせる。ほかの操作はこの状態に依存しない。
-- [ ] 単体: 移動で消える未登録の値が、すべて応答に出る。
-- [ ] 実地: `Rig` でボーンとキーを選択させ、`selection.get` と画面の欄の表示が一致する。開いた窓での確認は AC-21 で行う。
-- [ ] 性能: 6 万キーの全選択が 200 ms 超なら不合格。
+- [x] 依存: AC-16。
+- [x] ファイル: 新規 `agent/ops/selection.rs`、`agent/{edit,lines}.rs`、`agent/ops/{keys,mod}.rs`、`agent/read/{mod,scene,selection}.rs`、`app/src/ui/timeline.rs`、`mds-doc/src/{keys,retarget}.rs`（印の切出し）、`agent/{ops,read}/camera.rs` と `mds-doc/src/{camera,camera_reference,lib,refresh,value}.rs`（モデルモードが動かしたカメラの距離）、新規 `app/tests/agent_cases/ac18.rs` と `app/tests/ui_dialog/agent/selection.rs`。`ui/{bone_panel,viewport}.rs` は変えなかった
+- [x] 変更: `selection.set`、`timeline.seek`。未登録の姿勢が消える移動は、`discard_unregistered:true` がなければ断る。`selection.get` の `rows` を、画面があるときは選んだ行で返す。
+- [x] 見える結果: 人の画面の選択とフレームを、エージェントが動かせる。ほかの操作はこの状態に依存しない。
+- [x] 単体: 移動で消える未登録の値が、すべて応答に出る。姿勢、モーフ、IK、表示、外部親、カメラ、照明、重力、アクセサリ、セルフ影を 1 種類ずつと全部で未登録にし、実際に変わった値と応答の一覧を過不足なく比べた。`selection.set` の `target` も同じ。追従オンのモデルモードで、誰も変えていないカメラを数えないことと、登録した後に元へ戻したカメラ、登録せずに保存して開いたカメラを数えることも確かめた。
+- [x] 実地: `Rig` でボーンとキーを選択させ、`selection.get` と画面の欄の表示が一致する（描いたタイムラインの行の色と印、モデル、モーフ、アクセサリの欄、道具のボタン）。担当する GUI の行を、画面と操作のそれぞれで動かして PMM のバイトと編集状態を比べた。開いた窓での確認は AC-21 で行う。
+- [x] 性能: 6 万キーの全選択が 200 ms 超なら不合格。`selection.set` で 14.5 ms [実測]。画面の範囲選択は、印を 1 個ずつ付け直していて 340 ms だったのを 11.1 ms にした。タイムラインの描画は 0.461 ms のまま。
+- 印は、1 個ずつではなく系列ごとにまとめて書く（`Document::mark_keys`）。画面と操作で同じ関数を使う。
+- `timeline.seek` は、消えるものを先に調べてから、画面と同じ `Editor::seek`、`step_frame`、`ClickFrame` を呼ぶ。失敗すると前の状態に戻す。
+- 追従オンのモデルモードは、キーから写したカメラの距離を、視点の中心に合わせて書き換える。書き換えた後のカメラを、誰かが別の値にするまで文書の編集状態に覚え（`Document::centered_camera`）、それと同じなら未登録としない。覚えた物がなければ、今のキーと中心から計算した物（`Document::centered_by_keys`）と比べる。`camera.get`、`camera.set`、`view.set` の `unregistered` も、追従オンのモデルモードでは同じ判定を返す。
+- 追従オンのモデルモードで保存した PMM を開いた直後は、保存した距離が計算と違えば未登録とする。PMM には誰が距離を変えたかも、画面が使った中心も残らない。中心のボーンが動いている場面と、移動の後に中心のボーンを選び直して保存した場面では、誰も変えていなくても最初の移動を断ることがある。見分け方は操作の文書の `selection.set` の注記にある。黙って消すより、断って `discard_unregistered:true` で続けられる方を選んだ。
+- GUI 一致で同じにしない所: `@unregistered` は値で選ぶ（画面は編集の印で選ぶ）。モーフの前後ボタンは作らない。
 
 ### AC-19 再生、表示 3 操作
 

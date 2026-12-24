@@ -50,6 +50,10 @@ impl Document {
         let s = &mut self.pmm.camera_state;
         s[3] -= t_old.0[12] - t_new.0[12];
         s[4] -= t_old.0[13] - t_new.0[13];
-        s[5] -= t_old.0[14] - t_new.0[14];
+        let further = t_old.0[14] - t_new.0[14];
+        s[5] -= further;
+        if let Some(centered) = &mut self.edit.centered {
+            centered.controls.distance -= further;
+        }
     }
 }

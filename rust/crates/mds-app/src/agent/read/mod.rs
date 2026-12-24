@@ -16,7 +16,7 @@ pub mod physics;
 mod pose;
 mod project;
 pub mod scene;
-mod selection;
+pub mod selection;
 mod track;
 
 pub(super) const FAMILIES: &[&[Op]] = &[

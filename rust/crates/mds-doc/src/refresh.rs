@@ -330,6 +330,7 @@ impl crate::Document {
         if attached {
             self.pmm.appearance.camera_attachment_basis = basis.0;
         }
+        self.note_centered();
     }
 
     /// `RebuildModelModePanel` (VA 0x0044D610).

@@ -207,9 +207,13 @@ pub(crate) fn panel_in(egui: &egui::Context) -> Option<Panel> {
     egui.data(|d| d.get_temp(panel_id()))
 }
 
+pub(crate) fn put_panel(egui: &egui::Context, p: Panel) {
+    egui.data_mut(|d| d.insert_temp(panel_id(), p));
+}
+
 pub fn set_panel(ctx: &Ctx, p: Panel) {
     if let Some(e) = &ctx.egui {
-        e.data_mut(|d| d.insert_temp(panel_id(), p));
+        put_panel(e, p);
     }
 }
 
@@ -644,6 +648,50 @@ fn set_global_selected(p: &mut Panel, g: GlobalTrack, on: bool) {
                 p.accessory_rows.push(s);
             }
         }
+    }
+}
+
+/// The selected rows of the mode, in the order of the timeline.
+pub(crate) fn selected_rows(doc: &Document, p: &Panel) -> Vec<Track> {
+    let active: HashSet<_> = active_tracks(doc, p).into_iter().collect();
+    let mut known = HashSet::new();
+    let rows = rows(doc, &[]).into_iter().filter_map(|row| row.track());
+    rows.filter(|t| active.contains(t) && known.insert(*t))
+        .collect()
+}
+
+/// The rows of the morphs stay as they are when the panel of morphs shows others.
+pub(crate) fn keep_morph_rows(doc: &Document, p: &mut Panel) {
+    if !camera_mode(doc) {
+        p.morph_rows = Some((doc.pmm.selected_model_slot, selected_morphs(doc, p)));
+    }
+}
+
+/// Takes the rows of the mode out of the selection, but for the bones, which the document has.
+pub(crate) fn clear_rows(doc: &Document, p: &mut Panel) {
+    if camera_mode(doc) {
+        p.global_rows = [false; 4];
+        p.accessory_rows.clear();
+    } else {
+        p.display_row = false;
+        p.morph_rows = Some((doc.pmm.selected_model_slot, Vec::new()));
+    }
+}
+
+/// Whether the row of `track` is selected from now on. That of a bone is the bone in the document.
+pub(crate) fn set_row(doc: &Document, p: &mut Panel, track: Track, on: bool) {
+    match track {
+        Track::Global(g) => set_global_selected(p, g, on),
+        Track::Display => p.display_row = on,
+        Track::Morph(n) => {
+            let mut morphs = selected_morphs(doc, p);
+            morphs.retain(|&m| m != n);
+            if on {
+                morphs.push(n);
+            }
+            p.morph_rows = Some((doc.pmm.selected_model_slot, morphs));
+        }
+        Track::Bone(_) => {}
     }
 }
 

@@ -5,6 +5,7 @@
 mod model;
 mod pose;
 mod scene;
+mod selection;
 
 use super::project::{choose, menu_in, Project, ANOTHER, FIT, LOCATE, MISMATCH, MISSING, SKIP};
 use super::{fixtures, Rig};

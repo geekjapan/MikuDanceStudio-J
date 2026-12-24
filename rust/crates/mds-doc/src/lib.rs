@@ -109,7 +109,7 @@ mod camera_reference;
 mod charset;
 pub use camera::{
     camera_anchors, CameraAnchors, CameraBone, CameraControls, CameraFrame, CameraPoseProvider,
-    CameraPoseRequest, CameraViewPreset,
+    CameraPoseRequest, CameraViewPreset, CenteredCamera,
 };
 pub use charset::{ansi_to_wide, fixed_path, legacy_toon_name};
 mod delete_model;
@@ -980,6 +980,9 @@ pub struct EditState {
     pub(crate) camera_visits: u64,
     /// How often the view of model mode moved to its center again.
     pub(crate) centerings: u64,
+    /// The camera that model mode last took from its keys, with the distance to its center, until
+    /// somebody sets another.
+    pub(crate) centered: Option<CenteredCamera>,
     /// By slot, what [`ModelEdit::identity`] is for a model.
     pub(crate) accessories: BTreeMap<u8, Arc<()>>,
 }
@@ -1552,6 +1555,7 @@ impl Document {
         let models = self.edit.models.iter();
         let rings: Vec<_> = models.map(|e| (e.history.pushed, e.visit)).collect();
         let r = self.apply_inner(cmd, pose);
+        self.forget_centered();
         // An entry holds what the command found. One that loads or deletes a model pushes none.
         if rings.len() == self.edit.models.len() {
             for (e, (pushed, visit)) in self.edit.models.iter_mut().zip(rings) {

@@ -51,7 +51,7 @@ pub struct Beside<'a> {
 }
 
 /// Of the 40,000 characters of an answer.
-const NAMES: usize = 20_000;
+pub const NAMES: usize = 20_000;
 
 impl Beside<'_> {
     pub fn gpu(&self) -> Option<&Gpu> {
@@ -85,23 +85,30 @@ impl Draft<'_, '_, '_> {
 
     /// `names` for the list `at` of the result, as many as the answer has room for.
     pub fn list(&mut self, at: &str, names: Vec<String>) -> Value {
-        let room = &mut self.beside.room;
-        let shown = names.iter().take_while(|name| {
-            let length = size(&json!(name)) + 1;
-            let fits = length <= *room;
-            *room = if fits { *room - length } else { 0 };
-            fits
-        });
-        let shown = shown.count();
-        if shown < names.len() {
-            let message = format!(
-                "{at} は全部で {} 件です。先頭の {shown} 件です",
-                names.len()
-            );
-            self.warn("TRUNCATED", &message, Some(at));
-        }
-        json!(names[..shown])
+        let (list, cut) = fitting(at, names, &mut self.beside.room);
+        self.warnings.extend(cut);
+        list
     }
+}
+
+/// `names` for the list `at` of a result, as many as fit in `room` characters, and a warning when
+/// that is not all.
+fn fitting(at: &str, names: Vec<String>, room: &mut usize) -> (Value, Option<Value>) {
+    let shown = names.iter().take_while(|name| {
+        let length = size(&json!(name)) + 1;
+        let fits = length <= *room;
+        *room = if fits { *room - length } else { 0 };
+        fits
+    });
+    let shown = shown.count();
+    let cut = (shown < names.len()).then(|| {
+        let message = format!(
+            "{at} は全部で {} 件です。先頭の {shown} 件です",
+            names.len()
+        );
+        warning("TRUNCATED", &message, Some(at.into()))
+    });
+    (json!(names[..shown]), cut)
 }
 
 /// The editor, for an operation that is the only one of its edit.
@@ -135,6 +142,14 @@ impl Stage<'_> {
 
     pub fn warn(&mut self, code: &str, message: &str, at: &str) {
         self.warnings.push(warning(code, message, Some(at.into())));
+    }
+
+    /// `names` for the list `at` of the result, as many as `room` holds, which is [`NAMES`] for the
+    /// whole answer.
+    pub fn list(&mut self, at: &str, names: Vec<String>, room: &mut usize) -> Value {
+        let (list, cut) = fitting(at, names, room);
+        self.warnings.extend(cut);
+        list
     }
 
     pub fn refused(&self, refused: Refused) -> Fail {

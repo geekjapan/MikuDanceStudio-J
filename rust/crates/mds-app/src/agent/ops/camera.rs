@@ -201,7 +201,7 @@ fn finish(draft: &mut Draft, shot: Shot, frame: Option<u32>, alone: bool) -> Res
 /// As `camera.get` has it: in model mode the numbers are the view of the person.
 fn is_unregistered(doc: &Document) -> Result<bool, Fail> {
     let now = doc.pmm.timeline.current_frame.max(0) as u32;
-    Ok(doc.pmm.settings.options[0] != 0 && camera::is_unregistered(doc, now)?)
+    Ok(doc.follows_global_keys() && camera::is_unregistered(doc, now)?)
 }
 
 /// Tells of a value that is on screen but not in a picture of the camera.
@@ -483,7 +483,7 @@ impl Step for ViewSet {
         }
         let doc = draft.tx.doc();
         out["view"] = camera::view_value(doc);
-        if camera_mode {
+        if doc.follows_global_keys() {
             out["unregistered"] = is_unregistered(doc)?.into();
         }
         Ok(out)

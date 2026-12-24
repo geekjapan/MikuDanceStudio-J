@@ -331,7 +331,7 @@ fn run(draft: &mut Draft, command: Command, options: KeyOptions) -> Result<(), F
 }
 
 /// Whether the value on screen is not that of the keys at the frame.
-fn is_unregistered(sight: &Sight, line: Line) -> Result<bool, Fail> {
+pub(super) fn is_unregistered(sight: &Sight, line: Line) -> Result<bool, Fail> {
     let (doc, now) = (sight.doc(), sight.frame());
     match (line.track, line.model) {
         (Track::Bone(b), Some(m)) => sight.is_unregistered(m, b as usize),

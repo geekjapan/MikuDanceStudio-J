@@ -7,7 +7,7 @@ use crate::agent::values::{camera_degrees, degrees, real, reals};
 use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::spec::Frame;
-use mds_doc::{CameraControls, Document};
+use mds_doc::{CameraControls, CenteredCamera, Document};
 use mds_scene::frame::Camera;
 use mds_scene::track::{evaluate_camera, CameraMode};
 use serde_json::{json, Value};
@@ -36,8 +36,7 @@ impl Reading for CameraGet {
         let p = &doc.pmm;
         let frame = self.frame.map_or(now, |f| f as u32);
         // In model mode the same numbers are the view of the person at the window.
-        let camera_mode = p.settings.options[0] != 0;
-        let unregistered = camera_mode && is_unregistered(doc, now)?;
+        let unregistered = doc.follows_global_keys() && is_unregistered(doc, now)?;
         Ok(json!({
             "at": at_frame(frame, has_key(&p.camera, frame), value(view, &keyed(doc, frame)?)),
             "current": value(view, &current(doc)),
@@ -105,7 +104,12 @@ pub fn of(c: CameraControls, [parent_model, parent_bone]: [i32; 2]) -> Camera {
 
 /// Whether what is on screen at the frame `now` is not what the keys say.
 pub fn is_unregistered(doc: &Document, now: u32) -> Result<bool, Fail> {
-    Ok(is_other(&current(doc), &keyed(doc, now)?))
+    let (shown, keyed) = (current(doc), keyed(doc, now)?);
+    // Model mode moves the distance to its center, and stays there when the keys change.
+    let as_it_came = |c: CenteredCamera| !is_other(&shown, &of(c.controls, c.parent));
+    Ok(is_other(&shown, &keyed)
+        && !doc.centered_camera().is_some_and(as_it_came)
+        && !doc.centered_by_keys().is_some_and(as_it_came))
 }
 
 /// `CameraValue`.

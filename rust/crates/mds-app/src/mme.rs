@@ -22,7 +22,7 @@ use mds_formats::path::{self, Access};
 use mds_mmert::emm::{self, Assignment, Live};
 use mds_mmert::host::{Frame, Host, OffscreenTarget, Source, Viewport};
 use mds_mmert::scene::{Offscreen, Overrides};
-use mds_mmert::Gpu;
+use mds_mmert::{Gpu, Shaders};
 use mds_physics::PhysicsScene;
 use mds_render::{scene::stage_at, CameraFrame, Stage};
 use mds_shader::vkd3d::Vkd3d;
@@ -167,6 +167,9 @@ pub struct Mme {
     /// The vkd3d-shader library; `None` is [`Vkd3d::load`]'s (`MDS_VKD3D_LIB`, else beside the
     /// executable).
     pub vkd3d: Option<PathBuf>,
+    /// What [`Mme::render`] draws on, with the shaders that it need not compile; `None` is a
+    /// device of its own.
+    device: Option<(Gpu, Shaders)>,
 }
 
 struct Runtime {
@@ -288,7 +291,33 @@ impl Mme {
             failed: Cell::new(false),
             backbuffer: None,
             vkd3d: None,
+            device: None,
         }
+    }
+
+    /// The assignment as it stands, saved or not, for a copy of the scene. The effects load again
+    /// there: one that keeps earlier frames starts anew, and a file that changed is read as it is
+    /// now.
+    pub(crate) fn fork(&self) -> Mme {
+        let mapping = self.mapping();
+        Mme {
+            switches: self.switches,
+            assignments: mapping.assignments,
+            objects: mapping.objects,
+            default: mapping.default.0,
+            default_access: mapping.default.1,
+            offscreen: mapping.offscreen,
+            diagnostic_dir: self.diagnostic_dir.clone(),
+            backbuffer: self.backbuffer,
+            vkd3d: self.vkd3d.clone(),
+            ..Mme::none(&self.dir)
+        }
+    }
+
+    /// [`Mme::render`] draws on `device` from now on, and tells what the effects warn of. It
+    /// takes the shaders that it finds in `known` and adds the others.
+    pub(crate) fn draw_on(&mut self, device: Gpu, known: Shaders) {
+        self.device = Some((device, known));
     }
 
     /// The assignment of `doc` when it was loaded from `pmm` (see the module doc); `None` is a
@@ -809,11 +838,18 @@ impl Mme {
         let (report, errors) = gpu.scoped(|| host.render_in_viewport(gpu, vk, &f, stage, viewport));
         let mut l = self.log.borrow_mut();
         l.extend(report.log);
-        if rt.shared {
+        if rt.shared || self.device.is_some() {
+            let mut warnings = report.warnings;
+            // The window has told of an effect that does not load when it was assigned.
+            if let (Some(_), Some(message)) = (&self.device, &report.dialog) {
+                if !warnings.contains(message) {
+                    warnings.push(message.clone());
+                }
+            }
             queue_warnings(
                 &mut self.warnings.borrow_mut(),
                 &mut rt.last_warnings,
-                report.warnings,
+                warnings,
             );
         }
         if !report.skipped.is_empty() {
@@ -833,10 +869,14 @@ impl Mme {
     ) -> Result<Runtime, String> {
         let gpu = match device {
             Some(gpu) => gpu.clone(),
-            None => Gpu::new()?.ok_or("MME: no wgpu adapter")?,
+            None => match &self.device {
+                Some((gpu, _)) => gpu.clone(),
+                None => Gpu::new()?.ok_or("MME: no wgpu adapter")?,
+            },
         };
         let vk = self.compiler()?;
         let mut host = Host::new(self.backbuffer.unwrap_or((size[0], size[1])));
+        host.shaders = self.device.as_ref().map(|(_, known)| known.clone());
         let mut log = self.log.borrow_mut();
         for (m, file) in doc.pmm.models.iter().zip(&doc.models) {
             let source = match file {

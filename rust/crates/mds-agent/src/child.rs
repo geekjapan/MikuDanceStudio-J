@@ -380,8 +380,9 @@ impl Session {
         let _ = self.lines.send(format!("{call}\n"));
     }
 
-    /// The call gets no answer any more. The child leaves it out if it has not begun.
-    pub(crate) fn cancel(&self, id: &Value) {
+    /// The call gets no answer any more. The child leaves it out if it has not begun, and is ended
+    /// if it goes on with it for longer than `patience`: no other call would have an answer.
+    pub(crate) fn cancel(&self, id: &Value, patience: Duration) {
         let mut state = self.state.lock().unwrap();
         let mut calls = state.waiting.iter_mut();
         let Some((number, call)) = calls.find(|(_, call)| call.id == *id) else {
@@ -391,6 +392,18 @@ impl Session {
             json!({ "jsonrpc": "2.0", "method": CANCEL, "params": { "requestId": number } });
         let _ = self.lines.send(format!("{cancel}\n"));
         let answer = call.answer.take();
+        let (number, waits, child) = (*number, Arc::downgrade(&self.state), self.child.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(patience);
+            let stuck = |state: Arc<Mutex<State>>| {
+                let state = state.lock().unwrap();
+                state.waiting.contains_key(&number)
+            };
+            if waits.upgrade().is_some_and(stuck) {
+                // The thread that waits for the answers tells the callers.
+                let _ = child.lock().unwrap().kill();
+            }
+        });
         // It may be the last of a list, whose answers leave now. That can block.
         drop(state);
         drop(answer);

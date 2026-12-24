@@ -3,11 +3,11 @@
 use super::{
     at_frame, broken_track, differs, has_key, op, project, shared, Fail, Op, Reading, View,
 };
-use crate::agent::sight::Sight;
 use crate::agent::values::{camera_degrees, degrees, real, reals};
 use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::spec::Frame;
+use mds_doc::Document;
 use mds_scene::frame::Camera;
 use mds_scene::track::{evaluate_camera, CameraMode};
 use serde_json::{json, Value};
@@ -38,15 +38,15 @@ impl Reading for CameraGet {
         let controls = doc.camera_controls();
         // In model mode the same numbers are the view of the person at the window.
         let camera_mode = p.settings.options[0] != 0;
-        let unregistered = camera_mode && is_unregistered(view)?;
+        let unregistered = camera_mode && is_unregistered(doc, now)?;
         let offset = match camera_mode {
             true => [0.0; 2],
             false => [p.camera_state[3], p.camera_state[4]],
         };
         let [x, y, z] = controls.rotation;
         Ok(json!({
-            "at": at_frame(frame, has_key(&p.camera, frame), value(view, &keyed(view, frame)?)),
-            "current": value(view, &current(view)),
+            "at": at_frame(frame, has_key(&p.camera, frame), value(view, &keyed(doc, frame)?)),
+            "current": value(view, &current(doc)),
             "unregistered": unregistered,
             "view": {
                 "rotation_deg": camera_degrees([x, y, z]),
@@ -65,28 +65,27 @@ impl Reading for CameraGet {
     }
 }
 
-fn keyed(sight: &Sight, frame: u32) -> Result<Camera, Fail> {
-    let keys = &sight.doc().pmm.camera;
+fn keyed(doc: &Document, frame: u32) -> Result<Camera, Fail> {
+    let keys = &doc.pmm.camera;
     evaluate_camera(keys, f64::from(frame), CameraMode::Seek).ok_or_else(broken_track)
 }
 
-fn current(sight: &Sight) -> Camera {
-    let controls = sight.doc().camera_controls();
-    let parent = &sight.doc().pmm.appearance;
+fn current(doc: &Document) -> Camera {
+    let (c, a) = (doc.camera_controls(), &doc.pmm.appearance);
     Camera {
-        position: controls.target,
-        rotation: controls.rotation,
-        distance: controls.distance,
-        fov: controls.fov_deg,
-        perspective: controls.orthographic.into(),
-        parent_model: parent.camera_parent_model,
-        parent_bone: parent.camera_parent_bone,
+        position: c.target,
+        rotation: c.rotation,
+        distance: c.distance,
+        fov: c.fov_deg,
+        perspective: c.orthographic.into(),
+        parent_model: a.camera_parent_model,
+        parent_bone: a.camera_parent_bone,
     }
 }
 
-/// Whether what is on screen is not what the keys say.
-pub fn is_unregistered(sight: &Sight) -> Result<bool, Fail> {
-    Ok(is_other(&current(sight), &keyed(sight, sight.frame())?))
+/// Whether what is on screen at the frame `now` is not what the keys say.
+pub fn is_unregistered(doc: &Document, now: u32) -> Result<bool, Fail> {
+    Ok(is_other(&current(doc), &keyed(doc, now)?))
 }
 
 /// `CameraValue`.

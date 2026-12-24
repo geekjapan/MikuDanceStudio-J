@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-14 の 13 個、AC-19 の 3 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-19 の 3 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -36,14 +36,18 @@
 - 応答のパスは文字列。UTF-8 でない名前（Linux で開いた Shift_JIS のフォルダーなど）は、読めない所を `�` で示す。その文字列を引数にしても開けないので、`--project` とカレントフォルダーで渡す。
 - PMM のモデルが許可フォルダーの外にあると、場面は開かず、`PATH_DENIED` の `detail` にそのパスを返す。許可フォルダーの中にモデルがないだけなら `FILE` で、`detail` は PMM に書かれた名前になる。古い版（0001）の PMM は最初に読めないモデルで解析が止まるので、`detail` もその 1 件だけになる。
 - `read` の応答は `base` を返す。`edit` に渡すと、その時点まで読んだものとして競合を調べる。別の画面の `base` は `CONFLICT` になる。省くと、接続した時点と、その後の自分の編集までを読んだものとする。`read` をしただけでは進まないので、人の変更を読んだ後の編集には、その応答の `base` を渡す。
-- `edit` の応答は `{ok, applied, revision, base, results:[…]}`。`dry_run:true` では `applied` が false で、`results` は実行したときと同じ形になり、場面、版、番号は変わらない。`preview` は AC-13 までは `BAD_ARGS`。
-- `export` の応答は `{ok, applied, base, results:[…]}`。全操作の出力先を、書く前に調べる。置き換えたファイルがあれば、その結果に前の内容の場所 `backups:[str]` が付く。書き始めた後に 1 つが失敗するか異常終了すると `ok:false` と `errors` に、書き終えた分の `results` と `applied:true` を添える。
-- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。
+- `edit` の応答は `{ok, applied, revision, base, results:[…]}`。`dry_run:true` では `applied` が false で、`results` は実行したときと同じ形になり、場面、版、番号は変わらない。`preview` を渡すと、編集の後の試写が `preview` に付き、値は `render` の応答と同じ。描けなければ、編集は成功のまま `preview:null` と、理由の `preview_error` を返す。`dry_run:true` と一緒に渡すと `BAD_ARGS`。
+- `render` の応答は `{ok, base, frames:[Frame], size:[int,int], tile:[int,int], columns:int, camera:ShotCamera, physics:live|from_start|preroll|settled|none, effects:bool, warnings:[Warning], from?:Frame, located?:[{frame, model, bone, place:inside|outside|behind, at?:[num,num]}], blocked?:[str]}` と画像 1 枚。フレームを番号の順に左上から並べ、番号を焼き込んだ JPEG（250,000 バイトまで。超える絵は縮める）で、`size` は全体、`tile` は 1 フレーム分の大きさ。引数の `size` は 1 フレームの長辺で、枚数が多ければ全体の幅が 1,536 px に収まるよう縮める。`at` は一覧の画像の中の画素で、カメラの後ろのボーンには付かない。`located` は、応答が 40,000 文字に収まる所で切る。
+- 再生中の場面は描かない。`render` は `PLAYING`、`edit` の試写は `preview_error` が `PLAYING` になる。
+- 描き終わるまで 20 秒を超えそうなら、描き始めてから `LIMIT` で断り、今の指定で短くなる直し方を返す（仕事にして返せるのは AC-20 から）。最初の 1 枚と、効果をコンパイルした絵の時間は数えない。`settled`、`none`、`preroll` で別々に計算するフレームでも、2 枚目からは効果の読込みも描く時間も数える。コンパイルの結果は、同じ内容なら次の呼出しでも使い回す。`edit` の試写だけは、10 秒を超えそうなら `preroll` に切り替える。
+- `export` の応答は `{ok, applied, base, results:[…]}`。全操作の出力先を、中身を作る前に調べる。絵を作る操作が前にあっても、後の操作の `OVERWRITE_DENIED` はすぐ返る。全部作り終えてから書き始める。その前に取り消すと、今の操作が終わった所で、何も書かずに止まる。置き換えたファイルがあれば、その結果に前の内容の場所 `backups:[str]` が付く。書き始めた後に 1 つが失敗するか異常終了すると `ok:false` と `errors` に、書き終えた分の `results` と `applied:true` を添える。
+- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。`render.size` の `TOO_LARGE` は、書出しの上限の 8,192 px を超えたこと。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。
 - キーの操作の警告は、`CURRENT_NOT_TRACK`（登録した場面の値が、系列に従っていない視点やほかのフレームの値かもしれない）、`NOT_MOVABLE`（画面では移動できないボーンに 0 以外の position を入れた）、`OUT_OF_SLIDER`（表情に 0〜1 の外の値を入れた）。`tracks` と `skipped` が 20 件を超えると `TRUNCATED` で全部の件数を返す。どれも書込みは済んでいる。
-- `edit` で範囲外のために読まなかったファイルも、`read` と同じく、その操作の結果の `blocked` に入る。`model.load` は、ないときも空の配列を返す。
+- 絵の警告は、`UNREGISTERED`（現在フレームに未登録の値がある。キーの値で描く照明、アクセサリ、セルフ影は、写っていないものの名前を挙げる）、`FRAME_BEFORE`（フレーム 15,363 から先で、照明、アクセサリ、セルフ影が 1 つ前のフレームの値になった。録画も同じ絵になる）、`SHRUNK`（250,000 バイトに収まるよう縮めた。`size` と `tile` は縮めた後の値）、`TRUNCATED`（`located` を途中で切った）、`PREROLL`（直前の 300 フレームだけ進めた）、`FRAMES_SKIPPED`（前の絵を使う効果のために途中を描くことを省いた）、`NO_EFFECTS`（この環境では効果を使えず、なしで描いた）、`EFFECT`（効果が出した警告か、効果を読めなかった理由。読めなければ、その効果なしで描く）。`PREROLL`、`FRAMES_SKIPPED`、`NO_EFFECTS` は試写だけで、`render` と `image.save` は省かず、効果を使えなければ `NO_EFFECTS` のエラーにする。
+- `edit` で範囲外のために読まなかったファイルも、`read` と同じく、その操作の結果の `blocked` に入る。`image.save` が描くときに読もうとした効果のファイルも同じ。`model.load` は、ないときも空の配列を返す。
 - 素材のパスは PMM にそのまま入る。Shift_JIS で 255 バイトを超えるモデル、アクセサリ、背景、音声のパスは、切らずに `BAD_ARGS`。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
-- 現在フレームに未登録の値があるとき、そのフレームは移動せずに `settled` で描き、応答に書く。
+- 現在フレームに未登録の値があるとき、そのフレームだけは移動せずに `settled` で描き、応答に書く。一緒に頼んだほかのフレームは指定どおりに描き、未登録の値は写らない。
 
 ## まとめて実行する `run`
 
@@ -57,7 +61,7 @@ CLI の `--agent run` だけが受ける。`--project` を開き、上から順�
 ```
 
 - 使える動詞は `read`、`edit`、`render`、`export`。`export` が仕事を返したら、終わるまで待つ。
-- 1 段ごとに、結果の JSON を標準出力へ 1 行で書く。画像は `--out <dir>` に書き、その場所を返す。
+- 1 段ごとに、結果の JSON を標準出力へ 1 行で書く。画像は `--out <dir>` に `render-1.jpg`、`edit-1.jpg` のような、まだない名前で書き、`images:[{mime_type, path}]` でその場所を返す。省くと JSON の中に base64 で入る。`--agent render` と `--agent export` も同じ。
 - 失敗した段で止まり、以降を実行しない。終了コードは、失敗した段のもの。書き終えたファイルは残る。
 
 `job` の注記: ops の要素ではなく動詞。同時に動く仕事は 1 件なので、job の省略時は最後の仕事。result は元の操作の返り値。cancel:true は止めて一時ファイルを消す。keep_partial:true を一緒に渡すと、書けた所までを閉じて公開する。GUI の Esc(Editor::stop_recording、mds-app/src/editor.rs:939)は途中までの再生できる AVI を残すので、同じ結果はこの引数で得る。keep_partial は video.record の仕事だけ、cancel なしで渡すと BAD_ARGS。終わった仕事を取り消しても state は変わらない。wait_s は Codex の 60 秒の制限より短くしてある。
@@ -250,7 +254,7 @@ render.size(width?:int[1..65535], height?:int[1..65535])
 → {changed:bool, render_size:[int,int]}
 ```
 
-注記: Command::SetRenderSize(mds-doc/src/lib.rs:2203)。GUI は GPU の最大テクスチャを超える値だけを拒否し、0 と負数を通す。ここでは 1 以上を必須にし、GPU があればその上限も LIMIT で検査する。PMM に入る。取消履歴には積まれないが history.restore で戻る。書出しは 1 辺 8,192 px までなので、超える値は警告する。一時的に別の大きさで書き出すだけなら image.save / video.record の size を使う。
+注記: Command::SetRenderSize(mds-doc/src/lib.rs:2203)。GUI は GPU の最大テクスチャを超える値だけを拒否し、0 と負数を通す。ここでは 1 以上を必須にし、GPU があればその上限も LIMIT で検査する。幅と高さのどちらか 1 つは必ず渡す。省いたほうは変わらない。PMM に入る。取消履歴には積まれないが history.restore で戻る。書出しは 1 辺 8,192 px までなので、超える値は警告する。一時的に別の大きさで書き出すだけなら image.save / video.record の size を使う。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1661,10 +1665,10 @@ mocap.stop(discard?:bool=false)
 
 ```
 image.save(path:WritePath, frame?:Frame, size?:Size, camera?:ShotCamera=track, effects?:bool=true, physics?:from_start|preroll|settled|none=from_start, from?:Frame=0, allow_missing?:bool=false, overwrite?:bool=false)
-→ {written:[WritePath], format:bmp|jpg|png|dds|dib|pfm|hdr, size:[int,int], frame:Frame, camera:str, physics:live|from_start|preroll|settled|none, effects:bool, missing_files:[str]}
+→ {written:[WritePath], format:bmp|jpg|png|dds|dib|pfm|hdr, size:[int,int], frame:Frame, camera:str, physics:live|from_start|preroll|settled|none, effects:bool, missing_files:[str], warnings:[Warning]}
 ```
 
-注記: 形式は最後の拡張子で決め、bmp jpg png dds dib pfm hdr(mds-render/src/still.rs:4)。jpeg は不可。罠: 現行の判定はパス全体から .bmp .jpg .png の順に部分文字列を探すので、フォルダー名に .png があると形式が変わる。エージェント経路では拡張子だけを見る。size の省略は render.size。frame を省くと今の姿勢と今の揺れをそのまま描き、未登録の変更も写る(GUI と同じ。読込み直後に予約済みの静定だけは先に済ませる)。このとき physics は渡せない。frame を渡すと写しの上でそのフレームへ移り、physics の省略は "from_start" で、render と同じ絵になる。from は物理と効果を計算し始めるフレーム。画面は動かない。描画は 8 倍の標本、JPEG の品質は 95 で固定、PNG は背景が透明。GUI のメニュー 276 は MME を適用しない(ui/file.rs:733 が render_frame_with を直接呼ぶ)。録画は適用するため、ここでは録画に合わせて effects:true を既定にし、GUI と同じ絵は effects:false で得る。camera は照明の出どころも決める。"live" は画面の視点と画面の照明で GUI と同じ絵、ほかは照明もキーに従う。GUI はモデルモードでは編集中の視点をそのまま写すが、画面の状態に依存しないよう既定を "track" にした。effects:true は割り当てた MME を描くが、effect.set で切ってあれば描かない。display.set の画面だけの項目は反映しない。GPU がなければ NO_GPU。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
+注記: 形式は最後の拡張子で決め、bmp jpg png dds dib pfm hdr(mds-render/src/still.rs:4)。jpeg は不可。罠: 現行の判定はパス全体から .bmp .jpg .png の順に部分文字列を探すので、フォルダー名に .png があると形式が変わる。エージェント経路では拡張子だけを見る。size の省略は render.size。frame を省くと今の姿勢と今の揺れをそのまま描き、未登録の変更も写る(GUI と同じ。読込み直後に予約済みの静定だけは先に済ませる)。このとき physics と from は渡せない。frame を渡すと写しの上でそのフレームへ移り、physics の省略は "from_start" で、render と同じ絵になる。from は物理と効果を計算し始めるフレーム。画面は動かない。描画は 8 倍の標本、JPEG の品質は 95 で固定、PNG は背景が透明。GUI のメニュー 276 は MME を適用しない(ui/file.rs:733 が render_frame_with を直接呼ぶ)。録画は適用するため、ここでは録画に合わせて effects:true を既定にし、GUI と同じ絵は effects:false で得る。camera は照明の出どころも決める。"live" は画面の視点と画面の照明で GUI と同じ絵、ほかは照明もキーに従う。GUI はモデルモードでは編集中の視点をそのまま写すが、画面の状態に依存しないよう既定を "track" にした。effects:true は割り当てた MME を描くが、effect.set で切ってあれば描かない。display.set の画面だけの項目は反映しない。GPU がなければ NO_GPU。見つからない素材があれば FILE で断り、allow_missing:true でそのまま描いて missing_files に返す。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
 
 | GUI の行 | 引数 |
 |---|---|

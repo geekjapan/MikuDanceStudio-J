@@ -318,7 +318,7 @@ fn is_unregistered(sight: &Sight, line: Line) -> Result<bool, Fail> {
         (Track::Morph(n), Some(m)) if lines::is_base(sight, m, n as usize) => Ok(false),
         (Track::Morph(n), Some(m)) => sight.is_morph_unregistered(m, n as usize),
         (Track::Display, Some(m)) => sight.is_display_unregistered(m),
-        (Track::Global(GlobalTrack::Camera), _) => camera::is_unregistered(sight),
+        (Track::Global(GlobalTrack::Camera), _) => camera::is_unregistered(doc, now),
         (Track::Global(GlobalTrack::Light), _) => scene::is_light_unregistered(&doc.pmm, now),
         (Track::Global(GlobalTrack::SelfShadow), _) => scene::is_shadow_unregistered(doc, now),
         (Track::Global(GlobalTrack::Gravity), _) => physics::is_gravity_unregistered(&doc.pmm, now),

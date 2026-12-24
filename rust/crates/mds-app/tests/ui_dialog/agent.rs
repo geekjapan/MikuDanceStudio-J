@@ -1607,3 +1607,31 @@ fn keys_in_one_edit_are_those_registered_one_after_the_other() {
         );
     }
 }
+
+/// Menus 212 and 276: the size that the window records at, and a picture of what it shows.
+#[test]
+fn a_picture_is_that_of_the_window() {
+    for person in PERSONS {
+        let project = copies(&SWING);
+        let (mut rig, mut session) = twins(&project.0.join("swing600.pmm"), person);
+        // The form of menu 212 needs the main window, and applies the same command.
+        rig.fill("dlg:IDD_SCREEN_SIZE", &["320", "240"]);
+        rig.ok().unwrap();
+        let size = json!({ "op": "render.size", "width": 320, "height": 240 });
+        done(&mut session, Verb::Edit, size);
+        same(&mut rig, &session, "render.size");
+
+        for format in ["png", "bmp", "jpg"] {
+            let [window, agent] =
+                ["window", "agent"].map(|who| project.0.join(format!("{who}.{format}")));
+            file::answer(Some(window.clone()));
+            rig.run("menu:276").unwrap();
+            let save = json!({ "op": "image.save", "path": agent, "camera": "live",
+                "effects": false, "allow_missing": true });
+            done(&mut session, Verb::Export, save);
+            let [window, agent] = [window, agent].map(|path| fs::read(path).unwrap());
+            assert!(window == agent, "{person:?}: {format}");
+        }
+        same(&mut rig, &session, "image.save");
+    }
+}

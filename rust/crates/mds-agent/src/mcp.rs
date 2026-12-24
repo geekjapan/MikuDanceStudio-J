@@ -11,6 +11,7 @@ use crate::rpc::{messages, Message, Out, Reply, Verb, BAD_PARAMS, CANCEL, NO_MET
 use crate::spec;
 use serde_json::{json, Map, Value};
 use std::process::Command;
+use std::time::Duration;
 
 /// The first one has no `initialize`.
 const VERSIONS: [&str; 4] = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"];
@@ -99,14 +100,16 @@ pub fn tools(catalog: Catalog) -> Value {
 ///
 /// `session` makes the command of a child that calls [`listen`](crate::rpc::listen) with
 /// [`answers`](crate::child::answers) and [`GRACE`](crate::rpc::GRACE). It gets `true` when it
-/// replaces a child that was lost; such a child starts without a project.
-pub fn serve(catalog: Catalog, session: impl Fn(bool) -> Command) {
+/// replaces a child that was lost; such a child starts without a project. A child that goes on
+/// with a cancelled call for longer than `patience` is ended, and its unsaved edits with it.
+pub fn serve(catalog: Catalog, patience: Duration, session: impl Fn(bool) -> Command) {
     let log = Log::new();
     let mut server = Server {
         tools: tools(catalog),
         // A start that fails is a session that ended. The next `project.open` tells why.
         session: Session::start(session(false), &log, true).ok(),
         command: session,
+        patience,
         log,
     };
     messages(std::io::stdin(), Out::new(std::io::stdout()), |m| {
@@ -120,6 +123,7 @@ pub fn serve(catalog: Catalog, session: impl Fn(bool) -> Command) {
 struct Server<F> {
     tools: Value,
     command: F,
+    patience: Duration,
     session: Option<Session>,
     log: Log,
 }
@@ -128,7 +132,7 @@ impl<F: Fn(bool) -> Command> Server<F> {
         let Some(reply) = m.reply.take() else {
             let id = m.params.get("requestId").filter(|_| m.method == CANCEL);
             if let (Some(id), Some(session)) = (id, &self.session) {
-                session.cancel(id);
+                session.cancel(id, self.patience);
             }
             return;
         };

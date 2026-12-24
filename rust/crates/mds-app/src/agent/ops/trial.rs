@@ -1,7 +1,7 @@
 //! Operations for the tests of what runs them: a step that works, one that fails, one that panics
 //! and one that leaves nothing, and an export that works or panics.
 
-use super::super::export::{Output, Plan};
+use super::super::export::{Made, Output, Plan};
 use super::super::handles::fail;
 use super::{export, step, Draft, Export, Fail, Op, Step};
 use mds_agent::args;
@@ -17,6 +17,7 @@ pub(super) const OPS: &[Op] = &[
     step::<Fails>(),
     step::<Panics>(),
     step::<Loose>(),
+    step::<Bow>(),
     export::<Write>(),
 ];
 
@@ -35,10 +36,17 @@ args! {
     pub struct Panics {}
     /// 登録しない値を変える
     pub struct Loose {}
+    /// 画面上の姿勢を変える
+    pub struct Bow {
+        /// モデル
+        model: Option<Model>,
+    }
     /// ファイルを書く
     pub struct Write {
         /// 書くファイル
         path: WritePath,
+        /// 中身を作る前にこのファイルがあれば失敗し、なければ作る
+        makes: Option<WritePath>,
         /// 書く途中で異常終了する
         panics: bool = false,
     }
@@ -97,6 +105,25 @@ impl Step for Loose {
     }
 }
 
+impl Step for Bow {
+    const NAME: &'static str = "trial.bow";
+    const RETURNS: &'static str = "{}";
+    fn step(self, draft: &mut Draft) -> Result<Value, Fail> {
+        let model = draft.handles.find_model(draft.tx.doc(), &self.model)?;
+        let slot = draft.tx.doc().pmm.models[model].slot;
+        let here = draft.tx.here(Some(Target::Model(slot)));
+        here.map_err(failed)?;
+        apply(draft, Command::SelectBones(vec![1]))?;
+        let bent = Command::SetBonePose {
+            bone: 1,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.6, 0.8],
+        };
+        apply(draft, bent)?;
+        Ok(json!({}))
+    }
+}
+
 impl Export for Write {
     const NAME: &'static str = "trial.write";
     const RETURNS: &'static str = "{}";
@@ -105,11 +132,19 @@ impl Export for Write {
             files: vec![self.path.0.into()],
             overwrite: false,
             project: None,
-            write: Box::new(move |_, pending| {
-                assert!(!self.panics, "on purpose");
-                pending.write(0, |_| Ok(())).map_err(|e| e.to_string())
+            make: Box::new(move |_| {
+                if let Some(mark) = &self.makes {
+                    let made = std::fs::File::create_new(&mark.0);
+                    made.map_err(|e| failed(e.to_string()))?;
+                }
+                Ok(Made {
+                    write: Box::new(move |_, pending| {
+                        assert!(!self.panics, "on purpose");
+                        pending.write(0, |_| Ok(())).map_err(|e| e.to_string())
+                    }),
+                    result: json!({}),
+                })
             }),
-            result: json!({}),
         })
     }
 }

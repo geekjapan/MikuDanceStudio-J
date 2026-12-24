@@ -7,6 +7,7 @@
 //!   read through.
 //! * [`ops`](mod@ops): the operations that edit the scene or write files, one file for each family.
 //! * [`edit`] and [`export`]: how a request runs them, whole or not at all.
+//! * [`render`]: the pictures of the scene, which are drawn from copies of it.
 //! * [`open`]: how a PMM opens whose models are not all there.
 //! * [`grants`]: the folders and files that the operations may read and write.
 //! * [`handles`]: `m1`, `a1` and the names of bones and morphs, as a caller writes them.
@@ -25,6 +26,7 @@ mod lines;
 mod open;
 mod ops;
 mod read;
+mod render;
 mod session;
 mod sight;
 mod values;
@@ -106,6 +108,16 @@ pub const EXAMPLES: &[(Verb, &str, &str)] = &[
         Verb::Edit,
         "新しい場面にする",
         r#"{"ops":[{"op":"project.new"}]}"#,
+    ),
+    (
+        Verb::Edit,
+        "変えて、2 つのフレームの試写を見る",
+        r#"{"ops":[{"op":"render.size","width":1920,"height":1080}],"preview":{"frames":[0,30]}}"#,
+    ),
+    (
+        Verb::Render,
+        "正面から見て、頭の位置も調べる",
+        r##"{"frames":[0],"camera":"front","locate":[{"model":"m1","bone":"#0"}]}"##,
     ),
     (
         Verb::Help,

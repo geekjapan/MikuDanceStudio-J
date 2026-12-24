@@ -337,6 +337,59 @@ type ShaderCache = HashMap<
     Result<std::sync::Arc<Shader>, String>,
 >;
 
+/// The shaders of the effects that a host has loaded, for the next one that loads them. They are
+/// kept under the text of the effect with its includes, so a file that changed is compiled anew,
+/// and belong to no device. What does not compile is not in it.
+#[derive(Clone, Default)]
+pub struct Shaders(std::sync::Arc<std::sync::Mutex<Known>>);
+
+#[derive(Default)]
+struct Known {
+    effects: HashMap<String, Compiled>,
+    added: usize,
+}
+
+struct Compiled {
+    shaders: ShaderCache,
+    /// Since the last [`Shaders::sweep`].
+    used: bool,
+}
+
+impl Shaders {
+    /// Forgets the effects that nobody has loaded since the last sweep.
+    pub fn sweep(&self) {
+        let mut known = self.0.lock().unwrap();
+        let effects = &mut known.effects;
+        effects.retain(|_, one| std::mem::take(&mut one.used));
+    }
+
+    /// How often an effect was loaded that was not known.
+    pub fn added(&self) -> usize {
+        self.0.lock().unwrap().added
+    }
+
+    fn of(&self, text: &str) -> ShaderCache {
+        let mut known = self.0.lock().unwrap();
+        let one = known.effects.get_mut(text);
+        one.map_or_else(ShaderCache::new, |one| {
+            one.used = true;
+            one.shaders.clone()
+        })
+    }
+
+    fn keep(&self, text: &str, mut shaders: ShaderCache) {
+        shaders.retain(|_, shader| shader.is_ok());
+        let one = Compiled {
+            shaders,
+            used: true,
+        };
+        let mut known = self.0.lock().unwrap();
+        if known.effects.insert(text.to_owned(), one).is_none() {
+            known.added += 1;
+        }
+    }
+}
+
 /// One `ANIMATEDTEXTURE` (`MmeAnimeRegisterParsed`): the decoded file and its texture.
 pub struct AnimeTexture {
     pub param: usize,
@@ -564,7 +617,7 @@ impl Effect {
         root: &std::path::Path,
         backbuffer: (u32, u32),
     ) -> Result<Effect, LoadError> {
-        Self::load_reporting(gpu, vk, path, root, backbuffer, &mut |_| {})
+        Self::load_reporting(gpu, vk, path, root, backbuffer, None, &mut |_| {})
     }
 
     pub(crate) fn load_reporting(
@@ -573,6 +626,7 @@ impl Effect {
         path: &std::path::Path,
         root: &std::path::Path,
         backbuffer: (u32, u32),
+        known: Option<&Shaders>,
         notify: &mut dyn FnMut(String),
     ) -> Result<Effect, LoadError> {
         let (fx, sas) = Self::source(path, root, backbuffer, notify)?;
@@ -615,7 +669,9 @@ impl Effect {
             placeholders: HashMap::new(),
         };
         e.load_animes(gpu);
-        let mut cache = ShaderCache::new();
+        let mut cache = known.map_or_else(ShaderCache::new, |known| {
+            known.of(&e.fx.preprocessed().text)
+        });
         let mut hlsl_error = None;
         for t in 0..e.sas.techniques.len() {
             let passes = (0..e.sas.techniques[t].passes.len())
@@ -624,6 +680,9 @@ impl Effect {
             e.programs.push(passes);
         }
         e.hlsl_error = hlsl_error;
+        if let Some(known) = known {
+            known.keep(&e.fx.preprocessed().text, cache);
+        }
         Ok(e)
     }
 
@@ -2201,4 +2260,55 @@ fn skip_loop(cmds: &[Cmd], at: usize) -> usize {
         }
     }
     cmds.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn an_effect_that_is_known_is_not_compiled_again() {
+        let (Some(gpu), Ok(vk)) = (Gpu::new().unwrap(), mds_shader::vkd3d::Vkd3d::load()) else {
+            eprintln!("SKIP: no wgpu adapter or no vkd3d-shader (a skip is not a pass)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("mds-mmert-known-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, tint) = (dir.join("a.fx"), dir.join("tint.fxsub"));
+        let source = include_str!("../tests/data/draw.fx").replace("float4(1, 0, 0, 1)", "TINT");
+        std::fs::write(&file, format!("#include \"tint.fxsub\"\n{source}")).unwrap();
+        std::fs::write(&tint, "#define TINT float4(1, 0, 0, 1)\n").unwrap();
+
+        let known = Shaders::default();
+        let load = |known| {
+            let e = Effect::load_reporting(&gpu, &vk, &file, &dir, (64, 64), known, &mut |_| {});
+            let e = e.unwrap();
+            let program = e.programs[0][0].as_ref().unwrap();
+            [&program.vs, &program.ps].map(Arc::clone)
+        };
+        let first = load(Some(&known));
+        let same = |other: &[Arc<Shader>; 2]| {
+            let pairs = first.iter().zip(other);
+            pairs.map(|(a, b)| Arc::ptr_eq(a, b)).collect::<Vec<_>>()
+        };
+        assert_eq!(same(&load(Some(&known))), [true, true]);
+        assert_eq!(same(&load(None)), [false, false]);
+        assert_eq!(known.added(), 1);
+        // One sweep keeps what was loaded before it.
+        known.sweep();
+        assert_eq!(same(&load(Some(&known))), [true, true]);
+
+        std::fs::write(&tint, "#define TINT float4(0, 0, 1, 1)\n").unwrap();
+        let changed = load(Some(&known));
+        assert_eq!(same(&changed), [false, false]);
+        assert_ne!(changed[1].wgsl, first[1].wgsl);
+        assert_eq!(known.added(), 2);
+        std::fs::write(&tint, "#define TINT float4(1, 0, 0, 1)\n").unwrap();
+        for _ in 0..2 {
+            known.sweep();
+        }
+        assert_eq!(same(&load(Some(&known))), [false, false]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

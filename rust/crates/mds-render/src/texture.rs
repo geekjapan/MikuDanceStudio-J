@@ -53,7 +53,7 @@ impl Image {
 
     /// The image stretched to `width` x `height`, each output texel a linear blend of the two
     /// nearest source texels along each axis (texel centers aligned, the edges clamped).
-    pub(crate) fn resized(&self, width: u32, height: u32) -> Image {
+    pub fn resized(&self, width: u32, height: u32) -> Image {
         // Per output index: the two source indices and the weight of the second.
         let taps = |n: u32, m: u32| -> Vec<(usize, usize, f32)> {
             (0..n)

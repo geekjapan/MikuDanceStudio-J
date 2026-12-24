@@ -236,6 +236,48 @@ fn a_loss_that_only_a_cancelled_call_met_is_still_told() {
     assert_eq!(c.call("mmd_edit", open())["ok"], true);
 }
 
+/// Only a call that nobody waits for any more ends the session, however long another takes.
+#[test]
+fn a_session_that_goes_on_with_a_cancelled_call_is_ended() {
+    let mut c = Client::start(&["mcp", "--patience-ms", "700"], Stdio::piped());
+    let sleep = |ms: u64| step(json!({ "op": "test.sleep", "ms": ms }));
+    let edit = json!({ "op": "keys.set" });
+    let pid = c.call("mmd_edit", step(edit))["pid"].clone();
+    // Slow, with a cancelled call behind it that never begins.
+    c.send_call("slow", "mmd_edit", sleep(2_000));
+    c.send_call("behind", "mmd_edit", sleep(60_000));
+    c.cancel("behind");
+    assert_eq!(said(&c.receive()["result"])["ok"], true);
+    // Cancelled, and over in time.
+    c.send_call("quick", "mmd_edit", sleep(300));
+    std::thread::sleep(Duration::from_millis(100));
+    c.cancel("quick");
+    std::thread::sleep(Duration::from_secs(1));
+    let after = c.call("mmd_read", json!({}));
+    assert_eq!((&after["pid"], &after["edits"]), (&pid, &json!(1)));
+
+    // One that would go on for longer, but stops where it can.
+    let naps = vec![json!({ "op": "test.sleep", "ms": 300 }); 20];
+    c.send_call("long", "mmd_export", json!({ "ops": naps }));
+    std::thread::sleep(Duration::from_millis(100));
+    c.cancel("long");
+    std::thread::sleep(Duration::from_secs(1));
+    let after = c.call("mmd_read", json!({}));
+    assert_eq!((&after["pid"], &after["edits"]), (&pid, &json!(1)));
+
+    c.send_call("stuck", "mmd_edit", sleep(60_000));
+    c.wait_for_print("asleep");
+    c.cancel("stuck");
+    let begun = Instant::now();
+    assert_eq!(code(&c.call("mmd_read", json!({}))), "SESSION_LOST");
+    let took = begun.elapsed();
+    assert!(took > Duration::from_millis(500), "{took:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    ends_within(&pid, Duration::from_secs(5));
+    let new = step(json!({ "op": "project.new" }));
+    assert_eq!(c.call("mmd_edit", new)["ok"], true);
+}
+
 #[test]
 fn a_program_that_the_session_started_does_not_hide_its_end() {
     let mut c = Client::start(&["mcp"], Stdio::null());

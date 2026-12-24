@@ -12,6 +12,19 @@ pub fn format_from_path(path: &std::path::Path) -> Option<&'static str> {
         .find(|ext| name.contains(&format!(".{ext}")))
 }
 
+/// 上から順の RGBA 画素を、品質 1〜100 の JPEG にする。
+pub fn jpeg(width: u32, height: u32, rgba: &[u8], quality: u8) -> Result<Vec<u8>, String> {
+    let rgb: Vec<u8> = rgba
+        .chunks_exact(4)
+        .flat_map(|p| p[..3].iter().copied())
+        .collect();
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, quality)
+        .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// A8R8G8B8 バックバッファに相当する上から順の RGBA 画素を保存用に変換する。
 pub fn encode(
     path: &std::path::Path,
@@ -46,15 +59,7 @@ pub fn encode(
             }
             out.extend([0, 0]);
         }
-        "jpg" => {
-            let rgb: Vec<u8> = rgba
-                .chunks_exact(4)
-                .flat_map(|p| p[..3].iter().copied())
-                .collect();
-            JpegEncoder::new_with_quality(&mut out, 95)
-                .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
-                .map_err(|e| e.to_string())?;
-        }
+        "jpg" => return jpeg(width, height, rgba, 95),
         "png" => return Ok(crate::encode_png(width, height, rgba)),
         "dds" => {
             out.extend_from_slice(b"DDS ");

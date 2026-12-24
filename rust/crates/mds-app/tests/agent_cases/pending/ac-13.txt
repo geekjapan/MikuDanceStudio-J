@@ -1,2 +1,0 @@
-render.size
-image.save

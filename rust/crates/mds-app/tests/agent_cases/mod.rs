@@ -5,6 +5,7 @@ pub mod ac10;
 mod ac10_values;
 pub mod ac11;
 pub mod ac12;
+pub mod ac13;
 pub mod ac14;
 pub mod ac19;
 pub mod commands;
@@ -20,6 +21,7 @@ pub fn cases() -> impl Iterator<Item = &'static Case> {
         ac10::CASES,
         ac11::CASES,
         ac12::CASES,
+        ac13::CASES,
         ac14::CASES,
         ac19::CASES,
     ]
@@ -32,6 +34,7 @@ pub fn elsewhere() -> impl Iterator<Item = &'static Elsewhere> {
         ac10::ELSEWHERE,
         ac11::ELSEWHERE,
         ac12::ELSEWHERE,
+        ac13::ELSEWHERE,
         ac14::ELSEWHERE,
         ac19::ELSEWHERE,
     ]

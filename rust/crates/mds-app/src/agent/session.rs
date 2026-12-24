@@ -5,14 +5,15 @@ use super::export::{self, Plan};
 use super::grants::{Grants, Writing};
 use super::handles::{fail, Handles};
 use super::open;
-use super::read::{hash, size, Gpu, Opened, Source, View, ROOM};
+use super::read::{gpu, hash, size, Gpu, Opened, Source, View, ROOM};
+use super::render::{self, Studio};
 use super::{ops, values, Fail, Op, Prepared, When};
 use crate::editor::Editor;
 use crate::revision::{Conn, Revisions};
 use crate::transact;
 use mds_agent::args::{self, Types};
 use mds_agent::error::{At, Code, Errors, OpError, Retry};
-use mds_agent::rpc::Verb;
+use mds_agent::rpc::{Cancelled, Verb};
 use mds_agent::spec::{self, Step};
 use mds_doc::Command;
 use mds_formats::path::Access;
@@ -28,6 +29,7 @@ pub struct Session {
     /// Why there is none: it could not be made, or the session has ended.
     scene: Result<Scene, Fail>,
     gpu: OnceCell<Option<Gpu>>,
+    studio: Studio,
 }
 
 struct Scene {
@@ -89,6 +91,7 @@ impl Session {
         Session {
             scene,
             gpu: OnceCell::new(),
+            studio: Studio::default(),
         }
     }
 
@@ -106,18 +109,32 @@ impl Session {
 
     /// Answers `verb` with `{"ok":true,…}` or with the errors.
     pub fn call(&mut self, verb: Verb, params: &Value) -> Value {
+        let answer = self.call_until(verb, params, &Cancelled::default());
+        answer.expect("nobody cancels it")
+    }
+
+    /// [`Session::call`] for a caller who can cancel it: then an export that has not written
+    /// anything yet stops, without an answer. The other verbs go on to their end.
+    pub fn call_until(
+        &mut self,
+        verb: Verb,
+        params: &Value,
+        cancelled: &Cancelled,
+    ) -> Option<Value> {
         let answer = guarded(|| match verb {
-            Verb::Read => self.read(params),
-            Verb::Edit => self.edit(params),
-            Verb::Export => self.export(params),
-            Verb::Help => help(params, ROOM),
+            Verb::Read => self.read(params).map(Some),
+            Verb::Edit => self.edit(params).map(Some),
+            Verb::Render => self.render(params).map(Some),
+            Verb::Export => self.export(params, cancelled),
+            Verb::Help => help(params, ROOM).map(Some),
             _ => {
-                let message = "この動詞はまだ使えません。使えるのは read、edit、export、help です";
+                let message =
+                    "この動詞はまだ使えません。使えるのは read、edit、render、export、help です";
                 Err(only(fail(Code::BadArgs, "", message)))
             }
         });
         let answer = answer.unwrap_or_else(|e| Err(only(e)));
-        answer.unwrap_or_else(|errors| errors.to_json())
+        answer.unwrap_or_else(|errors| Some(errors.to_json()))
     }
 
     fn read(&mut self, params: &Value) -> Result<Value, Errors> {
@@ -164,9 +181,10 @@ impl Session {
     fn edit(&mut self, params: &Value) -> Result<Value, Errors> {
         let mut errors = Errors::default();
         let edit = args::read::<spec::Edit>("edit", params, &At::Root, &mut errors);
-        if edit.as_ref().is_some_and(|edit| edit.preview.is_some()) {
+        if (edit.as_ref()).is_some_and(|edit| edit.dry_run && edit.preview.is_some()) {
             errors.add(&At::Key(&At::Root, "preview"), || {
-                OpError::new(Code::BadArgs, "試写はまだ使えません。preview を省きます")
+                let message = "dry_run:true では場面が変わらないので、試写を付けられません";
+                OpError::new(Code::BadArgs, message)
             });
         }
         let edit = edit.unwrap_or(spec::Edit {
@@ -200,13 +218,38 @@ impl Session {
         let done = access.enter(|| scene.edit(&edit, prepared, &self.gpu));
         access.take_refused();
         let (closing, results) = done?;
-        let answer = json!({
+        let mut answer = json!({
             "ok": true,
             "applied": !edit.dry_run,
             "revision": scene.opened.revision,
             "base": scene.opened.base,
             "results": results,
         });
+        if let Some(preview) = &edit.preview {
+            let drawn = match closing {
+                true => Err(fail(
+                    Code::SessionLost,
+                    "",
+                    "セッションを終えたので描けません",
+                )),
+                false => {
+                    let room = ROOM.saturating_sub(size(&answer));
+                    picture(scene, &self.gpu, &self.studio, preview, Some(room))
+                }
+            };
+            match drawn {
+                Ok((preview, images)) => {
+                    answer["preview"] = preview;
+                    answer["images"] = images;
+                }
+                Err(mut e) => {
+                    // The edit is done and stays.
+                    e.at = ["preview", &e.at].join(".").trim_end_matches('.').into();
+                    answer["preview"] = Value::Null;
+                    answer["preview_error"] = e.to_json();
+                }
+            }
+        }
         if closing {
             let message = "app.quit で終えたセッションです。新しく始めます";
             self.scene = Err(fail(Code::SessionLost, "", message));
@@ -214,7 +257,27 @@ impl Session {
         Ok(answer)
     }
 
-    fn export(&mut self, params: &Value) -> Result<Value, Errors> {
+    fn render(&mut self, params: &Value) -> Result<Value, Errors> {
+        let mut errors = Errors::default();
+        let render = args::read::<spec::Render>("render", params, &At::Root, &mut errors);
+        let Some(render) = render else {
+            return Err(errors);
+        };
+        let scene = self.scene.as_mut().map_err(|e| only(e.clone()))?;
+        if let Some(fault) = &scene.fault {
+            return Err(only(fault.clone()));
+        }
+        scene.look();
+        let drawn = picture(scene, &self.gpu, &self.studio, &render, None);
+        let (mut answer, images) = drawn.map_err(only)?;
+        answer["ok"] = true.into();
+        answer["base"] = scene.opened.base.as_str().into();
+        answer["images"] = images;
+        Ok(answer)
+    }
+
+    /// `None` when it was cancelled in time.
+    fn export(&mut self, params: &Value, cancelled: &Cancelled) -> Result<Option<Value>, Errors> {
         let mut errors = Errors::default();
         let export = args::read::<spec::Export>("export", params, &At::Root, &mut errors);
         let steps = export.map(|export| export.ops).unwrap_or_default();
@@ -226,7 +289,8 @@ impl Session {
         scene.is_ready(Verb::Export, &steps)?;
         scene.look();
         let access = scene.access.clone();
-        let done = access.enter(|| scene.export(&steps, prepared));
+        let export = || scene.export(&steps, prepared, &self.gpu, &self.studio, cancelled);
+        let done = access.enter(export);
         access.take_refused();
         done
     }
@@ -406,12 +470,23 @@ impl Scene {
         Ok((closing, results))
     }
 
-    fn export(&mut self, steps: &[Step], prepared: Vec<Prepared>) -> Result<Value, Errors> {
+    fn export(
+        &mut self,
+        steps: &[Step],
+        prepared: Vec<Prepared>,
+        gpu: &OnceCell<Option<Gpu>>,
+        studio: &Studio,
+        cancelled: &Cancelled,
+    ) -> Result<Option<Value>, Errors> {
         let mut errors = Errors::default();
         let mut plan = Plan {
             editor: &self.editor,
             handles: &self.opened.handles,
             path: self.editor.path.clone(),
+            source: &self.opened.source,
+            gpu,
+            studio,
+            writing: &self.writing,
         };
         let mut taken = BTreeSet::new();
         let mut ready = Vec::new();
@@ -431,8 +506,22 @@ impl Scene {
         if errors.total() > 0 {
             return Err(errors);
         }
-        let mut results = Vec::new();
+        let mut made = Vec::new();
         for (i, op) in ready.into_iter().enumerate() {
+            if cancelled.get() {
+                return Ok(None);
+            }
+            made.push(export::make(op, &plan).map_err(|e| {
+                let mut errors = Errors::default();
+                errors.add(&At::Root, || placed(*e, Verb::Export, i, &steps[i].op));
+                errors
+            })?);
+        }
+        if cancelled.get() {
+            return Ok(None);
+        }
+        let mut results = Vec::new();
+        for (i, op) in made.into_iter().enumerate() {
             let done = guarded(|| export::write(op, &mut self.editor, &mut self.writing));
             match done.and_then(|done| done) {
                 Ok(result) => results.push(result),
@@ -443,12 +532,33 @@ impl Scene {
                     // The files of the ones before stay.
                     answer["applied"] = (!results.is_empty()).into();
                     answer["results"] = results.into();
-                    return Ok(answer);
+                    return Ok(Some(answer));
                 }
             }
         }
-        Ok(json!({ "ok": true, "applied": true, "base": self.opened.base, "results": results }))
+        Ok(Some(
+            json!({ "ok": true, "applied": true, "base": self.opened.base, "results": results }),
+        ))
     }
+}
+
+/// The picture of `render` and what is told of it. `preview`: it is that of an edit, whose answer
+/// has so many characters left.
+fn picture(
+    scene: &Scene,
+    device: &OnceCell<Option<Gpu>>,
+    studio: &Studio,
+    render: &spec::Render,
+    preview: Option<usize>,
+) -> Result<(Value, Value), Fail> {
+    if let Some(why) = busy(&scene.editor) {
+        return Err(why);
+    }
+    gpu(device).ok_or_else(render::no_gpu)?;
+    let handles = &scene.opened.handles;
+    let (hurry, room) = (preview.is_some(), preview.unwrap_or(ROOM));
+    let draw = || render::picture(studio, &scene.editor, handles, render, hurry, room);
+    guarded(|| scene.access.enter(draw))?
 }
 
 /// The place of item `i` in the list of `verb`.
@@ -758,6 +868,129 @@ mod tests {
         assert_eq!(answer["results"][1]["changed"], false);
     }
 
+    fn image(answer: &Value) -> &str {
+        answer["images"][0]["data"].as_str().expect("a picture")
+    }
+
+    /// The preview shows the pose that the edit left on screen, which moving to the frame would
+    /// take back.
+    #[test]
+    fn a_preview_shows_a_pose_that_no_key_holds() {
+        let session = &mut session();
+        let before = edit(session, json!({ "ops": [key(30)], "preview": {} }));
+        assert_eq!(before["preview"]["warnings"], json!([]), "{before}");
+        let bow = json!([{ "op": "trial.bow", "model": "m1" }]);
+        let after = edit(session, json!({ "ops": bow, "preview": {} }));
+        let preview = &after["preview"];
+        assert_eq!(preview["warnings"][0]["code"], "UNREGISTERED", "{after}");
+        assert_eq!(
+            (&preview["physics"], &preview["frames"]),
+            (&json!("settled"), &json!([0]))
+        );
+        assert_ne!(image(&before), image(&after));
+        // An edit of something else goes on showing it, and so does `render`.
+        let later = edit(session, json!({ "ops": [key(40)], "preview": {} }));
+        let render = session.call(Verb::Render, &json!({}));
+        assert_eq!([image(&later), image(&render)], [image(&after); 2]);
+        // Another frame does not have it.
+        let other = json!({ "frames": [1], "physics": "settled" });
+        let other = session.call(Verb::Render, &other);
+        assert_eq!(other["warnings"][0]["code"], "UNREGISTERED", "{other}");
+        assert_ne!(image(&other), image(&after));
+    }
+
+    /// Its pose is that of the playhead, at which none of the frames that a picture can have is.
+    #[test]
+    fn a_playing_scene_is_not_drawn() {
+        let session = &mut session();
+        let play = json!([{ "op": "playback.set", "playing": true }]);
+        let answer = edit(session, json!({ "ops": play, "preview": {} }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["preview"], Value::Null);
+        assert_eq!(answer["preview_error"]["code"], "PLAYING");
+        assert!(editor(session).playing());
+        let save = json!({ "op": "image.save", "path": "/tmp/none.png", "allow_missing": true });
+        for (verb, params) in [
+            (Verb::Render, json!({})),
+            (Verb::Export, json!({ "ops": [save] })),
+        ] {
+            let answer = session.call(verb, &params);
+            assert_eq!(answer["errors"][0]["code"], "PLAYING", "{answer}");
+        }
+        let stop = json!([{ "op": "playback.set", "playing": false }]);
+        let answer = edit(session, json!({ "ops": stop, "preview": {} }));
+        assert_eq!(answer["preview"]["frames"], json!([0]), "{answer}");
+    }
+
+    #[test]
+    fn without_a_gpu_the_edit_is_done_and_nothing_is_drawn() {
+        let session = &mut session();
+        assert!(session.gpu.set(None).is_ok());
+        let answer = edit(session, json!({ "ops": [key(30)], "preview": {} }));
+        assert_eq!(
+            (&answer["ok"], &answer["applied"], &answer["preview"]),
+            (&json!(true), &json!(true), &Value::Null),
+            "{answer}"
+        );
+        assert_eq!(answer["preview_error"]["code"], "NO_GPU");
+        assert_eq!(editor(session).doc.pmm.light.track(0).count(), 2);
+        let save = json!({ "op": "image.save", "path": "/tmp/none.png", "allow_missing": true });
+        for (verb, params) in [
+            (Verb::Render, json!({})),
+            (Verb::Export, json!({ "ops": [save] })),
+        ] {
+            let answer = session.call(verb, &params);
+            assert_eq!(answer["errors"][0]["code"], "NO_GPU", "{answer}");
+        }
+        assert!(!Path::new("/tmp/none.png").exists());
+    }
+
+    #[test]
+    fn a_lost_device_is_replaced() {
+        let session = &mut session();
+        let whole = session.call(Verb::Render, &json!({}));
+        for _ in 0..2 {
+            session.studio.lose_device();
+            let again = session.call(Verb::Render, &json!({}));
+            assert_eq!(again["ok"], true, "{again}");
+            assert_eq!(image(&again), image(&whole));
+        }
+    }
+
+    /// What a name or its folder is refused for is told before anything is made: a picture can
+    /// take minutes. Nor is more made for somebody who does not wait any longer.
+    #[test]
+    fn nothing_is_made_in_vain() {
+        let dir = std::env::temp_dir().join(format!("mds-agent-vain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = &mut session();
+        std::fs::write(dir.join("taken"), "x").unwrap();
+        let write = |name: &str, mark: &str| json!({ "op": "trial.write", "path": dir.join(name), "makes": dir.join(mark) });
+        let there = |name: &str| dir.join(name).exists();
+        for (name, code) in [("taken", "OVERWRITE_DENIED"), ("none/b", "FILE")] {
+            let ops = [write("a", "mark"), write(name, "mark2")];
+            let answer = session.call(Verb::Export, &json!({ "ops": ops }));
+            let error = &answer["errors"][0];
+            assert_eq!(
+                (&error["code"], &error["at"]),
+                (&json!(code), &json!("ops[1]")),
+                "{answer}"
+            );
+            assert!(!there("mark") && !there("a"), "{name}");
+        }
+
+        let ops = json!({ "ops": [write("a", "mark"), write("b", "mark2")] });
+        let cancelled = Cancelled::default();
+        cancelled.set();
+        let answer = session.call_until(Verb::Export, &ops, &cancelled);
+        assert_eq!(answer, None);
+        assert!(!there("mark") && !there("a"));
+        let answer = session.call(Verb::Export, &ops);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(there("mark2") && there("a") && there("b"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Those that stand alone, a wrong verb and wrong arguments: all of it is told at once, before
     /// anything runs.
     #[test]
@@ -786,7 +1019,7 @@ mod tests {
             }
         }
         let wrong = json!({ "ops": [{ "op": "project.get" }, { "op": "project.save" },
-            { "op": "trial.key" }, { "op": "none" }], "preview": {} });
+            { "op": "trial.key" }, { "op": "none" }], "preview": {}, "dry_run": true });
         let answer = edit(session, wrong);
         let at = answer["errors"].as_array().unwrap().iter();
         let at: Vec<_> = at.map(|e| e["at"].as_str().unwrap()).collect();

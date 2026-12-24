@@ -225,6 +225,12 @@ impl Step {
         }
     }
 
+    /// The frame that the light, the accessories and the shadow are taken from. The cursor is in
+    /// seconds, and after some minutes it falls short of the frame that it stands for.
+    pub(crate) fn frame(self) -> u32 {
+        cursor_frame(self.cursor)
+    }
+
     // 同じ録画フレームの画面再描画でサンプルを重ねて進めない。
     fn time(self) -> PlaybackState {
         PlaybackState {
@@ -236,6 +242,16 @@ impl Step {
             ..Default::default()
         }
     }
+}
+
+/// A view that does not follow the document, and the light with it unless that follows its keys.
+#[derive(Clone, Copy)]
+pub(crate) struct Fixed {
+    pub camera: CameraFrame,
+    pub offset: [f32; 2],
+    /// What the thickness of the outlines goes by: the target of the camera panel.
+    pub target: [f32; 3],
+    pub light: Option<Light>,
 }
 
 impl Snapshot {
@@ -369,6 +385,41 @@ impl Editor {
         fresh.revisions.replaced();
         audio::stop();
         *self = fresh;
+    }
+
+    /// A second editor on this scene as it stands, to draw from: with the values that no key holds
+    /// and the effects that are not saved, stopped and silent. Its physics world is new, as after a
+    /// load.
+    pub(crate) fn fork(&self) -> Result<Editor, String> {
+        let doc = self.doc.clone();
+        Ok(Editor {
+            physics: self.new_world(&doc)?,
+            physics_opens: 1,
+            assets: self.assets.fork(&doc, &self.dir),
+            mme: self.mme.fork(),
+            path: self.path.clone(),
+            modified: self.modified,
+            dir: self.dir.clone(),
+            camera: self.camera,
+            camera_offset: self.camera_offset,
+            camera_track: Default::default(),
+            shadow_map: self.shadow_map,
+            shadow_map_display: self.shadow_map_display,
+            options: self.options,
+            playback: None,
+            recording: None,
+            wave: None,
+            last_reload_ms: 0,
+            last_pump_ms: None,
+            frame_rate: FrameRate::default(),
+            keys_stale: false,
+            low_power: false,
+            message_seen: 1,
+            floor: self.floor,
+            held: false,
+            revisions: Revisions::default(),
+            doc,
+        })
     }
 
     /// This scene, to come back to when another project takes its place.
@@ -1189,7 +1240,7 @@ impl Editor {
     /// to the next target, or `false` past the end frame.
     fn record_pass(&mut self, r: &mut Recording) -> Result<bool, String> {
         let png = matches!(r.settings.format, crate::ui::dialog::AviFormat::PngSequence);
-        let px = self.draw_step(r.step(), r.size(), |e, f, stage, view| {
+        let px = self.draw_step(r.step(), r.size(), None, |e, f, stage, view| {
             if e.mme.active() {
                 e.mme
                     .render_with_stage(&e.doc, &e.physics, view, *stage, false)
@@ -1235,6 +1286,7 @@ impl Editor {
         &mut self,
         step: Step,
         size: [u32; 2],
+        fixed: Option<&Fixed>,
         draw: impl FnOnce(&Editor, &Frame, &Stage, &View) -> R,
     ) -> Result<R, String> {
         let pass = CameraPass::Playing {
@@ -1242,8 +1294,23 @@ impl Editor {
         };
         self.advance_camera_track(pass, false)?;
         self.refresh_camera_while(pass);
-        let frame = cursor_frame(step.cursor);
-        self.draw_at(frame, step.time(), 1.0 / step.fps, size, draw)
+        self.draw_at(step.frame(), step.time(), 1.0 / step.fps, size, fixed, draw)
+    }
+
+    /// The scene as it stands, stopped, for `draw`.
+    pub(crate) fn draw_still<R>(
+        &mut self,
+        size: [u32; 2],
+        fixed: Option<&Fixed>,
+        draw: impl FnOnce(&Editor, &Frame, &Stage, &View) -> R,
+    ) -> Result<R, String> {
+        self.refresh_camera();
+        let frame = self.current_frame();
+        let time = PlaybackState {
+            current_frame: frame as i32,
+            ..Default::default()
+        };
+        self.draw_at(frame, time, 0.0, size, fixed, draw)
     }
 
     fn draw_at<R>(
@@ -1252,9 +1319,17 @@ impl Editor {
         time: PlaybackState,
         elapsed: f32,
         size: [u32; 2],
+        fixed: Option<&Fixed>,
         draw: impl FnOnce(&Editor, &Frame, &Stage, &View) -> R,
     ) -> Result<R, String> {
-        let light = self.light_while(frame, time.playback_active)?;
+        if let Some(fixed) = fixed {
+            (self.camera, self.camera_offset) = (fixed.camera, fixed.offset);
+            self.doc.pmm.camera_state[..3].copy_from_slice(&fixed.target);
+        }
+        let light = match fixed.and_then(|fixed| fixed.light) {
+            Some(light) => light,
+            None => self.light_while(frame, time.playback_active)?,
+        };
         let shot = Shot {
             physics: &self.physics,
             frame,

@@ -56,7 +56,6 @@ impl Reading for AccessoryList {
         }
         let page = view.page(&order, self.limit, &self.cursor, |&i| {
             let a = &p.accessories[i];
-            let current = state(a.slot, &a.state);
             let of = |a: &Accessory| value(a, view.bone_at(a.parent_model, a.parent_bone));
             let (path, found) = view.asset(&a.path.text);
             Ok(json!({
@@ -68,7 +67,7 @@ impl Reading for AccessoryList {
                 "before_models": i32::from(a.order) < p.physics.accessory_render_order,
                 "additive": a.state.additive != 0,
                 "at": at_frame(frame, has_key(&a.keys, frame), of(&keyed(a, frame)?)),
-                "current": of(&current),
+                "current": of(&state(a.slot, &a.state)),
                 "unregistered": is_unregistered(a, now)?,
                 "keys": a.keys.track(0).count(),
             }))

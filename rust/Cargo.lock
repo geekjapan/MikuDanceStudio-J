@@ -1522,6 +1522,7 @@ dependencies = [
 name = "mds-app"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "cpal",
  "eframe",
  "egui",

@@ -8,7 +8,7 @@ use mds_agent::args::{read, Arg};
 use mds_agent::child::{answers, this_program};
 use mds_agent::error::{At, Code, Errors, OpError};
 use mds_agent::mcp::{serve, Catalog};
-use mds_agent::rpc::{listen, Requests, Verb, GRACE};
+use mds_agent::rpc::{listen, Cancelled, Requests, Verb, GRACE};
 use mds_agent::spec::{self, Step};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -78,7 +78,10 @@ fn main() {
                 command
             };
             let (ops, examples) = (&ops(), &EXAMPLES);
-            serve(Catalog { ops, examples }, session);
+            let patience = args.iter().skip_while(|a| *a != "--patience-ms").nth(1);
+            let patience = patience.map_or(600_000, |ms| ms.parse().unwrap());
+            let patience = Duration::from_millis(patience);
+            serve(Catalog { ops, examples }, patience, session);
         }
         Some("api") => {
             if args.iter().any(|a| a == "--stuck") {
@@ -111,8 +114,11 @@ fn run(requests: Requests, path: Option<String>) {
     assert_ne!(path.as_deref(), Some("/a/broken.pmm"));
     let mut scene = Scene { path, edits: 0 };
     for request in requests {
-        let answer = scene.call(request.verb, &request.params);
-        request.answer(answer.unwrap_or_else(|errors| errors.to_json()));
+        let answer = scene.call(request.verb, &request.params, &request.cancelled);
+        match answer.unwrap_or_else(|errors| Some(errors.to_json())) {
+            Some(answer) => request.answer(answer),
+            None => request.give_up(),
+        }
     }
 }
 
@@ -122,29 +128,38 @@ fn args<T: Arg>(verb: Verb, params: &Value) -> Result<T::Out, Errors> {
 }
 
 impl Scene {
-    fn call(&mut self, verb: Verb, params: &Value) -> Result<Value, Errors> {
+    /// `None`: cancelled between two operations of an export.
+    fn call(
+        &mut self,
+        verb: Verb,
+        params: &Value,
+        cancelled: &Cancelled,
+    ) -> Result<Option<Value>, Errors> {
         let steps = match verb {
             Verb::Read => args::<spec::Read>(verb, params)?.reads.unwrap_or_default(),
             Verb::Edit => args::<spec::Edit>(verb, params)?.ops,
             Verb::Export => args::<spec::Export>(verb, params)?.ops,
             Verb::Render => {
                 args::<spec::Render>(verb, params)?;
-                return Ok(json!({ "ok": true, "images": [
-                    { "mime_type": "image/png", "data": PIXEL }] }));
+                return Ok(Some(json!({ "ok": true, "images": [
+                    { "mime_type": "image/png", "data": PIXEL }] })));
             }
             Verb::Job => {
                 args::<spec::Job>(verb, params)?;
-                return Ok(json!({ "ok": true, "job": null }));
+                return Ok(Some(json!({ "ok": true, "job": null })));
             }
             Verb::Help => {
                 args::<spec::Help>(verb, params)?;
-                return Ok(json!({ "ok": true, "ops": [] }));
+                return Ok(Some(json!({ "ok": true, "ops": [] })));
             }
         };
         let mut errors = Errors::default();
         let dry = params["dry_run"] == true;
         let mut results = Vec::new();
         for (i, step) in steps.iter().enumerate() {
+            if verb == Verb::Export && cancelled.get() {
+                return Ok(None);
+            }
             match self.step(step, dry) {
                 Ok(result) => results.push(result),
                 Err(e) => errors.add(&At::Index(&At::Key(&At::Root, "ops"), i), || *e),
@@ -153,10 +168,10 @@ impl Scene {
         if errors.total() > 0 {
             return Err(errors);
         }
-        Ok(
+        Ok(Some(
             json!({ "ok": true, "pid": std::process::id(), "path": self.path,
             "edits": self.edits, "results": results }),
-        )
+        ))
     }
 
     fn step(&mut self, step: &Step, dry: bool) -> Result<Value, Box<OpError>> {

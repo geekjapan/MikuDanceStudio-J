@@ -704,6 +704,7 @@ fn every_gate_finds_a_fault() {
         .find(|(_, op)| op == "accessory.set")
         .unwrap();
     let one = BTreeSet::from([op.clone()]);
+    // Before any operation is made, only the arguments are asked for.
     let none = BTreeSet::new();
     assert_eq!(gate_d(&fields, &plan, &none, &[], &[]), Faults::new());
     finds(

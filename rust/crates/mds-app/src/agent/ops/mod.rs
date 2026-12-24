@@ -11,6 +11,7 @@
 
 mod display;
 mod history;
+mod image;
 mod keys;
 mod load;
 mod playback;
@@ -21,6 +22,7 @@ pub(super) mod trial;
 pub(super) const FAMILIES: &[&[Op]] = &[
     display::OPS,
     history::OPS,
+    image::OPS,
     keys::OPS,
     load::OPS,
     playback::OPS,

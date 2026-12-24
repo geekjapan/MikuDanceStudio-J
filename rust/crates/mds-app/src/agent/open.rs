@@ -433,7 +433,7 @@ fn broken(detail: String, path: &Path) -> Fail {
 }
 
 /// The files that the scene names and does without. One that may not be read is in `blocked`.
-fn missing_files(editor: &Editor, source: &Source) -> Vec<Value> {
+pub fn missing_files(editor: &Editor, source: &Source) -> Vec<Value> {
     let (p, assets) = (&editor.doc.pmm, &editor.assets);
     let mut files: Vec<(&str, &str)> = Vec::new();
     let accessories = p.accessories.iter().zip(&assets.accessories);

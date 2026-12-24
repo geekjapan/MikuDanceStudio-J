@@ -47,7 +47,9 @@ use crate::control::{Controls, Object};
 use crate::emm::Assignment;
 use crate::exec::{SceneTarget, SnapshotCache};
 use crate::scene::{turn_binding, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
-use crate::{Device, DrawInput, Effect, Gpu, LoadError, Model, Run, RunState, Scene, Target};
+use crate::{
+    Device, DrawInput, Effect, Gpu, LoadError, Model, Run, RunState, Scene, Shaders, Target,
+};
 
 /// MMEffect `SasMmdPass`: the draw modes `plan::select` takes.
 const PASS_OBJECT: i32 = 0;
@@ -268,6 +270,8 @@ pub struct Host {
     target: Option<Target>,
     /// GUI の AA 設定。ダンプの標準描画は従来の 4 倍を保つ。
     pub window_samples: Option<u32>,
+    /// What other hosts have compiled, and where this one leaves what it does.
+    pub shaders: Option<Shaders>,
     resolved: Option<wgpu::Texture>,
     carriers: Vec<bool>,
 }
@@ -540,6 +544,7 @@ impl Host {
             last_light_view_projection: [0.0; 16],
             target: None,
             window_samples: None,
+            shaders: None,
             resolved: None,
             carriers: Vec::new(),
         }
@@ -734,7 +739,8 @@ impl Host {
             active: true,
         };
         let loaded = binding.access.enter(|| {
-            Effect::load_reporting(gpu, vk, file, root, self.backbuffer, &mut |line| {
+            let known = self.shaders.as_ref();
+            Effect::load_reporting(gpu, vk, file, root, self.backbuffer, known, &mut |line| {
                 report.shader_warning(file, line);
             })
         });

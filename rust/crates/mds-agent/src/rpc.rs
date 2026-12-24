@@ -6,6 +6,7 @@
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -194,21 +195,40 @@ pub(crate) fn messages(input: impl Read, out: Out, mut each: impl FnMut(Message)
     });
 }
 
+/// Whether nobody waits for the answer to a request any more.
+#[derive(Clone, Default)]
+pub struct Cancelled(Arc<AtomicBool>);
+impl Cancelled {
+    pub fn get(&self) -> bool {
+        self.0.load(Relaxed)
+    }
+    pub fn set(&self) {
+        self.0.store(true, Relaxed);
+    }
+}
+
 /// A verb with its arguments, still to be checked.
 pub struct Request {
     pub verb: Verb,
     pub params: Value,
+    pub cancelled: Cancelled,
     reply: Reply,
 }
 impl Request {
     pub fn answer(self, result: Value) {
         self.reply.result(result);
     }
+    /// The answer to one that stopped because it was cancelled.
+    pub fn give_up(self) {
+        self.reply.error(CANCELLED, "Request cancelled");
+    }
 }
 
 #[derive(Default)]
 struct Queue {
     requests: VecDeque<Request>,
+    /// The one that the caller took last.
+    begun: Option<(Value, Cancelled)>,
     ended: bool,
 }
 /// The requests in their order. Waits for the next one until the input has ended.
@@ -219,13 +239,16 @@ impl Iterator for Requests {
         let (queue, news) = &*self.0;
         let wait = |queue: &mut Queue| queue.requests.is_empty() && !queue.ended;
         let mut queue = news.wait_while(queue.lock().unwrap(), wait).unwrap();
-        queue.requests.pop_front()
+        let next = queue.requests.pop_front();
+        let begun = next.as_ref();
+        queue.begun = begun.map(|r| (r.reply.id.clone(), r.cancelled.clone()));
+        next
     }
 }
 
 /// Reads requests on another thread, so that the caller can run them on its own. A request that
-/// is cancelled before the caller takes it gets an error for an answer; later it goes on, for an
-/// edit cannot be stopped halfway.
+/// is cancelled before the caller takes it gets an error for an answer; later it is only marked as
+/// [`Cancelled`], for an edit cannot be stopped halfway.
 ///
 /// With `until`, the process also ends that long after its input, even in the middle of a
 /// request: the other side is gone. Call this before anything slow for that to hold.
@@ -245,9 +268,13 @@ pub fn listen(
                     let id = m.params.get("requestId");
                     let place = queue.requests.iter().position(|r| Some(&r.reply.id) == id);
                     let request = place.and_then(|i| queue.requests.remove(i));
+                    let begun = queue.begun.as_ref();
+                    if let Some((_, cancelled)) = begun.filter(|(begun, _)| Some(begun) == id) {
+                        cancelled.set();
+                    }
                     drop(queue);
                     if let Some(request) = request {
-                        request.reply.error(CANCELLED, "Request cancelled");
+                        request.give_up();
                     }
                 }
                 return;
@@ -259,6 +286,7 @@ pub fn listen(
             queue.lock().unwrap().requests.push_back(Request {
                 verb,
                 params,
+                cancelled: Cancelled::default(),
                 reply,
             });
             news.notify_one();

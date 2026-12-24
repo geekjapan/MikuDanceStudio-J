@@ -170,7 +170,7 @@ pub(crate) fn model_mesh(
 }
 
 /// What a document draws that its files hold: the model meshes, the accessory meshes and the
-/// background picture.
+/// background picture. A copy of the scene shares them ([`Assets::fork`]).
 pub struct Assets {
     /// One per `pmm.models` entry.
     pub meshes: Vec<Arc<Mesh>>,
@@ -225,6 +225,16 @@ pub(crate) struct CheckedMedia {
 }
 
 impl Assets {
+    /// The same for a copy of the scene. A movie has one place to read from, so it opens again.
+    pub(crate) fn fork(&self, doc: &Document, dir: &Path) -> Assets {
+        Assets {
+            meshes: self.meshes.clone(),
+            accessories: self.accessories.clone(),
+            picture: self.picture.clone(),
+            movie: self.movie.as_ref().and_then(|_| movie(doc, dir)),
+        }
+    }
+
     pub fn load(doc: &Document, dir: &Path) -> Result<Assets, String> {
         Ok(Assets {
             meshes: meshes(doc, dir)?,

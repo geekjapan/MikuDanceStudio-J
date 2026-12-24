@@ -1,13 +1,14 @@
 //! `project.new`, `project.open`, `project.save` and `app.quit`.
 
 use super::super::edit::{warning, Stage};
-use super::super::export::{Output, Plan};
+use super::super::export::{Made, Output, Plan};
 use super::super::handles::fail;
 use super::super::open::{Dropped, Request};
 use super::super::values;
 use super::{alone, export, Alone, Export, Fail, Op, When};
 use crate::agent::read::{shared, size, Source, ROOM};
 use crate::editor::Editor;
+use crate::file::Pending;
 use crate::mme;
 use crate::scene::resolve;
 use mds_agent::args;
@@ -263,25 +264,25 @@ impl Export for ProjectSave {
             );
             result["warnings"] = json!([warning("NOT_BESIDE", &message, Some("path".into()))]);
         }
+        let write = Box::new(move |editor: &Editor, pending: &mut Pending| {
+            let bytes = |bytes: Vec<u8>| {
+                move |w: &mut std::io::BufWriter<std::fs::File>| {
+                    w.write_all(&bytes).map_err(|e| e.to_string())
+                }
+            };
+            let pmm = editor.doc.save().map_err(|e| e.to_string())?;
+            pending.write(0, bytes(pmm)).map_err(|e| e.to_string())?;
+            if mapping {
+                let emm = editor.mme.save_emm(&editor.doc);
+                pending.write(1, bytes(emm)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
         Ok(Output {
             files: [path.clone()].into_iter().chain(emm).collect(),
             overwrite: self.overwrite,
             project: Some(path),
-            write: Box::new(move |editor, pending| {
-                let bytes = |bytes: Vec<u8>| {
-                    move |w: &mut std::io::BufWriter<std::fs::File>| {
-                        w.write_all(&bytes).map_err(|e| e.to_string())
-                    }
-                };
-                let pmm = editor.doc.save().map_err(|e| e.to_string())?;
-                pending.write(0, bytes(pmm)).map_err(|e| e.to_string())?;
-                if mapping {
-                    let emm = editor.mme.save_emm(&editor.doc);
-                    pending.write(1, bytes(emm)).map_err(|e| e.to_string())?;
-                }
-                Ok(())
-            }),
-            result,
+            make: Box::new(move |_| Ok(Made { write, result })),
         })
     }
 }

@@ -103,21 +103,25 @@ impl Reading for SceneGet {
     }
 }
 
+/// The light of the panel, which the window draws in model mode.
+fn panel_light(p: &Pmm) -> Light {
+    let [r, g, b, x, y, z] = p.light_state;
+    Light {
+        color: [r, g, b],
+        direction: [x, y, z],
+    }
+}
+
 fn light(view: &View, frame: u32) -> Result<Value, Fail> {
     let p = &view.doc().pmm;
     let now = view.editor.current_frame();
     let value = |l: &Light| json!({ "color": reals(&l.color), "direction": reals(&l.direction) });
     let keyed = light_at(p, frame).ok_or_else(broken_track)?;
-    let [r, g, b, x, y, z] = p.light_state;
-    let current = Light {
-        color: [r, g, b],
-        direction: [x, y, z],
-    };
     let camera_mode = p.settings.options[0] != 0;
     let track = camera_mode || p.appearance.follow_camera != 0 && view.editor.playing();
     Ok(json!({
         "at": at_frame(frame, has_key(&p.light, frame), value(&keyed)),
-        "current": value(&current),
+        "current": value(&panel_light(p)),
         "unregistered": is_light_unregistered(p, now)?,
         "drawn_from": if track { "track" } else { "current" },
     }))
@@ -126,8 +130,8 @@ fn light(view: &View, frame: u32) -> Result<Value, Fail> {
 /// Whether the light on screen at the frame `now` is not what the keys say.
 pub fn is_light_unregistered(p: &Pmm, now: u32) -> Result<bool, Fail> {
     let keyed = light_at(p, now).ok_or_else(broken_track)?;
-    let (color, direction) = p.light_state.split_at(3);
-    Ok(differs(color, &keyed.color) || differs(direction, &keyed.direction))
+    let current = panel_light(p);
+    Ok(differs(&current.color, &keyed.color) || differs(&current.direction, &keyed.direction))
 }
 
 fn shadow_keyed(p: &Pmm, frame: u32) -> Result<(u8, f32), Fail> {

@@ -2,27 +2,39 @@
 //! client that speaks MCP or the API.
 
 use super::{ops, values, Grants, Session, EXAMPLES};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use mds_agent::error::{At, Code, Errors, OpError};
 use mds_agent::rpc::{self, Verb};
 use mds_agent::{child, mcp};
 use mds_formats::path::Access;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 const USAGE: &str = "使い方:
-  mds-app --agent read|help [--project <pmm>] [--args <JSON>]
+  mds-app --agent read|render|export|help [--project <pmm>] [--args <JSON>]
   mds-app --agent run <steps.json|-> [--project <pmm>]
   mds-app --agent mcp|api [--project <pmm>]
 --read-root <dir>: 読取りを許可するフォルダー。繰り返せる。省略はカレントフォルダー
 --write-root <dir>: 書込みを許可するフォルダー。繰り返せる。省略はカレントフォルダー
+--out <dir>: render、export、run の画像を、このフォルダーの新しいファイルに書く。省略は JSON の中の base64
 --allow-overwrite: このセッションが作っていないファイルの置換えを許可する。前の内容は .bak に残る
 手順の形: {\"steps\":[{\"edit\":{…}},{\"export\":{…}},…]}";
 
 /// The verbs of the steps of `run`.
 const STEPS: [Verb; 4] = [Verb::Read, Verb::Edit, Verb::Render, Verb::Export];
+
+/// The verbs that one call on a scene can be of. An edit would be gone with its scene.
+const ALONE: [Verb; 4] = [Verb::Read, Verb::Render, Verb::Export, Verb::Help];
+
+/// How long the session may go on with a cancelled call. An export stops after the picture that it
+/// is at, and the slowest that is known to end is the first one with ray-mmd: 130 s on one core. To
+/// end it any earlier loses unsaved work.
+const STUCK: Duration = Duration::from_secs(600);
 
 /// The flag between the MCP server and its session.
 const CHILD: &str = "--child-of-mcp";
@@ -35,6 +47,7 @@ struct Options {
     allow_overwrite: bool,
     args: Option<String>,
     child: bool,
+    out: Option<PathBuf>,
     /// What is no flag.
     file: Option<OsString>,
 }
@@ -91,6 +104,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
             options.file.as_deref().unwrap_or(OsStr::new("-")),
             project,
             grants,
+            options.out.as_deref(),
         ),
         verb => {
             let params = match parse(options.args.as_deref().unwrap_or("{}")) {
@@ -98,13 +112,14 @@ pub fn main(args: &[OsString]) -> ExitCode {
                 Err(answer) => return print(&answer),
             };
             let verb = Verb::of(verb).unwrap_or(Verb::Help);
-            print(&Session::open(project, grants).call(verb, &params))
+            let answer = Session::open(project, grants).call(verb, &params);
+            print(&put(answer, verb, options.out.as_deref()))
         }
     }
 }
 
 fn options(mode: &str, args: &[OsString]) -> Result<Options, String> {
-    let one = ["read", "help"].contains(&mode);
+    let one = ALONE.iter().any(|verb| verb.name() == mode);
     if !one && !["run", "mcp", "api"].contains(&mode) {
         return Err(format!("--agent {mode} はありません"));
     }
@@ -126,6 +141,16 @@ fn options(mode: &str, args: &[OsString]) -> Result<Options, String> {
                     .to_str()
                     .ok_or(format!("{arg} が UTF-8 ではありません"))?;
                 options.args = Some(text.into());
+            }
+            "--out" if mode == "run" || one => {
+                let dir = std::path::absolute(value()?).map_err(|e| format!("{arg}: {e}"))?;
+                if !dir.is_dir() {
+                    return Err(format!(
+                        "{arg}: {} はフォルダーではありません",
+                        dir.display()
+                    ));
+                }
+                options.out = Some(dir);
             }
             CHILD if mode == "api" => options.child = true,
             file if mode == "run"
@@ -176,8 +201,44 @@ fn print(answer: &Value) -> ExitCode {
     code.map_or(0, |c| c.exit()).into()
 }
 
+/// `answer` with its pictures in new files of `out`, if there is one, and their places in it.
+fn put(mut answer: Value, verb: Verb, out: Option<&Path>) -> Value {
+    let images = answer.get_mut("images").and_then(Value::as_array_mut);
+    let (Some(out), Some(images)) = (out, images) else {
+        return answer;
+    };
+    for image in images {
+        let data = image["data"].as_str().unwrap_or_default();
+        let written = STANDARD.decode(data).map_err(std::io::Error::other);
+        match written.and_then(|bytes| put_new(out, verb.name(), &bytes)) {
+            Ok(path) => {
+                *image = json!({ "mime_type": image["mime_type"], "path": values::path(&path) });
+            }
+            Err(e) => {
+                let mut fault = OpError::new(Code::File, "--out のフォルダーに画像を書けません");
+                fault.detail = Some(e.to_string());
+                return failed(fault);
+            }
+        }
+    }
+    answer
+}
+
+/// Writes the first of `<name>-1.jpg`, `<name>-2.jpg` and so on that is not there.
+fn put_new(out: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let mut number = 1;
+    loop {
+        let path = out.join(format!("{name}-{number}.jpg"));
+        match File::create_new(&path) {
+            Ok(mut file) => return file.write_all(bytes).map(|()| path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Runs the steps in `file` on one scene until one fails, with a line for each.
-fn run(file: &OsStr, project: Option<&Path>, grants: Grants) -> ExitCode {
+fn run(file: &OsStr, project: Option<&Path>, grants: Grants, out: Option<&Path>) -> ExitCode {
     let mut text = String::new();
     let read = match file.to_str() {
         Some("-") => std::io::stdin().read_to_string(&mut text).map(|_| ()),
@@ -197,7 +258,7 @@ fn run(file: &OsStr, project: Option<&Path>, grants: Grants) -> ExitCode {
     };
     let mut session = Session::open(project, grants);
     for (verb, params) in steps {
-        let answer = session.call(verb, &params);
+        let answer = put(session.call(verb, &params), verb, out);
         let status = print(&answer);
         if answer["ok"] != true {
             return status;
@@ -239,8 +300,10 @@ fn api(project: Option<&Path>, grants: Grants, child: bool) -> std::io::Result<(
     };
     let mut session = Session::open(project, grants);
     for request in requests {
-        let answer = session.call(request.verb, &request.params);
-        request.answer(answer);
+        match session.call_until(request.verb, &request.params, &request.cancelled) {
+            Some(answer) => request.answer(answer),
+            None => request.give_up(),
+        }
         if session.is_over() {
             break;
         }
@@ -273,5 +336,5 @@ fn serve(options: &Options) {
         command
     };
     let (ops, examples) = (&ops[..], EXAMPLES);
-    mcp::serve(mcp::Catalog { ops, examples }, session);
+    mcp::serve(mcp::Catalog { ops, examples }, STUCK, session);
 }

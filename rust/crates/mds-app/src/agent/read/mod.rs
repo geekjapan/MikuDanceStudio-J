@@ -47,6 +47,7 @@ use mds_agent::error::{Code, OpError};
 use mds_agent::rpc::Verb;
 use mds_formats::path::{is_refusal, Access, Reason};
 use mds_pose::model::Model as Posed;
+use mds_scene::frame::evaluate_model;
 use serde_json::{json, Value};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -384,6 +385,65 @@ pub fn hash(v: impl Hash) -> u64 {
 /// In characters, as the limits of the clients count.
 pub fn size(v: &Value) -> usize {
     v.to_string().chars().count()
+}
+
+/// Whether the models, or the camera in camera mode, show a value at the current frame that their
+/// keys do not give. The pose of a bone that the physics moves is not one.
+pub fn has_unregistered(editor: &Editor) -> bool {
+    let frame = editor.current_frame();
+    let posed = &editor.physics.scene.models;
+    let mut models = editor.doc.pmm.models.iter();
+    let moved = models.any(|m| {
+        let Some(keyed) = evaluate_model(m, frame) else {
+            return false;
+        };
+        let posed = posed.iter().find(|p| p.slot == m.slot);
+        let physical = |i: usize| {
+            let bone = posed.and_then(|p| p.bones.get(i));
+            bone.is_some_and(|b| b.has_rigid_body != 0)
+        };
+        let mut bones = m.bone_pose.iter().zip(&keyed.bones).enumerate();
+        let mut parents = m.selector_pose.iter().zip(&keyed.selectors);
+        bones.any(|(i, (now, key))| {
+            let moved =
+                differs(&now.translation, &key.translation) || turned(now.rotation, key.rotation);
+            moved && !physical(i)
+        }) || differs(&m.morph_pose, &keyed.morph_values)
+            || m.ik_pose.iter().zip(&keyed.ik_enabled).any(|(a, b)| a != b)
+            || parents.any(|(now, key)| now[2..] != [key.linked_model, key.linked_bone])
+            || posed.is_some_and(|p| (p.visible != 0) != (keyed.visible != 0))
+    });
+    let camera_mode = editor.doc.pmm.settings.options[0] != 0;
+    moved || camera_mode && camera::is_unregistered(&editor.doc, frame).unwrap_or(false)
+}
+
+/// What has a value that no key holds at the current frame and that no picture shows, for a
+/// warning: the light, the accessories and the self-shadow are always drawn from their keys. With
+/// `live`, the view of the window, the light is that of the window.
+pub fn unseen(editor: &Editor, handles: &Handles, live: bool) -> Vec<String> {
+    let (doc, frame) = (&editor.doc, editor.current_frame());
+    let mut unseen = Vec::new();
+    let panel_light = live && doc.pmm.settings.options[0] == 0;
+    if !panel_light && scene::is_light_unregistered(&doc.pmm, frame).unwrap_or(false) {
+        unseen.push("照明".into());
+    }
+    let accessories = doc.pmm.accessories.iter();
+    let moved: Vec<_> = accessories
+        .filter(|a| accessory::is_unregistered(a, frame).unwrap_or(false))
+        .filter_map(|a| handles.accessory(a.slot))
+        .collect();
+    if !moved.is_empty() {
+        let rest = match moved.len() {
+            0..=10 => String::new(),
+            all => format!(" など {all} 個"),
+        };
+        let named = moved[..moved.len().min(10)].join(" ");
+        unseen.push(format!("アクセサリ {named}{rest}"));
+    }
+    if scene::is_shadow_unregistered(doc, frame).unwrap_or(false) {
+        unseen.push("セルフ影".into());
+    }
+    unseen
 }
 
 /// The fault of a file that a caller named in `at`.

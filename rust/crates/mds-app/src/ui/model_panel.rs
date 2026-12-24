@@ -263,14 +263,18 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
             *ctx.status = e;
         }
     }
-    let Some(i) = selected_index(&ctx.editor.doc) else {
+    if selected_index(&ctx.editor.doc).is_none() {
         return;
-    };
+    }
     ui.horizontal(|ui| {
         button(ui, ctx, "ctl:438", "register");
         button(ui, ctx, "ctl:437", "delete");
         button(ui, ctx, "ctl:442", super::help::pick(ui.ctx(), "外", "OP"));
     });
+    // The model may have been deleted just now.
+    let Some(i) = selected_index(&ctx.editor.doc) else {
+        return;
+    };
     let m = &ctx.editor.doc.pmm.models[i];
     let flags = [
         ("ctl:439", "visible", flag_of(m, ModelFlag::Visible)),

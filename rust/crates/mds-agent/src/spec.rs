@@ -256,7 +256,7 @@ args! {
 args! {
     /// 補間曲線の制御点 x1, y1, x2, y2。y は上向き
     pub type CurvePoints = [Int<0, 127>; 4];
-    /// 直前のキーからこのキーまでの補間曲線。auto は画面の「自動補間」と同じ計算
+    /// 直前のキーからこのキーまでの補間曲線。auto は画面の「自動補間」と同じ計算で、回転では linear と同じ
     pub enum Curve {
         "linear" => Linear,
         "auto" => Auto,
@@ -347,7 +347,7 @@ args! {
         /// 外部親
         outside_parent: Option<Vec<ParentLink>>,
     }
-    /// カメラのキー
+    /// カメラのキー。distance は正で手前から見る
     pub struct CameraKey {
         /// フレーム
         frame: Frame,
@@ -1183,7 +1183,7 @@ args! {
         _ => Frames(FramesSource),
     }
 
-    /// 値で指定するカメラ
+    /// 値で指定するカメラ。distance は正で手前から見る
     pub struct ShotView {
         /// 注視点
         position: Vec3,

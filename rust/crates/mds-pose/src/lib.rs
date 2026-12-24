@@ -109,12 +109,29 @@ impl Scene {
         {
             return Err("bad model slots".into());
         }
-        Ok(Scene {
+        let scene = Scene {
             models,
             physics_mode,
             passes: 0,
             cursor: 0.0,
-        })
+        };
+        for m in &scene.models {
+            let mut links = m.selectors.iter().map(|s| [s.linked_model, s.linked_bone]);
+            if let Some([model, bone]) = links.find(|link| !scene.has_parent(*link)) {
+                let from = m.slot;
+                return Err(format!(
+                    "slot {from}: outside parent {bone} of slot {model} is not there"
+                ));
+            }
+        }
+        Ok(scene)
+    }
+
+    /// Whether the outside parent `[slot, bone]` can be read, or is none.
+    pub fn has_parent(&self, [slot, bone]: [i32; 2]) -> bool {
+        let mut models = self.models.iter();
+        let model = models.find(|m| i32::from(m.slot) == slot);
+        slot < 0 || model.is_some_and(|m| (0..m.bones.len() as i32).contains(&bone))
     }
 
     /// `ArmFrameStep` of the trace mode: seek every model to frame 0,

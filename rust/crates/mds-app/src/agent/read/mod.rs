@@ -105,8 +105,6 @@ pub struct Source {
     pub stamp: u64,
     /// What the scene names outside the folders that may be read.
     pub blocked: Vec<PathBuf>,
-    /// The sound that the project names. The editor forgets one that does not load.
-    pub wave: Option<String>,
 }
 
 /// The characters that the pages of one answer fill.

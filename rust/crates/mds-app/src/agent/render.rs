@@ -8,7 +8,8 @@ use super::edit::warning;
 use super::export::Halt;
 use super::handles::{fail, Handles, Names};
 use super::job::Progress;
-use super::read::{has_unregistered, name_blocked, size, unseen};
+use super::open::missing_files;
+use super::read::{has_unregistered, name_blocked, size, unseen, Source};
 use super::values::radians;
 use super::Fail;
 use crate::editor::{Editor, Fixed, Step};
@@ -991,6 +992,19 @@ pub fn unseen_warning(editor: &Editor, handles: &Handles, camera: &ShotCamera) -
     (!unseen.is_empty()).then(|| warning("UNREGISTERED", &message, None))
 }
 
+/// Of the files that the scene names and the picture does without.
+fn missing_warning(editor: &Editor, source: &Source) -> Option<Value> {
+    let mut missing = missing_files(editor, source);
+    missing.retain(|file| file["kind"] != "wave");
+    let named = missing.iter().filter_map(|file| file["file"].as_str());
+    let named = named.take(10).collect::<Vec<_>>().join("、");
+    let message = format!(
+        "見つからない素材 {} 個なしで描きました: {named}",
+        missing.len()
+    );
+    (!missing.is_empty()).then(|| warning("MISSING_FILES", &message, None))
+}
+
 /// `camera` as a caller writes it.
 pub fn camera_value(camera: &ShotCamera) -> Value {
     <ShotCamera as mds_agent::args::Arg>::json(camera)
@@ -1021,11 +1035,13 @@ pub enum Picture {
 pub fn picture(
     studio: &Studio,
     editor: &Editor,
+    source: &Source,
     handles: &Handles,
     render: &spec::Render,
     room: usize,
 ) -> Result<Picture, Fail> {
-    let asked = asked(editor, handles, render, false)?;
+    let mut asked = asked(editor, handles, render, false)?;
+    asked.warnings.extend(missing_warning(editor, source));
     match studio.draw(editor, asked.take.clone()) {
         Ok(film) => asked.told(film, room).map(Picture::Drawn),
         Err(Missed::Slow(_)) => {

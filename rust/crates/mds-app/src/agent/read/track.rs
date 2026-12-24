@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 pub(super) const OPS: &[Op] = &[op::<TrackList>()];
 
 args! {
-    /// キーのある系列と、その件数、最初と最後のフレーム、キーの空きを一覧する
+    /// キーのある系列と、その件数、最初と最後のフレーム、キーの空きを一覧する。first はフレーム 0 のキーを除く
     pub struct TrackList {
         /// モデル。省略は全モデルと場面の系列
         model: Option<Model>,

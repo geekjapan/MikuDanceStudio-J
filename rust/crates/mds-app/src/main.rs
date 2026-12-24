@@ -31,7 +31,7 @@ fn main() -> ExitCode {
             frame_dump(&args[1..], dump::Mode::Requested(ShadowMapSize::Texels4096))
         }
         Some(flag) if flag.starts_with('-') => {
-            Err("usage: mds-app [--virtual-kinect] [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096|--mds-mme-dump} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>... | --mds-script <script> <out-dir> | --agent {read|help|run|mcp|api} ...".into())
+            Err("usage: mds-app [--virtual-kinect] [<pmm>] | {--frame-dump|--mds-frame-dump|--mds-frame-dump-4096|--mds-mme-dump} <pmm> <out-dir> <frame>... | --mds-trace <pmm> <out> <frames> | --mds-mesh-dump <pmm> <out-dir> <file>... | --mds-msaa-probe <pmm> <out> | {--mds-edge-probe|--mds-ground-probe} <pmm> <out> <frame>... | --mds-script <script> <out-dir> | --agent {read|help|render|export|run|mcp|api} ... (run edits; --agent --help)".into())
         }
         pmm => window::run(pmm.map(Into::into), false),
     };

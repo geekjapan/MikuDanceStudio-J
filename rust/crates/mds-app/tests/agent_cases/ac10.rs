@@ -1082,10 +1082,10 @@ fn a_folder_with_a_name_of_shift_jis_is_read() {
     }
 }
 
-/// A panic is an answer, and the session goes on. This scene names a bone of a model that is
-/// not there, which the pose does not expect.
+/// A scene that names a bone of a model that is not there does not open, and the session goes on.
+/// That a panic is an answer as well is in the tests of `Session`.
 #[test]
-fn a_panic_is_an_answer() {
+fn a_scene_with_a_lost_parent_is_an_answer() {
     let files = [
         "script4/expected/outsideparent/attached.pmm",
         "chain8*",
@@ -1115,7 +1115,7 @@ fn a_panic_is_an_answer() {
         let error = &refused(session, json!([{ "op": "project.get" }]))[0];
         assert_eq!(
             (&error["code"], &error["retry"]),
-            (&json!("INTERNAL"), &json!("never"))
+            (&json!("UNSUPPORTED_FILE"), &json!("fix_args"))
         );
         assert!(error["got"].as_str().unwrap().contains("attached.pmm"));
         assert!(

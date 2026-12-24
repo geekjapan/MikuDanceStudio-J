@@ -219,6 +219,26 @@ impl<K: Key> KeyPool<K> {
     /// as a non-first head, and every non-head record with a frame is on a
     /// track.
     pub fn validate_tracks(&self) -> std::result::Result<(), String> {
+        let on_track = self.linked(true)?;
+        match self
+            .records
+            .iter()
+            .zip(&on_track)
+            .find(|((_, k), on)| k.frame() != 0 && !**on)
+        {
+            Some(((i, _), _)) => Err(format!("record {i} is on no track")),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether each track can be followed from its head to its end, and with `back` from there to
+    /// the head. A record on no track does not matter: some edits leave one, as MMD does.
+    pub fn check_links(&self, back: bool) -> std::result::Result<(), String> {
+        self.linked(back).map(|_| ())
+    }
+
+    /// The records that are on a track.
+    fn linked(&self, back: bool) -> std::result::Result<Vec<bool>, String> {
         let mut on_track = vec![false; self.records.len()];
         for t in 0..self.first_free() {
             let head = &self.heads[t as usize];
@@ -237,7 +257,7 @@ impl<K: Key> KeyPool<K> {
                     return Err(format!("record {next} is on two tracks"));
                 }
                 let rec = &self.records[p].1;
-                if rec.previous() != cur {
+                if back && rec.previous() != cur {
                     return Err(format!(
                         "record {next} previous {} != {cur}",
                         rec.previous()
@@ -249,15 +269,7 @@ impl<K: Key> KeyPool<K> {
                 (cur, frame, next) = (next, rec.frame(), rec.next());
             }
         }
-        match self
-            .records
-            .iter()
-            .zip(&on_track)
-            .find(|((_, k), on)| k.frame() != 0 && !**on)
-        {
-            Some(((i, _), _)) => Err(format!("record {i} is on no track")),
-            None => Ok(()),
-        }
+        Ok(on_track)
     }
 
     /// Reads the file layout: `heads` dense records, an i32 count, then
@@ -453,9 +465,15 @@ mod tests {
         assert!(p.insert(0, K(1, 0, 0)).is_none(), "heads are not records");
         p.get_mut(4).unwrap().1 = 3;
         assert!(p.validate_tracks().unwrap_err().contains("previous"));
+        assert!(p.check_links(true).unwrap_err().contains("previous"));
+        assert_eq!(p.check_links(false), Ok(()));
         let mut p = pool();
         p.insert(6, K(7, 0, 0)).unwrap();
         assert!(p.validate_tracks().unwrap_err().contains("no track"));
+        assert_eq!(p.check_links(true), Ok(()));
+        let mut p = pool();
+        p.get_mut(4).unwrap().2 = 4;
+        assert!(p.check_links(false).is_err(), "a ring");
     }
 
     #[test]

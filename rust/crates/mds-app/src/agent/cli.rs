@@ -4,7 +4,7 @@
 use super::{ops, values, Grants, Session, EXAMPLES};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use mds_agent::error::{At, Code, Errors, OpError};
-use mds_agent::rpc::{self, Verb};
+use mds_agent::rpc::{self, Request, Verb};
 use mds_agent::{child, mcp};
 use mds_formats::path::Access;
 use serde_json::{json, Value};
@@ -13,11 +13,11 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "使い方:
   mds-app --agent read|render|export|help [--project <pmm>] [--args <JSON>]
-  mds-app --agent run <steps.json|-> [--project <pmm>]
+  mds-app --agent run <steps.json|-> [--project <pmm>]   編集はこれで行い、最後の手順の project.save で保存する
   mds-app --agent mcp|api [--project <pmm>]
 --read-root <dir>: 読取りを許可するフォルダー。繰り返せる。省略はカレントフォルダー
 --write-root <dir>: 書込みを許可するフォルダー。繰り返せる。省略はカレントフォルダー
@@ -35,6 +35,10 @@ const ALONE: [Verb; 4] = [Verb::Read, Verb::Render, Verb::Export, Verb::Help];
 /// is at, and the slowest that is known to end is the first one with ray-mmd: 130 s on one core. To
 /// end it any earlier loses unsaved work.
 const STUCK: Duration = Duration::from_secs(600);
+
+/// How long after the answer to `app.quit` the requests behind it may take to arrive, all of them
+/// together.
+const LEFT: Duration = Duration::from_millis(200);
 
 /// The flag between the MCP server and its session.
 const CHILD: &str = "--child-of-mcp";
@@ -59,6 +63,10 @@ pub fn main(args: &[OsString]) -> ExitCode {
         return Code::BadArgs.exit().into();
     };
     let mode = &*mode.to_string_lossy();
+    if ["--help", "-h"].contains(&mode) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let started = options(mode, rest).and_then(|mut options| {
         let within = |flag: &str, roots: &mut Vec<PathBuf>| {
             if roots.is_empty() {
@@ -297,19 +305,29 @@ fn steps(run: &Value) -> Result<Vec<(Verb, Value)>, Value> {
 fn api(project: Option<&Path>, grants: Grants, child: bool) -> std::io::Result<()> {
     let stdin = std::io::stdin();
     // Before the scene opens: it can take longer than a client is there.
-    let requests = match child {
+    let mut requests = match child {
         true => rpc::listen(stdin, child::answers()?, Some(rpc::GRACE)),
         false => rpc::listen(stdin, std::io::stdout(), None),
     };
     let mut session = Session::open(project, grants);
-    for request in requests {
-        match session.call_until(request.verb, &request.params, &request.cancelled) {
-            Some(answer) => request.answer(answer),
-            None => request.give_up(),
-        }
+    let answer = |session: &mut Session, request: Request| match session.call_until(
+        request.verb,
+        &request.params,
+        &request.cancelled,
+    ) {
+        Some(answer) => request.answer(answer),
+        None => request.give_up(),
+    };
+    for request in requests.by_ref() {
+        answer(&mut session, request);
         if session.is_over() {
             break;
         }
+    }
+    // Those that were sent before the answer to `app.quit` came. The MCP server answers them itself.
+    let end = Instant::now() + LEFT;
+    while let Some(request) = (!child).then(|| requests.next_before(end)).flatten() {
+        answer(&mut session, request);
     }
     // The MCP server is there as long as its client is. Then nobody can ask for the job any more,
     // and dropping the session ends it. Others may leave it to its end.

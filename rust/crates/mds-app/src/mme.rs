@@ -315,7 +315,8 @@ impl Mme {
     }
 
     /// [`Mme::render`] draws on `device` from now on, and tells what the effects warn of. It
-    /// takes the shaders that it finds in `known` and adds the others.
+    /// takes the shaders that it finds in `known` and adds the others. Its first frame shows the
+    /// animated textures, as the frames before it would have left them.
     pub(crate) fn draw_on(&mut self, device: Gpu, known: Shaders) {
         self.device = Some((device, known));
     }
@@ -877,6 +878,7 @@ impl Mme {
         let vk = self.compiler()?;
         let mut host = Host::new(self.backbuffer.unwrap_or((size[0], size[1])));
         host.shaders = self.device.as_ref().map(|(_, known)| known.clone());
+        host.animes_from_start = self.device.is_some();
         let mut log = self.log.borrow_mut();
         for (m, file) in doc.pmm.models.iter().zip(&doc.models) {
             let source = match file {

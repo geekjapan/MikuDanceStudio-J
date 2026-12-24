@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a session outlives its closed input while a request still runs.
 pub const GRACE: Duration = Duration::from_secs(5);
@@ -227,6 +227,7 @@ pub struct Request {
     pub params: Value,
     pub cancelled: Cancelled,
     reply: Reply,
+    came: Instant,
 }
 impl Request {
     pub fn answer(self, result: Value) {
@@ -267,6 +268,20 @@ impl Iterator for Requests {
         let begun = next.as_ref();
         queue.begun = begun.map(|r| (r.reply.id.clone(), r.cancelled.clone()));
         next
+    }
+}
+
+impl Requests {
+    /// The next request that came before `end`, however late it is now, or comes until then.
+    pub fn next_before(&mut self, end: Instant) -> Option<Request> {
+        let (queue, news) = &*self.0;
+        let wait = |queue: &mut Queue| queue.requests.is_empty() && !queue.ended;
+        let queue = queue.lock().unwrap();
+        let left = end.saturating_duration_since(Instant::now());
+        let (queue, _) = news.wait_timeout_while(queue, left, wait).unwrap();
+        let some = queue.requests.front().is_some_and(|r| r.came < end);
+        drop(queue);
+        some.then(|| self.next()).flatten()
     }
 }
 
@@ -319,6 +334,7 @@ pub fn listen(
                 params,
                 cancelled,
                 reply,
+                came: Instant::now(),
             });
             queue.count();
             drop(queue);
@@ -341,7 +357,6 @@ pub fn listen(
 mod tests {
     use super::*;
     use std::io::Cursor;
-    use std::time::Instant;
 
     fn soon(what: impl Fn() -> bool) -> bool {
         let start = Instant::now();

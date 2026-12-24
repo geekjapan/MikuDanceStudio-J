@@ -295,7 +295,8 @@ impl Session {
         idle(&self.jobs)?;
         scene.look();
         let picture = drawn(scene, &self.gpu, |handles| {
-            render::picture(&self.studio, &scene.editor, handles, &render, ROOM)
+            let source = &scene.opened.source;
+            render::picture(&self.studio, &scene.editor, source, handles, &render, ROOM)
         });
         let base = scene.opened.base.clone();
         let whole = move |(mut answer, images): (Value, Value)| {
@@ -898,6 +899,12 @@ fn help(params: &Value, room: usize) -> Result<Value, Errors> {
             || word.as_ref().is_some_and(|word| text().contains(word))
     };
     let found: Vec<_> = ops().filter(found).collect();
+    if found.is_empty() {
+        let list: Vec<_> = ops().map(short).collect();
+        let message = "当てはまる操作がないので、全部の操作の一覧を返しました。引数は ops に名前を渡して調べます";
+        let warnings = [warning("NO_MATCH", message, Some("search".into()))];
+        return Ok(json!({ "ok": true, "ops": list, "types": {}, "warnings": warnings }));
+    }
     let mut shown: Vec<_> = found.iter().map(|op| short(op)).collect();
     let mut types = Types::new();
     let mut length = size(&json!(shown));

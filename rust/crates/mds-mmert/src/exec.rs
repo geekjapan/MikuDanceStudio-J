@@ -287,6 +287,8 @@ pub struct Effect {
     row_major: Vec<bool>,
     /// The animated textures (`ANIMATEDTEXTURE`) that decoded.
     pub animes: Vec<AnimeTexture>,
+    /// As [`Host::animes_from_start`](crate::host::Host::animes_from_start).
+    pub(crate) animes_from_start: bool,
     pub(crate) snapshots: SnapshotCache,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
     samplers: HashMap<(usize, bool), wgpu::Sampler>,
@@ -474,7 +476,19 @@ impl Effect {
                 resource::texture_values(gpu, texture, format, values);
             }
         }
-        for a in &mut self.animes {
+        self.show_animes(gpu, frame_time, |_| true);
+    }
+
+    /// The first frame of an animated texture before the first draw that may sample it, once the
+    /// parameters are bound.
+    pub(crate) fn start_animes(&mut self, gpu: &Gpu, frame_time: f32) {
+        if self.animes_from_start {
+            self.show_animes(gpu, frame_time, |a| a.shown.is_none());
+        }
+    }
+
+    fn show_animes(&mut self, gpu: &Gpu, frame_time: f32, which: impl Fn(&AnimeTexture) -> bool) {
+        for a in self.animes.iter_mut().filter(|a| which(a)) {
             let time = a
                 .seek
                 .and_then(|p| self.values[p].first())
@@ -663,6 +677,7 @@ impl Effect {
             values,
             row_major,
             animes: Vec::new(),
+            animes_from_start: false,
             snapshots: SnapshotCache::default(),
             pipelines: HashMap::new(),
             samplers: HashMap::new(),

@@ -6,6 +6,7 @@
 use mds_formats::pmm;
 use mds_formats::{pmd::Pmd, pmx::Offsets, pmx::Pmx};
 use mds_math::{Mat4, Quat, Vec3};
+use std::collections::BTreeSet;
 
 /// `BoneType`, the type byte of `BoneRecord` (`bone_layout.hpp`).
 pub mod kind {
@@ -278,7 +279,8 @@ pub struct Model {
     pub pmx: bool,
     /// `comboSelIndex2`, the calculation order.
     pub order: u8,
-    pub max_layer: i32,
+    /// The transform layers from 0 up that have a bone, ascending. The file may give any number.
+    pub layers: Vec<i32>,
     pub bones: Vec<Bone>,
     pub iks: Vec<IkChain>,
     pub selectors: Vec<Selector>,
@@ -313,7 +315,7 @@ impl Model {
             slot,
             pmx,
             order: 0,
-            max_layer: 0,
+            layers: vec![0],
             bones,
             iks: Vec::new(),
             selectors: Vec::new(),
@@ -471,13 +473,11 @@ impl Model {
                 .filter(|&i| i < count)
                 .ok_or_else(|| format!("bone index {i} out of range"))
         };
-        let mut max_layer = 0;
         let mut bones = Vec::with_capacity(count);
         for b in &pmx.bones {
             // The SJIS name only feeds the PMD knee test.
             let mut bone = Bone::new([0; 20], b.parent, b.position);
             bone.layer = b.layer;
-            max_layer = max_layer.max(b.layer);
             bone.flags = b.flags;
             bone.tail_bone = b.tail_bone;
             if b.flags & flag::MOVABLE != 0 {
@@ -555,12 +555,13 @@ impl Model {
                     && bone.kind != kind::EFFECTOR
                     && (pk == kind::UNDER_IK || pk == kind::EFFECTOR)
                 {
-                    bone.layer += 1;
-                    max_layer = max_layer.max(bone.layer);
+                    bone.layer = bone.layer.wrapping_add(1);
                 }
             }
         }
-        model.max_layer = max_layer;
+        let layers = model.bones.iter().map(|b| b.layer).filter(|&l| l >= 0);
+        let layers: BTreeSet<i32> = layers.collect();
+        model.layers = layers.into_iter().collect();
         model.init_selectors();
 
         // Bone morphs index a table of the bones they move, in first-seen order.
@@ -608,7 +609,7 @@ impl Model {
         let named = |n: &str| pmx.bones.iter().position(|b| b.name.text == n);
         model.center_bone = named("操作中心").or_else(|| named("センター")).unwrap_or(0);
         if !pmx.rigids.is_empty() {
-            model.load_pose_passes();
+            model.load_pose_passes()?;
             let rigids: Vec<RigidSource> = pmx
                 .rigids
                 .iter()
@@ -705,7 +706,7 @@ impl Model {
         let named = |n: &[u8; 9]| model.bones.iter().position(|b| b.name[..9] == n[..]);
         model.center_bone = named(CENTER2).or_else(|| named(CENTER)).unwrap_or(0);
         if let Some(physics) = pmd.extension.as_ref().and_then(|e| e.physics.as_ref()) {
-            model.load_pose_passes();
+            model.load_pose_passes()?;
             let rigids: Vec<RigidSource> = physics
                 .rigids
                 .iter()
@@ -747,6 +748,43 @@ impl Model {
         Ok(model)
     }
 
+    /// Whether the CCD pass can run: it reads the bones of a chain that is on, and the parent of
+    /// its target, without a look at the numbers.
+    pub fn check_iks(&self) -> Result<(), String> {
+        let bone = |i: i32| usize::try_from(i).ok().and_then(|i| self.bones.get(i));
+        for ik in &self.iks {
+            // No pass comes to a layer below 0.
+            if bone(ik.bone_index).is_some_and(|b| b.layer < 0) {
+                continue;
+            }
+            let links = ik.links.iter().map(|&l| i32::from(l));
+            let mut bones = links.chain([ik.bone_index, ik.target_bone]);
+            if let Some(lost) = bones.find(|&i| bone(i).is_none()) {
+                return Err(format!("bone index {lost} out of range"));
+            }
+            if bone(ik.target_bone).is_some_and(|target| bone(target.parent).is_none()) {
+                return Err(format!("IK target {} has no parent", ik.target_bone));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every bone that the IK moves, or that is placed again after it, has the parent that
+    /// this takes. Without one it stays where it was before the IK.
+    pub fn check_parents(&self) -> Result<(), String> {
+        // As in `check_iks`, below layer 0 nothing runs.
+        let runs = |i: i32| self.bones.get(i as usize).is_some_and(|b| b.layer >= 0);
+        let iks = self.iks.iter().filter(|ik| runs(ik.bone_index));
+        let links = iks.flat_map(|ik| ik.links.iter().map(|&l| usize::from(l)));
+        let after = self.bones.iter().enumerate();
+        let after = after.filter(|(_, b)| b.has_flag != 0 && b.layer >= 0);
+        let mut bones = links.chain(after.map(|(i, _)| i));
+        match bones.find(|&i| self.bones.get(i).is_some_and(|b| b.parent < 0)) {
+            Some(i) => Err(format!("bone {i} is moved by an IK and has no parent")),
+            None => Ok(()),
+        }
+    }
+
     /// `InitBoneSortOrder`: slot 0 is the root dummy, then one slot per
     /// move or IK bone.
     fn init_selectors(&mut self) {
@@ -770,9 +808,11 @@ impl Model {
 
     /// The two `SetPhysicsMode(m, 0/1, nullptr, 0)` calls at the end of a
     /// load, before the rigid bodies are read.
-    fn load_pose_passes(&mut self) {
+    fn load_pose_passes(&mut self) -> Result<(), String> {
+        self.check_iks()?;
         crate::pose::set_physics_mode(self, 0, &crate::pose::Others::NONE, 0);
         crate::pose::set_physics_mode(self, 1, &crate::pose::Others::NONE, 0);
+        Ok(())
     }
 
     /// Copies the PMM model block into the model: key tracks, the saved pose,

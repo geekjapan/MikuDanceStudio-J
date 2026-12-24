@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 pub(super) const OPS: &[Op] = &[step::<CameraSet>(), step::<CameraMove>(), step::<ViewSet>()];
 
 args! {
-    /// カメラの指定した項目を変える。符号は画面のカメラの欄と同じ。省いた項目と null の軸は変えない
+    /// カメラの指定した項目を変える。符号は画面のカメラの欄と同じで、distance は正で手前から見る。省いた項目と null の軸は変えない
     pub struct CameraSet {
         /// 注視点。親があるときは、親ボーンから見た [右, 上, 距離]
         position: Option<Vec3Part>,

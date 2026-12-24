@@ -8,6 +8,7 @@ use crate::agent::read::scene::{audio_state, audio_type, background, background_
 use crate::agent::read::{accessory, file_fault, file_name, shared};
 use crate::agent::values;
 use crate::edit::load::{self, Unread};
+use crate::transact::pose_model;
 use crate::{mme, scene, viewport};
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
@@ -38,7 +39,7 @@ pub(super) const OPS: &[Op] = &[
 const SLOTS: usize = 255;
 
 args! {
-    /// PMD か PMX を読み込み、モデルを 1 体足す
+    /// PMD か PMX を読み込み、モデルを 1 体足す。as の別名はこのセッションの間だけ使える
     pub struct ModelLoad {
         /// モデルのファイル
         path: ReadPath,
@@ -66,7 +67,7 @@ args! {
         /// 別のモデル用の VMD も読み込む
         allow_name_mismatch: bool = false,
     }
-    /// アクセサリ(.x か .vac)を読み込む
+    /// アクセサリ(.x か .vac)を読み込む。as の別名はこのセッションの間だけ使える
     pub struct AccessoryLoad {
         /// アクセサリのファイル
         path: AccessoryPath,
@@ -196,15 +197,17 @@ impl Step for ModelLoad {
         }
         keeps(draft, "path", &self.path.0)?;
         let data = load::read(path).map_err(|e| unread("path", e))?;
+        let broken = |e| unusable("path", &self.path.0, "モデルとして読めません", e);
         let added = draft.tx.add_model(self.path.0.clone(), data);
-        let (slot, mesh) =
-            added.map_err(|e| unusable("path", &self.path.0, "モデルとして読めません", e))?;
+        let (slot, mesh) = added.map_err(broken)?;
         let missing = names_of(mesh.missing_textures());
         let missing = not_there(draft, missing);
         let missing = draft.list("missing_textures", missing);
         let doc = draft.tx.doc();
         let id = draft.handles.add_model(doc, slot, self.r#as.as_deref())?;
         let (m, file) = model_in(doc, slot)?;
+        let pose = pose_model(slot, file);
+        pose.and_then(|m| m.check_parents()).map_err(broken)?;
         let (format, bodies, joints) = match file {
             ModelFile::Pmx(p) => ("pmx", p.rigids.len(), p.joints.as_ref().map_or(0, Vec::len)),
             ModelFile::Pmd(p) => {
@@ -751,7 +754,6 @@ impl Step for AudioSet {
         let state = audio_state(
             draft.tx.doc(),
             draft.tx.dir(),
-            beside.named_wave,
             beside.wave.as_deref(),
             beside.sound,
         );

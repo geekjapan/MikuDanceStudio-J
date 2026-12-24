@@ -838,11 +838,8 @@ fn the_examples_work() {
     let project = scratch.0.join("swing600-golden.pmm");
     for (verb, does, args) in agent::EXAMPLES {
         let args: Value = serde_json::from_str(args).unwrap();
-        let mut session = match args.to_string().contains("bone.list") {
-            // Several models would need `model`, which an example cannot know.
-            true => Session::open(Some(&agent_cases::one_model(&scratch)), access()),
-            false => Session::open(Some(&project), access()),
-        };
+        // With several models, so that none leaves out which one it means.
+        let mut session = Session::open(Some(&project), access());
         let answer = session.call(*verb, &args);
         assert_eq!(answer["ok"], true, "{does}: {answer}");
     }

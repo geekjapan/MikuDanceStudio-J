@@ -277,8 +277,7 @@ pub fn audio_type(types: &mut Types) {
 fn audio(view: &View) -> Value {
     let wave = view.editor.wave.as_deref();
     let sound = Sound::of(view.egui, view.editor);
-    let named = view.opened.source.wave.as_deref();
-    audio_state(view.doc(), view.editor.mme.dir(), named, wave, sound)
+    audio_state(view.doc(), view.editor.mme.dir(), wave, sound)
 }
 
 /// How the sound plays: what no document holds.
@@ -305,19 +304,11 @@ impl Sound {
     }
 }
 
-/// `AudioState` of the scene in the folder `dir` with the sound `wave`. `named` is the one that the
-/// project was opened with, which the document forgets when it does not load.
-pub fn audio_state(
-    doc: &Document,
-    dir: &Path,
-    named: Option<&str>,
-    wave: Option<&Wave>,
-    sound: Sound,
-) -> Value {
+/// `AudioState` of the scene in the folder `dir` with the sound `wave`.
+pub fn audio_state(doc: &Document, dir: &Path, wave: Option<&Wave>, sound: Sound) -> Value {
     let format = wave.map(|w| &w.format);
-    let now = Some(&doc.pmm.wave).filter(|w| w.enabled != 0);
-    let file = now.map(|w| w.path.text.as_str()).or(named);
-    let file = file.map(|stored| asset(dir, stored));
+    let file = Some(&doc.pmm.wave).filter(|w| w.enabled != 0);
+    let file = file.map(|w| asset(dir, &w.path.text));
     let seconds = wave.map(|w| {
         let rate = w.format.avg_bytes_per_sec.max(1);
         w.pcm().len() as f32 / rate as f32

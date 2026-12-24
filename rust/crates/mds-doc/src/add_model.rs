@@ -39,6 +39,8 @@ pub(crate) fn record(
         ModelFile::Missing => return Err(Error::NotApplicable("the model file is missing")),
     }
     .map_err(Error::Format)?;
+    // The chains of a new model are on.
+    pose.check_iks().map_err(Error::Format)?;
     let format = |e: &str| Error::Format(format!("{path}: {e}"));
     let (name, name_en, bone_names, morphs) = match file {
         ModelFile::Pmx(p) => {

@@ -17,6 +17,8 @@ use std::time::Duration;
 const VERSIONS: [&str; 4] = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"];
 const UNSUPPORTED_VERSION: i64 = -32022;
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+/// The other key that a request with a version must have.
+const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 
 /// What the descriptions of the tools list besides their fixed text.
 #[derive(Clone, Copy)]
@@ -51,6 +53,7 @@ pub fn tools(catalog: Catalog) -> Value {
             Verb::Edit => (
                 "場面を編集する。ops を上から順に実行し、全部成功するか、何も変わらないかのどちらか。\
                 ファイルには書かない（保存は mmd_export）。関係する変更は 1 回にまとめる。\
+                project.new と project.open は、ほかの操作と混ぜず 1 つだけで呼ぶ。\
                 frame を渡すとキーに登録し、省くと画面上の値だけを変える。preview を渡すと、編集した後の画像を返す。",
                 spec::Edit::schema(),
                 (false, false, false),
@@ -136,12 +139,18 @@ impl<F: Fn(bool) -> Command> Server<F> {
             }
             return;
         };
-        let version = m.params.get("_meta").and_then(|meta| meta.get(VERSION_KEY));
+        let meta = m.params.get("_meta");
+        let version = meta.and_then(|meta| meta.get(VERSION_KEY));
         let modern = version.is_some();
         if let Some(version) = version {
             if !VERSIONS.iter().any(|v| version == v) {
                 let data = json!({ "supported": VERSIONS, "requested": version });
                 return reply.error_with(UNSUPPORTED_VERSION, "Unsupported protocol version", data);
+            }
+            let capabilities = meta.and_then(|meta| meta.get(CAPABILITIES_KEY));
+            if !capabilities.is_some_and(Value::is_object) {
+                let message = format!("Invalid params: _meta needs the object {CAPABILITIES_KEY}");
+                return reply.error(BAD_PARAMS, message);
             }
         }
         let capabilities = json!({ "tools": {} });

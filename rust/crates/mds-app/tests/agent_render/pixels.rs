@@ -819,3 +819,95 @@ fn a_file_out_of_bounds_is_not_drawn_with() {
     assert_eq!(result["blocked"], json!([far]), "{answer}");
     assert_eq!(result["warnings"][0]["code"], "EFFECT");
 }
+
+/// A model whose effect samples an animated texture alone shows in the first picture that is drawn
+/// of it, too, and in the first of a video.
+#[test]
+fn an_animated_texture_is_there_from_the_first_picture() {
+    let dir = Scratch::new(&["chain8.pmx", "mmegold/anime.pmm", "mmegold/anime.fx"]);
+    let gif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mds-mmert/tests/data/blink.gif");
+    std::fs::copy(gif, dir.at("blink.gif")).unwrap();
+    let effect = dir.at("anime.fx");
+    let emm = format!(
+        "[Info]\nVersion = 3\n\n[Object]\nPmd0 = chain8.pmx\n\n\
+         [Effect]\nDefault = none\nPmd0 = {}\n",
+        effect.display()
+    );
+    std::fs::write(dir.at("anime.emm"), emm).unwrap();
+    let session = &mut dir.session("anime.pmm");
+    let mut save = |frame: u32, from: u32, effects: bool| {
+        let args = json!({ "frame": frame, "from": from, "size": SIZE, "effects": effects,
+            "physics": "from_start", "allow_missing": true });
+        saved(session, &dir, args).0
+    };
+    // The texture shows the same frame at both, and the second has a picture before it.
+    let (first, second) = (save(2, 2, true), save(2, 0, true));
+    let shown = |rgba: &[u8]| rgba.chunks_exact(4).filter(|p| p[..3] != [255; 3]).count();
+    let (first, second) = (shown(&first), shown(&second));
+    assert!(
+        first > 1000 && first.abs_diff(second) < 100,
+        "{first} {second}"
+    );
+
+    let path = dir.at("v.png");
+    let op = json!({ "op": "video.record", "path": path, "to": 2, "size": SIZE,
+        "allow_missing": true });
+    let answer = ok(session, Verb::Export, json!({ "ops": [op] }));
+    let result = &session.finish(answer)["results"][0];
+    let files = ["v_00000.png", "v_00001.png", "v_00002.png"].map(|name| dir.at(name));
+    let bytes = files.map(|file| std::fs::read(file).unwrap());
+    let video = bytes.each_ref().map(|bytes| shown(&decode(bytes).rgba));
+    assert!(
+        video.iter().all(|n| n.abs_diff(second) < 100),
+        "{video:?} {second}"
+    );
+
+    // The recording of a person is as it always was.
+    let window = recorded(&dir, "anime.pmm", 0, 1);
+    let window = [&window[0], &window[1]].map(|rgba| shown(rgba));
+    assert!(window[0] + 1000 < window[1], "{window:?}");
+
+    // Nothing in the files is compressed, so that their size is known before.
+    let told = result["estimated_bytes"].as_u64().unwrap();
+    let real: usize = bytes.iter().map(Vec::len).sum();
+    let real = real as u64;
+    assert!((real..real + 10_000).contains(&told), "{told} for {real}");
+}
+
+/// The background is left out of a PNG, but not when effects draw it.
+#[test]
+fn a_png_is_clear_where_no_effect_draws() {
+    let dir = Scratch::new(&["chain8.pmx"]);
+    project(&dir.0, &DANCER);
+    effect(&dir, 1.0);
+    let session = &mut dir.session("dancer.pmm");
+    for effects in [true, false] {
+        let path = dir.at(&format!("{effects}.png"));
+        let op = json!({ "op": "image.save", "path": path, "size": SIZE, "effects": effects,
+            "allow_missing": true });
+        ok(session, Verb::Export, json!({ "ops": [op] }));
+        let rgba = decode(&std::fs::read(&path).unwrap()).rgba;
+        let opaque = rgba.chunks_exact(4).all(|p| p[3] == 255);
+        assert_eq!(opaque, effects);
+    }
+}
+
+/// A picture is drawn without the files that are not there, and says so.
+#[test]
+fn a_missing_texture_is_told() {
+    let dir = Scratch::new(&["chain8.pmx"]);
+    project(&dir.0, &DANCER);
+    let session = &mut dir.session("dancer.pmm");
+    let told = |answer: &Value| {
+        let list = answer["warnings"].as_array().unwrap();
+        let mut missing = list.iter().filter(|w| w["code"] == "MISSING_FILES");
+        missing.next().map(|w| w["message"].to_string())
+    };
+    let plain = ok(session, Verb::Render, json!({ "size": 128 }));
+    let load = json!({ "op": "model.load", "path": dir.at("chain8.pmx") });
+    ok(session, Verb::Edit, json!({ "ops": [load] }));
+    let answer = ok(session, Verb::Render, json!({ "size": 128 }));
+    let message = told(&answer).unwrap_or_else(|| panic!("{answer}"));
+    assert!(message.contains("chain.png"), "{message}");
+    assert_eq!(told(&plain), None, "{plain}");
+}

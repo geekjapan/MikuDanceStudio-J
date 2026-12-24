@@ -72,6 +72,20 @@ fn a_conversation_of_2026_07_28() {
     assert_eq!(refused["code"], -32022);
     assert_eq!(refused["data"]["requested"], "1900-01-01");
     assert_eq!(refused["data"]["supported"][0], "2026-07-28");
+
+    // Both keys belong to every request.
+    for capabilities in [None, Some(json!(null)), Some(json!([]))] {
+        let mut without = meta();
+        let keys = without.as_object_mut().unwrap();
+        keys.remove("io.modelcontextprotocol/clientCapabilities");
+        let key = "io.modelcontextprotocol/clientCapabilities".to_string();
+        keys.extend(capabilities.map(|value| (key, value)));
+        for method in ["server/discover", "tools/list", "tools/call"] {
+            let params = json!({ "_meta": without, "name": "mmd_read" });
+            let refused = c.ask(method, params);
+            assert_eq!(refused["error"]["code"], -32602, "{method}: {refused}");
+        }
+    }
 }
 
 #[test]

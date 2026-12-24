@@ -669,6 +669,7 @@ pub fn object<'v, T: Arg>(
                 Some(k) => {
                     bad(format!("知らない項目です。{k} の間違いではありませんか")).candidates([k])
                 }
+                None if known.is_empty() => bad("知らない項目です。ここに書ける項目はありません"),
                 None => bad("知らない項目です。使える項目は candidates にあります")
                     .candidates(known.to_vec()),
             }

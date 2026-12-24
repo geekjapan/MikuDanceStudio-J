@@ -30,7 +30,7 @@ pub(super) const OPS: &[Op] = &[
 ];
 
 args! {
-    /// 空の場面にする。未保存の内容は失われる
+    /// 空の場面にする。未保存の内容は失われる。ほかの操作と混ぜず、これだけの edit にする
     pub struct ProjectNew {
         /// 未保存の内容を捨ててよい
         discard_unsaved: bool = false,
@@ -46,7 +46,7 @@ args! {
         "fit" => Fit,
         "skip" => Skip,
     }
-    /// PMM を開く。見つからないモデルと構造が違うモデルの扱いは引数で決める
+    /// PMM を開く。見つからないモデルと構造が違うモデルの扱いは引数で決める。これだけの edit にする
     pub struct ProjectOpen {
         /// PMM
         path: ReadPath,
@@ -281,7 +281,7 @@ impl Export for ProjectSave {
                         let lost = left_behind(editor, &folder);
                         if lost > 0 {
                             let message = format!(
-                                "素材 {lost} 件は PMM からの相対パスなので、この場所の PMM からは見つかりません"
+                                "素材 {lost} 件は PMM からの相対パスなので、この場所の PMM からは見つかりません。素材と同じフォルダーに保存し直すと開けます"
                             );
                             let at = Some("path".into());
                             out["warnings"] = json!([warning("NOT_BESIDE", &message, at)]);

@@ -107,8 +107,12 @@ fn inherit_rot(q: [f32; 4], bones: &[Bone], src: i32, rate: f32) -> [f32; 4] {
 }
 
 /// world = local * parent world; `mat_world` is the parent's rotation part.
+/// A bone without a parent stays: the C++ reads before its table for it.
 fn world_from_parent(bones: &mut [Bone], i: usize) {
-    let parent = bones[bones[i].parent as usize].mat_init;
+    let Ok(parent) = usize::try_from(bones[i].parent) else {
+        return;
+    };
+    let parent = bones[parent].mat_init;
     let bone = &mut bones[i];
     bone.mat_init = mul(&bone.mat_local, &parent);
     let mut r = parent;
@@ -626,8 +630,8 @@ pub fn set_physics_mode(model: &mut Model, after: u8, others: &Others, physics_m
             bone.physics_quat = qmul(bone.physics_quat, record.rotation);
         }
     }
-    for layer in 0..=model.max_layer {
-        bone_frame_transform(model, after, layer, others, physics_mode);
+    for i in 0..model.layers.len() {
+        bone_frame_transform(model, after, model.layers[i], others, physics_mode);
     }
 }
 

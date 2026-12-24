@@ -222,14 +222,16 @@ impl Built {
         let loaded = |media| changes.loaded.contains(&media);
         let (wave, new) = (&before.pmm.wave, &after.pmm.wave);
         if loaded(Media::Wave) || (wave.enabled, &wave.path) != (new.enabled, &new.path) {
+            let never_there = after.edit.lost_wave.as_ref() == Some(&new.path.text);
             built.wave = Some(match new.enabled {
                 0 => None,
                 _ => {
                     let load = || Wave::load(scene::resolve(dir, &new.path.text));
-                    let wave = access.of(Asset::Wave).enter(load);
-                    Some(Arc::new(
-                        wave.map_err(|e| format!("{}: {e}", new.path.text))?,
-                    ))
+                    match access.of(Asset::Wave).enter(load) {
+                        Ok(wave) => Some(Arc::new(wave)),
+                        Err(_) if !loaded(Media::Wave) && never_there => None,
+                        Err(e) => return Err(format!("{}: {e}", new.path.text)),
+                    }
                 }
             });
         }
@@ -243,7 +245,7 @@ impl Built {
     }
 }
 
-fn pose_model(slot: u8, file: &ModelFile) -> Result<Model, String> {
+pub(crate) fn pose_model(slot: u8, file: &ModelFile) -> Result<Model, String> {
     match file {
         ModelFile::Pmd(p) => Model::from_pmd(slot, p),
         ModelFile::Pmx(p) => Model::from_pmx(slot, p),

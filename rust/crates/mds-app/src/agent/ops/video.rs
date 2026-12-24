@@ -35,7 +35,7 @@ const SHARE: f64 = 0.9;
 const PICTURES: u32 = 100_000;
 
 args! {
-    /// 動画の形式。avi は無圧縮、png_sequence は背景が透明な連番の PNG
+    /// 動画の形式。avi は無圧縮、png_sequence は連番の PNG
     pub enum VideoFormat {
         "avi" => Avi,
         "png_sequence" => Png,
@@ -50,7 +50,7 @@ args! {
         "from_start" => FromStart,
         "live" => Live,
     }
-    /// フレームの範囲を動画に書く。仕事になるので job で終わりを待つ。元の場面は変えない
+    /// フレームの範囲を動画に書く。png の連番の背景は透明で、エフェクトのある場面では不透明。仕事になるので job で終わりを待つ。元の場面は変えない
     pub struct VideoRecord {
         /// 書くファイル。連番は <幹>_00000.png からの名前になる
         path: WritePath,
@@ -124,7 +124,7 @@ impl Export for VideoRecord {
             let message = format!("書き出せるのは 1 辺 {SIDE} 画素までです。size を渡します");
             return refuse(Code::Limit, "size", &message, json!(size));
         }
-        let wave = self.sound(editor.wave.as_ref(), format)?;
+        let wave = self.sound(editor, format)?;
         let settings = AviSettings {
             start_frame: from,
             end_frame: to,
@@ -162,7 +162,7 @@ impl Export for VideoRecord {
             "size": size,
             "outputs": named,
             "missing_files": missing,
-            "warnings": self.warnings(plan),
+            "warnings": self.warnings(plan, format),
         });
         let overwrite = self.overwrite;
         Ok(Output {
@@ -197,11 +197,8 @@ impl Export for VideoRecord {
 
 impl VideoRecord {
     /// The sound that goes into the file.
-    fn sound(
-        &self,
-        wave: Option<&Arc<Wave>>,
-        format: AviFormat,
-    ) -> Result<Option<Arc<Wave>>, Fail> {
+    fn sound(&self, editor: &Editor, format: AviFormat) -> Result<Option<Arc<Wave>>, Fail> {
+        let wave = editor.wave.as_ref();
         let fault = |message| Err(fail(Code::BadArgs, "wave", message));
         let asked = self.wave == Some(true);
         match (format, wave) {
@@ -209,6 +206,9 @@ impl VideoRecord {
             (AviFormat::PngSequence, _) if asked => {
                 fault("連番の PNG に音は入りません。wave を省くか、format を avi にします")
             }
+            (_, None) if asked && editor.lacks_wave() => fault(
+                "この場面の WAV を読めませんでした。ファイルは scene.get の audio で分かります",
+            ),
             (_, None) if asked => fault("この場面には音がありません。wave を省きます"),
             (AviFormat::PngSequence, _) | (_, None) => Ok(None),
             (_, Some(wave)) if !matches!(wave.format.bits_per_sample, 8 | 16) => fault(
@@ -219,7 +219,7 @@ impl VideoRecord {
     }
 
     /// Of what the scene shows now and the video does not.
-    fn warnings(&self, plan: &Plan) -> Vec<Value> {
+    fn warnings(&self, plan: &Plan, format: AviFormat) -> Vec<Value> {
         let editor = plan.editor;
         let mut warnings = Vec::new();
         let now = editor.current_frame() == self.from as u32;
@@ -233,6 +233,10 @@ impl VideoRecord {
             VideoCamera::Live => ShotCamera::Live,
         };
         warnings.extend(unseen_warning(editor, plan.handles, &camera));
+        if format == AviFormat::UncompressedAvi && self.wave.is_none() && editor.lacks_wave() {
+            let message = "この場面の WAV を読めなかったので、音は入りません";
+            warnings.push(warning("NOT_RECORDED", message, Some("wave".into())));
+        }
         warnings
     }
 
@@ -249,14 +253,13 @@ impl VideoRecord {
     }
 }
 
-/// The bytes of a recording: of an AVI to a few hundred, of the pictures a guess, as they are a
-/// quarter of their pixels or less where nothing is noise.
+/// The bytes of a recording, to a few hundred for each file. Nothing in one is compressed.
 fn estimate(settings: &AviSettings, wave: Option<&Wave>) -> u64 {
     let [width, height] = [settings.width, settings.height].map(|side| side as u64);
     let seconds = f64::from(settings.end_frame - settings.start_frame + 1) / 30.0;
     let frames = (seconds * f64::from(settings.fps)).ceil() as u64;
     match settings.format {
-        AviFormat::PngSequence => frames * (width * height + 1024),
+        AviFormat::PngSequence => frames * (width * height * 4 + 1024),
         AviFormat::UncompressedAvi => {
             let sound = wave.map_or(0.0, |wave| {
                 let start = f64::from(settings.start_frame) / 30.0;
@@ -541,5 +544,11 @@ mod tests {
         let bytes = estimate(&settings, None);
         assert_eq!(bytes / 1_000_000_000, 111);
         assert!(room(bytes, u64::MAX).is_err());
+        // The pictures of a sequence have a byte more for each pixel.
+        let settings = AviSettings {
+            format: AviFormat::PngSequence,
+            ..settings
+        };
+        assert_eq!(estimate(&settings, None) / 1_000_000_000, 149);
     }
 }

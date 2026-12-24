@@ -900,9 +900,30 @@ fn text_from_the_caller_stays_out_of_the_message() {
     }
 }
 
+/// There is no list of candidates to point to when an operation takes nothing.
+#[test]
+fn an_operation_without_fields_does_not_promise_candidates() {
+    let errors = parse::<op::Nothing>(&json!({ "x": 1 })).unwrap_err();
+    let [e] = errors.list() else {
+        panic!("{:?}", errors.list());
+    };
+    assert!(
+        e.candidates.is_empty() && !e.message.contains("candidates"),
+        "{e:?}"
+    );
+    let errors = parse::<op::Playback>(&json!({ "x": 1 })).unwrap_err();
+    let e = &errors.list()[0];
+    assert!(
+        !e.candidates.is_empty() && e.message.contains("candidates"),
+        "{e:?}"
+    );
+}
+
 mod op {
     use super::*;
     args! {
+        /// 引数なし
+        pub struct Nothing {}
         /// 名前が Rust の予約語の項目と、既定値
         pub struct Playback {
             /// 繰り返す

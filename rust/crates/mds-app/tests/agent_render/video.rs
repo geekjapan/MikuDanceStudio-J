@@ -384,3 +384,43 @@ fn a_file_that_cannot_be_written_is_told_as_one() {
         "{answer}"
     );
 }
+
+/// The project still names a sound that is gone: a video has none, and says so.
+#[test]
+fn a_video_without_the_lost_sound_says_so() {
+    let dir = dancer();
+    let sound = fixtures().join("media/wav/pcm16_stereo_44100.wav");
+    std::fs::copy(sound, dir.at("sound.wav")).unwrap();
+    let mut session = dir.session("dancer.pmm");
+    let set = json!({ "op": "audio.set", "path": dir.at("sound.wav") });
+    ok(&mut session, Verb::Edit, json!({ "ops": [set] }));
+    let save = json!({ "op": "project.save", "path": dir.at("loud.pmm") });
+    ok(&mut session, Verb::Export, json!({ "ops": [save] }));
+    std::fs::remove_file(dir.at("sound.wav")).unwrap();
+
+    let mut session = dir.session("loud.pmm");
+    let ask = |more: Value| {
+        let mut op = json!({ "op": "video.record", "path": dir.at("v.avi"), "to": 1,
+            "size": SIZE });
+        let more = more.as_object().unwrap().clone();
+        op.as_object_mut().unwrap().extend(more);
+        json!({ "ops": [op] })
+    };
+    let (code, at) = refused(&mut session, Verb::Export, ask(json!({})));
+    assert_eq!((&*code, &*at), ("FILE", "ops[0].allow_missing"));
+    let loud = json!({ "allow_missing": true, "wave": true });
+    let (code, at) = refused(&mut session, Verb::Export, ask(loud));
+    assert_eq!((&*code, &*at), ("BAD_ARGS", "ops[0].wave"));
+    let answer = ok(
+        &mut session,
+        Verb::Export,
+        ask(json!({ "allow_missing": true })),
+    );
+    let result = &session.finish(answer)["results"][0];
+    assert_eq!(result["missing_files"].as_array().unwrap().len(), 1);
+    let warnings = result["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w["code"] == "NOT_RECORDED"),
+        "{result}"
+    );
+}

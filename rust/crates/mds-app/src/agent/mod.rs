@@ -98,8 +98,8 @@ pub fn ops() -> impl Iterator<Item = &'static Op> {
 pub const EXAMPLES: &[(Verb, &str, &str)] = &[
     (
         Verb::Read,
-        "全体の要約と、名前が右で始まるボーン",
-        r#"{"reads":[{"op":"project.get"},{"op":"bone.list","names":["右*"]}]}"#,
+        "全体の要約と、モデル m1 の、名前が右で始まるボーン",
+        r#"{"reads":[{"op":"project.get"},{"op":"bone.list","model":"m1","names":["右*"]}]}"#,
     ),
     (
         Verb::Read,

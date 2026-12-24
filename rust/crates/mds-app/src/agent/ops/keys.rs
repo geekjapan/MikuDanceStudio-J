@@ -45,7 +45,7 @@ args! {
         "unregistered" => Unregistered,
         _ => Tracks(Vec<Tracks>),
     }
-    /// 登録するキーの補間曲線。auto はボーンの自動補間、カメラは直線。keep は置き換えるキーの曲線を残す
+    /// 登録するキーの補間曲線。auto はボーンの自動補間で、回転とカメラは直線。keep は置き換えるキーの曲線を残す
     pub enum RegisterCurve {
         "auto" => Auto,
         "linear" => Linear,

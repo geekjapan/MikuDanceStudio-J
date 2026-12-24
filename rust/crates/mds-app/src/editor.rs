@@ -759,6 +759,11 @@ impl Editor {
         &self.camera
     }
 
+    /// Whether the scene names a sound that did not load. A window forgets the name instead.
+    pub(crate) fn lacks_wave(&self) -> bool {
+        self.doc.pmm.wave.enabled != 0 && self.wave.is_none()
+    }
+
     pub(crate) fn wave_read_failed(&mut self) {
         audio::stop();
         self.wave = None;

@@ -272,6 +272,9 @@ pub struct Host {
     pub window_samples: Option<u32>,
     /// What other hosts have compiled, and where this one leaves what it does.
     pub shaders: Option<Shaders>,
+    /// Whether an animated texture holds its picture in the first frame, too. In the window it is
+    /// empty until the end of that frame.
+    pub animes_from_start: bool,
     resolved: Option<wgpu::Texture>,
     carriers: Vec<bool>,
 }
@@ -545,6 +548,7 @@ impl Host {
             target: None,
             window_samples: None,
             shaders: None,
+            animes_from_start: false,
             resolved: None,
             carriers: Vec::new(),
         }
@@ -745,7 +749,8 @@ impl Host {
             })
         });
         match loaded {
-            Ok(effect) => {
+            Ok(mut effect) => {
+                effect.animes_from_start = self.animes_from_start;
                 if effect.sas.has_errors {
                     report.load_failure(file, &effect.sas.log, optional);
                 } else if first && !effect.sas.log.is_empty() {
@@ -1308,6 +1313,7 @@ impl Host {
                 continue;
             };
             effect.bind(&input);
+            effect.start_animes(gpu, input.scene.time);
             if effect.sas.run_failed {
                 continue;
             }

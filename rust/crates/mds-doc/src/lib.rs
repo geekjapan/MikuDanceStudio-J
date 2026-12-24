@@ -969,6 +969,9 @@ pub struct EditState {
     pub outside_parent_applied: bool,
     /// What the files of the scene may read: not limited, except for what an agent loaded.
     pub access: AssetAccess,
+    /// The sound that the project named when an agent opened it and that did not load. The scene
+    /// is without it, but the way back to it stays open.
+    pub lost_wave: Option<String>,
     /// The last [`ModelEdit::visit`] given.
     pub(crate) visits: u64,
     /// How often the person had the camera on screen come from its keys again. What was there went

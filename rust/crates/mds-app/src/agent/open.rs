@@ -46,15 +46,47 @@ pub fn plain(path: &Path, access: &Access) -> Result<(Editor, Source), Fail> {
         }));
     }
     let doc = doc.map_err(|e| broken(e, path))?;
-    let wave = wave_of(&doc);
-    let editor = Editor::open_document(path, doc, false);
-    let mut editor = editor.map_err(|e| broken(e, path))?;
+    let editor = ready(path, doc, false).map_err(|e| broken(e, path))?;
+    Ok((editor, source(stamp, access)))
+}
+
+/// The scene of the PMM at `path`, for a session. `running` as in [`Opening::open`].
+fn ready(path: &Path, doc: Document, running: bool) -> Result<Editor, String> {
+    // The way to a frame follows the links without a look, and never comes back from a ring.
+    for m in &doc.pmm.models {
+        let of = |track: &'static str| move |e| format!("slot {}: {track} keys: {e}", m.slot);
+        m.display_keys.check_links(true).map_err(of("display"))?;
+        m.bone_keys.check_links(true).map_err(of("bone"))?;
+        // MMD itself leaves a wrong way back when it moves the keys of the lips.
+        m.morph_keys.check_links(false).map_err(of("morph"))?;
+    }
+    let wave = doc.pmm.wave.clone();
+    let mut editor = Editor::open_document(path, doc, running)?;
+    // The window forgets a sound that does not load, and a save would take it out of the file.
+    if !wave.path.text.is_empty() {
+        editor.doc.pmm.wave = wave;
+    }
+    let named = editor.doc.pmm.wave.path.text.clone();
+    editor.doc.edit.lost_wave = editor.lacks_wave().then_some(named);
+    // What the pose cannot be computed with, at any frame.
+    let scene = &editor.physics.scene;
+    for m in &scene.models {
+        let iks = m.check_iks().and_then(|()| m.check_parents());
+        iks.map_err(|e| format!("slot {}: {e}", m.slot))?;
+        let keys = m.display_keys.track(0);
+        let mut lost = keys.filter(|k| k.selectors.iter().any(|&link| !scene.has_parent(link)));
+        if let Some(key) = lost.next() {
+            let (frame, slot) = (key.frame, m.slot);
+            return Err(format!(
+                "slot {slot}: the outside parent of the key at frame {frame} is not there"
+            ));
+        }
+    }
     // What a window does before it shows the first frame. Without it no bone is where the keys
     // put it. This pass is the only one until an edit.
     editor.physics.links_at_once = true;
-    editor.pump(0).map_err(|e| broken(e, path))?;
-    let source = source(stamp, wave, access);
-    Ok((editor, source))
+    editor.pump(0)?;
+    Ok(editor)
 }
 
 /// The bytes of the PMM that the caller named in `at`, and what tells them from other ones.
@@ -65,18 +97,11 @@ fn read_file(at: &str, path: &Path) -> Result<(Vec<u8>, u64), Fail> {
     Ok((data, stamp.finish()))
 }
 
-/// The sound that `doc` names, before the editor forgets one that does not load.
-fn wave_of(doc: &Document) -> Option<String> {
-    let wave = Some(&doc.pmm.wave).filter(|w| w.enabled != 0);
-    wave.map(|w| w.path.text.clone())
-}
-
-fn source(stamp: u64, wave: Option<String>, access: &Access) -> Source {
+fn source(stamp: u64, access: &Access) -> Source {
     let refused = access.take_refused().into_iter();
     Source {
         stamp,
         blocked: refused.map(|r| r.path).collect(),
-        wave,
     }
 }
 
@@ -190,11 +215,8 @@ impl<'a> Request<'a> {
             index += 1;
         }
 
-        let wave = wave_of(&opening.doc);
-        let mut editor = opening.open(true).map_err(|e| broken(e, path))?;
-        editor.physics.links_at_once = true;
-        editor.pump(0).map_err(|e| broken(e, path))?;
-        let source = source(stamp, wave, access);
+        let editor = ready(path, opening.doc, true).map_err(|e| broken(e, path))?;
+        let source = source(stamp, access);
         Ok(Found {
             missing: missing_files(&editor, &source),
             editor,
@@ -441,8 +463,9 @@ pub fn missing_files(editor: &Editor, source: &Source) -> Vec<Value> {
     let accessories = p.accessories.iter().zip(&assets.accessories);
     let lost = accessories.filter(|(_, mesh)| mesh.is_none());
     files.extend(lost.map(|(a, _)| ("accessory", &*a.path.text)));
-    let wave = source.wave.as_deref().filter(|_| editor.wave.is_none());
-    files.extend(wave.map(|file| ("wave", file)));
+    if editor.lacks_wave() {
+        files.push(("wave", &p.wave.path.text));
+    }
     for (kind, b, loaded) in [
         ("movie", &p.avi, assets.movie.is_some()),
         ("picture", &p.picture, assets.picture.is_some()),

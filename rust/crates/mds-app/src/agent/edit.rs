@@ -34,8 +34,6 @@ pub struct Draft<'a, 'd, 'b> {
 pub struct Beside<'a> {
     access: &'a Access,
     gpu: &'a OnceCell<Option<Gpu>>,
-    /// The sound that the project was opened with.
-    pub named_wave: Option<&'a str>,
     /// The sound of the scene. The edit loads it again when it is done.
     pub wave: Option<Arc<Wave>>,
     pub playing: bool,
@@ -161,11 +159,9 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
     let screen = Screen::of(stage.egui, stage.editor);
     let world = World::of(stage.editor);
     let shadow_map = ShadowMap::of(stage.editor);
-    let named_wave = stage.sources.last().and_then(|(_, s)| s.wave.as_deref());
     let mut beside = Beside {
         access: stage.access,
         gpu: stage.gpu,
-        named_wave,
         wave: stage.editor.wave.clone(),
         playing: stage.editor.playing(),
         frame: stage.editor.shown_frame(),

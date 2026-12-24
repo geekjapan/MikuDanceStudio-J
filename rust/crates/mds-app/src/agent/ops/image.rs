@@ -43,7 +43,7 @@ args! {
     }
     /// 幅と高さ、画素
     pub type Size = [Int<1, 8192>; 2];
-    /// 1 フレームを画像ファイルに書く。元の場面は変えない
+    /// 1 フレームを画像ファイルに書く。元の場面は変えない。png の背景は透明で、エフェクトを使うと不透明
     pub struct ImageSave where [PHYSICS_NEEDS_FRAME] {
         /// 書くファイル。拡張子は bmp、jpg、png、dds、dib、pfm、hdr
         path: WritePath,

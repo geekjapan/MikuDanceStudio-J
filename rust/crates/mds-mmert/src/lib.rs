@@ -185,6 +185,7 @@ impl Effect {
         let assigned = only.is_some() || scene.is_some();
         if assigned {
             self.bind(input);
+            self.start_animes(gpu, input.scene.time);
         }
         let mut dev = Device::new(gpu, self, target.base);
         if let Some(parent) = target.external {

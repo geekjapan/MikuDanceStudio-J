@@ -17,6 +17,7 @@ pub(crate) const FLAG_EDGE: u8 = 0x10;
 
 /// Where a material's faces sit in the index list, and how they are drawn. The colors come from
 /// `Skin::materials` each frame, because material morphs change them.
+#[derive(Clone)]
 pub(crate) struct Material {
     pub flags: u8,
     pub effect_two_sided: bool,
@@ -44,8 +45,10 @@ pub struct Pose {
     pub morphs: Vec<f32>,
 }
 
+#[derive(Clone)]
 pub struct Mesh {
-    /// Names the mesh to `Renderer`, which keeps the buffers of a model between frames.
+    /// Names the mesh with its textures to `Renderer`, which keeps the buffers of a model between
+    /// frames.
     pub(crate) id: u64,
     /// Position and normal of every vertex in the file, for the bind-pose camera.
     bind: Vec<([f32; 3], [f32; 3])>,
@@ -215,6 +218,8 @@ impl Mesh {
                 toon: load(&m.names.toon),
             };
         }
+        // A renderer that has drawn the old textures would go on with them.
+        self.id = next_id();
         errors
     }
 
@@ -334,6 +339,16 @@ mod tests {
             .join("../../../tests/fixtures/rust")
             .join(name);
         Pmx::read(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// A renderer keeps the textures by the name of the mesh.
+    #[test]
+    fn textures_that_load_again_have_another_name() {
+        let mut mesh = Mesh::from_pmx(&fixture("chain8.pmx")).unwrap();
+        let (shared, first) = (mesh.clone(), mesh.id);
+        mesh.load_textures(|_| None);
+        assert_eq!(shared.id, first);
+        assert_ne!(mesh.id, first);
     }
 
     #[test]

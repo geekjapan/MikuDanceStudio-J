@@ -228,7 +228,7 @@ pub fn load(ctx: &mut Ctx, path: &str, data: Vec<u8>) -> Result<(), String> {
         super::file::prepare_models(
             ctx.egui.as_ref(),
             ctx.viewport.as_deref_mut(),
-            models.iter().chain([added]),
+            models.iter().map(|m| &**m).chain([added]),
         )
     })
 }

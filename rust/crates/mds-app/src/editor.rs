@@ -204,6 +204,40 @@ impl Place {
     }
 }
 
+/// Where a run of frame steps is, as a recording at `fps` from the frame `start` makes them: `n`
+/// steps are done, and the cursor stands at `cursor` seconds.
+#[derive(Clone, Copy)]
+pub(crate) struct Step {
+    pub start: i32,
+    pub fps: f32,
+    pub n: u32,
+    pub cursor: f32,
+}
+
+impl Step {
+    pub(crate) fn new(n: u32, start: i32, fps: f32) -> Step {
+        let cursor = record::term(n, start, fps) / 30.0;
+        Step {
+            start,
+            fps,
+            n,
+            cursor,
+        }
+    }
+
+    // 同じ録画フレームの画面再描画でサンプルを重ねて進めない。
+    fn time(self) -> PlaybackState {
+        PlaybackState {
+            playback_active: true,
+            frame_step: true,
+            record_fps: self.fps,
+            cursor_seconds: self.cursor,
+            sequential_sample: self.start.wrapping_add(self.n as i32),
+            ..Default::default()
+        }
+    }
+}
+
 impl Snapshot {
     pub(crate) fn wave(&self) -> Option<&Arc<Wave>> {
         self.wave.as_ref()
@@ -368,8 +402,8 @@ impl Editor {
         read_model(&self.dir, path)
     }
 
-    pub(crate) fn meshes(&self) -> &[Mesh] {
-        &self.assets.meshes
+    pub(crate) fn meshes(&self) -> impl Iterator<Item = &Mesh> {
+        self.assets.meshes.iter().map(|m| &**m)
     }
 
     /// `currentFrame`.
@@ -642,7 +676,7 @@ impl Editor {
         &mut self,
         path: String,
         data: Vec<u8>,
-        prepare: impl FnOnce(&[Mesh], &Mesh) -> Result<(), String>,
+        prepare: impl FnOnce(&[Arc<Mesh>], &Mesh) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut doc = self.doc.clone();
         doc.apply_with_camera_pose(Command::LoadModel { path, data }, &mut |doc, request| {
@@ -660,7 +694,7 @@ impl Editor {
         let physics = self.new_world(&doc)?;
         prepare(&self.assets.meshes, &mesh)?;
         self.doc = doc;
-        self.assets.meshes.insert(at, mesh);
+        self.assets.meshes.insert(at, Arc::new(mesh));
         self.install_world(physics);
         self.modified = true;
         self.refresh_camera();
@@ -1078,14 +1112,8 @@ impl Editor {
                 // The pass of the menu command: a stopped `PhysicsFrame`, then section 10 arms
                 // the frame steps.
                 let start = r.settings.start_frame;
-                let pass = CameraPass::Playing { cursor: r.cursor };
                 self.recording = Some(r);
-                self.physics.tick(dt)?;
-                self.advance_camera_track(pass, true)?;
-                let current = self.doc.pmm.timeline.current_frame;
-                self.physics
-                    .start_playback(playback::frame_to_seconds(start), start == current);
-                return Ok(());
+                return self.arm_steps(start, dt);
             }
             return match self.record_pass(&mut r) {
                 Ok(true) => {
@@ -1160,54 +1188,86 @@ impl Editor {
     /// One pass of a recording: the frame at the cursor written, N counted, then the frame step
     /// to the next target, or `false` past the end frame.
     fn record_pass(&mut self, r: &mut Recording) -> Result<bool, String> {
-        let frame = cursor_frame(r.cursor);
-        let pass = CameraPass::Playing { cursor: r.cursor };
-        self.advance_camera_track(pass, false)?;
-        self.refresh_camera_while(pass);
-        let shot = Shot {
-            physics: &self.physics,
-            frame,
-            camera: &self.camera,
-            view_offset: self.camera_offset,
-            size: r.size(),
-            samples: &mds_render::SAMPLES_8X,
-            picture_viewport: None,
-        };
-        let light = self.light_while(frame, true)?;
-        let px = scene::with_stage_at(
-            &self.doc,
-            &self.assets,
-            &shot,
-            light,
-            recording_time(r),
-            |f, s| {
-                let stage = self.render_stage(s, r.size());
-                if self.mme.active() {
-                    self.mme.render_with_stage(
-                        &self.doc,
-                        &self.physics,
-                        &self.view_while(frame, r.size(), 1.0 / r.settings.fps, true)?,
-                        stage,
-                        false,
-                    )
-                } else {
-                    let png =
-                        matches!(r.settings.format, crate::ui::dialog::AviFormat::PngSequence);
-                    mds_render::render_frame_with(r.gpu(), &scene::output_frame(f, png), &stage)
-                }
-            },
-        )??;
+        let png = matches!(r.settings.format, crate::ui::dialog::AviFormat::PngSequence);
+        let px = self.draw_step(r.step(), r.size(), |e, f, stage, view| {
+            if e.mme.active() {
+                e.mme
+                    .render_with_stage(&e.doc, &e.physics, view, *stage, false)
+            } else {
+                mds_render::render_frame_with(r.gpu(), &scene::output_frame(f, png), stage)
+            }
+        })??;
         r.write(&px)?;
         r.n += 1;
         let s = &r.settings;
         if !record::records(r.n, s.start_frame, s.end_frame, s.fps) {
             return Ok(false);
         }
-        r.cursor = record::term(r.n, s.start_frame, s.fps) / 30.0;
-        let camera = self.advance_camera_track(CameraPass::Playing { cursor: r.cursor }, false);
-        self.physics.catch_up(r.cursor, 1.0 / s.fps)?;
-        camera?;
+        let next = Step::new(r.n, s.start_frame, s.fps);
+        r.cursor = next.cursor;
+        self.take_step(next)?;
         Ok(true)
+    }
+
+    /// The first pass of a run of frame steps from `start`, `dt` seconds after the last pass. The
+    /// models are at that frame.
+    pub(crate) fn arm_steps(&mut self, start: i32, dt: f32) -> Result<(), String> {
+        let cursor = playback::frame_to_seconds(start);
+        self.physics.tick(dt)?;
+        self.advance_camera_track(CameraPass::Playing { cursor }, true)?;
+        let current = self.doc.pmm.timeline.current_frame;
+        self.physics.start_playback(cursor, start == current);
+        Ok(())
+    }
+
+    /// From the step before to `step`.
+    pub(crate) fn take_step(&mut self, step: Step) -> Result<(), String> {
+        let pass = CameraPass::Playing {
+            cursor: step.cursor,
+        };
+        let camera = self.advance_camera_track(pass, false);
+        self.physics.catch_up(step.cursor, 1.0 / step.fps)?;
+        camera
+    }
+
+    /// The frame that a recording writes at `step`, for `draw`.
+    pub(crate) fn draw_step<R>(
+        &mut self,
+        step: Step,
+        size: [u32; 2],
+        draw: impl FnOnce(&Editor, &Frame, &Stage, &View) -> R,
+    ) -> Result<R, String> {
+        let pass = CameraPass::Playing {
+            cursor: step.cursor,
+        };
+        self.advance_camera_track(pass, false)?;
+        self.refresh_camera_while(pass);
+        let frame = cursor_frame(step.cursor);
+        self.draw_at(frame, step.time(), 1.0 / step.fps, size, draw)
+    }
+
+    fn draw_at<R>(
+        &mut self,
+        frame: u32,
+        time: PlaybackState,
+        elapsed: f32,
+        size: [u32; 2],
+        draw: impl FnOnce(&Editor, &Frame, &Stage, &View) -> R,
+    ) -> Result<R, String> {
+        let light = self.light_while(frame, time.playback_active)?;
+        let shot = Shot {
+            physics: &self.physics,
+            frame,
+            camera: &self.camera,
+            view_offset: self.camera_offset,
+            size,
+            samples: &mds_render::SAMPLES_8X,
+            picture_viewport: None,
+        };
+        let view = self.view_lit(frame, size, elapsed, light);
+        scene::with_stage_at(&self.doc, &self.assets, &shot, light, time, |f, s| {
+            draw(self, f, &self.render_stage(s, size), &view)
+        })
     }
 
     /// `FinishAviRecord`: the file closed, then `StopPlayback` at the cursor.
@@ -1272,20 +1332,12 @@ impl Editor {
     /// The MME view of the frame on screen from the view camera: `frame` at `size`, `elapsed`
     /// seconds after the last.
     pub fn view(&self, frame: u32, size: [u32; 2], elapsed: f32) -> Result<View<'_>, String> {
-        self.view_while(frame, size, elapsed, self.playing())
+        Ok(self.view_lit(frame, size, elapsed, self.light(frame)?))
     }
 
-    /// [`Editor::view`] with `playing` as [`Editor::light_while`].
-    fn view_while(
-        &self,
-        frame: u32,
-        size: [u32; 2],
-        elapsed: f32,
-        playing: bool,
-    ) -> Result<View<'_>, String> {
-        let l = self.light_while(frame, playing)?;
-        let ([r, g, b], [x, y, z]) = (l.color, l.direction);
-        Ok(View {
+    fn view_lit(&self, frame: u32, size: [u32; 2], elapsed: f32, light: Light) -> View<'_> {
+        let ([r, g, b], [x, y, z]) = (light.color, light.direction);
+        View {
             camera: &self.camera,
             view_offset: self.camera_offset,
             shadow_map: self.shadow_map,
@@ -1294,7 +1346,7 @@ impl Editor {
             frame,
             elapsed,
             size,
-        })
+        }
     }
 
     /// Calls `draw` with the frame on screen at `size`; `samples` as [`Frame::samples`].
@@ -1326,7 +1378,7 @@ impl Editor {
         };
         let light = self.light(shot.frame)?;
         let time = if let Some(r) = self.recording.as_ref() {
-            recording_time(r)
+            r.step().time()
         } else if let Some(p) = self.playback {
             PlaybackState {
                 playback_active: true,
@@ -1360,18 +1412,6 @@ impl Editor {
             ]),
             ..*stage
         }
-    }
-}
-
-// 同じ録画フレームの画面再描画でサンプルを重ねて進めない。
-fn recording_time(r: &Recording) -> PlaybackState {
-    PlaybackState {
-        playback_active: true,
-        frame_step: true,
-        record_fps: r.settings.fps,
-        cursor_seconds: r.cursor,
-        sequential_sample: r.settings.start_frame.wrapping_add(r.n as i32),
-        ..Default::default()
     }
 }
 

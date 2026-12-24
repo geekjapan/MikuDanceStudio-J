@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 /// An accessory ready to draw: the mesh `mds_accessory::load_x` made, and the decoded images of
 /// its materials.
+#[derive(Clone)]
 pub struct AccessoryMesh {
     pub(crate) id: u64,
     pub(crate) accessory: Accessory,
@@ -87,6 +88,7 @@ impl AccessoryMesh {
                 }
             })
             .collect();
+        self.id = crate::mesh::next_id();
         self.textures = slots;
         errors
     }

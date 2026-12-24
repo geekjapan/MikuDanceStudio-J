@@ -148,8 +148,8 @@ pub(crate) struct Built {
     /// The models that leave the physics world, and those that come.
     gone: Vec<u8>,
     new: Vec<Model>,
-    meshes: Vec<(u8, Mesh)>,
-    accessories: Option<Vec<Option<AccessoryMesh>>>,
+    meshes: Vec<(u8, Arc<Mesh>)>,
+    accessories: Option<Vec<Option<Arc<AccessoryMesh>>>>,
     /// The outer `None` when it stays.
     wave: Option<Option<Arc<Wave>>>,
     movie: Option<Option<BackgroundMovie>>,
@@ -192,7 +192,7 @@ impl Built {
                 Some(i) => made.swap_remove(i).mesh,
                 None => scene::model_mesh(file, m, dir, access)?,
             };
-            built.meshes.push((slot, mesh));
+            built.meshes.push((slot, Arc::new(mesh)));
             if old.is_none() || built.gone.contains(&slot) {
                 let mut model = pose_model(slot, file)?;
                 model.apply_pmm(m)?;
@@ -400,7 +400,7 @@ impl Editor {
         if !built.gone.is_empty() || !built.meshes.is_empty() {
             let slots = before.pmm.models.iter().map(|m| m.slot);
             let old = std::mem::take(&mut self.assets.meshes);
-            let mut meshes: BTreeMap<u8, Mesh> = slots.zip(old).collect();
+            let mut meshes: BTreeMap<u8, Arc<Mesh>> = slots.zip(old).collect();
             meshes.extend(built.meshes);
             for m in &self.doc.pmm.models {
                 let mesh = meshes.remove(&m.slot).ok_or("a model without a mesh")?;

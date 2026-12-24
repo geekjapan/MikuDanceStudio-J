@@ -109,11 +109,11 @@ fn model_textures<'a>(
 }
 
 /// One mesh per document model, in PMM order, with its textures and edge scale.
-pub fn meshes(doc: &Document, dir: &Path) -> Result<Vec<Mesh>, String> {
+pub fn meshes(doc: &Document, dir: &Path) -> Result<Vec<Arc<Mesh>>, String> {
     doc.models
         .iter()
         .zip(&doc.pmm.models)
-        .map(|(file, m)| model_mesh(file, m, dir, &doc.edit.access))
+        .map(|(file, m)| model_mesh(file, m, dir, &doc.edit.access).map(Arc::new))
         .collect()
 }
 
@@ -173,10 +173,10 @@ pub(crate) fn model_mesh(
 /// background picture.
 pub struct Assets {
     /// One per `pmm.models` entry.
-    pub meshes: Vec<Mesh>,
+    pub meshes: Vec<Arc<Mesh>>,
     /// One per `pmm.accessories` entry; `None` for a file that does not load (the C++ loader
     /// drops it and draws nothing).
-    pub accessories: Vec<Option<AccessoryMesh>>,
+    pub accessories: Vec<Option<Arc<AccessoryMesh>>>,
     /// The picture of `pmm.picture` when it is enabled and decodes.
     pub picture: Option<Arc<Image>>,
     pub(crate) movie: Option<BackgroundMovie>,
@@ -234,12 +234,12 @@ impl Assets {
         })
     }
 
-    pub fn load_accessories(doc: &Document, dir: &Path) -> Vec<Option<AccessoryMesh>> {
+    pub fn load_accessories(doc: &Document, dir: &Path) -> Vec<Option<Arc<AccessoryMesh>>> {
         let a = &doc.pmm.accessories;
         a.iter()
             .map(|a| {
                 let access = doc.edit.access.of(Asset::Accessory(a.slot));
-                access.enter(|| accessory(dir, &a.path.text))
+                access.enter(|| accessory(dir, &a.path.text)).map(Arc::new)
             })
             .collect()
     }
@@ -252,10 +252,11 @@ impl Assets {
         let mut errors = Vec::new();
         let access = &doc.edit.access;
         for (mesh, m) in self.meshes.iter_mut().zip(&doc.pmm.models) {
+            let mesh = Arc::make_mut(mesh);
             errors.extend(mesh.load_textures(model_textures(m, dir, access)));
         }
         for (mesh, a) in self.accessories.iter_mut().zip(&doc.pmm.accessories) {
-            if let Some(mesh) = mesh {
+            if let Some(mesh) = mesh.as_mut().map(Arc::make_mut) {
                 let mut load = || mesh.load_textures(beside(&resolve(dir, &a.path.text)));
                 errors.extend(access.of(Asset::Accessory(a.slot)).enter(&mut load));
             }
@@ -266,7 +267,7 @@ impl Assets {
     /// The model edge scales again from the document (`Command::SetEdgeScale`).
     pub fn set_edge_scales(&mut self, doc: &Document) {
         for (mesh, m) in self.meshes.iter_mut().zip(&doc.pmm.models) {
-            mesh.set_edge_scale(m.edge_scale);
+            Arc::make_mut(mesh).set_edge_scale(m.edge_scale);
         }
     }
 }
@@ -395,7 +396,7 @@ pub(crate) fn posed_meshes<'a>(
             .iter()
             .find(|s| s.slot == m.slot)
             .ok_or("model slot lost")?;
-        Ok((model, mesh))
+        Ok((model, &**mesh))
     })
 }
 
@@ -431,7 +432,12 @@ pub(crate) fn with_stage_at<R>(
         .accessories
         .iter()
         .zip(&assets.accessories)
-        .filter_map(|(a, mesh)| Some((mesh.as_ref()?, scene::accessory_at(a, shot.frame, models)?)))
+        .filter_map(|(a, mesh)| {
+            Some((
+                mesh.as_deref()?,
+                scene::accessory_at(a, shot.frame, models)?,
+            ))
+        })
         .collect();
     let accessories: Vec<_> = states
         .iter()

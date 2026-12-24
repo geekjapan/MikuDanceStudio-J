@@ -26,6 +26,7 @@
 //! (`StartRecordGraph`); here the sound starts at the start frame's time.
 
 use crate::audio;
+use crate::editor::Step;
 use crate::ui::dialog::{AviFormat, AviSettings};
 use mds_media::avi::{AudioFormat, AviWriter, Config};
 use mds_media::wav::Wave;
@@ -116,6 +117,15 @@ pub struct Recording {
 }
 
 impl Recording {
+    pub(crate) fn step(&self) -> Step {
+        Step {
+            start: self.settings.start_frame,
+            fps: self.settings.fps,
+            n: self.n,
+            cursor: self.cursor,
+        }
+    }
+
     /// The writer of `settings` at `path` (`ProbeWritable` first: a file that cannot be made is
     /// refused), with the cursor at the start frame.
     pub fn new(

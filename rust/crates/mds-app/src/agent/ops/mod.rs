@@ -14,6 +14,7 @@ mod camera;
 mod display;
 mod history;
 mod image;
+mod interop;
 mod keys;
 mod light;
 mod load;
@@ -35,6 +36,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     display::OPS,
     history::OPS,
     image::OPS,
+    interop::OPS,
     keys::OPS,
     light::OPS,
     load::OPS,
@@ -152,6 +154,7 @@ const fn alone<T: Alone>() -> Op {
 trait Export: Arg<Out = Self> + Sized + 'static {
     const NAME: &'static str;
     const RETURNS: &'static str;
+    const WHEN: When = When::Stopped;
     fn outputs(_: &mut Types) {}
     /// The files that it will write and how. Nothing is written yet.
     fn plan(self, plan: &Plan) -> Result<Output, Fail>;
@@ -165,7 +168,7 @@ const fn export<T: Export>() -> Op {
         outputs: T::outputs,
         schema: T::schema,
         usage: |types| args::usage::<T>(T::NAME, types),
-        when: When::Stopped,
+        when: T::WHEN,
         prepare: |v, at, errors| {
             let args = args::read::<T>(T::NAME, v, at, errors)?;
             Some(Prepared::Write(Box::new(move |plan| args.plan(plan))))

@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-15 の 11 個、AC-16 の 7 個、AC-17 の 7 個、AC-19 の 3 個、AC-20 の 2 個と `job`、AC-23 の 4 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-15 の 11 個、AC-16 の 7 個、AC-17 の 7 個、AC-19 の 3 個、AC-20 の 2 個と `job`、AC-23 の 4 個、AC-24 の 1 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -45,6 +45,7 @@
 - 絵の警告は、`UNREGISTERED`（現在フレームに未登録の値がある。キーの値で描く照明、アクセサリ、セルフ影は、写っていないものの名前を挙げる）、`FRAME_BEFORE`（フレーム 15,363 から先で、照明、アクセサリ、セルフ影が 1 つ前のフレームの値になった。録画も同じ絵になる）、`SHRUNK`（250,000 バイトに収まるよう縮めた。`size` と `tile` は縮めた後の値）、`TRUNCATED`（`located` を途中で切った）、`PREROLL`（直前の 300 フレームだけ進めた）、`FRAMES_SKIPPED`（前の絵を使う効果のために途中を描くことを省いた）、`NO_EFFECTS`（この環境では効果を使えず、なしで描いた）、`EFFECT`（効果が出した警告か、効果を読めなかった理由。読めなければ、その効果なしで描く）。`PREROLL`、`FRAMES_SKIPPED`、`NO_EFFECTS` は試写だけで、`render` と `image.save` は省かず、効果を使えなければ `NO_EFFECTS` のエラーにする。
 - 姿勢とモーフの操作の警告は、`PHYSICS_WINS`（物理で動くボーンなので、画面では渡した値のとおりにならない）、`DEPENDS_ON_PHYSICS`（物理で動くボーンの姿勢を計算に使ったので、物理を動かすと画面の位置がずれることがある）、`ROOT_PARENT_LEFT_OUT`（親のないボーンの外部親を外すと、root の外部親に付いて位置がずれる）、`NOT_MOVABLE`、`OUT_OF_SLIDER`、`TRUNCATED`。
 - モデルと物理の操作の警告は、`FACES_WHOLE`（`model.save` が、画面の保存と違って面の番号を正しく書いた）、`MISSING_TEXTURES`（書いた場所の隣にテクスチャがない）、`MODEL_OUT_OF_SIGHT`（書いた PMD が読取り範囲の外で、この起動では開き直せない）、`TEXTURES_UNCHECKED`（書いた場所が読取り範囲の外で、テクスチャがあるかを確かめられない）、`NOT_EFFECTIVE`（描画順は場面に入るが、絵はまだ変わらない）、`TRACE_WITH_PMX`（PMD 用の `trace` を、PMX もある場面で選んだ）、`GRAVITY_KEYS_IDLE`（重力のキーは再生と録画に使われない）、`OUT_OF_SLIDER`（エッジの太さが 0〜2 の外）、`TRUNCATED`。
+- 形式変換の警告は `{code, message, detail?}`。ファイルの中の名前は `detail` にだけ、種類ごとに 20 件まで入る。`UNKNOWN_BONES` と `UNKNOWN_MORPHS`（モデルにない名前の動き）、`TRACKS_LOST`（照明、影、IK の切替）、`CAMERA_LOST`、`CAMERA_RESAMPLED`、`CAMERA_IN_EXTRAS`、`MODEL_SIMPLIFIED`（材質の近似。IK と物理の設定は入らない）、`MORPHS_LOST`、`SDEF`、`QDEF`、`WEIGHTS`、`PROFILE_REMOVED`、`PNG_REDUCED`、`BVH` と `VRM`（形式の制約）、`CLIP`（複数のアニメーションから選んだ番号）、`NODES_SKIPPED`、`LOOSE_VERTICES`、`POSITIONS_ONLY`、`NEW_MODEL`、`FK_RIG`、`SOURCE_UNKNOWN`（元のファイルかを確かめられない）、`NAME_LOST`、`RECORDED`、`RECORD_SUSPECT`、`REDUCED_ROUGHLY`、`UNREGISTERED`（`bake.project:"current"` に入らない未登録の値がある）。
 - `edit` で範囲外のために読まなかったファイルも、`read` と同じく、その操作の結果の `blocked` に入る。`image.save` が描くときに読もうとした効果のファイルも同じ。`model.load` は、ないときも空の配列を返す。
 - 素材のパスは PMM にそのまま入る。Shift_JIS で 255 バイトを超えるモデル、アクセサリ、背景、音声のパスは、切らずに `BAD_ARGS`。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
@@ -1705,10 +1706,10 @@ PMX・VMD と glTF・VRM・BVH を相互に変換する。job を返す。書出
 
 ```
 interop.convert(input:ReadPath, output:WritePath, scale?:real[0.000001..1000]=0.08, model?:ReadPath, motion?:ReadPath, bake?:InteropBake, original?:ReadPath, author?:str, clip?:int[0..65535]=0, frames?:FrameRange, tracks?:model|camera, reduce?:InteropReduce, rig?:fk, png_depth?:8)
-→ {job:str, state:running|done, written:[WritePath], stats:{bones:int,morphs:int,keys:int,frames:int}, warnings:[Warning]}
+→ {job:str, state:running|done, total:int, written?:[WritePath], reused?:[WritePath], stats?:{bones:int, morphs:int, keys:int, frames:int}, warnings:[Warning]}
 ```
 
-注記: 入出力の形式は拡張子で決まる。開いている文書は変えない(bake.project:"current" は読むだけ)。組合せ(mds-interop/src/lib.rs:196-219):
+注記: 入出力の形式は拡張子で決まる。開いている文書は変えない(bake.project:"current" は読むだけ)。組合せ(mds-interop/src/convert.rs の misfits):
 - pmx→glb|gltf|bvh: motion か bake のどちらか一方、または無し
 - pmx→vrm: author 必須。motion と bake は不可(モデル専用)
 - pmx→pmx: png_depth:8 だけで、ほかの引数は不可。元と同じフォルダーに置く
@@ -1716,7 +1717,7 @@ interop.convert(input:ReadPath, output:WritePath, scale?:real[0.000001..1000]=0.
 - glb|gltf|vrm→pmx: original、rig(original 必須)、png_depth。original にテクスチャがあれば output は original と同じフォルダー
 - glb|gltf|vrm→vmd: clip、original、または frames・tracks・reduce(original とは排他)
 - bvh→vmd: original、または frames・tracks・reduce.tolerance。clip と、reduce の残りは不可
-使えない引数は無視せず BAD_ARGS。PMD は UNSUPPORTED_FILE で PMX への変換を促す。scale は pmx→pmx 以外で使え、1 MMD 単位あたりの m で、往復で同じ値が要る(import.rs:529)。original は書出しに使った元ファイルで、SHA-256 を照合し、編集した所だけを差し替える。PMX の復元は照合情報がないと失敗し、VMD は名前で照合して警告する。clip は file.inspect の clips の番号。frames は両端を含み、始めを 0 に直す。tracks の省略時は両方で、"camera" と reduce は併用不可。author は空白だけは不可で、VRM の許諾は onlyAuthor・再配布不可に固定(vrm.rs)。gltf は BIN を中に埋めて 1 ファイルで書く。pmx の出力は mds-<SHA-256>.png/jpg も同じフォルダーに書くので、written に全部返す。現行は警告を標準エラーにしか出さず、照明・影・IK の切替、対応しない骨とモーフ、カメラの除外、SDEF の近似が失われても成功する。warnings で返す。上限はファイル 512 MiB、(end+1+settle_steps)×(骨+モーフ) が 400 万、VMD は骨 60 万・モーフ 2 万キー。既存の output は常に拒否し、overwrite はない(現行の --interop と同じ)。glTF の CUBICSPLINE、平行投影のカメラ、複数メッシュは失敗する(import.rs:155, 336, 367)。output の親フォルダーは始める前に調べる(現行は長いベイクの後に失敗する)。
+使えない引数は無視せず BAD_ARGS。PMD は UNSUPPORTED_FILE で PMX への変換を促す。scale は pmx→pmx 以外で使え、1 MMD 単位あたりの m で、往復で同じ値が要る。original は書出しに使った元ファイルで、SHA-256 を照合し、編集した所だけを差し替える。PMX の復元は照合情報がないと失敗し、VMD は名前で照合して警告する。clip は file.inspect の clips の番号。frames は両端を含み、始めを 0 に直す。tracks の省略時は両方で、"camera" と reduce は併用不可。author は空白だけは不可で、VRM の許諾は onlyAuthor・再配布不可に固定(vrm.rs)。gltf は BIN を中に埋めて 1 ファイルで書く。pmx の出力は mds-<SHA-256>.png/jpg も同じフォルダーに書き、written に返す。同じ内容の画像が既にあれば書かずに使い、reused に返す(なければ項目ごと省く)。PMX を渡すときは両方が要る。どちらも先頭の 20 件までで、超えると TRUNCATED。失われた項目は warnings で返す(--interop は標準エラーに出す)。進みの total は 100 で、割合を表す。中断すると何も書かない。bake.project:"current" は、モデルが 1 体の場面で、保存した PMM と同じ結果になる。上限はファイル 512 MiB、(end+1+settle_steps)×(骨+モーフ) が 400 万、VMD は骨 60 万・モーフ 2 万キー。既存の output は常に拒否し、overwrite はない(現行の --interop と同じ)。glTF の CUBICSPLINE、平行投影のカメラ、複数メッシュは UNSUPPORTED_FILE、上限を超えると LIMIT。output の親フォルダーは始める前に調べる(--interop は長いベイクの後に失敗する)。
 
 ## 型
 

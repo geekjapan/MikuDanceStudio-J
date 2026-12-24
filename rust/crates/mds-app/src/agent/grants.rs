@@ -30,6 +30,7 @@ impl From<Access> for Grants {
 }
 
 /// The part of [`Grants`] for files that are written, with those that were.
+#[derive(Clone)]
 pub struct Writing {
     access: Access,
     /// A job writes its files, too.

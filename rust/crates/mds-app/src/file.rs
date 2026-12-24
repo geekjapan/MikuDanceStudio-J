@@ -487,6 +487,12 @@ impl Pending {
         Ok(())
     }
 
+    /// One more name, for a file that shows only while the others are made. Returns its index.
+    pub fn add(&mut self, out: PathBuf) -> usize {
+        self.outs.push(out);
+        self.outs.len() - 1
+    }
+
     /// The file that becomes the `i`th name, for contents that come bit by bit. [`Pending::sync`]
     /// goes before they are published.
     pub fn open(&mut self, i: usize) -> Result<File, OutputError> {

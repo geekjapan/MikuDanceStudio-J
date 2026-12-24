@@ -60,6 +60,7 @@ impl Shared {
 }
 
 /// The side of the job that works.
+#[derive(Clone)]
 pub struct Progress(Arc<Shared>);
 
 impl Progress {

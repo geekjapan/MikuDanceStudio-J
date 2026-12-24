@@ -1411,9 +1411,9 @@ args! {
         job: Option<String>,
         /// 終わるまで待つ秒数
         wait_s: Int<0, 25> = 0,
-        /// 止めて、書きかけのファイルを消す
+        /// 止めて、書きかけのファイルか録画を捨てる
         cancel: bool = false,
-        /// cancel と一緒に渡すと、書けた所までの動画を残す
+        /// cancel と一緒に渡すと、できた所までの動画か、MoCap のキーを残す
         keep_partial: bool = false,
     }
     /// 操作の引数と書式を調べる

@@ -1,6 +1,7 @@
 //! What the operations of one `edit` work on, and how several of them run as one.
 
 use super::handles::{fail, Handles, Names};
+use super::job::Jobs;
 use super::read::physics::World;
 use super::read::scene::{Screen, Sound};
 use super::read::{gpu, name_blocked, size, Gpu, Source};
@@ -111,6 +112,7 @@ pub struct Stage<'a> {
     /// How many milliseconds the last pass of `playback.advance` came after its exact time, as
     /// passes come at whole ones.
     pub late: &'a mut f64,
+    pub jobs: &'a mut Jobs,
     pub warnings: Vec<Value>,
 }
 
@@ -226,7 +228,7 @@ pub fn busy(editor: &Editor) -> Option<Fail> {
     Some(fail(code, "", message))
 }
 
-fn why(refused: Refused, editor: &Editor, handles: &Handles) -> Fail {
+pub fn why(refused: Refused, editor: &Editor, handles: &Handles) -> Fail {
     let with = |code, message, detail| {
         let mut e = fail(code, "", message);
         e.detail = Some(detail);

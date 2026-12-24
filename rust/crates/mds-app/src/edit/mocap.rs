@@ -1,9 +1,12 @@
 //! What a started sensor makes of a model, sample by sample: the part of the MoCap pass that needs
-//! no window.
+//! no window. [`Take`] is a whole recording made of it, on a copy of the model.
 
 use mds_formats::pmm;
+use mds_kinect::capture::TraceSample;
 use mds_kinect::joints::Joints;
-use mds_kinect::{Bone, Capture, IkChain, Pump, PumpInput, Sensor, Session};
+use mds_kinect::register::register;
+use mds_kinect::session::STAGE_RECORDING;
+use mds_kinect::{Bone, Capture, IkChain, KeyRegistration, Pump, PumpInput, Sensor, Session};
 use mds_pose::model::Model;
 use std::collections::BTreeMap;
 
@@ -111,4 +114,107 @@ fn standard_bones(m: &pmm::Model, live: &Model) -> (Vec<Bone>, Vec<IkChain>) {
         })
         .collect();
     (bones, ik)
+}
+
+/// Why a [`Take`] is over by itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Over {
+    /// It has as many samples as it was to have.
+    Limit,
+    EndOfInput,
+    LostTracking,
+}
+
+/// One recording. The scene goes on without it: the capture poses a copy of the model.
+pub(crate) struct Take {
+    saved: pmm::Model,
+    live: Model,
+    /// Samples in a second.
+    fps: u32,
+    /// The samples until it records; `None` until someone is tracked.
+    countdown: Option<u32>,
+    /// The first value of `countdown`, and the most samples to record.
+    wait: u32,
+    longest: u32,
+    pub tracking: bool,
+}
+
+impl Take {
+    /// Of the model `saved`, which `live` poses, at the first frame to record.
+    pub fn new(saved: pmm::Model, live: Model, fps: u32, wait: u32, longest: u32) -> Take {
+        Take {
+            saved,
+            live,
+            fps,
+            countdown: None,
+            wait,
+            longest,
+            tracking: false,
+        }
+    }
+
+    pub fn state(&self) -> &'static str {
+        match self.countdown {
+            None => "waiting",
+            Some(0) => "recording",
+            Some(_) => "countdown",
+        }
+    }
+
+    /// Takes the next sample of `tracker`. The time of a take goes by its samples, so the same
+    /// input makes the same keys however fast it comes. Unlike in the window, a performer who is
+    /// lost ends the recording at once: there the keys come only when someone is tracked again.
+    pub fn sample(&mut self, tracker: &mut Tracker, mirror: bool, lost_bone: bool) -> Option<Over> {
+        self.tracking = tracker.sensor.is_tracking();
+        if !self.tracking {
+            return match self.countdown {
+                _ if tracker.sensor.ended() => Some(Over::EndOfInput),
+                Some(_) => Some(Over::LostTracking),
+                None => None,
+            };
+        }
+        let countdown = self.countdown.get_or_insert(self.wait);
+        let stage = match *countdown {
+            0 => STAGE_RECORDING,
+            _ => STAGE_RECORDING - 1,
+        };
+        *countdown = countdown.saturating_sub(1);
+        let input = PumpInput {
+            tracking: true,
+            model_mode: true,
+            frame_step_playback: false,
+            fps: self.fps as i32,
+            stage,
+            // The keys are not made here.
+            frame: 0,
+            mirror,
+            lost_bone,
+        };
+        tracker.pump(&mut self.saved, &mut self.live, input);
+        (tracker.samples(self.saved.slot) >= self.longest).then_some(Over::Limit)
+    }
+
+    /// The keys of what is recorded, from `frame` on.
+    pub fn keys(&self, tracker: &Tracker, frame: u32) -> Vec<KeyRegistration> {
+        let capture = tracker.captures.get(&self.saved.slot);
+        let trace = capture.map_or(&[][..], |c| c.trace());
+        let version = tracker.session.version.code();
+        keys(trace, version, frame, &self.saved, &self.live)
+    }
+}
+
+fn keys(
+    trace: &[TraceSample],
+    version: u8,
+    frame: u32,
+    saved: &pmm::Model,
+    live: &Model,
+) -> Vec<KeyRegistration> {
+    let (bones, ik) = standard_bones(saved, live);
+    register(trace, version, frame, &bones, &ik)
+}
+
+/// Whether a capture of `version` moves any bone of the model.
+pub(crate) fn moves(version: u8, saved: &pmm::Model, live: &Model) -> bool {
+    !keys(&[[0.0; 77]], version, 0, saved, live).is_empty()
 }

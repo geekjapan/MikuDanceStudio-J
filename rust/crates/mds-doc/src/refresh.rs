@@ -243,9 +243,13 @@ impl crate::Document {
     /// DisableKinect はカメラモードでも選択スロットだけを現在フレームに戻す。
     /// 表示・モーフ・IK・外部親と物理フラグも通常の SeekModelFrame と同じ扱い。
     pub fn seek_after_kinect(&mut self, models: &mut [PoseModel]) {
-        let Some(index) = self.active() else {
-            return;
-        };
+        if let Some(index) = self.active() {
+            self.seek_posed(index, models);
+        }
+    }
+
+    /// Model `index` as its keys have it at the current frame, here and in `models`.
+    pub fn seek_posed(&mut self, index: usize, models: &mut [PoseModel]) {
         let frame = self.frame();
         let source = &mut self.pmm.models[index];
         if let Some(live) = models.iter_mut().find(|m| m.slot == source.slot) {

@@ -14,6 +14,7 @@ mod history;
 mod image;
 mod keys;
 mod load;
+pub(super) mod mocap;
 mod model;
 mod morph;
 mod motion;
@@ -31,6 +32,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     image::OPS,
     keys::OPS,
     load::OPS,
+    mocap::OPS,
     model::OPS,
     morph::OPS,
     motion::OPS,
@@ -107,6 +109,8 @@ trait Alone: Arg<Out = Self> + Sized + 'static {
     const WHEN: When = When::Stopped;
     /// It brings another scene, so it works without one, too.
     const OPENS: bool = false;
+    /// It runs while a job does, too.
+    const BESIDE_JOB: bool = false;
     fn outputs(_: &mut Types) {}
     /// Its result has `changed`. With [`Stage::is_dry`] it only finds out what it would do.
     fn run(self, stage: &mut Stage) -> Result<Value, Fail>;
@@ -115,6 +119,7 @@ trait Alone: Arg<Out = Self> + Sized + 'static {
 /// An [`Alone`] with its arguments.
 pub(super) struct Single {
     pub opens: bool,
+    pub beside_job: bool,
     pub run: Box<dyn FnOnce(&mut Stage) -> Answer>,
 }
 
@@ -131,6 +136,7 @@ const fn alone<T: Alone>() -> Op {
             let args = args::read::<T>(T::NAME, v, at, errors)?;
             Some(Prepared::Alone(Single {
                 opens: T::OPENS,
+                beside_job: T::BESIDE_JOB,
                 run: Box::new(move |stage| args.run(stage)),
             }))
         },

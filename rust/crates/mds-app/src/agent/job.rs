@@ -2,7 +2,9 @@
 //! on a thread of its own and on copies, so the scene can be read meanwhile.
 
 use super::session::guarded;
-use super::Fail;
+use super::{Answer, Fail};
+use crate::editor::Editor;
+use crate::revision::Conn;
 use mds_formats::path::Access;
 use serde_json::{json, Value};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -18,9 +20,14 @@ pub enum Stop {
     Keep,
 }
 
+/// What is left to do in the scene itself, which only the thread of the session has.
+pub type Landing = Box<dyn FnOnce(&mut Editor, &mut Conn) -> Answer + Send>;
+
 /// How it ended.
 pub enum End {
     Done(Value),
+    /// The job runs until [`Job::land`] has done this, with its result.
+    Lands(Landing),
     /// With the result of what was kept.
     Cancelled(Option<Value>),
     Failed(Fail),
@@ -32,6 +39,12 @@ struct State {
     done: u32,
     stop: Option<Stop>,
     end: Option<End>,
+}
+
+impl State {
+    fn is_running(&self) -> bool {
+        matches!(self.end, None | Some(End::Lands(_)))
+    }
 }
 
 #[derive(Default)]
@@ -67,6 +80,8 @@ pub struct Job {
     total: u32,
     /// Whether what is done of it can stay when it is stopped.
     pub keeps: bool,
+    /// Whether it is the recording that `mocap.stop` is for.
+    pub is_mocap: bool,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
@@ -84,7 +99,13 @@ impl Job {
         let access = Access::current().apart();
         let run = move || {
             let end = guarded(|| access.enter(|| work(&progress))).unwrap_or_else(End::Failed);
-            progress.0.state().end = Some(end);
+            let mut state = progress.0.state();
+            state.end = Some(match (state.stop, end) {
+                // It was told when it did not look any more.
+                (Some(Stop::Discard), End::Lands(_)) => End::Cancelled(None),
+                (_, end) => end,
+            });
+            drop(state);
             progress.0.ended.notify_all();
         };
         let thread = Builder::new()
@@ -96,19 +117,23 @@ impl Job {
             id,
             total,
             keeps,
+            is_mocap: false,
             shared,
             thread: Some(thread),
         })
     }
 
     pub fn is_running(&self) -> bool {
-        self.shared.state().end.is_none()
+        self.shared.state().is_running()
     }
 
     /// Tells it to stop. It does after the frame that it is at. What was to stay can still be
     /// given up, but not the other way round.
     pub fn stop(&self, how: Stop) {
         let mut state = self.shared.state();
+        if how == Stop::Discard && matches!(state.end, Some(End::Lands(_))) {
+            state.end = Some(End::Cancelled(None));
+        }
         match how {
             Stop::Discard => state.stop = Some(how),
             Stop::Keep => _ = state.stop.get_or_insert(how),
@@ -130,6 +155,25 @@ impl Job {
         }
     }
 
+    /// Does what an ended job left to do in the scene. Returns whether there was something.
+    pub fn land(&self, editor: &mut Editor, conn: &mut Conn) -> bool {
+        let mut state = self.shared.state();
+        let landing = match state.end.take() {
+            Some(End::Lands(landing)) => landing,
+            end => {
+                state.end = end;
+                return false;
+            }
+        };
+        drop(state);
+        let end = match guarded(|| landing(editor, conn)).and_then(|done| done) {
+            Ok(result) => End::Done(result),
+            Err(e) => End::Failed(e),
+        };
+        self.shared.state().end = Some(end);
+        true
+    }
+
     /// `{job, state, done, total}`.
     pub fn status(&self) -> Value {
         self.show(&self.shared.state())
@@ -137,7 +181,7 @@ impl Job {
 
     fn show(&self, state: &State) -> Value {
         let text = match state.end {
-            None => "running",
+            None | Some(End::Lands(_)) => "running",
             Some(End::Done(_)) => "done",
             Some(End::Cancelled(_)) => "cancelled",
             Some(End::Failed(_)) => "failed",
@@ -169,7 +213,7 @@ impl Job {
         match self.shared.state().end.as_ref()? {
             End::Done(result) => Some(Ok(result.clone())),
             End::Failed(e) => Some(Err(e.clone())),
-            End::Cancelled(_) => None,
+            End::Cancelled(_) | End::Lands(_) => None,
         }
     }
 }
@@ -237,6 +281,23 @@ mod tests {
             let report = job.report();
             assert_eq!(report["state"], "cancelled");
             assert_eq!(report.get("result").is_some(), stays, "{told:?}");
+        }
+    }
+
+    /// Work that does not look any more when it is told to stop still leaves nothing behind.
+    #[test]
+    fn what_is_left_to_do_is_not_done_when_nothing_is_to_stay() {
+        for (how, state) in [(Stop::Keep, "running"), (Stop::Discard, "cancelled")] {
+            let (go, told) = channel::<()>();
+            let work = move |_: &Progress| {
+                told.recv().unwrap();
+                End::Lands(Box::new(|_, _| Ok(json!({}))))
+            };
+            let job = Job::start("j1".into(), 1, true, work).unwrap();
+            job.stop(how);
+            go.send(()).unwrap();
+            job.wait(None, || false);
+            assert_eq!(job.status()["state"], state);
         }
     }
 }

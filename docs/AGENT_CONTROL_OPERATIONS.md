@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-15 の 11 個、AC-19 の 3 個、AC-20 の 2 個と `job` は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-15 の 11 個、AC-19 の 3 個、AC-20 の 2 個と `job`、AC-23 の 4 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -66,14 +66,15 @@ CLI の `--agent run` だけが受ける。`--project` を開き、上から順�
 - 1 段ごとに、結果の JSON を標準出力へ 1 行で書く。画像は `--out <dir>` に `render-1.jpg`、`edit-1.jpg` のような、まだない名前で書き、`images:[{mime_type, path}]` でその場所を返す。省くと JSON の中に base64 で入る。`--agent render` と `--agent export` も同じ。
 - 失敗した段で止まり、以降を実行しない。終了コードは、失敗した段のもの。書き終えたファイルは残る。
 
-`job` の注記: ops の要素ではなく動詞。同時に動く仕事は 1 件なので、job の省略時は最後の仕事。result は元の操作の返り値。cancel:true は止めて一時ファイルを消す。keep_partial:true を一緒に渡すと、書けた所までを閉じて公開する。GUI の Esc(Editor::stop_recording、mds-app/src/editor.rs:939)は途中までの再生できる AVI を残すので、同じ結果はこの引数で得る。keep_partial は video.record の仕事だけ、cancel なしで渡すと BAD_ARGS。終わった仕事を取り消しても state は変わらない。wait_s は Codex の 60 秒の制限より短くしてある。
+`job` の注記: ops の要素ではなく動詞。同時に動く仕事は 1 件なので、job の省略時は最後の仕事。result は元の操作の返り値。cancel:true は止めて一時ファイルを消す。keep_partial:true を一緒に渡すと、書けた所までを閉じて公開する。GUI の Esc(Editor::stop_recording、mds-app/src/editor.rs:939)は途中までの再生できる AVI を残すので、同じ結果はこの引数で得る。mocap.record では、そこまでのサンプルをキーにする。keep_partial は video.record と mocap.record の仕事だけ、cancel なしで渡すと BAD_ARGS。終わった仕事を取り消しても state は変わらない。wait_s は Codex の 60 秒の制限より短くしてある。
 
-- 応答は `{ok, job, state:running|done|cancelled|failed, done:int, total:int, result?, images?, error?}`。`done` は書けた枚数か、進んだパスの数。`failed` の理由は `error`。まだ仕事がなければ `{ok, job:null}`。残るのは最後の 1 件だけで、それより前の番号は `NOT_FOUND`。
-- 仕事は場面の複製の上で進む。その間も `read` は待たずに答え、現在フレームも `base` も変わらない。`project.get` の `job` にも状況が入る。`edit`、`render`、`export` は、仕事が終わるまで `RECORDING`。
+- 応答は `{ok, job, state:running|done|cancelled|failed, done:int, total:int, result?, images?, error?}`。`done` は書けた枚数か、進んだパスの数か、録画したサンプルの数。`failed` の理由は `error`。まだ仕事がなければ `{ok, job:null}`。残るのは最後の 1 件だけで、それより前の番号は `NOT_FOUND`。
+- 仕事は場面の複製の上で進む。その間も `read` は待たずに答え、現在フレームも `base` も変わらない。`project.get` の `job` にも状況が入る。`edit`、`render`、`export` は、仕事が終わるまで `RECORDING`。`mocap.set` と `mocap.stop` の `edit` だけは、仕事の間も通る（`preview` を付けると通らない）。
+- `mocap.record` の仕事は、終わるとキーを場面に書く。仕事の後の最初の呼出しか、`job` の待機の終わりに書かれ、`base` が進む。現在フレームと人の選択は変わらない。書くまでは `running` で、書けなければ `failed`。
 - 待っている間に同じ接続の次の要求が届くと、`wait_s` の途中でも答えを返す。`cancel` は、次の要求が届いていても、今の 1 枚が終わるまで待ってから `cancelled` を返すので、続けて送った次の書出しは始められる。25 秒で終わらなければ `running` を返すので、もう一度調べる。`keep_partial` を付けて止めた仕事も、終わる前なら `cancel` だけを送り直して破棄に変えられる。
 - `render` と `image.save` の仕事は途中までを残せないので、`keep_partial` は `BAD_ARGS`。
 - 1 回の `export` で仕事にできるのは 1 つ。`video.record` を 2 つ並べると `BAD_ARGS`。`video.record` と一緒に頼んだほかの操作は、仕事が終わるのを待たずに書く。
-- **MCP を切断するか、クライアントが stdin を閉じると、進行中の仕事は取り消され、出力も一時ファイルも残らない。** 完成した出力はそのまま残る。編集プロセスは今の 1 枚を終えてから片付けるので、1 枚に 5 秒を超えてかかる場面では、片付けの前に終わらされて `.mds-<番号>-<番号>.tmp` が残ることがある。消してよい。会話より長くかかる録画は、`--agent export` か `--agent run` で頼む。どちらも書き終わるまで終わらない。ただし途中で Ctrl-C、SIGTERM、強制終了（実行ツールの時間切れなど）で止めると片付けられず、同じ `.mds-*.tmp` が出力先に残る。大きさはそこまでに書いた分で、最大 64 GiB になる。消してよい。時間切れのある実行ツールからは、背景で走らせる。自分で起動した `--agent api` は、stdin を閉じた後も進行中の仕事を最後まで書いてから終わり、書けなければ理由を標準エラーに書いて、0 でない終了コードを返す。
+- **MCP を切断するか、クライアントが stdin を閉じると、進行中の仕事は取り消され、出力も一時ファイルも残らない。** 完成した出力はそのまま残る。編集プロセスは今の 1 枚を終えてから片付けるので、1 枚に 5 秒を超えてかかる場面では、片付けの前に終わらされて `.mds-<番号>-<番号>.tmp` が残ることがある。消してよい。会話より長くかかる録画は、`--agent export` か `--agent run` で頼む。どちらも書き終わるまで終わらない。ただし終わりのない `mocap.record` は、`max_samples` を渡さなければ 12600 サンプル（30 fps で 7 分）まで続く。途中で Ctrl-C、SIGTERM、強制終了（実行ツールの時間切れなど）で止めると片付けられず、同じ `.mds-*.tmp` が出力先に残る。大きさはそこまでに書いた分で、最大 64 GiB になる。消してよい。時間切れのある実行ツールからは、背景で走らせる。自分で起動した `--agent api` は、stdin を閉じた後も進行中の仕事を最後まで書いてから終わり、書けなければ理由を標準エラーに書いて、0 でない終了コードを返す。
 
 ## 編集の経路
 
@@ -1630,7 +1631,7 @@ mocap.start(source:MocapSource, model?:Model, sample_fps?:int[1..300]=30, discar
 → MocapState
 ```
 
-注記: 追跡中は model の姿勢を毎サンプル上書きし、終わると現在フレームの系列値へ戻る。未登録の姿勢は消えるため、残っていれば UNREGISTERED_EDITS。discard_unregistered:true で捨てて続ける(GUI は確認せずに捨てる)。対象モデルは終了まで固定する(現行は選択中のモデルに追従)。すでに追跡中なら RECORDING で拒否し、先に mocap.stop を呼ばせる。GUI は新しい入力を開く前に前の追跡を止めるため、失敗すると両方失う(mds-app/src/ui/mocap.rs:373)。 "device" と {oni} は Windows、dxopenni 機能、起動中の GUI、--allow-device が必要(:203)。それ以外は LIVE_ONLY か DEVICE_DENIED。{oni} は表示の上限を 30 fps に下げ、終了時に戻す。パスは CP932 で 255 バイトまでで、現行は長いと切り詰める(mocap.rs の試験 fixed_oni_path)ため、ここでは BAD_ARGS。GUI はカメラモードでは .oni を断るが、ここでは model を受けるのでモードに依存しない。 "virtual" は 120 サンプル周期の見本の動き、{frames} は記録の再生で、どこでも使える(mds-kinect/src/virtual_sensor.rs)。画面からは起動引数 --virtual-kinect のときだけ見本を選べる。 sample_fps は "virtual" と {frames} の平滑化窓(sample_fps/10 個の平均で最大 30 個、10 未満は平滑化なし、mds-kinect/src/capture.rs:125、joints.rs:114)だけに使う。現行は画面更新の実測値で決まり結果が再現しない。実機と {oni} では BAD_ARGS。1 回の edit に単独で置く。
+注記: GUI は追跡中の model の姿勢を毎サンプル上書きし、未登録の姿勢を確認せずに捨てる。ここでは画面の姿勢は動かさないが、未登録の姿勢が残っていれば UNREGISTERED_EDITS。discard_unregistered:true で捨てて続け、model を現在フレームの系列値へ戻す。対象モデルは終了まで固定する(現行は選択中のモデルに追従)。画面なしでは録画の間だけサンプルが進むので、始めただけでは tracking は false のまま。動かせる標準名のボーンが 1 本もなければ NO_STANDARD_BONES で警告する。すでに追跡中なら RECORDING で拒否し、先に mocap.stop を呼ばせる。GUI は新しい入力を開く前に前の追跡を止めるため、失敗すると両方失う(mds-app/src/ui/mocap.rs:373)。 "device" と {oni} は Windows、dxopenni 機能、起動中の GUI、--allow-device が必要(:203)。それ以外は LIVE_ONLY か DEVICE_DENIED。画面への接続(AC-21)ができるまでは、いつも LIVE_ONLY。{oni} は表示の上限を 30 fps に下げ、終了時に戻す。パスは CP932 で 255 バイトまでで、現行は長いと切り詰める(mocap.rs の試験 fixed_oni_path)ため、ここでは BAD_ARGS。GUI はカメラモードでは .oni を断るが、ここでは model を受けるのでモードに依存しない。 "virtual" は 120 サンプル周期の見本の動き、{frames} は記録の再生で、どこでも使える(mds-kinect/src/virtual_sensor.rs)。画面からは起動引数 --virtual-kinect のときだけ見本を選べる。 sample_fps は "virtual" と {frames} の平滑化窓(sample_fps/10 個の平均で最大 30 個、10 未満は平滑化なし、mds-kinect/src/capture.rs:125、joints.rs:114)だけに使う。現行は画面更新の実測値で決まり結果が再現しない。実機と {oni} では BAD_ARGS。{frames} は、読めない形、サンプルが 0 個、±1000000 mm の外の座標を UNSUPPORTED_FILE で断る。1 回の edit に単独で置く。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1643,10 +1644,10 @@ mocap.start(source:MocapSource, model?:Model, sample_fps?:int[1..300]=30, discar
 
 ```
 mocap.record(start_frame:Frame, countdown_ms?:int[0..60000]=4500, max_samples?:int[1..12600])
-→ {job:str}
+→ {job:str|null, state:running|null, total:int}
 ```
 
-注記: 進捗と待機は job で、終わると MocapResult を返す。mocap.start していなければ BAD_ARGS。まだ人を追えていなければ、追えてから秒読みを始める(GUI はその間キャプチャを押せない)。対象は mocap.start の model。1 サンプルが 1 フレームになり、start_frame から並ぶ。現行は録画終了時の現在フレームから登録する(mds-app/src/ui/mocap.rs:613)ため、先にそのフレームへ移って終わりまで固定する。max_samples の省略は 12600 と「start_frame から Frame の上限までの枚数」の小さい方。渡した値が上限を超えるなら BAD_ARGS。 4500 は GUI の 1500 ms を 3 回。仮想入力なら 0 でよい。12600 は記録領域の上限(mds-kinect/src/capture.rs:17)。countdown_ms と max_samples は新しい引数。"virtual" は終わりがないので max_samples か mocap.stop で止める。 秒読み中に見失うと GUI と同じく取りやめ、samples:0 で終わる。録画中に追跡が途切れると録画は終わるが、現行は次に追跡できるまでキーを登録しない。そこで失わないよう、途切れた時点までを登録する。登録後は追跡も終わり、全キーの選択が外れ、物理が初期化される。取消は 1 件。対象になるのは標準名の 18 ボーン(センター、上半身、首、腕、足、足ＩＫなど)だけ。動画の書出し中は進まない。
+注記: 進捗と待機は job で、終わると MocapResult を返す。total は録画できる最大のサンプル数。dry_run では job と state が null になる。キーの登録は、仕事が終わった後の最初の呼出しか、job の待機の終わりに済む。mocap.start していなければ BAD_ARGS。まだ人を追えていなければ、追えてから秒読みを始める(GUI はその間キャプチャを押せない)。対象は mocap.start の model。1 サンプルが 1 フレームになり、start_frame から並ぶ。現行は録画終了時の現在フレームから登録するが、ここでは現在フレームを動かさず、start_frame のキーの値から録画を始める(足首が見えない間は、足ＩＫがその位置に残る)。max_samples の省略は 12600 と「start_frame から Frame の上限までの枚数」の小さい方。渡した値が上限を超えるなら BAD_ARGS。 4500 は GUI の 1500 ms を 3 回。仮想入力なら 0 でよい。時間はサンプルで数える: 秒読みは、最初に追えたサンプルから ceil(countdown_ms×sample_fps/1000) 個で、キーにならない。{frames} でこれが 1 個以上なら SAMPLES_SKIPPED で警告する(終わりまで待つ --agent run では、MocapResult に changed と warnings が付く)。"virtual" は sample_fps の実時間で進み、{frames} は待たずに進む。どちらも、同じ入力からは同じキーができる。12600 は記録領域の上限(mds-kinect/src/capture.rs:17)。countdown_ms と max_samples は新しい引数。"virtual" は終わりがないので max_samples か mocap.stop で止める。 秒読み中に見失うと GUI と同じく取りやめ、samples:0、to:null で終わる。追跡は続くので、もう一度 mocap.record を呼べる。録画中に追跡が途切れると録画は終わるが、現行は次に追跡できるまでキーを登録しない。そこで失わないよう、途切れた時点までを登録する。全関節が 1 点に重なるなど、キーの値が数にならない録画は、登録せずに UNSUPPORTED_FILE で失敗にする(GUI はキーの値を調べない)。登録後は追跡も終わる。GUI と違い、キーの選択は外れない。取消は 1 件。対象になるのは標準名の 18 ボーン(センター、上半身、首、腕、足、足ＩＫなど)だけ。動画の書出し中は進まない。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1661,7 +1662,7 @@ mocap.stop(discard?:bool=false)
 → {stopped:bool, registered?:MocapResult, discarded_samples?:int}
 ```
 
-注記: 録画中なら登録が済むまで進めてから返す。現行の追跡停止(menu:291)は録画中に押すと録画分を失い、録画停止(menu:292)は登録して追跡も終える。discard:true が前者、省略が後者。録画していなければ追跡だけを終える。追跡していなければ stopped:false。終了時に model を現在フレームへ戻し、表示の上限を復元し、物理を初期化する(mds-app/src/ui/mocap.rs:266)。
+注記: 録画中なら、今のサンプルで終えて、登録が済んでから返す。録画がこの呼出しより先に終わっていれば、キーは登録済みで(仕事の後の最初の呼出しなので)、stopped:false。結果は job、取り消しは history.undo。現行の追跡停止(menu:291)は録画中に押すと録画分を失い、録画停止(menu:292)は登録して追跡も終える。discard:true が前者、省略が後者。録画していなければ追跡だけを終える。追跡していなければ stopped:false。GUI は終了時に model を現在フレームへ戻し、表示の上限を復元し、物理を初期化する(mds-app/src/ui/mocap.rs の stop_session)。画面なしでは、どれも変えていないので何もしない。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1774,9 +1775,9 @@ interop.convert(input:ReadPath, output:WritePath, scale?:real[0.000001..1000]=0.
 | `LineFamily` | "bone:*"\|"morph:*"\|"camera"\|"light" |
 | `MappingOutPath` | WritePath。拡張子は .emm か .emd。ない場合は BAD_ARGS |
 | `MappingPath` | ReadPath。拡張子は .emm か .emd |
-| `MocapResult` | {model:Model, from:Frame, to:Frame, samples:int, keys:int, stopped_by:limit\|stop\|end_of_input\|lost_tracking} |
+| `MocapResult` | {model:Model, from:Frame, to:Frame\|null, samples:int, keys:int, stopped_by:limit\|stop\|end_of_input\|lost_tracking}。to は、録画できたサンプルがなければ null |
 | `MocapSource` | "virtual" \| "device" \| {oni:OniPath} \| {frames:ReadPath}。frames は JSON ファイルで、中身は [[Vec3 を 23 個] \| null]。単位 mm、並びは OpenNI の関節番号順、null は全身の見失い、個別の欠けは y=-999 |
-| `MocapState` | {running:bool, tracking:bool, source:MocapSource\|null, model:Model\|null, recording:null\|{state:waiting\|countdown\|recording, samples:int}, mirror:bool, reset_lost_bones:bool, show_performer:bool}。running は追跡の開始済み、tracking は今その人を追えているか |
+| `MocapState` | {running:bool, tracking:bool, source:MocapSource\|null, model:Model\|null, recording:null\|{state:waiting\|countdown\|recording, samples:int}, mirror:bool, reset_lost_bones:bool, show_performer:bool}。running は追跡の開始済み、tracking は最後のサンプルで人を追えたか |
 | `ModelFix` | {slot:int[0..254], file?:ReadPath, action?:"fit"\|"skip"}。file は代わりのモデル、fit は名前で合わせて残りを捨てる、skip はモデルと動きを外す。file と fit は併用可、file と skip は不可。file も action もなければ BAD_ARGS |
 | `MorphKey` | {frame:Frame, value?:real}。スライダーは 0〜1。範囲外も本体は受けるので、受け付けて OUT_OF_SLIDER を警告する。 |
 | `MorphWeight` | {morph:Morph, value:real} — 1 が 100%。スライダーは 0..1、打込み欄は範囲外も通るため 0..1 の外は受けて warnings に入れる |

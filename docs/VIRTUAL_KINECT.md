@@ -20,6 +20,22 @@ cargo run --manifest-path rust/Cargo.toml --locked -p mds-app -- --virtual-kinec
 
 仮想入力は OpenNI 1.50 相当の23関節を mm 単位で供給する。デモは120サンプルで一周し、横移動と右腕の振りを繰り返す。1回の追跡問い合わせで1サンプル進むため、実時間の周期はアプリの更新頻度に依存する。赤人表示には深度画像の代わりに骨格を描く。モデルに対応するボーンがなければその部位の動きは登録されない。
 
+## 画面なしで録画する
+
+`--agent` の `mocap.start` と `mocap.record` は、窓も `--virtual-kinect` も使わずに同じキーを作る。引数の意味は[操作の一覧](AGENT_CONTROL_OPERATIONS.md#mocapstart)を参照。
+
+```sh
+target/release/mds-app --agent run - --project scene.pmm --write-root "$PWD" <<'JSON'
+{"steps":[
+  {"edit":{"ops":[{"op":"mocap.start","source":"virtual","model":"m1"}]}},
+  {"edit":{"ops":[{"op":"mocap.record","start_frame":0,"countdown_ms":0,"max_samples":60}]}},
+  {"export":{"ops":[{"op":"project.save","path":"/絶対パス/made.pmm"}]}}
+]}
+JSON
+```
+
+`"source":{"frames":"/絶対パス/samples.json"}` は、骨格の記録を再生する。中身は `[サンプル, …]` で、1 サンプルは OpenNI ID 順の `[x,y,z]` 23 個（mm）、追跡喪失は `null`、1 関節の欠測は y が -999。
+
 ## 自動試験
 
 ```sh

@@ -131,6 +131,7 @@ impl Session {
         params: &Value,
         cancelled: &Cancelled,
     ) -> Option<Value> {
+        self.land();
         let answer = guarded(|| match verb {
             Verb::Read => self.read(params).map(Some),
             Verb::Edit => self.edit(params).map(Some),
@@ -141,6 +142,17 @@ impl Session {
         });
         let answer = answer.unwrap_or_else(|e| Err(only(e)));
         answer.unwrap_or_else(|errors| Some(errors.to_json()))
+    }
+
+    /// Brings what an ended job left to do into the scene.
+    fn land(&mut self) {
+        if let (Some(job), Ok(scene)) = (self.jobs.last(), &mut self.scene) {
+            if job.land(&mut scene.editor, &mut scene.conn) {
+                // The result is out; a pose that cannot be shown shows in the next edit.
+                let _ = scene.show();
+                scene.look();
+            }
+        }
     }
 
     fn read(&mut self, params: &Value) -> Result<Value, Errors> {
@@ -220,10 +232,13 @@ impl Session {
         if let Some(fault) = scene.fault.as_ref().filter(|_| !opens) {
             return Err(only(fault.clone()));
         }
-        idle(&self.jobs)?;
+        let beside = matches!(&prepared[..], [Prepared::Alone(op)] if op.beside_job);
+        if !beside || edit.preview.is_some() {
+            idle(&self.jobs)?;
+        }
         scene.is_ready(Verb::Edit, &edit.ops)?;
         let access = scene.access.clone();
-        let done = access.enter(|| scene.edit(&edit, prepared, &self.gpu));
+        let done = access.enter(|| scene.edit(&edit, prepared, &self.gpu, &mut self.jobs));
         access.take_refused();
         let (closing, results) = done?;
         let mut answer = json!({
@@ -351,7 +366,8 @@ impl Session {
             true => caller.is_over(),
             false => caller.hurries(),
         });
-        let mut answer = job.report();
+        self.land();
+        let mut answer = self.jobs.last().expect("it was just there").report();
         answer["ok"] = true.into();
         Ok(answer)
     }
@@ -368,8 +384,22 @@ impl Session {
             return answer;
         }
         job.wait(None, || false);
+        self.land();
+        let job = self.jobs.last().expect("it was just there");
+        if let (Ok(scene), Some(_)) = (&self.scene, answer.get("revision")) {
+            answer["revision"] = scene.opened.revision.into();
+            answer["base"] = scene.opened.base.as_str().into();
+        }
         match (job.outcome(), place) {
-            (Some(Ok(result)), Some(i)) => answer["results"][i] = result,
+            (Some(Ok(result)), Some(i)) => {
+                let began = std::mem::replace(&mut answer["results"][i], result);
+                // What was said at the beginning, unless the job says it itself.
+                for name in ["changed", "warnings"] {
+                    if let (Some(said), None) = (began.get(name), answer["results"][i].get(name)) {
+                        answer["results"][i][name] = said.clone();
+                    }
+                }
+            }
             (Some(Ok(result)), None) => {
                 answer = result;
                 answer["ok"] = true.into();
@@ -405,7 +435,8 @@ impl Session {
             return Ok(());
         };
         job.wait(None, || false);
-        match job.outcome() {
+        self.land();
+        match self.jobs.last().and_then(Job::outcome) {
             Some(Err(e)) => Err(e),
             _ => Ok(()),
         }
@@ -511,6 +542,7 @@ impl Scene {
         edit: &spec::Edit,
         prepared: Vec<Prepared>,
         gpu: &OnceCell<Option<Gpu>>,
+        jobs: &mut Jobs,
     ) -> Result<(bool, Vec<Value>), Errors> {
         let base = edit.base.as_deref().map(|base| self.time_of(base));
         let base = base.transpose().map_err(only)?;
@@ -541,6 +573,7 @@ impl Scene {
             closing: false,
             passed: false,
             late: &mut self.late,
+            jobs,
             warnings: Vec::new(),
         };
         let mut steps = Vec::new();
@@ -584,14 +617,7 @@ impl Scene {
         }
         self.opened.handles = handles;
         self.fault = None;
-        // The bones stand where the keys and the edit put them, as after the next pass of a window.
-        // No time goes by. While playing they stand at the playhead already, and what may be
-        // edited then moves none.
-        let settle = |e: &mut Editor| match passed || e.playing() {
-            true => Ok(()),
-            false => transact::guarded(|| e.pump(e.last_pump_ms.unwrap_or(0))),
-        };
-        let shown = self.editor.look(&mut self.conn, settle);
+        let shown = if passed { Ok(()) } else { self.show() };
         if let (Err(_), Some(last)) = (shown, results.last_mut()) {
             let message = "変更は残りましたが、画面上の姿勢を計算し直せませんでした";
             let warnings = last["warnings"].as_array_mut();
@@ -605,6 +631,17 @@ impl Scene {
         }
         self.look();
         Ok((closing, results))
+    }
+
+    /// The bones stand where the keys and the edit put them, as after the next pass of a window.
+    /// No time goes by. While playing they stand at the playhead already, and what may be edited
+    /// then moves none.
+    fn show(&mut self) -> Result<(), transact::Refused> {
+        let settle = |e: &mut Editor| match e.playing() {
+            true => Ok(()),
+            false => transact::guarded(|| e.pump(e.last_pump_ms.unwrap_or(0))),
+        };
+        self.editor.look(&mut self.conn, settle)
     }
 
     fn export(
@@ -1086,6 +1123,40 @@ mod tests {
         let stopped = session.call(Verb::Job, &json!({ "cancel": true }));
         assert_eq!(stopped["state"], "cancelled", "{stopped}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `mocap.stop` finds a recording that is over, but whose keys are not in the scene yet: no
+    /// call came between, whose first deed that is.
+    #[test]
+    fn a_recording_is_stopped_before_its_keys_are_there() {
+        for (discard, state) in [(false, "done"), (true, "cancelled")] {
+            let session = &mut session();
+            for op in [
+                json!({ "op": "mocap.start", "source": "virtual", "model": "m1",
+                    "sample_fps": 300 }),
+                json!({ "op": "mocap.record", "start_frame": 10, "countdown_ms": 0,
+                    "max_samples": 5 }),
+            ] {
+                let answer = edit(session, json!({ "ops": [op] }));
+                assert_eq!(answer["ok"], true, "{answer}");
+            }
+            let before = all(session);
+            session.jobs.last().unwrap().wait(None, || false);
+            let stop = json!({ "ops": [{ "op": "mocap.stop", "discard": discard }] });
+            let answer = session.edit(&stop).ok().unwrap();
+            let out = &answer["results"][0];
+            assert_eq!(out["stopped"], true, "{out}");
+            let kept = json!({ "model": "m1", "from": 10, "to": 14, "samples": 5, "keys": 15,
+                "stopped_by": "limit" });
+            let (registered, discarded) = match discard {
+                true => (None, Some(json!(5))),
+                false => (Some(kept), None),
+            };
+            assert_eq!(out.get("registered"), registered.as_ref(), "{out}");
+            assert_eq!(out.get("discarded_samples"), discarded.as_ref(), "{out}");
+            assert_eq!(session.call(Verb::Job, &json!({}))["state"], state);
+            assert_eq!(all(session).0 == before.0, discard);
+        }
     }
 
     /// The preview shows the pose that the edit left on screen, which moving to the frame would

@@ -4,11 +4,12 @@ use super::{
     asset, at_frame, broken_track, differs, has_key, keys, op, parts, shared, Fail, Op, Reading,
     View,
 };
+use crate::agent::ops::mocap::{mocap_state, mocap_type};
 use crate::agent::values::{self, real, reals, shadow_range};
 use crate::audio;
 use crate::editor::Editor;
 use crate::playback::Options;
-use crate::ui::{mocap, physics, view as display_options};
+use crate::ui::{physics, view as display_options};
 use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::spec::Frame;
@@ -64,7 +65,6 @@ impl Reading for SceneGet {
         for (name, form) in [
             ("LightValue", "{color:[real,real,real], direction:Vec3}"),
             ("ShadowValue", "{mode:off|mode1|mode2, range:real}"),
-            ("MocapState", "{running:bool, tracking:bool, source:virtual|device|null, model:Model|null, recording:null|{state:waiting|countdown|recording, samples:int}, mirror:bool, reset_lost_bones:bool, show_performer:bool}"),
         ] {
             types.insert(name, form.into());
         }
@@ -72,6 +72,7 @@ impl Reading for SceneGet {
         audio_type(types);
         display_type(types);
         playback_type(types);
+        mocap_type(types);
     }
 
     fn read(self, view: &View) -> Result<Value, Fail> {
@@ -95,7 +96,10 @@ impl Reading for SceneGet {
                     let state = playback_state(&e.options, last, e.playing(), e.shown_frame());
                     ("playback", state)
                 }
-                ScenePart::Mocap => ("mocap", mocap_state(view)),
+                ScenePart::Mocap => {
+                    let state = mocap_state(view.egui, view.doc(), &view.opened.handles);
+                    ("mocap", state)
+                }
             };
             out[key] = value;
         }
@@ -372,24 +376,5 @@ pub fn playback_state(o: &Options, last: i32, playing: bool, frame: u32) -> Valu
         "from_current": o.from_current,
         "stop_at_playhead": o.stop_at_playhead,
         "loop": o.looped,
-    })
-}
-
-fn mocap_state(view: &View) -> Value {
-    let s = mocap::state(view.egui);
-    json!({
-        "running": s.kinect,
-        "tracking": s.tracking,
-        "source": match (s.kinect, s.virtual_kinect) {
-            (false, _) => None,
-            (true, true) => Some("virtual"),
-            (true, false) => Some("device"),
-        },
-        // Only a window records.
-        "model": null,
-        "recording": null,
-        "mirror": s.mirror,
-        "reset_lost_bones": s.lost_bone,
-        "show_performer": s.red_man,
     })
 }

@@ -16,11 +16,14 @@ use mds_app::editor::Editor;
 use mds_app::file::Prompt;
 use mds_app::ui::timeline::{self, Row, RowKind};
 use mds_app::ui::{
-    accessory_panel, background, dialog, edit, file, model_panel, physics, play, view, Ctx,
+    accessory_panel, background, dialog, edit, file, mocap, model_panel, physics, play, view, Ctx,
 };
 use mds_doc::{Command, Document, GlobalTrack, OutsideParent, Track};
 use mds_formats::path::Access;
 use mds_formats::pmm::Pmm;
+use mds_formats::pmx::Pmx;
+use mds_formats::text::PmxText;
+use mds_kinect::{Sensor, VirtualSensor};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1791,6 +1794,152 @@ fn a_video_is_that_of_the_window() {
                 if file.extension().is_some_and(|e| e == row) {
                     fs::remove_file(file).unwrap();
                 }
+            }
+        }
+    }
+}
+
+/// One pass of the window, `ms` after the first one, which took the pictures of `sample_fps`.
+fn mocap_pass(rig: &mut Rig, ms: u64, sample_fps: i32) {
+    mocap::update(&rig.egui, |s| {
+        (s.fps, s.fps_since_ms, s.fps_frames) = (sample_fps, ms, 0);
+    });
+    let egui = rig.egui.clone();
+    let mut out = egui.run_ui(egui::RawInput::default(), |ui| {
+        rig.with(|c| {
+            c.now_ms = ms;
+            mocap::pass(ui, c);
+        });
+    });
+    out.textures_delta.clear();
+}
+
+/// `chain8_ik.pmx` in a project, with names for its bones that a capture moves in every way: by a
+/// rotation, by a position, and by both.
+fn performer() -> (Project, PathBuf) {
+    let files = copies(&["chain8_ik.pmx"]);
+    let (model, project) = (files.0.join("chain8_ik.pmx"), files.0.join("one.pmm"));
+    let mut pmx = Pmx::read(&fs::read(&model).unwrap()).unwrap();
+    let foot = pmx.bones.iter().position(|b| b.flags & 0x20 != 0).unwrap();
+    assert!(foot > 5);
+    let encoding = pmx.globals[0];
+    for (bone, name) in [(3, "首"), (4, "左足"), (5, "右腕"), (foot, "左足ＩＫ")] {
+        pmx.bones[bone].name = PmxText {
+            raw: match encoding {
+                0 => name.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                _ => name.as_bytes().to_vec(),
+            },
+            text: name.into(),
+        };
+    }
+    fs::write(&model, pmx.write().unwrap()).unwrap();
+    let mut editor = Editor::empty();
+    editor.apply(Command::NewScene).unwrap();
+    editor.load_model(&model).unwrap();
+    // What a lost ankle leaves is the pose at the first frame of the recording.
+    for command in [
+        Command::SetFrame(10),
+        Command::SelectBones(vec![foot as u32]),
+        Command::SetBonePose {
+            bone: foot as u32,
+            translation: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0, 0.6, 0.8],
+        },
+        Command::RegisterBoneKeys,
+        Command::SetFrame(0),
+    ] {
+        editor.apply(command).unwrap();
+    }
+    editor.save_as(&project).unwrap();
+    (files, project)
+}
+
+/// Menus 291 to 295: a recording that is registered, and one that is given up. The first three
+/// passes of the window are the countdown.
+#[test]
+fn a_recording_is_that_of_the_window() {
+    const COUNT: u64 = 40;
+    let (files, path) = performer();
+    let mut demo = VirtualSensor::demo();
+    let samples = (0..COUNT + 3).map(|i| {
+        assert!(demo.is_tracking());
+        let mut joints = [[0.0; 3]; 23];
+        for (id, at) in joints.iter_mut().enumerate() {
+            demo.joint(id as i32, at);
+        }
+        // Both ankles and an elbow go now and then, and are not there at first.
+        if i % 16 < 8 {
+            for joint in [5, 11, 14] {
+                joints[joint][1] = -999.0;
+            }
+        }
+        Some(joints)
+    });
+    let samples: Vec<_> = samples.collect();
+    let file = files.0.join("samples.json");
+    fs::write(&file, json!(samples).to_string()).unwrap();
+    // The window records from where the person stands, the agent from the frame it gives.
+    let stand = |e: &mut Editor, frame| e.apply(Command::SetFrame(frame)).unwrap();
+
+    for (rows, set) in [
+        (&[][..], json!({})),
+        (&["menu:293"][..], json!({ "mirror": false })),
+        (
+            &["menu:294", "menu:295"][..],
+            json!({ "reset_lost_bones": true, "show_performer": false }),
+        ),
+    ] {
+        for sample_fps in [5, 30, 60] {
+            for stop in ["menu:292", "menu:291"] {
+                let name = format!("{rows:?} {sample_fps} {stop}");
+                let (mut rig, mut session) = twins_after(&path, &[], |e| stand(e, 3));
+                stand(&mut rig.editor, 10);
+                for row in rows {
+                    rig.run(row).unwrap();
+                }
+                // The window makes the keys when it sees somebody after the last sample.
+                let more = samples.last().cloned();
+                let sensor = VirtualSensor::replay(samples.clone().into_iter().chain(more));
+                rig.with(|c| mocap::start_session(c, Box::new(sensor), false))
+                    .unwrap();
+                mocap_pass(&mut rig, 0, sample_fps);
+                rig.run("menu:292").unwrap();
+                for ms in [1500, 3000, 4500] {
+                    mocap_pass(&mut rig, ms, sample_fps);
+                }
+                for i in 1..COUNT {
+                    mocap_pass(&mut rig, 4500 + i, sample_fps);
+                }
+                rig.run(stop).unwrap();
+                mocap_pass(&mut rig, 6000, sample_fps);
+                assert!(!mocap::state(&rig.egui).kinect, "{name}");
+
+                let mut options = json!({ "op": "mocap.set" });
+                let more = set.as_object().unwrap().clone();
+                options.as_object_mut().unwrap().extend(more);
+                let source = match stop {
+                    "menu:292" => json!({ "frames": file }),
+                    _ => json!("virtual"),
+                };
+                for op in [
+                    options,
+                    json!({ "op": "mocap.start", "source": source, "model": "m1",
+                        "sample_fps": sample_fps }),
+                    // Three samples.
+                    json!({ "op": "mocap.record", "start_frame": 10,
+                        "countdown_ms": 3000 / sample_fps }),
+                ] {
+                    done(&mut session, Verb::Edit, op);
+                }
+                if stop == "menu:292" {
+                    let job = session.call(Verb::Job, &json!({ "wait_s": 25 }));
+                    assert_eq!(job["result"]["samples"], COUNT, "{name}: {job}");
+                } else {
+                    let stop = json!({ "op": "mocap.stop", "discard": true });
+                    done(&mut session, Verb::Edit, stop);
+                }
+                stand(&mut rig.editor, 3);
+                same_scene(&mut rig, &session, &name);
             }
         }
     }

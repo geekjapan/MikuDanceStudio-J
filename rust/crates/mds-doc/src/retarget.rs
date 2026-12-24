@@ -80,7 +80,6 @@ impl Edit {
             CloseGravityDialog
             | CloseOutsideParentDialog
             | EditPhysicsRecord { .. }
-            | RegisterKinectCapture { .. }
             | BeginBoneEdit
             | UndoButton
             | RedoButton
@@ -152,6 +151,7 @@ impl Edit {
             | RegisterDisplayKey
             | RegisterGlobalKeys(_)
             | RegisterBlinks { .. }
+            | RegisterKinectCapture { .. }
             | RegisterOutsideParents(_)
             | ApplyOutsideParent { .. }
             | Copy

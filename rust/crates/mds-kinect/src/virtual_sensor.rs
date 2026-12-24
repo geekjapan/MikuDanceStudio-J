@@ -10,6 +10,7 @@ pub type Sample = [[f32; 3]; JOINT_COUNT];
 pub struct VirtualSensor {
     frames: Box<dyn Iterator<Item = Option<Sample>> + Send>,
     current: Option<Sample>,
+    ended: bool,
 }
 
 impl VirtualSensor {
@@ -18,6 +19,7 @@ impl VirtualSensor {
         Self {
             frames: Box::new(frames.fuse()),
             current: None,
+            ended: false,
         }
     }
 
@@ -33,8 +35,15 @@ impl Sensor for VirtualSensor {
     }
 
     fn is_tracking(&mut self) -> bool {
-        self.current = self.frames.next().flatten();
+        let next = self.frames.next();
+        self.ended = next.is_none();
+        self.current = next.flatten();
         self.current.is_some()
+    }
+
+    /// 終端は、続きのある追跡喪失と区別する。最後のサンプルの次の問い合わせで分かる。
+    fn ended(&self) -> bool {
+        self.ended
     }
 
     fn joint(&mut self, id: i32, slot: &mut [f32; 3]) {
@@ -170,12 +179,15 @@ mod tests {
         sensor.joint(5, &mut slot);
         assert_eq!(slot[1], LOST);
         assert!(!sensor.is_tracking());
+        assert!(!sensor.ended());
         sensor.joint(0, &mut slot);
         assert_eq!(slot[1], LOST);
         assert!(sensor.is_tracking());
         sensor.joint(0, &mut slot);
         assert_eq!(slot[0], 180.);
+        assert!(!sensor.ended());
         assert!(!sensor.is_tracking());
         assert!(!sensor.is_tracking());
+        assert!(sensor.ended());
     }
 }

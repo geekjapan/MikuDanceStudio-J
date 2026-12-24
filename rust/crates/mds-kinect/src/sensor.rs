@@ -61,6 +61,10 @@ pub trait Sensor: Send {
     fn version(&self) -> Version;
     /// `OpenNIIsTracking`.
     fn is_tracking(&mut self) -> bool;
+    /// Whether the input is over: it tracks nobody any more. A device does not say.
+    fn ended(&self) -> bool {
+        false
+    }
     /// `OpenNIGetSkeltonJointPosition(id, slot)`.
     fn joint(&mut self, id: i32, slot: &mut [f32; 3]);
     /// `OpenNIDrawDepthMap`.

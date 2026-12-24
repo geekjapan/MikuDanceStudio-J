@@ -53,6 +53,9 @@ pub struct Conn {
     pub ops: Vec<&'static str>,
     /// Its edits go as far as they can without a change, and are refused as they would be.
     pub dry_run: bool,
+    /// Its edits run while the scene plays, too. Those that change more than the settings, the
+    /// media and the play panel are refused then.
+    pub while_playing: bool,
 }
 
 impl Conn {
@@ -65,6 +68,7 @@ impl Conn {
             wrote: BTreeMap::new(),
             ops: Vec::new(),
             dry_run: false,
+            while_playing: false,
         }
     }
 

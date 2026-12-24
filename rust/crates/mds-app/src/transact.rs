@@ -244,7 +244,8 @@ impl Editor {
         conn: &mut Conn,
         steps: impl FnOnce(&mut Tx) -> Result<R, String>,
     ) -> Result<R, Refused> {
-        if self.playing() || self.held {
+        let playing = self.playing();
+        if self.recording.is_some() || self.held || playing && !conn.while_playing {
             return Err(Refused::Busy);
         }
         self.observe();
@@ -281,6 +282,11 @@ impl Editor {
         }
         if changes.scopes.is_empty() {
             return Ok(r);
+        }
+        // The keys and the poses belong to the playback.
+        let still = |s: &Scope| matches!(s, Scope::Settings | Scope::Playback | Scope::Media);
+        if playing && !changes.scopes.iter().all(still) {
+            return Err(Refused::Busy);
         }
         self.settle(conn, doc, changes, mapping, made)?;
         Ok(r)

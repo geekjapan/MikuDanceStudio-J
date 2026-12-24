@@ -102,8 +102,17 @@ pub(super) fn set_sidebar(ctx: &Ctx, sidebar: Sidebar) {
     }
 }
 
+impl ViewOptions {
+    /// Puts `gray` into the ground shadow color dialog, with its slider and its box on it.
+    pub(crate) fn put_shadow_gray(&mut self, gray: f32) {
+        self.ground_shadow_gray = gray;
+        self.ground_shadow_text = format!("{gray:.2}");
+        self.ground_shadow_position = ((f64::from(gray) * 100.0) as i32).clamp(0, 200);
+    }
+}
+
 /// The options that no document holds, in egui's memory: they stay across New and Open.
-fn with<R>(egui: &egui::Context, f: impl FnOnce(&mut ViewOptions) -> R) -> R {
+pub(crate) fn with<R>(egui: &egui::Context, f: impl FnOnce(&mut ViewOptions) -> R) -> R {
     egui.data_mut(|d| {
         f(
             d.get_temp_mut_or_insert_with(Id::unique("view-options"), || ViewOptions {
@@ -203,9 +212,7 @@ fn open_shadow_color(ctx: &mut Ctx) -> Result<(), String> {
     update(ctx, |o| {
         if !o.shadow_color_dialog {
             o.shadow_color_dialog = true;
-            o.ground_shadow_text = format!("{:.2}", o.ground_shadow_gray);
-            o.ground_shadow_position =
-                ((f64::from(o.ground_shadow_gray) * 100.0) as i32).clamp(0, 200);
+            o.put_shadow_gray(o.ground_shadow_gray);
         }
     })
 }

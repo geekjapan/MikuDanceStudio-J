@@ -1,3 +1,0 @@
-playback.set
-playback.advance
-display.set

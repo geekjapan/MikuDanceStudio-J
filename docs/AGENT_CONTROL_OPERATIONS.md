@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-19 の 3 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -38,7 +38,7 @@
 - `read` の応答は `base` を返す。`edit` に渡すと、その時点まで読んだものとして競合を調べる。別の画面の `base` は `CONFLICT` になる。省くと、接続した時点と、その後の自分の編集までを読んだものとする。`read` をしただけでは進まないので、人の変更を読んだ後の編集には、その応答の `base` を渡す。
 - `edit` の応答は `{ok, applied, revision, base, results:[…]}`。`dry_run:true` では `applied` が false で、`results` は実行したときと同じ形になり、場面、版、番号は変わらない。`preview` は AC-13 までは `BAD_ARGS`。
 - `export` の応答は `{ok, applied, base, results:[…]}`。全操作の出力先を、書く前に調べる。置き換えたファイルがあれば、その結果に前の内容の場所 `backups:[str]` が付く。書き始めた後に 1 つが失敗するか異常終了すると `ok:false` と `errors` に、書き終えた分の `results` と `applied:true` を添える。
-- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。
+- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。
 - `edit` で範囲外のために読まなかったファイルも、`read` と同じく、その操作の結果の `blocked` に入る。`model.load` は、ないときも空の配列を返す。
 - 素材のパスは PMM にそのまま入る。Shift_JIS で 255 バイトを超えるモデル、アクセサリ、背景、音声のパスは、切らずに `BAD_ARGS`。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
@@ -1058,7 +1058,7 @@ playback.set(playing?:bool, start_frame?:int[0..99999], stop_frame?:int[0..99999
 → {changed:bool, state:PlaybackState}
 ```
 
-注記: 範囲は ui/play.rs:36-38。stop_frame:0 は最後の登録フレームまで(playback.rs:52)で、end_frame に実際の終わりを返す。start_frame、stop_frame、from_current、stop_at_playhead は GUI では再生中に灰色なので、再生中は PLAYING で拒否(playing:false と同時なら先に止める)。loop は再生中も可。設定を適用してから playing を処理する。stop_at_playhead:true は止めた位置へ現在フレームが移る。PMM の内部名 return_to_start は意味が逆なので出さない(playback.rs:35)。GUI は Editor.options だけ、Command::SetPlayback は PMM だけを変えるので両方へ書く。PMM に入るが GUI の保存確認の対象にはならない。繰返しは from_current でも start_frame から始まる。stop_frame が start_frame より前なら警告。切替の toggle_play は現在の状態と比べて必要なときだけ呼ぶ。録画中は拒否。ヘッドレスでは時計が止まっているため playback.advance で進める。 カメラモードか追従中に再生を始めると、視点のずれが 0 に戻る(editor.rs:333)。開始フレームが現在フレームと同じなら物理を静定させず、今の揺れから続ける(同:696)。
+注記: 範囲は ui/play.rs:36-38。stop_frame:0 は最後の登録フレームまで(playback.rs:52)で、end_frame に実際の終わりを返す。start_frame、stop_frame、from_current、stop_at_playhead は GUI では再生中に灰色なので、再生中は PLAYING で拒否し、playing:false と同時なら受ける。loop は再生中も可。どの場合も playing は新しい設定で処理するので、playing:false と一緒に渡した stop_at_playhead はその停止から効く。再生を始められなければ設定も変えず、revision も進まない。stop_at_playhead:true は止めた位置へ現在フレームが移る。GUI と同じく端数を切り捨てるので、画面に出ていたフレームの 1 つ前になることがある。PMM の内部名 return_to_start は意味が逆なので出さない(playback.rs:35)。GUI は Editor.options だけ、Command::SetPlayback は PMM だけを変えるので両方へ書く。PMM に入るが GUI の保存確認の対象にはならない。エージェントが変えたときは未保存になる。繰返しは from_current でも start_frame から始まる。終わり（stop_frame:0 なら最後の登録フレーム）が start_frame より前なら EMPTY_RANGE を警告する。切替の toggle_play は現在の状態と比べて必要なときだけ呼ぶ。録画中は拒否。ヘッドレスでは時計が止まっているため playback.advance で進める。 カメラモードか追従中に再生を始めると、視点のずれが 0 に戻る(editor.rs:333)。開始フレームが現在フレームと同じなら物理を静定させず、今の揺れから続ける(同:696)。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1078,7 +1078,7 @@ playback.advance(frames:int[1..10000], fps?:real[1..1000]=30)
 → {frame:Frame, seconds:real, playing:bool, looped:int}
 ```
 
-注記: frames は Editor::pump を呼ぶ回数で、進む時間は frames/fps 秒。fps:60 で frames:60 なら 1 秒、タイムラインで 30 フレーム分。時刻は i*1000/fps を整数ミリ秒に丸める。停止中に呼ぶと現在フレームは動かず、物理だけが進む。終わりに届くと止まり、playing:false を返す。起動中の GUI は実時間で動くので HEADLESS_ONLY とし、playback.set を案内する。
+注記: frames は Editor::pump を呼ぶ回数で、進む時間は frames/fps 秒。fps:60 で frames:60 なら 1 秒、タイムラインで 30 フレーム分。時刻は、再生の始めか繰返しで始めに戻った所からの i*1000/fps を整数ミリ秒に切り上げる。四捨五入だと、30 fps で 10 回進めても 333 ms で、フレーム 9 になる。端数は次の呼出しへ持ち越すので、1 回ずつ 30 回呼んでも、1 回で 30 進めても同じ 1 秒になり、途中のフレームは飛ばない。ただし終わりのフレームは、時刻の切上げか f32 の丸めで終わりをわずかに越え、出る前に停止か繰返しになることが多い(30 fps、start_frame:0 では stop_frame 1〜120 のうち 98 通り)。GUI の判定と同じなので変えない。最後のフレームまで見るには stop_frame を 1 つ後にし、見たいフレームまでの回数だけ進める。0 でないフレームから始めて 7,000 フレーム台より後を再生すると、f32 の丸めで、応答の frame が 1 つ前の番号になることもある。停止中に呼ぶと現在フレームは動かず、物理だけが進む。終わりに届くと止まり、残りの回数は進めずに playing:false を返す。seconds は実際に進んだ時間。looped は繰り返した回数。起動中の GUI は実時間で動くので HEADLESS_ONLY とし、playback.set を案内する。
 
 ### `camera.get`
 
@@ -1372,7 +1372,7 @@ display.set(information?:bool, coordinate_axis?:bool, ground_shadow?:bool, groun
 → {changed:bool, state:DisplayState, not_effective:[{field:str,reason:str}]}
 ```
 
-注記: PMM に入る: information coordinate_axis ground_shadow ground_shadow_transparent self_shadow(mds-doc/src/lib.rs:2191)、fps_limit、outline_color。画面だけ: transparent_models hide_models wireframe antialias mipmap low_power rigid_bodies で、保存も書出しもされない。試写で使うなら render の display に渡す。画面側は値の写しを egui に持つ(ui/view.rs:166)。同じ値を画面と API の両方から読み書きする。ground_shadow_brightness は GUI の欄と同じ画面の値だけを変える。GUI の同じ欄は描画にも保存にも使われておらず、試験がそれを固定している(tests/ui_dialog/events.rs:474)ので、not_effective で知らせる。欄に直接打てば範囲外の値も入るが、スライダーと同じ 0..2 に限る。self_shadow は全体の有効・無効で、キーで変わる方式と範囲は shadow.set。outline_color は全モデル共通で、0..1 を 255 倍して丸める。画面の色選択は 0..255。fps_limit は表示の間隔だけで、動きの速さも録画も変えない。"unlimited" は内部の 1000。hide_models は再生中か編集モード 2 以上で、かつセルフ影が有効なときだけ効く(viewport.rs:56)。rigid_bodies は物理世界を作り直すと消える。low_power は英名編集の画面を開いている間は切れ、有効な間は編集後に Editor::message() を呼ばないと物理が進まない(editor.rs:784)。 antialias は GPU が対応しないと効かない(ui/view.rs:408)。GUI は再生中にエッジ色の画面を開けないが、値の変更は拒まない。現行の Command は未保存の印を立てないので、PMM に入る項目はエージェント側で立てる。現在値は scene.get の display で読む。 画面だけの 7 項目 は文書にない値なので、history.restore では戻らない。
+注記: PMM に入る: information coordinate_axis ground_shadow ground_shadow_transparent self_shadow(mds-doc/src/lib.rs:2191)、fps_limit、outline_color。画面だけ: transparent_models hide_models wireframe antialias mipmap low_power rigid_bodies で、保存も書出しもされない。試写で使うなら render の display に渡す。画面も同じ文書の値を読む。ground_shadow_brightness は GUI の欄と同じ画面の値だけを変える。GUI の同じ欄は描画にも保存にも使われておらず、試験がそれを固定している(tests/ui_dialog/events.rs:474)ので、not_effective で知らせる。state の値は描画に使う PMM の値で、変わらない。欄に直接打てば範囲外の値も入るが、スライダーと同じ 0..2 に限る。self_shadow は全体の有効・無効で、キーで変わる方式と範囲は shadow.set。outline_color は全モデル共通で、0..1 を 255 倍して丸める。画面の色選択は 0..255。fps_limit は表示の間隔だけで、動きの速さも録画も変えない。"unlimited" は内部の 1000。hide_models は再生中か編集モード 2 以上で、かつ画面のフレームでセルフ影が出ているときだけ効く(viewport.rs:56)。true を渡して効かないときは not_effective で知らせる。rigid_bodies は物理世界を作り直すと消える。low_power は英名編集の画面を開いている間は切れ、有効な間は編集後に Editor::message() を呼ばないと物理が進まない(editor.rs:784)。 antialias は GPU が対応しないと効かない(ui/view.rs:408)。GUI は再生中にエッジ色の画面を開けないが、値の変更は拒まない。現行の Command は未保存の印を立てないので、PMM に入る項目はエージェント側で立てる。現在値は scene.get の display で読む。 画面だけの 7 項目 は文書にない値なので、history.restore では戻らない。
 
 | GUI の行 | 引数 |
 |---|---|

@@ -4,12 +4,14 @@
 
 use super::project::{choose, menu_in, Project, ANOTHER, FIT, LOCATE, MISMATCH, MISSING, SKIP};
 use super::{fixtures, Rig};
+use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, TreeId};
+use egui::Role;
 use mds_agent::rpc::Verb;
 use mds_app::agent::{Grants, Session};
 use mds_app::audio;
 use mds_app::editor::Editor;
 use mds_app::file::Prompt;
-use mds_app::ui::{accessory_panel, background, file, model_panel, view, Ctx};
+use mds_app::ui::{accessory_panel, background, file, model_panel, physics, play, view, Ctx};
 use mds_doc::{Command, GlobalTrack, OutsideParent};
 use mds_formats::path::Access;
 use mds_formats::pmm::Pmm;
@@ -587,4 +589,160 @@ fn the_sound_is_that_of_the_window() {
         assert_eq!(told["results"][0]["audio"]["volume"], agent, "{told}");
     }
     let _ = start();
+}
+
+type Show = fn(&mut egui::Ui, &mut Ctx);
+
+/// The controls of `role` that `show` draws, after `events`.
+fn controls(rig: &mut Rig, show: Show, role: Role, events: Vec<egui::Event>) -> Vec<NodeId> {
+    let egui = rig.egui.clone();
+    egui.enable_accesskit();
+    let input = egui::RawInput {
+        events,
+        ..Default::default()
+    };
+    let mut out = egui.run_ui(input, |ui| rig.with(|c| show(ui, c)));
+    out.textures_delta.clear();
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let nodes = nodes.into_iter().filter(|(_, n)| n.role() == role);
+    let nodes: Vec<_> = nodes.collect();
+    assert!(nodes.iter().all(|(_, n)| !n.is_disabled()));
+    nodes.into_iter().map(|(id, _)| id).collect()
+}
+
+fn work(target_node: NodeId, action: Action, value: Option<f64>) -> egui::Event {
+    egui::Event::AccessKitActionRequest(ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node,
+        data: value.map(ActionData::NumericValue),
+    })
+}
+
+/// As [`same`], with the switches of the window that no document holds, too.
+fn same_display(rig: &mut Rig, session: &Session, name: &str) {
+    // What an agent sets in the document asks for a save, and what the window sets does not.
+    rig.editor.modified |= session.scene().unwrap().0.modified;
+    same(rig, session, name);
+    let (editor, egui) = session.scene().unwrap();
+    let mut options = view::options(&rig.egui, &rig.editor);
+    // An agent opens no dialog.
+    (options.shadow_color_dialog, options.outline_dialog) = (false, None);
+    assert_eq!(options, view::options(egui, editor), "{name}");
+    let bodies = physics::bodies_shown(egui, editor);
+    assert_eq!(physics::bodies_shown(&rig.egui, &rig.editor), bodies);
+}
+
+/// Every row, at rest and while playing. Those that flip are pressed twice.
+#[test]
+fn the_display_is_that_of_the_window() {
+    let files = copies(&SWING);
+    type Row = (&'static [&'static str], &'static str, [Value; 2]);
+    let flips = |ids, name, first: bool| -> Row { (ids, name, [json!(first), json!(!first)]) };
+    let limit = |ids, value: Value| -> Row { (ids, "fps_limit", [value.clone(), value]) };
+    let rows = [
+        flips(&["menu:211", "ctl:551"], "information", true),
+        flips(&["menu:215", "ctl:557"], "coordinate_axis", false),
+        flips(&["menu:221"], "ground_shadow", false),
+        flips(&["menu:254"], "ground_shadow_transparent", false),
+        flips(&["menu:279"], "self_shadow", false),
+        flips(&["menu:214", "key:V"], "transparent_models", true),
+        flips(&["menu:283", "key:Shift+V"], "hide_models", true),
+        flips(&["menu:277"], "antialias", false),
+        flips(&["menu:298"], "mipmap", false),
+        flips(&["menu:287"], "wireframe", true),
+        flips(&["menu:299", "ctl:552"], "low_power", true),
+        flips(&["menu:264"], "rigid_bodies", true),
+        limit(&["menu:234"], json!("unlimited")),
+        limit(&["menu:235"], json!(30)),
+        limit(&["menu:236"], json!(60)),
+    ];
+    for person in PERSONS {
+        for playing in [false, true] {
+            let (mut rig, mut session) = twins(&files.0.join("swing600.pmm"), person);
+            if playing {
+                rig.run("ctl:408").unwrap();
+                let play = json!({ "op": "playback.set", "playing": true });
+                done(&mut session, Verb::Edit, play);
+            }
+            let mut set = |rig: &mut Rig, row: &str, name: &str, value: &Value| {
+                let op = json!({ "op": "display.set", name: value });
+                done(&mut session, Verb::Edit, op);
+                let place = format!("{row} {value} {playing} {person:?}");
+                same_display(rig, &session, &place);
+            };
+            for (ids, name, values) in &rows {
+                for id in *ids {
+                    for value in values {
+                        rig.run(id).unwrap();
+                        set(&mut rig, id, name, value);
+                    }
+                }
+            }
+            // The picker of menu 286 does not open while playing.
+            if !playing {
+                rig.run("menu:286").unwrap();
+            }
+            rig.with(|c| view::set_outline_color(c, [255, 128, 0]))
+                .unwrap();
+            set(&mut rig, "menu:286", "outline_color", &json!([1, 0.5, 0]));
+
+            rig.run("menu:248").unwrap();
+            controls(&mut rig, view::pass, Role::Slider, vec![]);
+            let slider = controls(&mut rig, view::pass, Role::Slider, vec![])[0];
+            let moved = work(slider, Action::SetValue, Some(125.0));
+            controls(&mut rig, view::pass, Role::Slider, vec![moved]);
+            set(&mut rig, "625", "ground_shadow_brightness", &json!(1.25));
+        }
+    }
+}
+
+#[test]
+fn the_playing_is_that_of_the_window() {
+    let files = copies(&SWING);
+    for person in PERSONS {
+        for row in ["ctl:408", "key:P"] {
+            let (mut rig, mut session) = twins(&files.0.join("swing600.pmm"), person);
+            let mut set = |rig: &mut Rig, name: &str, value: Value| {
+                let op = json!({ "op": "playback.set", name: value });
+                done(&mut session, Verb::Edit, op);
+                // The panel has a copy of its own, which a look of an agent brings into the
+                // document. Without one the window saves the range that it opened.
+                rig.editor.revision();
+                same_display(rig, &session, &format!("{row} {name} {person:?}"));
+            };
+            for (role, at, name, value) in [
+                (Role::SpinButton, 0, "start_frame", json!(12)),
+                (Role::SpinButton, 1, "stop_frame", json!(34)),
+                (Role::CheckBox, 0, "from_current", json!(true)),
+                (Role::CheckBox, 1, "stop_at_playhead", json!(true)),
+                (Role::CheckBox, 2, "loop", json!(true)),
+                (Role::CheckBox, 0, "from_current", json!(false)),
+            ] {
+                let control = controls(&mut rig, play::show, role, vec![])[at];
+                let event = match value.as_f64() {
+                    Some(number) => work(control, Action::SetValue, Some(number)),
+                    None => work(control, Action::Click, None),
+                };
+                controls(&mut rig, play::show, role, vec![event]);
+                set(&mut rig, name, value);
+            }
+            rig.run(row).unwrap();
+            set(&mut rig, "playing", json!(true));
+            rig.editor.pump(500).unwrap();
+            let advance = json!({ "op": "playback.advance", "frames": 1, "fps": 2 });
+            done(&mut session, Verb::Edit, advance);
+            let (editor, _) = session.scene().unwrap();
+            assert_eq!((editor.shown_frame(), rig.editor.shown_frame()), (27, 27));
+            assert_eq!(editor.playback, rig.editor.playback);
+            rig.run(row).unwrap();
+            rig.editor.pump(500).unwrap();
+            let stop = json!({ "op": "playback.set", "playing": false });
+            done(&mut session, Verb::Edit, stop);
+            let (window, agent) = (all(&rig.editor), all(session.scene().unwrap().0));
+            assert!(window.0 == agent.0 && window.2 == agent.2 && window.3 == agent.3);
+            // `StopPlayback` cuts the cursor, a hair before 27, off.
+            assert_eq!(rig.editor.current_frame(), 26);
+        }
+    }
 }

@@ -128,7 +128,7 @@ fn unusable(at: &str, path: &str, message: &str, detail: String) -> Fail {
 }
 
 /// The fault of a step that the document does not take although its arguments are right.
-fn refused(detail: String) -> Fail {
+pub(super) fn refused(detail: String) -> Fail {
     let mut e = fail(Code::Internal, "", "場面を変えられません");
     e.detail = Some(detail);
     e
@@ -159,6 +159,18 @@ fn keeps(draft: &mut Draft, at: &str, stored: &str) -> Result<(), Fail> {
     let message = "パスに Shift_JIS にない文字があり、PMM に正しく書けません。保存して開き直すと、このファイルは見つかりません";
     draft.warn("PATH_LOST", message, Some(at));
     Ok(())
+}
+
+/// Refuses to load a file while the scene plays. The rest of the operation goes on.
+fn at_rest(draft: &Draft, at: &str) -> Result<(), Fail> {
+    match draft.beside.playing {
+        false => Ok(()),
+        true => Err(fail(
+            Code::Playing,
+            at,
+            "再生中は読み込めません。止めてから読み込みます",
+        )),
+    }
 }
 
 /// The names of `missing` files without those that this step was not allowed to read.
@@ -656,6 +668,7 @@ impl Step for BackgroundSet {
             let Some(ReadPath(path)) = path else {
                 continue;
             };
+            at_rest(draft, at)?;
             keeps(draft, at, &load::stored(Path::new(path)))?;
             let command = command(Path::new(path)).map_err(|e| unread(at, e))?;
             draft.tx.run(command).map_err(|e| {
@@ -712,6 +725,7 @@ impl Step for AudioSet {
     fn step(self, draft: &mut Draft) -> Result<Value, Fail> {
         draft.tx.at(Target::Scene, 0).map_err(refused)?;
         if let Some(ReadPath(path)) = &self.path {
+            at_rest(draft, "path")?;
             keeps(draft, "path", path)?;
             let command = load::wave(Path::new(path)).map_err(|e| unread("path", e))?;
             // The document takes any file, and one that is no sound takes away the one before.

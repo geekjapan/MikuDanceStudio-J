@@ -58,6 +58,14 @@ impl Options {
         }
     }
 
+    /// The frame that [`Options::stop_frame`] stands for.
+    pub fn end_frame(&self, last_registered_frame: i32) -> i32 {
+        match self.stop_frame {
+            0 => last_registered_frame,
+            frame => frame,
+        }
+    }
+
     /// Writes them where [`Options::of`] reads them. Bytes that say the same stay as they are.
     pub fn store(&self, timeline: &mut mds_formats::pmm::Timeline) {
         if *self != Options::of(timeline) {
@@ -107,14 +115,9 @@ impl Playback {
         } else {
             options.start_frame
         });
-        let end = if options.stop_frame == 0 {
-            last_registered_frame
-        } else {
-            options.stop_frame
-        };
         Playback {
             start,
-            end: frame_to_seconds(end),
+            end: frame_to_seconds(options.end_frame(last_registered_frame)),
             cursor: start,
             anchor_ms: now_ms,
         }

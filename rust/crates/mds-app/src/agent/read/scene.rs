@@ -275,6 +275,8 @@ pub fn display_type(types: &mut Types) {
 /// How the window draws: what no document holds.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Screen {
+    /// Of the ground shadow color dialog. Nothing draws with it.
+    pub shadow_gray: f32,
     pub transparent_models: bool,
     pub hide_models: bool,
     pub wireframe: bool,
@@ -288,6 +290,7 @@ impl Screen {
     pub fn of(egui: &egui::Context, editor: &Editor) -> Screen {
         let o = display_options::options(egui, editor);
         Screen {
+            shadow_gray: o.ground_shadow_gray,
             transparent_models: o.transparent_models,
             hide_models: o.hide_models,
             wireframe: o.wireframe,
@@ -296,6 +299,21 @@ impl Screen {
             low_power: o.low_power,
             rigid_bodies: physics::bodies_shown(egui, editor),
         }
+    }
+
+    pub fn set(self, egui: &egui::Context, editor: &Editor) {
+        display_options::with(egui, |o| {
+            if o.ground_shadow_gray != self.shadow_gray {
+                o.put_shadow_gray(self.shadow_gray);
+            }
+            o.transparent_models = self.transparent_models;
+            o.hide_models = self.hide_models;
+            o.wireframe = self.wireframe;
+            o.antialias = self.antialias;
+            o.mipmap = self.mipmap;
+            o.low_power = self.low_power;
+        });
+        physics::set_bodies(egui, editor, self.rigid_bodies);
     }
 }
 
@@ -335,7 +353,7 @@ pub fn playback_state(o: &Options, last: i32, playing: bool, frame: u32) -> Valu
         "frame": frame,
         "start_frame": o.start_frame,
         "stop_frame": o.stop_frame,
-        "end_frame": if o.stop_frame == 0 { last } else { o.stop_frame },
+        "end_frame": o.end_frame(last),
         "from_current": o.from_current,
         "stop_at_playhead": o.stop_at_playhead,
         "loop": o.looped,

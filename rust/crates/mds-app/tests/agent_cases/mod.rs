@@ -5,6 +5,7 @@ pub mod ac10;
 mod ac10_values;
 pub mod ac11;
 pub mod ac12;
+pub mod ac19;
 pub mod commands;
 pub mod extras;
 
@@ -14,15 +15,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub fn cases() -> impl Iterator<Item = &'static Case> {
-    [ac10::CASES, ac11::CASES, ac12::CASES]
+    [ac10::CASES, ac11::CASES, ac12::CASES, ac19::CASES]
         .into_iter()
         .flatten()
 }
 
 pub fn elsewhere() -> impl Iterator<Item = &'static Elsewhere> {
-    [ac10::ELSEWHERE, ac11::ELSEWHERE, ac12::ELSEWHERE]
-        .into_iter()
-        .flatten()
+    [
+        ac10::ELSEWHERE,
+        ac11::ELSEWHERE,
+        ac12::ELSEWHERE,
+        ac19::ELSEWHERE,
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Dialog controls whose argument changes nothing here, in `row`, with the reason.

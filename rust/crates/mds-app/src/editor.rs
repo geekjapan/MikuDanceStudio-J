@@ -144,7 +144,7 @@ pub struct Editor {
     pub mme: Mme,
     /// When Auto Reload last polled the effect files.
     last_reload_ms: u64,
-    last_pump_ms: Option<u64>,
+    pub(crate) last_pump_ms: Option<u64>,
     frame_rate: FrameRate,
     /// An edit while playing left the live models' keys behind the document's.
     keys_stale: bool,

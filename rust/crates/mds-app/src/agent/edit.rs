@@ -1,7 +1,7 @@
 //! What the operations of one `edit` work on, and how several of them run as one.
 
 use super::handles::{fail, Handles, Names};
-use super::read::scene::Sound;
+use super::read::scene::{Screen, Sound};
 use super::read::{gpu, name_blocked, size, Gpu, Source};
 use super::Fail;
 use crate::editor::Editor;
@@ -36,8 +36,12 @@ pub struct Beside<'a> {
     pub named_wave: Option<&'a str>,
     /// The sound of the scene. The edit loads it again when it is done.
     pub wave: Option<Arc<Wave>>,
-    /// Holds from the end of the edit on.
+    pub playing: bool,
+    /// The frame on screen, that of the playhead while playing.
+    pub frame: u32,
+    /// These two hold from the end of the edit on.
     pub sound: Sound,
+    pub screen: Screen,
     /// The characters that the lists of names of all steps may still fill.
     room: usize,
 }
@@ -100,12 +104,21 @@ pub struct Stage<'a> {
     pub source: Option<Source>,
     /// Set to end the session.
     pub closing: bool,
+    /// Set when the operation has made the passes of the window itself.
+    pub passed: bool,
+    /// How many milliseconds the last pass of `playback.advance` came after its exact time, as
+    /// passes come at whole ones.
+    pub late: &'a mut f64,
     pub warnings: Vec<Value>,
 }
 
 impl Stage<'_> {
     pub fn is_dry(&self) -> bool {
         self.conn.dry_run
+    }
+
+    pub fn warn(&mut self, code: &str, message: &str, at: &str) {
+        self.warnings.push(warning(code, message, Some(at.into())));
     }
 
     pub fn refused(&self, refused: Refused) -> Fail {
@@ -127,20 +140,24 @@ pub type Step = Box<dyn FnOnce(&mut Draft) -> Result<Value, Fail>>;
 pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<usize>, Fail)> {
     let mut failed = None;
     let sound = Sound::of(stage.egui, stage.editor);
+    let screen = Screen::of(stage.egui, stage.editor);
     let named_wave = stage.sources.last().and_then(|(_, s)| s.wave.as_deref());
     let mut beside = Beside {
         access: stage.access,
         gpu: stage.gpu,
         named_wave,
         wave: stage.editor.wave.clone(),
+        playing: stage.editor.playing(),
+        frame: stage.editor.shown_frame(),
         sound,
+        screen,
         room: NAMES,
     };
     let handles = &mut stage.handles;
     let done = stage.editor.transact(stage.conn, |tx| {
         let mut results = Vec::new();
         for (i, step) in steps.into_iter().enumerate() {
-            let before = beside.sound;
+            let before = (beside.sound, beside.screen);
             let mut draft = Draft {
                 tx: &mut *tx,
                 handles: &mut *handles,
@@ -165,7 +182,7 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
                 result["blocked"] = named;
                 warnings.extend(cut.map(|m| warning("TRUNCATED", &m, Some("blocked".into()))));
             }
-            result["changed"] = (tx.close()? || beside.sound != before).into();
+            result["changed"] = (tx.close()? || (beside.sound, beside.screen) != before).into();
             result["warnings"] = warnings.into();
             results.push(result);
         }
@@ -175,8 +192,13 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
         (Refused::Failed(_), Some(failed)) => failed,
         (refused, _) => (None, stage.refused(refused)),
     })?;
-    if beside.sound != sound && !stage.is_dry() {
-        beside.sound.set(stage.egui);
+    if !stage.is_dry() {
+        if beside.sound != sound {
+            beside.sound.set(stage.egui);
+        }
+        if beside.screen != screen {
+            beside.screen.set(stage.egui, stage.editor);
+        }
     }
     Ok(results)
 }
@@ -185,10 +207,10 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
 pub fn busy(editor: &Editor) -> Option<Fail> {
     let (code, message) = if editor.recording.is_some() {
         (Code::Recording, "録画が終わるまで待ちます")
-    } else if editor.playing() {
-        (Code::Playing, "再生が止まるまで待ちます")
     } else if editor.held {
         (Code::UiBusy, "人が操作しています。終わるまで待ちます")
+    } else if editor.playing() {
+        (Code::Playing, "再生が止まるまで待ちます")
     } else {
         return None;
     };

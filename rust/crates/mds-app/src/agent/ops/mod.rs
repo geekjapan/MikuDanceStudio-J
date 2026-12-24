@@ -9,15 +9,19 @@
 //!   editor itself.
 //! * [`Export`]: it writes files. It says beforehand which ones.
 
+mod display;
 mod history;
 mod load;
+mod playback;
 mod project;
 #[cfg(test)]
 pub(super) mod trial;
 
 pub(super) const FAMILIES: &[&[Op]] = &[
+    display::OPS,
     history::OPS,
     load::OPS,
+    playback::OPS,
     project::OPS,
     #[cfg(test)]
     trial::OPS,

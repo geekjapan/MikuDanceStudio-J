@@ -272,7 +272,7 @@ fn tie(editor: &mut Editor) {
 }
 
 /// A session on `project` that may read the files of `scratch`.
-fn open(scratch: &Scratch, project: &Path) -> Session {
+pub fn open(scratch: &Scratch, project: &Path) -> Session {
     let access = Access::within([&scratch.0]).unwrap();
     let grants = Grants {
         read: access.clone(),
@@ -282,18 +282,18 @@ fn open(scratch: &Scratch, project: &Path) -> Session {
     Session::open(Some(project), grants)
 }
 
-fn edit(session: &mut Session, ops: Value) -> Value {
+pub fn edit(session: &mut Session, ops: Value) -> Value {
     session.call(Verb::Edit, &json!({ "ops": ops }))
 }
 
-fn done(session: &mut Session, ops: Value) -> Value {
+pub fn done(session: &mut Session, ops: Value) -> Value {
     let answer = edit(session, ops);
     assert_eq!(answer["ok"], true, "{answer}");
     answer["results"].clone()
 }
 
 /// The code of the only error, and which argument of its operation it is about.
-fn refused(answer: &Value) -> (&str, &str) {
+pub fn refused(answer: &Value) -> (&str, &str) {
     let errors = answer["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1, "{answer}");
     let at = errors[0]["at"].as_str().unwrap_or_default();
@@ -301,11 +301,11 @@ fn refused(answer: &Value) -> (&str, &str) {
     (errors[0]["code"].as_str().unwrap(), at)
 }
 
-fn saved(session: &Session) -> Vec<u8> {
+pub fn saved(session: &Session) -> Vec<u8> {
     session.scene().unwrap().0.doc.save().unwrap()
 }
 
-fn warned(out: &Value) -> Vec<&str> {
+pub fn warned(out: &Value) -> Vec<&str> {
     let warnings = out["warnings"].as_array().into_iter().flatten();
     warnings.map(|w| w["code"].as_str().unwrap()).collect()
 }

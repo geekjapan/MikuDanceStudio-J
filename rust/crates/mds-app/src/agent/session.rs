@@ -36,6 +36,8 @@ struct Scene {
     access: Access,
     writing: Writing,
     conn: Conn,
+    /// [`Stage::late`].
+    late: f64,
     /// Tells it from the scenes of other sessions.
     nonce: u64,
     opened: Opened,
@@ -241,6 +243,7 @@ impl Scene {
             access: grants.read,
             writing: Writing::new(grants.write, grants.overwrite),
             conn,
+            late: 0.0,
             nonce: RandomState::new().hash_one(()),
             opened: Opened {
                 handles: Handles::default(),
@@ -322,6 +325,8 @@ impl Scene {
             .filter(|name| names.insert(*name))
             .collect();
         conn.dry_run = edit.dry_run;
+        // `is_ready` let only those through that may.
+        conn.while_playing = true;
 
         let mut stage = Stage {
             handles: self.opened.handles.clone(),
@@ -333,6 +338,8 @@ impl Scene {
             sources: &self.sources,
             source: None,
             closing: false,
+            passed: false,
+            late: &mut self.late,
             warnings: Vec::new(),
         };
         let mut steps = Vec::new();
@@ -364,6 +371,7 @@ impl Scene {
             handles,
             source,
             closing,
+            passed,
             ..
         } = stage;
         if edit.dry_run {
@@ -376,8 +384,13 @@ impl Scene {
         self.opened.handles = handles;
         self.fault = None;
         // The bones stand where the keys and the edit put them, as after the next pass of a window.
-        let pump = |e: &mut Editor| transact::guarded(|| e.pump(0));
-        let shown = self.editor.look(&mut self.conn, pump);
+        // No time goes by. While playing they stand at the playhead already, and what may be
+        // edited then moves none.
+        let settle = |e: &mut Editor| match passed || e.playing() {
+            true => Ok(()),
+            false => transact::guarded(|| e.pump(e.last_pump_ms.unwrap_or(0))),
+        };
+        let shown = self.editor.look(&mut self.conn, settle);
         if let (Err(_), Some(last)) = (shown, results.last_mut()) {
             let message = "変更は残りましたが、画面上の姿勢を計算し直せませんでした";
             let warnings = last["warnings"].as_array_mut();
@@ -790,6 +803,22 @@ mod tests {
         assert_eq!(all(session), before);
     }
 
+    /// A range that the person changed is refused before the scene starts to play.
+    #[test]
+    fn a_range_in_conflict_starts_no_playback() {
+        let session = &mut session();
+        editor(session).options.stop_frame = 90;
+        let op = json!({ "op": "playback.set", "playing": true, "start_frame": 3 });
+        let answer = edit(session, json!({ "ops": [op] }));
+        let error = &answer["errors"][0];
+        assert_eq!(error["code"], "CONFLICT", "{answer}");
+        assert_eq!(error["candidates"], json!(["playback"]));
+        let editor = editor(session);
+        assert!(!editor.playing());
+        let options = editor.options;
+        assert_eq!((options.start_frame, options.stop_frame), (0, 90));
+    }
+
     /// The person changes something after the agent read it.
     #[test]
     fn what_a_person_changed_since_is_a_conflict() {
@@ -954,6 +983,51 @@ mod tests {
         assert_eq!(answer["errors"][0]["code"], "PLAYING", "{answer}");
         assert_eq!(answer["errors"][0]["at"], "ops[0]");
         assert_eq!(session.call(Verb::Read, &json!({}))["ok"], true);
+    }
+
+    /// What moves on screen while an agent plays is no change of somebody else.
+    #[test]
+    fn an_agent_may_write_what_its_own_playing_moved() {
+        let camera = |x: f32| Command::SetCamera {
+            position: [x, 10.0, 0.0],
+            rotation: [0.0; 3],
+            distance: -45.0,
+            fov: 30.0,
+            perspective: true,
+        };
+        let session = &mut session();
+        let e = editor(session);
+        for command in [
+            Command::SelectCameraMode,
+            Command::SetFrame(30),
+            camera(30.0),
+            Command::RegisterGlobalKeys(vec![mds_doc::GlobalTrack::Camera]),
+            Command::SetFrame(0),
+        ] {
+            e.apply(command).unwrap();
+        }
+        base(session);
+        for op in [
+            json!({ "op": "playback.set", "playing": true, "stop_at_playhead": true }),
+            json!({ "op": "playback.advance", "frames": 10 }),
+            json!({ "op": "playback.set", "playing": false }),
+            json!({ "op": "playback.set", "playing": true, "stop_frame": 20, "loop": false }),
+            json!({ "op": "playback.advance", "frames": 30 }),
+        ] {
+            let before = base(session);
+            let answer = edit(session, json!({ "ops": [op], "base": before }));
+            assert_eq!(answer["ok"], true, "{answer}");
+            let scene = session.scene.as_mut().unwrap();
+            scene.conn.while_playing = true;
+            scene.conn.dry_run = true;
+            let write = scene.editor.transact(&mut scene.conn, |tx| {
+                tx.here(Some(mds_doc::retarget::Target::Scene))?;
+                tx.run(camera(3.0)).map_err(|e| e.to_string())
+            });
+            // While playing, that is not for an edit.
+            let busy = scene.editor.playing();
+            assert_eq!(write.is_err(), busy, "{write:?}");
+        }
     }
 
     /// The person goes on in the project that an agent brought: the one before comes back as long

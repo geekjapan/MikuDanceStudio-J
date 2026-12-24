@@ -13,7 +13,7 @@ use mds_agent::rpc::Verb;
 use mds_app::agent::{self, Grants, Session};
 use mds_app::audio;
 use mds_app::editor::Editor;
-use mds_app::ui::view;
+use mds_app::ui::{physics, view};
 use mds_formats::path::Access;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -194,7 +194,7 @@ fn state(session: &Session, dir: &Path) -> Vec<String> {
         return vec!["no scene".into()];
     };
     let saved = Sha256::digest(editor.doc.save().unwrap());
-    let physics = &editor.physics;
+    let world = &editor.physics;
     vec![
         format!("{saved:?}"),
         format!("{:?}", editor.doc.edit),
@@ -205,9 +205,10 @@ fn state(session: &Session, dir: &Path) -> Vec<String> {
             editor.shadow_map.texels(),
             editor.shadow_map_display
         ),
-        format!("{} {}", physics.always_on_off, physics.settling()),
-        format!("{} {:?}", physics.floor(), physics.body_poses()),
+        format!("{} {}", world.always_on_off, world.settling()),
+        format!("{} {:?}", world.floor(), world.body_poses()),
         format!("{:?}", view::options(egui, editor)),
+        format!("{}", physics::bodies_shown(egui, editor)),
         format!("{} {}", audio::muted(), audio::on_frame_move()),
         format!("{:?}", mds_app::ui::mocap::state(egui)),
         format!("{:?}", files(dir)),
@@ -703,7 +704,8 @@ fn every_gate_finds_a_fault() {
         .find(|(_, op)| op == "accessory.set")
         .unwrap();
     let one = BTreeSet::from([op.clone()]);
-    assert_eq!(gate_d(&fields, &plan, &registered, &[], &[]), Faults::new());
+    let none = BTreeSet::new();
+    assert_eq!(gate_d(&fields, &plan, &none, &[], &[]), Faults::new());
     finds(
         gate_d(&fields, &plan, &one, &[], &[]),
         &format!("{field}: no case"),
@@ -717,7 +719,7 @@ fn every_gate_finds_a_fault() {
     let mut less = plan.clone();
     less.fields.retain(|(f, _)| f != field);
     finds(
-        gate_d(&fields, &less, &registered, &[], &[]),
+        gate_d(&fields, &less, &none, &[], &[]),
         &format!("{field}: no argument"),
     );
 

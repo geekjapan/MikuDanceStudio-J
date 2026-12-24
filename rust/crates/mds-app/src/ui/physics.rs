@@ -93,7 +93,7 @@ fn bodies_on(egui: &egui::Context, editor: &Editor) -> bool {
     })
 }
 
-fn set_bodies(egui: &egui::Context, editor: &Editor, on: bool) {
+pub(crate) fn set_bodies(egui: &egui::Context, editor: &Editor, on: bool) {
     bodies_on(egui, editor);
     egui.data_mut(|d| d.get_temp_mut_or_default::<Bodies>(bodies_id()).on = on);
 }

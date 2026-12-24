@@ -5,7 +5,7 @@ use super::scene::{large_edit, Person, FACE, IK};
 use super::{bones, key, run, spread, Agent as _};
 use mds_app::editor::Editor;
 use mds_app::transact::{Refused, Tx};
-use mds_doc::retarget::Target;
+use mds_doc::retarget::{Edit, Target};
 use mds_doc::Command as C;
 
 /// Everything of an editor that an edit may touch.
@@ -145,6 +145,37 @@ fn an_edit_is_refused_while_the_scene_plays() {
     });
     assert_eq!((r, ran), (Err(Refused::Busy), false));
     assert_eq!(e.doc.save().unwrap(), before);
+}
+
+/// The agent may ask for more, and gets the settings: they move no pose, now or later.
+#[test]
+fn a_playing_scene_takes_settings_and_no_keys() {
+    let [mut e, mut twin] = [(); 2].map(|()| {
+        let mut e = Person::Model.editor();
+        e.toggle_play(0).unwrap();
+        pumps(&mut e, 3);
+        e
+    });
+    let mut conn = e.connect();
+    conn.while_playing = true;
+    let before = state(&e);
+    let r = e.transact(&mut conn, |tx| {
+        tx.apply(Edit::new(C::SetFpsLimit(1000.0)).unwrap())?;
+        tx.at(Target::Model(IK), 45)?;
+        run(tx, key(1, [1.0, 2.0, 3.0]))
+    });
+    assert_eq!((r, state(&e)), (Err(Refused::Busy), before));
+    let limit = |tx: &mut Tx| tx.apply(Edit::new(C::SetFpsLimit(1000.0)).unwrap());
+    e.held = true;
+    assert_eq!(e.transact(&mut conn, limit), Err(Refused::Busy));
+    e.held = false;
+    assert_eq!(e.transact(&mut conn, limit), Ok(()));
+    assert_eq!(e.doc.pmm.view.fps_limit, 1000.0);
+    assert!(e.playing());
+    for e in [&mut e, &mut twin] {
+        pumps(e, 30);
+    }
+    assert_eq!(differ(&e, &twin), ["document", "saved bytes"]);
 }
 
 #[test]

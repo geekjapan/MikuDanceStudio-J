@@ -2,6 +2,7 @@
 //! saved PMM compared to the C++ output of `tests/fixtures/rust/script/` where a script covers the
 //! operation, and expected values read off the C++ handlers where none does.
 
+mod agent;
 mod drag;
 mod frame_state;
 mod navigation;

@@ -590,10 +590,11 @@ fn a_playing_scene_takes_only_what_the_window_does() {
             { "op": "background.set", "picture_visible": false, "black": true,
                 "screen_capture": "full" },
             { "op": "audio.set", "volume": 30, "muted": true, "play_on_seek": false },
+            { "op": "keys.options", "physics": false, "auto_interpolation": false },
         ]),
     );
     audio::set_muted(false);
-    for i in 0..3 {
+    for i in 0..4 {
         assert_eq!(out[i]["changed"], true, "{out}");
     }
     let out = play(&mut session, json!({ "loop": true }));

@@ -2,7 +2,7 @@
 
 use super::super::edit::busy;
 use super::super::handles::fail;
-use super::load::refused;
+use super::refused;
 use super::{alone, Alone, Fail, Op, Stage, When};
 use crate::agent::read::scene::{playback_state, playback_type};
 use crate::agent::read::shared;

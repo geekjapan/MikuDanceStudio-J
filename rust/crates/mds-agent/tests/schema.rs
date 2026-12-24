@@ -587,9 +587,14 @@ fn the_schemas_are_valid_and_agree_with_the_reader() {
         for (value, by_schema) in values.iter().zip(verdicts.as_array().unwrap()) {
             let read = (case.judge)(value);
             accepted += usize::from(read.is_ok());
-            // The one condition of these types that a Schema cannot express.
-            let order_only = matches!(&read, Err(e) if e.list().iter().all(|e| e.message == "from は to 以下にします"));
-            if by_schema.as_bool() != Some(read.is_ok() || order_only) {
+            // The conditions of these types that a Schema cannot express.
+            let across = [
+                "from は to 以下にします",
+                "同じフレームのキーが、この前にもあります",
+            ];
+            let across_only =
+                matches!(&read, Err(e) if e.list().iter().all(|e| across.contains(&&*e.message)));
+            if by_schema.as_bool() != Some(read.is_ok() || across_only) {
                 wrong.push(format!(
                     "{}: {value}: schema {by_schema}, reader {read:?}",
                     case.name

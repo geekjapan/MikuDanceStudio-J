@@ -226,6 +226,13 @@ pub struct Bench {
     named: BTreeSet<u8>,
 }
 
+/// The check boxes that the registrars read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyOptions {
+    pub auto_interpolation: bool,
+    pub physics: bool,
+}
+
 /// A file of the scene that its document names but does not hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Media {
@@ -267,6 +274,7 @@ impl Bench {
         e.physics_scratch = None;
         e.physics_sources = None;
         e.outside_parent_applied = false;
+        doc.unlink_free_records();
         let frame = before.pmm.timeline.current_frame.max(0) as u32;
         let mut bench = Bench {
             before: before.clone(),
@@ -288,6 +296,12 @@ impl Bench {
     /// The bench as the steps so far left it.
     pub fn doc(&self) -> &Document {
         &self.doc
+    }
+
+    /// The document of the person with what the steps before the current one did: its mode, its
+    /// selection and its marks are theirs.
+    pub fn screen(&self) -> &Document {
+        &self.screen
     }
 
     /// The slots of the models that the steps so far took to be there from before the edit.
@@ -408,7 +422,17 @@ impl Bench {
         values
     }
 
-    pub fn apply(&mut self, Edit { command, kind }: Edit) -> Result<(), Error> {
+    pub fn apply(&mut self, edit: Edit) -> Result<(), Error> {
+        self.apply_as(edit, None)
+    }
+
+    /// As [`Bench::apply`], as if the check boxes of the person for automatic interpolation and
+    /// for physics were these.
+    pub fn apply_as(
+        &mut self,
+        Edit { command, kind }: Edit,
+        options: Option<KeyOptions>,
+    ) -> Result<(), Error> {
         if self.here && matches!(command, Command::Undo | Command::Redo) {
             return Err(not("an edit does not undo what is on screen"));
         }
@@ -478,7 +502,16 @@ impl Bench {
             Command::LoadBackgroundPicture { .. } => Some(Media::Picture),
             _ => None,
         };
-        doc.apply(command)?;
+        let e = &mut doc.edit;
+        let theirs = (e.auto_interpolation, e.physics_checkbox);
+        if let Some(o) = options {
+            (e.auto_interpolation, e.physics_checkbox) = (o.auto_interpolation, o.physics);
+        }
+        let done = doc.apply(command);
+        if options.is_some() {
+            (doc.edit.auto_interpolation, doc.edit.physics_checkbox) = theirs;
+        }
+        done?;
         self.leaving.extend(deleted);
         self.loaded.extend(loaded);
         if keys {
@@ -502,10 +535,9 @@ impl Bench {
 
     /// Whether the steps since the last call changed anything that stays.
     pub fn close(&mut self) -> Result<bool, Error> {
-        let before = self.screen.clone();
         let files = |b: &Bench| (b.loaded.len(), b.deleted.len());
         let were = files(self);
-        self.fold()?;
+        let before = self.fold()?;
         Ok(files(self) != were
             || !self.screen.changed(&before).is_empty()
             || !self.screen.changed_values(&before).is_empty())
@@ -524,6 +556,16 @@ impl Bench {
         }
     }
 
+    /// The document to write keys of `model` or of the scene into directly, away from the screen.
+    pub(crate) fn keys_mut(&mut self, model: Option<usize>) -> Result<&mut Document, Error> {
+        self.leave()?;
+        self.unwritten = None;
+        if let Some(m) = model {
+            self.name(self.doc.pmm.models[m].slot);
+        }
+        Ok(&mut self.doc)
+    }
+
     /// The document to write values on screen into directly, after [`Bench::here`].
     pub(crate) fn doc_mut(&mut self) -> &mut Document {
         &mut self.doc
@@ -536,8 +578,8 @@ impl Bench {
     }
 
     /// Brings the content of the bench into `screen`, and the values that the steps wrote if they
-    /// were for the screen.
-    fn fold(&mut self) -> Result<(), Error> {
+    /// were for the screen. Returns the document that `screen` was.
+    fn fold(&mut self) -> Result<Document, Error> {
         let bench = &self.doc;
         let values = match self.here {
             true => bench.changed_values(&self.screen),
@@ -575,8 +617,7 @@ impl Bench {
         }
         self.written.extend(values);
         self.deleted.extend(deleted);
-        self.screen = doc;
-        Ok(())
+        Ok(std::mem::replace(&mut self.screen, doc))
     }
 
     /// `undo` writes the undo rings of the new document. It gets the one before too, and the
@@ -659,6 +700,16 @@ fn clear_marks<K: Content>(pool: &mut KeyPool<K>) {
     }
 }
 
+/// Takes the links out of the free records.
+fn unlink_free<K: Content>(pool: &mut KeyPool<K>) {
+    let linked = |k: &K| k.frame() == 0 && (k.previous(), k.next()) != (0, 0);
+    let records = pool.records().iter().filter(|(_, k)| linked(k));
+    let records: Vec<u32> = records.map(|(i, _)| *i).collect();
+    for i in records {
+        pool.get_mut(i).expect("listed above").relink(0, 0, 0);
+    }
+}
+
 /// A key that stands where `before` has one of the same frame takes the mark of that one. A key
 /// of the edit has none.
 fn take_marks<K: Content>(pool: &mut KeyPool<K>, before: &KeyPool<K>) {
@@ -676,6 +727,16 @@ fn take_marks<K: Content>(pool: &mut KeyPool<K>, before: &KeyPool<K>) {
 }
 
 impl Document {
+    /// Makes the free records of the models as the registrars take them to be. A key that the
+    /// delete of a frame line shifts onto frame 0 leaves its links behind, as in the C++. The next
+    /// key at the end of a track that gets the record would go on into the track they lead to.
+    pub(crate) fn unlink_free_records(&mut self) {
+        for m in &mut self.pmm.models {
+            unlink_free(&mut m.bone_keys);
+            unlink_free(&mut m.morph_keys);
+        }
+    }
+
     /// The models that are in both documents, by their index in each.
     pub(crate) fn kept(&self, before: &Document) -> Vec<(usize, usize)> {
         let models = self.pmm.models.iter().enumerate();
@@ -919,7 +980,9 @@ impl Document {
     }
 
     /// In model mode without camera follow the camera, the light and so on follow no key.
-    pub(crate) fn follows_global_keys(&self) -> bool {
+    /// Whether the camera, the light and so on show what their keys say: not while model mode has a
+    /// view of its own.
+    pub fn follows_global_keys(&self) -> bool {
         self.camera_mode() || self.pmm.appearance.follow_camera != 0
     }
 
@@ -979,10 +1042,9 @@ impl Document {
                 continue;
             }
             let mut keys = Vec::new();
-            m.bone_keys
-                .differing(&was.bone_keys, Content::same, |i, _, was| {
-                    keys.push((i, was.cloned()));
-                });
+            scope::differing(&m.bone_keys, &was.bone_keys, |i, was| {
+                keys.push((i, was.cloned()));
+            });
             let bones = 0..was.bone_pose.len();
             let (frame, pose) = (before.frame(), || snapshot(was, bones.clone()));
             let posed = |v: &Value| matches!(v, Value::Bone(slot, _) if *slot == m.slot);

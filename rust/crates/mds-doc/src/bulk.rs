@@ -151,4 +151,55 @@ impl Document {
         self.seek(i);
         Ok(n)
     }
+
+    /// [`crate::Command::FrameLine`] `count` times at the current frame.
+    pub(crate) fn frame_lines(
+        &mut self,
+        morph: bool,
+        insert: bool,
+        count: u32,
+    ) -> Result<(), Error> {
+        use mds_ops as f;
+        let frame = self.frame();
+        let bones = !morph && !self.camera_mode();
+        let mut pose = Vec::new();
+        let mut rig = None;
+        if bones {
+            let m = &self.pmm.models[self.active_model()?];
+            // The rebuild needs the bone count of the file; a delete
+            // that rebuilds nothing runs without it.
+            if !insert
+                && self.edit.auto_interpolation
+                && model::line_delete_rebuilds(m, frame, count)
+            {
+                let (i, s) = self.keyed()?;
+                rig = Some(model::rig(&self.pmm.models[i], &s, true));
+            }
+            let m = &self.pmm.models[self.active_model()?];
+            pose = model::selection_snapshot(m);
+        }
+        let p = &mut self.pmm;
+        let undo = match (morph, insert) {
+            (false, true) => f::insert_bone_camera_frame_lines(p, count),
+            (false, false) => f::delete_bone_camera_frame_lines(p, count, rig.as_ref()),
+            (true, true) => f::insert_morph_light_frame_lines(p, count).map(|()| None),
+            (true, false) => f::delete_morph_light_frame_lines(p, count).map(|()| None),
+        }
+        .map_err(ops)?;
+        if bones {
+            // No key moved: the C++ returns before the undo entry and the seek.
+            let Some(keys) = undo else { return Ok(()) };
+            let i = self.active_model()?;
+            let entry = Entry::BoneKeys { frame, pose, keys };
+            self.edit.models[i].history.push(entry);
+            self.refresh_context();
+        } else if !self.camera_mode() {
+            self.refresh_context();
+        } else if morph {
+            refresh::light(&mut self.pmm);
+        } else {
+            refresh::camera(&mut self.pmm);
+        }
+        Ok(())
+    }
 }

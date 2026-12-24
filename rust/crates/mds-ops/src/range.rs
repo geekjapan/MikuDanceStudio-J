@@ -54,7 +54,7 @@ impl RangeScale {
 /// product and its truncation stay in single precision, as the x64 SSE code
 /// does. Returns the frame relative to `start`, which the registrar adds
 /// `start` to.
-fn scaled_relative(frame: u32, start: u32, end: u32, scale: f64) -> u32 {
+pub fn scaled_relative(frame: u32, start: u32, end: u32, scale: f64) -> u32 {
     let f = scale as f32;
     if frame <= end {
         let m = (frame.wrapping_sub(start) as i32 as f32) * f;

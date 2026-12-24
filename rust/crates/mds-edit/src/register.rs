@@ -55,6 +55,8 @@ pub enum BoneTarget {
     /// The left/right counterpart of `clip.name`, with the pose reflected
     /// across the model's YZ plane (`RegisterMirroredBoneKey`, VA 0x49E310).
     Mirrored,
+    /// This bone, whatever the clip's name, with the pose reflected as for `Mirrored`.
+    Reflected(u32),
 }
 
 fn cstr(s: &[u8]) -> &[u8] {
@@ -264,21 +266,21 @@ impl Tracks {
         capture: impl FnMut(&KeyPool<BoneKey>, u32),
     ) -> Result<()> {
         let frame = (frame_offset as u32).wrapping_add(clip.frame);
+        let there = |i: u32| {
+            let i = Some(i as usize).filter(|&i| i < rig.bones.len());
+            i.ok_or(Error::Corrupt)
+        };
         let bone = match target {
             BoneTarget::Named | BoneTarget::Vmd => named(cstr(&clip.name)),
             BoneTarget::Selected(-1) => None,
-            BoneTarget::Selected(i) => Some(
-                usize::try_from(i)
-                    .ok()
-                    .filter(|&i| i < rig.bones.len())
-                    .ok_or(Error::Corrupt)?,
-            ),
+            BoneTarget::Selected(i) => Some(there(i as u32)?),
+            BoneTarget::Reflected(i) => Some(there(i)?),
             BoneTarget::Mirrored => mirrored_bone(rig, &clip.name),
         };
         let Some(bone) = bone else {
             return Ok(());
         };
-        let mirrored = target == BoneTarget::Mirrored;
+        let mirrored = matches!(target, BoneTarget::Mirrored | BoneTarget::Reflected(_));
         let mut rotation = clip.rotation;
         if rig.bones[bone].twist {
             let axis = twist_axis(rig, extra, bone)?;
@@ -385,6 +387,40 @@ impl Tracks {
         frame_offset: i32,
     ) -> Result<()> {
         let frame = (frame_offset.wrapping_add(clip.frame)) as u32;
+        // The first entry with the bone's name wins, as the strcmp scan does.
+        let mut ik = Vec::new();
+        for (i, chain) in rig.ik_chains.iter().enumerate() {
+            let bone = rig.bones.get(chain.bone as usize).ok_or(Error::Corrupt)?;
+            let bone = cstr(&bone.name);
+            if let Some((_, flag)) = clip.ik.iter().find(|(n, _)| cstr(n) == bone) {
+                ik.push((i, *flag));
+            }
+        }
+        let mut selectors = Vec::new();
+        for (i, sel) in rig.selectors.iter().enumerate() {
+            // The root selector (bone -1) has no bone name to match.
+            let Some(bone) = rig.bones.get(sel.bone as usize) else {
+                continue;
+            };
+            let bone = cstr(&bone.name);
+            if let Some((_, model, bone)) = clip.selectors.iter().find(|(n, ..)| cstr(n) == bone) {
+                selectors.push((i, [*model, *bone]));
+            }
+        }
+        self.display_at(rig, order, frame, clip.visible, &ik, &selectors)
+    }
+
+    /// The display key at `frame` with these switches and links, each by its place in the rig. The
+    /// others of the key stay.
+    fn display_at(
+        &mut self,
+        rig: &Rig,
+        order: &mut Order,
+        frame: u32,
+        visible: u8,
+        ik: &[(usize, u8)],
+        selectors: &[(usize, [i32; 2])],
+    ) -> Result<()> {
         let cursor = &mut self.search_cursor;
         let placed = put(
             &mut self.display,
@@ -398,31 +434,15 @@ impl Tracks {
         )?;
         let (Put::Exact(at) | Put::Append(at) | Put::Insert(at)) = placed;
         let k = slot(&mut self.display, rig, at)?;
-        k.visible = clip.visible;
-        // The first entry with the bone's name wins, as the strcmp scan does.
-        for (i, chain) in rig.ik_chains.iter().enumerate() {
-            let bone = cstr(
-                &rig.bones
-                    .get(chain.bone as usize)
-                    .ok_or(Error::Corrupt)?
-                    .name,
-            );
-            if let Some((_, flag)) = clip.ik.iter().find(|(n, _)| cstr(n) == bone) {
-                *ik_entry(&mut k.ik_enabled, i) = *flag;
-            }
+        k.visible = visible;
+        for &(i, on) in ik {
+            *ik_entry(&mut k.ik_enabled, i) = on;
         }
-        for (i, sel) in rig.selectors.iter().enumerate() {
-            // The root selector (bone -1) has no bone name to match.
-            let Some(bone) = rig.bones.get(sel.bone as usize) else {
-                continue;
-            };
-            let bone = cstr(&bone.name);
-            if let Some((_, model, bone)) = clip.selectors.iter().find(|(n, ..)| cstr(n) == bone) {
-                if k.selectors.len() <= i {
-                    k.selectors.resize(i + 1, [-1, 0]);
-                }
-                k.selectors[i] = [*model, *bone];
+        for &(i, link) in selectors {
+            if k.selectors.len() <= i {
+                k.selectors.resize(i + 1, [-1, 0]);
             }
+            k.selectors[i] = link;
         }
         k.allocated = 1;
         if !matches!(placed, Put::Exact(_)) {
@@ -719,9 +739,37 @@ impl<'a> Batch<'a> {
             .morph_key(self.rig, &mut self.morph, named, clip, frame_offset)
     }
 
+    /// As [`Batch::register_morph_key`] for the morph at `morph`, whatever the clip's name.
+    pub fn register_morph_at(
+        &mut self,
+        morph: usize,
+        clip: &MorphClip,
+        frame_offset: i32,
+    ) -> Result<()> {
+        if morph >= self.rig.morphs.len() {
+            return Err(Error::Corrupt);
+        }
+        let named = |_: &[u8]| Some(morph);
+        self.tracks
+            .morph_key(self.rig, &mut self.morph, named, clip, frame_offset)
+    }
+
     pub fn register_display_key(&mut self, clip: &DisplayClip, frame_offset: i32) -> Result<()> {
         self.tracks
             .display_key(self.rig, &mut self.display, clip, frame_offset)
+    }
+
+    /// As [`Batch::register_display_key`], with the switches and links by their place in the rig,
+    /// which also tells the link of the whole model and two of one name.
+    pub fn register_display_at(
+        &mut self,
+        frame: u32,
+        visible: u8,
+        ik: &[(usize, u8)],
+        selectors: &[(usize, [i32; 2])],
+    ) -> Result<()> {
+        self.tracks
+            .display_at(self.rig, &mut self.display, frame, visible, ik, selectors)
     }
 }
 

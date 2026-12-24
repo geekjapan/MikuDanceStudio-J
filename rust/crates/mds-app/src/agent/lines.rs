@@ -186,6 +186,37 @@ fn accessory_fits(sight: &Sight, line: &Line, pattern: &str) -> bool {
     all.any(|a| a.slot == slot && matches(pattern, &a.name.text))
 }
 
+/// The only track that `track` stands for.
+pub fn one_track(
+    sight: &Sight,
+    track: &spec::Track,
+    model: &Option<Model>,
+    at: &str,
+) -> Result<Line, Fail> {
+    let mut one_model = || Ok(vec![sight.handles.find_model(sight.doc(), model)?]);
+    let found = one(sight, &Tracks::One(track.clone()), &mut one_model);
+    let found = found.map_err(|mut e| {
+        if e.at.is_empty() {
+            e.at = at.into();
+        }
+        e
+    })?;
+    Ok(found[0])
+}
+
+/// Refuses a model in `at` that none of `lines` is of.
+pub fn needs<'l>(
+    model: &Option<Model>,
+    at: &str,
+    mut lines: impl Iterator<Item = &'l Line>,
+) -> Result<(), Fail> {
+    if model.is_some() && lines.all(|line| line.model.is_none()) {
+        let message = "場面の系列だけのときは渡せません";
+        return Err(fail(Code::BadArgs, at, message));
+    }
+    Ok(())
+}
+
 /// The first morph of a PMD is the shape that the others start from.
 pub fn is_base(sight: &Sight, model: usize, i: usize) -> bool {
     i == 0 && matches!(sight.doc().models[model], ModelFile::Pmd(_))
@@ -266,10 +297,7 @@ fn within<'a>(
             }
         }
     }
-    if model.is_some() && lines.iter().all(|(line, _)| line.model.is_none()) {
-        let message = "場面の系列だけのときは渡せません";
-        return Err(fail(Code::BadArgs, "model", message));
-    }
+    needs(model, "model", lines.iter().map(|(line, _)| line))?;
     let frames = |part: &SelectPart| {
         let frames = part.frames.iter().flatten();
         frames.copied().collect::<BTreeSet<i64>>()

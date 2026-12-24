@@ -121,8 +121,12 @@ pub(crate) fn record(
         name_en,
         path: fixed_path(path),
         group_count,
-        bone_names,
-        morph_names: morphs.iter().map(|m| m.0.clone()).collect(),
+        bone_names: bone_names.into(),
+        morph_names: morphs
+            .iter()
+            .map(|m| m.0.clone())
+            .collect::<Vec<_>>()
+            .into(),
         selection: Selection {
             combo_index: combo,
             load_complete: 1,

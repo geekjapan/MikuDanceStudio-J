@@ -91,14 +91,14 @@ pub(crate) fn insert<K: GlobalKey>(
 /// What the registration of many keys in one pool knows from the keys before, so that none walks
 /// the track and the free records from the beginning. The default knows nothing.
 #[derive(Default)]
-struct Batch {
+pub(crate) struct Batch {
     order: Order,
     /// No record below it is free.
     free: u32,
 }
 
 impl Batch {
-    fn of<K: Key>(pool: &KeyPool<K>) -> Batch {
+    pub(crate) fn of<K: Key>(pool: &KeyPool<K>) -> Batch {
         Batch {
             order: Order::of(pool),
             free: 0,
@@ -106,7 +106,7 @@ impl Batch {
     }
 }
 
-fn insert_in<K: GlobalKey>(
+pub(crate) fn insert_in<K: GlobalKey>(
     batch: &mut Batch,
     pool: &mut KeyPool<K>,
     frame: u32,
@@ -662,8 +662,10 @@ fn free_selected<K: GlobalKey>(
     Ok(())
 }
 
-/// The camera-mode branch of `DeleteMarkedKeyframes` (VA 0x004316B0).
-pub(crate) fn delete_selected(pmm: &mut Pmm) -> Result<(), Error> {
+/// The camera-mode branch of `DeleteMarkedKeyframes` (VA 0x004316B0). `cut_heads` loses the keys
+/// after a selected head of the light, the self shadow and the gravity, as the original does
+/// ([`free_selected`]).
+pub(crate) fn delete_selected(pmm: &mut Pmm, cut_heads: bool) -> Result<(), Error> {
     free_selected(&mut pmm.camera, false, |head, k| {
         k.selected = 0;
         k.distance = -45.0;
@@ -673,7 +675,7 @@ pub(crate) fn delete_selected(pmm: &mut Pmm) -> Result<(), Error> {
         k.parent_bone = 0;
         k.interpolation = DEFAULT_CAMERA_CURVE;
     })?;
-    free_selected(&mut pmm.light, true, |head, k| {
+    free_selected(&mut pmm.light, cut_heads, |head, k| {
         k.selected = 0;
         if head {
             k.direction = [-0.5, -1.0, 0.5];
@@ -683,12 +685,12 @@ pub(crate) fn delete_selected(pmm: &mut Pmm) -> Result<(), Error> {
             k.color = [0.0; 3];
         }
     })?;
-    free_selected(&mut pmm.self_shadow, true, |_, k| {
+    free_selected(&mut pmm.self_shadow, cut_heads, |_, k| {
         k.selected = 0;
         k.mode = crate::POST_PROCESS_SHADOW_MODE;
         k.distance = 0.01125;
     })?;
-    free_selected(&mut pmm.gravity, true, |_, k| {
+    free_selected(&mut pmm.gravity, cut_heads, |_, k| {
         k.selected = 0;
         k.noise_enabled = 0;
         k.noise = 10;

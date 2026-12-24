@@ -1,6 +1,6 @@
 //! `display.set`: how the window draws.
 
-use super::load::refused;
+use super::refused;
 use super::{step, Draft, Fail, Op, Step, When};
 use crate::agent::read::scene::{display_state, display_type};
 use mds_agent::args;

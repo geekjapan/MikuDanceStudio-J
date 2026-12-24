@@ -86,7 +86,7 @@ pub fn lane_morphs(doc: &Document, lane: u8) -> Vec<(u32, String)> {
     let names = &doc.pmm.models[i].morph_names;
     panels(&doc.models[i])
         .iter()
-        .zip(names)
+        .zip(names.iter())
         .enumerate()
         .filter(|(_, (&p, _))| p == lane + 1)
         .map(|(n, (_, name))| (n as u32, name.text.clone()))

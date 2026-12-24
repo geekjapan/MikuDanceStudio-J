@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-19 の 3 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-14 の 13 個、AC-19 の 3 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -39,6 +39,7 @@
 - `edit` の応答は `{ok, applied, revision, base, results:[…]}`。`dry_run:true` では `applied` が false で、`results` は実行したときと同じ形になり、場面、版、番号は変わらない。`preview` は AC-13 までは `BAD_ARGS`。
 - `export` の応答は `{ok, applied, base, results:[…]}`。全操作の出力先を、書く前に調べる。置き換えたファイルがあれば、その結果に前の内容の場所 `backups:[str]` が付く。書き始めた後に 1 つが失敗するか異常終了すると `ok:false` と `errors` に、書き終えた分の `results` と `applied:true` を添える。
 - `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。
+- キーの操作の警告は、`CURRENT_NOT_TRACK`（登録した場面の値が、系列に従っていない視点やほかのフレームの値かもしれない）、`NOT_MOVABLE`（画面では移動できないボーンに 0 以外の position を入れた）、`OUT_OF_SLIDER`（表情に 0〜1 の外の値を入れた）。`tracks` と `skipped` が 20 件を超えると `TRUNCATED` で全部の件数を返す。どれも書込みは済んでいる。
 - `edit` で範囲外のために読まなかったファイルも、`read` と同じく、その操作の結果の `blocked` に入る。`model.load` は、ないときも空の配列を返す。
 - 素材のパスは PMM にそのまま入る。Shift_JIS で 255 バイトを超えるモデル、アクセサリ、背景、音声のパスは、切らずに `BAD_ARGS`。
 - `Render` の `from` は、物理と効果を計算し始めるフレーム。書出しの先頭と同じ値にすると、同じ絵になる。
@@ -739,7 +740,7 @@ keys.set(model?:Model, track:Track, keys:[KeyValue])
 → KeyEdit
 ```
 
-注記: 既存キーは渡した項目だけを変える。新規キーで省いた項目は、そのフレームでの評価値(evaluate_scene_frame, rust/crates/mds-scene/src/frame.rs:519)で埋めるので、{frame:30} だけなら frame 30 の絵は変わらない。ただし linear でない曲線の区間に挿すと、前後の途中の動きは変わる(前半が linear になり、後半は元の曲線が短い区間に掛かる)。曲線の省略は新規なら linear、既存ならそのままで、隣のキーの曲線は変えない("auto" を除く)。同じ frame の重複、型や単位の誤りは書く前に全件返す。空き不足は先に数えて LIMIT(本体は途中まで書いて失敗する)。書込みの規則は画面の「登録」ボタンに合わせる: どのボーンの position も受け、回転を軸へ投影しない(移動できないボーンの 0 以外の position は警告)。剛体付きボーンは physics_pose にも同じ値を入れてから登録する。対象は番号で決める(本体の名前検索は同名の最初に当たる)。罠: (1) 挿入時の max_frame 更新は本体がずれる(register.rs:288-292)ので frame で更新し直す。(2) FOV は整数。(3) 不透明度は (percent+0.5)/100 で渡す(rust/crates/mds-doc/src/save.rs:40)。(4) PMD の表情 0 番は BAD_ARGS。画面の取消(30 段)に積むのはボーンだけ。全体の取消は history.restore。カメラの parent だけを変えたときは、画面に出る position の値を保つ(Z は親の有無で保存符号が逆なので書き直す)。未登録の現在値は残す。{frame} だけを既存キーに渡しても何も変わらず changed:false。
+注記: 既存キーは渡した項目だけを変える。新規キーで省いた項目は、そのフレームでの評価値(evaluate_scene_frame, rust/crates/mds-scene/src/frame.rs:519)で埋めるので、{frame:30} だけなら frame 30 の絵は変わらない。ただし linear でない曲線の区間に挿すと、前後の途中の動きは変わる(前半が linear になり、後半は元の曲線が短い区間に掛かる)。曲線の省略は新規なら linear、既存ならそのままで、隣のキーの曲線は変えない("auto" を除く)。"auto" は、フレーム順に 1 キーずつ登録したときと同じ曲線になる。隣のキーのうち、同じ呼出しで曲線を渡したものは変えない。同じ frame の重複、型や単位の誤りは書く前に全件返す。名前が見つからない、または系列に合わない誤りは最初の 1 件を返す。モデルファイルがなければ FILE。空き不足は先に数えて LIMIT(本体は途中まで書いて失敗する)。書込みの規則は画面の「登録」ボタンに合わせる: どのボーンの position も受け、回転を軸へ投影しない(移動できないボーンの 0 以外の position は警告)。剛体付きボーンにも、渡した値がそのままキーに入る。画面の登録ボタンと違い、物理の計算後の姿勢には置き換わらない。対象は番号で決める(本体の名前検索は同名の最初に当たる)。罠: (1) 挿入時の max_frame 更新は本体がずれるので frame で更新し直す。(2) FOV は整数。(3) 不透明度は (percent+0.5)/100 で渡す(rust/crates/mds-doc/src/save.rs:40)。(4) PMD の表情 0 番は BAD_ARGS。画面の取消(30 段)に積むのはボーンだけ。全体の取消は history.restore。カメラの parent だけを変えたときは、画面に出る position の値を保つ(Z は親の有無で保存符号が逆なので書き直す)。未登録の現在値は残す。{frame} だけを既存キーに渡しても何も変わらず changed:false。
 
 ### `keys.register`
 
@@ -750,7 +751,7 @@ keys.register(model?:Model, tracks:[Track|TrackGlob]|unregistered, physics?:bool
 → KeyEdit + {frame:int}
 ```
 
-注記: pose.set や camera.set を frame なしで使った後の確定用。値が分かっているなら keys.set を使う。frame 引数はない。値は現在フレームのものしかなく、移動すると失われる(rust/crates/mds-doc/src/lib.rs:1576)。"unregistered" は現在値がキーの評価値と違うボーン、表情、表示。編集の印(bone_pose.flags[1])は、フレームを移して値がキーに戻った後も残るため、判定には使わない。場面の系列は、カメラモードかカメラ追従オンのときだけ含める。モデルモードで追従オフだとカメラの現在値は編集用の視点で、アクセサリの現在値はフレーム移動で更新されない(rust/crates/mds-doc/src/refresh.rs:364-380)ため、違いがあっても編集とは限らない。その状態で場面の系列を名前で指定すると CURRENT_NOT_TRACK を警告する。physics は剛体付きボーンのキーを物理 ON にするか(画面の「物理」499 に当たる)。curve: auto はボーンの自動補間、カメラは linear。linear は両方 linear。画面の自動補間 OFF は、ボーンでは linear(rust/crates/mds-edit/src/register.rs:512-518)、カメラでは keep に当たる(rust/crates/mds-doc/src/global.rs:228-236)。keep は置き換えるキーの曲線を残し、新規キーは linear。画面の 499・530 の設定は読まない。罠: 物理で動くボーンは計算後の姿勢が入る。pump 前だと四元数 0 が入る(rust/crates/mds-doc/src/model.rs:214)ので、先に物理を確定させる。display は表示・全 IK・全外部親をまとめて登録する。カメラ系の登録は本体が場面側の印を全部消すので戻す。重力キーは動作中の物理へ届かない(rust/crates/mds-physics/src/lib.rs:185)。
+注記: pose.set や camera.set を frame なしで使った後の確定用。値が分かっているなら keys.set を使う。frame 引数はない。値は現在フレームのものしかなく、移動すると失われる(rust/crates/mds-doc/src/lib.rs:1576)。"unregistered" は現在値がキーの評価値と違うボーン、表情、表示。編集の印(bone_pose.flags[1])は、フレームを移して値がキーに戻った後も残るため、判定には使わない。場面の系列は、カメラモードかカメラ追従オンのときだけ含める。モデルモードで追従オフだとカメラの現在値は編集用の視点で、アクセサリの現在値はフレーム移動で更新されない(rust/crates/mds-doc/src/refresh.rs:364-380)ため、違いがあっても編集とは限らない。その状態で場面の系列を名前で指定すると CURRENT_NOT_TRACK を警告する。physics は剛体付きボーンのキーを物理 ON にするか(画面の「物理」499 に当たる)。curve: auto はボーンの自動補間、カメラは linear。linear は両方 linear。画面の自動補間 OFF は、ボーンでは linear(rust/crates/mds-edit/src/register.rs:512-518)、カメラでは keep に当たる(rust/crates/mds-doc/src/global.rs:228-236)。keep は置き換えるキーの曲線を残し、新規キーは linear。カメラの auto は、画面の自動補間 ON と同じく linear。画面の 499・530 の設定は読まない。罠: 物理で動くボーンは計算後の姿勢が入る。pump 前だと四元数 0 が入る(rust/crates/mds-doc/src/model.rs:214)ので、先に物理を確定させる。display は表示・全 IK・全外部親をまとめて登録する。カメラ系の登録は本体が場面側の印を全部消すので戻す。重力キーは動作中の物理へ届かない(rust/crates/mds-physics/src/lib.rs:185)。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -796,7 +797,7 @@ keys.move(model?:Model, select:Select, by:int, fit?:error|clamp=error)
 → KeyEdit + {moved_by:{min:int,max:int}, fixed:int}
 ```
 
-注記: 選んでいない隣のキーは追い越せない。error は何も動かさず CONFLICTING_KEYS と動かせる最大量を返す。clamp は画面と同じく隣の手前で止め、実際の移動量を返す(rust/crates/mds-doc/src/timeline.rs:42-78)。frame 0 の先頭キーは動かず、その数を fixed に返す。選んだキーどうしは一緒に動くので互いに邪魔しない。by=0 は changed:false(本体は 0 でも取消履歴と未保存印を付ける)。移動後が Frame の範囲外なら BAD_ARGS。ある時点から後ろを全部ずらすには {tracks:[…], from:N} を渡す。
+注記: 選んでいない隣のキーは追い越せない。error は何も動かさず CONFLICTING_KEYS を返し、動かせる最大量を candidates に入れる。clamp は画面と同じく隣の手前で止め、実際の移動量を返す(rust/crates/mds-doc/src/timeline.rs:42-78)。frame 0 の先頭キーは動かず、その数を fixed に返す。選んだキーどうしは一緒に動くので互いに邪魔しない。by=0 は changed:false(本体は 0 でも取消履歴と未保存印を付ける)。最後のキーが Frame の範囲を超えれば BAD_ARGS(clamp でも止まる相手がいない)。フレーム 0 へは先頭キーに当たるので CONFLICTING_KEYS。ある時点から後ろを全部ずらすには {tracks:[…], from:N} を渡す。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -811,7 +812,7 @@ keys.copy(model?:Model, select:Select, to_frame:Frame, to_model?:Model, onto?:Tr
 → KeyEdit + {merged:int}
 ```
 
-注記: 選んだ中で最も早いキーが to_frame に来て、間隔は保つ。同じフレームの既存キーは置き換える。曲線と物理 ON/OFF も写す。写し元を全部読んでから書くので、範囲が重なってもよい。select が複数種類(カメラと照明など)でも 1 回で写す。to_model の省略は model と同じで、同じモデル内は番号、別モデルは名前(同名は最初の 1 本)で対応させる。画面は同じモデル内でも名前で探すので、同名ボーンでは先頭へ写る。場面の系列は to_model に関係なく同じ系列へ写り、場面の系列だけのときに to_model を渡すと BAD_ARGS。onto は名前を無視して 1 本へ写す指定で、"bone:…" か "accessory:…" だけ。onto のモデルは to_model。写し元は onto と同じ種類の系列だけを使い、他は skipped。複数の系列を渡せば画面と同じく 1 本へ重ね、同じフレームは番号の大きい系列が残り、消えた数を merged に返す。mirror はボーンだけに効き、左右の名前を入れ替えて X 移動と Y・Z 回転を反転する(rust/crates/mds-edit/src/register.rs:276-281)。左右のない名前と、反対側がない名前は同じボーンへ反転して写る(rust/crates/mds-edit/src/register.rs:72-86)。移動できないボーンにも位置を書く。表情と表示は skipped。mirror と onto は同時に渡せない。人のクリップボードと印は変えない。空き不足は先に数えて LIMIT。罠: 本体の貼付けは display の root の外部親を写さない(register.rs:361-364)ので補って書く。写し先にない外部親モデルは本体と同じく親なしになる(rust/crates/mds-doc/src/model.rs:488-498)。
+注記: 選んだ中で最も早いキーが to_frame に来て、間隔は保つ。同じフレームの既存キーは置き換える。曲線と物理 ON/OFF も写す。写し元を全部読んでから書くので、範囲が重なってもよい。select が複数種類(カメラと照明など)でも 1 回で写す。to_model の省略は model と同じで、同じモデル内は番号、別モデルは名前(同名は最初の 1 本)で対応させる。画面は同じモデル内でも名前で探すので、同名ボーンでは先頭へ写る。場面の系列は to_model に関係なく同じ系列へ写り、場面の系列だけのときに to_model を渡すと BAD_ARGS。onto は名前を無視して 1 本へ写す指定で、"bone:…" か "accessory:…" だけ。onto のモデルは to_model。写し元は onto と同じ種類の系列だけを使い、他は skipped。複数の系列を渡せば画面と同じく 1 本へ重ね、同じフレームは番号の大きい系列が残り、同じ系列の中では後のフレームのキーが残る。消えた数を merged に返す。mirror はボーンだけに効き、左右の名前を入れ替えて X 移動と Y・Z 回転を反転する(rust/crates/mds-edit/src/register.rs:276-281)。左右のない名前と、反対側がない名前は同じボーンへ反転して写る(rust/crates/mds-edit/src/register.rs:72-86)。移動できないボーンにも位置を書く。表情と表示は skipped。mirror と onto は同時に渡せない。人のクリップボードと印は変えない。空き不足は先に数えて LIMIT。罠: 本体の貼付けは display の root の外部親を写さない(register.rs:361-364)ので補って書く。写し先にない外部親モデルは本体と同じく親なしになる(rust/crates/mds-doc/src/model.rs:488-498)。最後のフレームは写したキーまで伸ばす。画面のモデルのキーの貼付けは伸ばさないので、その先のキーは再生されない。最後のキーが Frame を超えれば BAD_ARGS。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -829,7 +830,7 @@ keys.curve(model?:Model, select:Select, curve?:CurveEdit, from?:{track:Track, mo
 → KeyEdit
 ```
 
-注記: curve と from はどちらか一つ。from は別のキーの曲線を写す指定で、channel があればその軸を channels の全部へ、なければ同じ軸どうしで写す(画面のコピーと貼付け、rust/crates/mds-doc/src/panel.rs:487-555)。channels の省略は対象の種類が持つ全軸(ボーン 4、カメラ 6)。from に channel がないときは写し元にもある軸だけで、ボーンからカメラへは x・y・z・rotation を写す(画面は distance と fov に前のコピーの残りを書く)。from のフレームにキーがなければ NOT_FOUND。ボーンに distance・fov は BAD_ARGS(画面では「全て」として働く)。画面のドラッグは制御点 1 個だけを全キーで動かし、もう 1 個はキーごとの値を残す(rust/crates/mds-doc/src/panel.rs:556-600)。同じことは null で書く。ボーンとカメラ以外は skipped。姿勢は次の移動まで再計算されないので、適用後に現在フレームを評価し直す。画面のドラッグは未保存印を付けない(rust/crates/mds-doc/src/lib.rs:820)が、こちらは付ける。
+注記: curve と from はどちらか一つ。from は別のキーの曲線を写す指定で、channel があればその軸を channels の全部へ、なければ同じ軸どうしで写す(画面のコピーと貼付け、rust/crates/mds-doc/src/panel.rs:487-555)。channels の省略は対象の種類が持つ全軸(ボーン 4、カメラ 6)。from に channel がないときは写し元にもある軸だけで、ボーンからカメラへは x・y・z・rotation を写す(画面は distance と fov に前のコピーの残りを書く)。from.model の省略は model と同じ。from のフレームにキーがなければ NOT_FOUND で、近いキーのフレームを candidates に返す。ボーンに distance・fov は BAD_ARGS(画面では「全て」として働く)。画面のドラッグは制御点 1 個だけを全キーで動かし、もう 1 個はキーごとの値を残す(rust/crates/mds-doc/src/panel.rs:556-600)。同じことは null で書く。ボーンとカメラ以外は skipped。姿勢は次の移動まで再計算されないので、適用後に現在フレームを評価し直す。画面のドラッグは未保存印を付けない(rust/crates/mds-doc/src/lib.rs:820)が、こちらは付ける。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -895,7 +896,7 @@ keys.retime(model?:Model, from:Frame, to:Frame, scale:real[0.00001..], tracks?:[
 → KeyEdit + {merged:int, new_to:int}
 ```
 
-注記: from<to、scale は 0.00001 以上の有限値。1 は changed:false。本体の検査は負の開始、NaN、無限大を通す(rust/crates/mds-ops/src/range.rs:42-50)ので先に拒否する。画面は不正な入力を黙って閉じる。カメラや照明は画面にもない。範囲内の新フレームは from+trunc((frame-from)*scale)、後ろは trunc((to-from)*scale)-(to-from) だけ移る(range.rs:57-66)。縮めると同じフレームに重なって後のキーが残り、消えた数を merged に返す。from=0 でも frame 0 のキーは 0 のまま。curve が効くのは from の直前に残るキーの曲線だけで、動いたキーの曲線はそのまま写る。結果が Frame を超えれば BAD_ARGS。罠: 本体は display の root の外部親を失う(range.rs:214-222)ので、控えて書き戻す。空き不足は途中で止まるため先に数える。
+注記: from<to、scale は 0.00001 以上の有限値。1 は changed:false。本体の検査は負の開始、NaN、無限大を通す(rust/crates/mds-ops/src/range.rs:42-50)ので先に拒否する。画面は不正な入力を黙って閉じる。カメラや照明は画面にもない。範囲内の新フレームは from+trunc((frame-from)*scale)、後ろは trunc((to-from)*scale)-(to-from) だけ移る(range.rs:57-66)。縮めると同じフレームに重なって後のキーが残り、消えた数を merged に返す。from=0 でも frame 0 のキーは 0 のままで、別のキーが 0 に来ると上書きされ、それも merged に数える。curve が効くのは from の直前に残るキーの曲線だけで、動いたキーの曲線はそのまま写る。結果が Frame を超えれば BAD_ARGS。罠: 本体は display の root の外部親を失う(range.rs:214-222)ので、控えて書き戻す。matched は from 以後のキーの数で、frame 0 は数えない。同名のボーンも、それぞれの系列で動く。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1753,7 +1754,7 @@ interop.convert(input:ReadPath, output:WritePath, scale?:real[0.000001..1000]=0.
 | `JointEdit` | {do?:update\|add\|delete=update, joint?:Joint, copy_from?:Joint, name?:str, body_a?:Body, body_b?:Body, position?:Vec3Part, at_bone?:Bone, rotation_deg?:Vec3Part, move_min?:Vec3Part, move_max?:Vec3Part, rotation_min_deg?:Vec3Part, rotation_max_deg?:Vec3Part, spring_move?:Vec3Part, spring_rotation?:Vec3Part} — joint は update と delete で必須、add では誤り。delete はほかの項目を受けない。copy_from は名前以外を全部写す。position はモデル座標の絶対位置。at_bone はそのボーンの初期位置を position に入れる(position と同時は誤り)。rotation_deg は符号反転なし。角度制限の y は -90 より大きく 90 より小さい。ばねは 0 で無効 |
 | `JointState` | JointEdit の do、copy_from、at_bone を除いた全項目 |
 | `KeyCount` | {frame:Frame, added:int, replaced:int} |
-| `KeyEdit` | {matched:int, added:int, replaced:int, removed:int, changed:bool, tracks:[{track:Track, model?:Model, keys:int}], skipped?:[{track:Track, reason:not_applicable\|no_match}], last_frame:int}。tracks は先頭 20 件まで。not_applicable はその操作が効かない系列、no_match は写し先に同名がない系列。last_frame は場面に残るキーの最大フレーム。 |
+| `KeyEdit` | {matched:int, added:int, replaced:int, removed:int, changed:bool, tracks:[{track:Track, model?:Model, keys:int}], skipped?:[{track:Track, reason:not_applicable\|no_match}], last_frame:int}。tracks は先頭 20 件まで。not_applicable はその操作が効かない系列、no_match は写し先に同名がない系列。last_frame は場面に残るキーの最大フレーム。matched は操作の対象になったキーの数。added はキーのなかったフレームに入った数、replaced は中身が変わった既存キーの数、removed はなくなったキーの数。値が同じままのキーはどれにも入らない。動いたキー(move、retime、shift_frames)も matched だけに入る。曲線だけが変わった隣のキーは数えない。tracks[].keys は、その系列(写すときは写し先)で対象になったキーの数。 |
 | `KeyValue` | BoneKey\|MorphKey\|DisplayKey\|CameraKey\|LightKey\|ShadowKey\|GravityKey\|AccessoryKey。系列の種類で決まる。別の種類の項目は BAD_ARGS。keys.get の応答と keys.set の入力は同じ形。 |
 | `LightKey` | {frame:Frame, color?:Color, direction?:Vec3}。color は画面の 0〜255 の目盛り n に対して n/256(rust/crates/mds-app/src/ui/light_panel.rs:51)。direction は画面の値そのままで正規化しない(スライダーは -1〜1、欄は範囲外も可)。 |
 | `LightValue` | {color:[real,real,real], direction:Vec3}。色は通常 0..1。元のデータが範囲外ならそのまま返す |

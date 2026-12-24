@@ -937,11 +937,11 @@ pub fn selection_snapshot(m: &pmm::Model) -> Vec<PoseSnapshot> {
 
 /// Whether `DeleteBoneCameraFrameLine` at `frame` reaches its curve rebuild:
 /// a bone key at `frame` is removed, or one shifts onto frame 0.
-pub fn line_delete_rebuilds(m: &pmm::Model, frame: u32) -> bool {
-    m.bone_keys
-        .records()
-        .iter()
-        .any(|(_, k)| k.frame != 0 && (k.frame == frame || (frame < k.frame && k.frame == 1)))
+pub fn line_delete_rebuilds(m: &pmm::Model, frame: u32, count: u32) -> bool {
+    // At frame 0 the keys after it go into the head.
+    let gone = frame.max(1)..frame.max(1).saturating_add(count);
+    let mut keys = m.bone_keys.records().iter();
+    keys.any(|(_, k)| gone.contains(&k.frame))
 }
 
 /// `PushBoneEditUndo` (VA 0x0042D6E0) before a pose edit: the selected

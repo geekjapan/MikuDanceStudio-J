@@ -54,7 +54,7 @@ pub struct Conn {
     /// Its edits go as far as they can without a change, and are refused as they would be.
     pub dry_run: bool,
     /// Its edits run while the scene plays, too. Those that change more than the settings, the
-    /// media and the play panel are refused then.
+    /// media, the play panel and the check boxes for keys are refused then.
     pub while_playing: bool,
 }
 

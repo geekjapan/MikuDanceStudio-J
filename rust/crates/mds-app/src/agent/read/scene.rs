@@ -13,7 +13,7 @@ use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::spec::Frame;
 use mds_doc::Document;
-use mds_formats::pmm::Background;
+use mds_formats::pmm::{Background, Pmm};
 use mds_media::movie::Movie;
 use mds_media::picture;
 use mds_media::wav::Wave;
@@ -107,39 +107,50 @@ fn light(view: &View, frame: u32) -> Result<Value, Fail> {
     let p = &view.doc().pmm;
     let now = view.editor.current_frame();
     let value = |l: &Light| json!({ "color": reals(&l.color), "direction": reals(&l.direction) });
-    let keyed = |frame| light_at(p, frame).ok_or_else(broken_track);
+    let keyed = light_at(p, frame).ok_or_else(broken_track)?;
     let [r, g, b, x, y, z] = p.light_state;
     let current = Light {
         color: [r, g, b],
         direction: [x, y, z],
     };
-    let at_now = keyed(now)?;
     let camera_mode = p.settings.options[0] != 0;
     let track = camera_mode || p.appearance.follow_camera != 0 && view.editor.playing();
     Ok(json!({
-        "at": at_frame(frame, has_key(&p.light, frame), value(&keyed(frame)?)),
+        "at": at_frame(frame, has_key(&p.light, frame), value(&keyed)),
         "current": value(&current),
-        "unregistered": differs(&current.color, &at_now.color)
-            || differs(&current.direction, &at_now.direction),
+        "unregistered": is_light_unregistered(p, now)?,
         "drawn_from": if track { "track" } else { "current" },
     }))
+}
+
+/// Whether the light on screen at the frame `now` is not what the keys say.
+pub fn is_light_unregistered(p: &Pmm, now: u32) -> Result<bool, Fail> {
+    let keyed = light_at(p, now).ok_or_else(broken_track)?;
+    let (color, direction) = p.light_state.split_at(3);
+    Ok(differs(color, &keyed.color) || differs(direction, &keyed.direction))
+}
+
+fn shadow_keyed(p: &Pmm, frame: u32) -> Result<(u8, f32), Fail> {
+    evaluate_self_shadow(&p.self_shadow, f64::from(frame)).ok_or_else(broken_track)
+}
+
+/// The same for the self shadow.
+pub fn is_shadow_unregistered(doc: &Document, now: u32) -> Result<bool, Fail> {
+    let (mode, distance) = shadow_keyed(&doc.pmm, now)?;
+    // The distance is a hundred thousandth of the range.
+    Ok(doc.edit.self_shadow_mode != mode || (doc.pmm.physics_interval - distance).abs() > 1e-7)
 }
 
 fn shadow(view: &View, frame: u32) -> Result<Value, Fail> {
     let p = &view.doc().pmm;
     let now = view.editor.current_frame();
     let value = |(mode, distance): (u8, f32)| json!({ "mode": keys::shadow_mode(mode), "range": shadow_range(distance) });
-    let keyed = |frame: u32| {
-        evaluate_self_shadow(&p.self_shadow, f64::from(frame)).ok_or_else(broken_track)
-    };
     let current = (view.doc().edit.self_shadow_mode, p.physics_interval);
-    let at_now = keyed(now)?;
     let drawn = stage_at(p, now).self_shadow.is_some();
     let mut out = json!({
-        "at": at_frame(frame, has_key(&p.self_shadow, frame), value(keyed(frame)?)),
+        "at": at_frame(frame, has_key(&p.self_shadow, frame), value(shadow_keyed(p, frame)?)),
         "current": value(current),
-        // The distance is a hundred thousandth of the range.
-        "unregistered": current.0 != at_now.0 || (current.1 - at_now.1).abs() > 1e-7,
+        "unregistered": is_shadow_unregistered(view.doc(), now)?,
         "map_size": view.editor.shadow_map.texels(),
         "show_map": view.editor.shadow_map_display,
         "drawn": drawn,

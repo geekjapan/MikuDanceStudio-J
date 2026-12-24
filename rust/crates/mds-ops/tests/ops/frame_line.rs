@@ -3,7 +3,7 @@
 //! facial/light 435-526).
 
 use super::common::*;
-use mds_formats::pmm::CameraKey;
+use mds_formats::pmm::{CameraKey, Pmm};
 use mds_ops::*;
 
 /// The frames of every track of `old`, shifted the way the C++ does for a
@@ -347,6 +347,19 @@ fn global_commands_do_not_need_a_model() {
     );
 }
 
+/// The rig of a model with this many bones, with automatic interpolation on.
+fn rig(bones: usize) -> mds_edit::Rig {
+    mds_edit::Rig {
+        bones: vec![mds_edit::BoneInfo::new(""); bones],
+        morphs: Vec::new(),
+        ik_chains: Vec::new(),
+        selectors: Vec::new(),
+        pmx: true,
+        load_complete: 1,
+        auto_interpolation: true,
+    }
+}
+
 #[test]
 fn delete_bone_with_automatic_interpolation_rebuilds_the_next_key() {
     // 288-312: checkbox 530 on -> RebuildBoneKeyInterpolation on the removed
@@ -364,23 +377,7 @@ fn delete_bone_with_automatic_interpolation_rebuilds_the_next_key() {
     keys.get_mut(22).unwrap().position[0] = 3.0;
     p.models[0].bone_keys = keys;
     p.timeline.current_frame = 20;
-    let bone = |i: u32| mds_edit::BoneInfo {
-        name: vec![b'a' + i as u8],
-        writes_position: true,
-        twist: false,
-        rigid_body: false,
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        translation: [0.0; 3],
-    };
-    let rig = mds_edit::Rig {
-        bones: (0..9).map(bone).collect(),
-        morphs: Vec::new(),
-        ik_chains: Vec::new(),
-        selectors: Vec::new(),
-        pmx: true,
-        load_complete: 1,
-        auto_interpolation: true,
-    };
+    let rig = rig(9);
     delete_bone_camera_frame_line(&mut p, Some(&rig)).unwrap();
     let pool = &p.models[0].bone_keys;
     assert_eq!(frames(pool, 1), [10, 29]);
@@ -392,4 +389,64 @@ fn delete_bone_with_automatic_interpolation_rebuilds_the_next_key() {
     let a = pool.get(20).unwrap().interpolation;
     assert_eq!((a[8], a[12]), (64, 127));
     assert_eq!(a[0], 0, "a's in point is not rebuilt");
+}
+
+#[test]
+fn the_undo_of_a_deleted_line_holds_a_later_key_as_the_rebuild_left_it() {
+    // One loop over the records removes, rebuilds and shifts. So the rebuild of c (x 2), after b
+    // (x 5) at 20 went, gives d (x 9) the in point (40, 40) before d shifts and goes into the undo
+    // entry: x now rises from a (x 1) over c to d. It was (64, 0), and an undo does not bring that
+    // back.
+    let mut p = swing600();
+    let places = [(20, 10), (21, 20), (22, 30), (23, 40), (24, 50)];
+    let mut keys = pool(600_000, 9, &[&[], &places], bone_key);
+    for ((at, _), x) in places.into_iter().zip([1.0, 5.0, 2.0, 9.0, 3.0]) {
+        keys.get_mut(at).unwrap().position[0] = x;
+    }
+    let d = keys.get_mut(23).unwrap();
+    (d.interpolation[0], d.interpolation[4]) = (64, 0);
+    p.models[0].bone_keys = keys;
+    p.timeline.current_frame = 20;
+    let undo = delete_bone_camera_frame_line(&mut p, Some(&rig(9)));
+    let undo = undo.unwrap().unwrap();
+    let held = |i| undo.iter().find(|u| u.0 == i).unwrap().1.as_ref().unwrap();
+    assert_eq!(held(23).frame, 40);
+    let in_point = |i| [0, 4].map(|row| held(i).interpolation[row]);
+    assert_eq!(in_point(23), [40, 40]);
+}
+
+/// The other modes are the camera and the light.
+#[test]
+fn many_lines_are_as_many_times_one_line() {
+    let bytes = |p: &Pmm| format!("{:?}", (&p.models, &p.camera, &p.light, &p.timeline));
+    for count in [1, 2, 7, 50, 700] {
+        for at in [0, 1, 10, 95, 200, 5000] {
+            for camera in [false, true] {
+                for model in [0, 1] {
+                    let mut p = camera3();
+                    camera_mode(&mut p, camera);
+                    select(&mut p, model);
+                    p.timeline.current_frame = at;
+                    let rig = Some(rig(p.models[0].bone_names.len())).filter(|_| model == 0);
+                    let (mut one, mut all) = (p.clone(), p.clone());
+                    for _ in 0..count {
+                        delete_bone_camera_frame_line(&mut one, rig.as_ref()).unwrap();
+                        delete_morph_light_frame_line(&mut one).unwrap();
+                    }
+                    delete_bone_camera_frame_lines(&mut all, count, rig.as_ref()).unwrap();
+                    delete_morph_light_frame_lines(&mut all, count).unwrap();
+                    assert_eq!(bytes(&one), bytes(&all), "delete {count} at {at}");
+                    assert_valid(&all);
+                    let (mut one, mut all) = (p.clone(), p);
+                    for _ in 0..count {
+                        insert_bone_camera_frame_line(&mut one).unwrap();
+                        insert_morph_light_frame_line(&mut one).unwrap();
+                    }
+                    insert_bone_camera_frame_lines(&mut all, count).unwrap();
+                    insert_morph_light_frame_lines(&mut all, count).unwrap();
+                    assert_eq!(bytes(&one), bytes(&all), "insert {count} at {at}");
+                }
+            }
+        }
+    }
 }

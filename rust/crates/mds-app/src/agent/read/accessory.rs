@@ -7,7 +7,7 @@ use crate::agent::values::{self, opacity, real, reals};
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
 use mds_agent::spec::{Acc, Frame};
-use mds_formats::pmm::AccessoryState;
+use mds_formats::pmm::{self, AccessoryState};
 use mds_scene::frame::Accessory;
 use mds_scene::track::evaluate_accessory;
 use serde_json::{json, Value};
@@ -56,9 +56,6 @@ impl Reading for AccessoryList {
         }
         let page = view.page(&order, self.limit, &self.cursor, |&i| {
             let a = &p.accessories[i];
-            let keyed = |frame: u32| {
-                evaluate_accessory(&a.keys, a.slot, f64::from(frame)).ok_or_else(broken_track)
-            };
             let current = state(a.slot, &a.state);
             let of = |a: &Accessory| value(a, view.bone_at(a.parent_model, a.parent_bone));
             let (path, found) = view.asset(&a.path.text);
@@ -70,9 +67,9 @@ impl Reading for AccessoryList {
                 "order": a.order,
                 "before_models": i32::from(a.order) < p.physics.accessory_render_order,
                 "additive": a.state.additive != 0,
-                "at": at_frame(frame, has_key(&a.keys, frame), of(&keyed(frame)?)),
+                "at": at_frame(frame, has_key(&a.keys, frame), of(&keyed(a, frame)?)),
                 "current": of(&current),
-                "unregistered": is_other(&current, &keyed(now)?),
+                "unregistered": is_unregistered(a, now)?,
                 "keys": a.keys.track(0).count(),
             }))
         })?;
@@ -82,6 +79,15 @@ impl Reading for AccessoryList {
         }
         Ok(out)
     }
+}
+
+fn keyed(a: &pmm::Accessory, frame: u32) -> Result<Accessory, Fail> {
+    evaluate_accessory(&a.keys, a.slot, f64::from(frame)).ok_or_else(broken_track)
+}
+
+/// Whether what is on screen at the frame `now` is not what the keys say.
+pub fn is_unregistered(a: &pmm::Accessory, now: u32) -> Result<bool, Fail> {
+    Ok(is_other(&state(a.slot, &a.state), &keyed(a, now)?))
 }
 
 pub fn state(slot: u8, s: &AccessoryState) -> Accessory {

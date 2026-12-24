@@ -43,6 +43,7 @@ pub(crate) trait Content: Key {
     fn same(&self, o: &Self) -> bool;
     fn mark(&self) -> u8;
     fn set_mark(&mut self, mark: u8);
+    fn relink(&mut self, frame: u32, previous: u32, next: u32);
 }
 
 fn bits<const N: usize>(a: &[f32; N], b: &[f32; N]) -> bool {
@@ -66,6 +67,9 @@ macro_rules! content {
             fn set_mark(&mut self, mark: u8) {
                 self.$mark = mark;
             }
+            fn relink(&mut self, frame: u32, previous: u32, next: u32) {
+                (self.frame, self.previous, self.next) = (frame, previous, next);
+            }
         }
     )*};
 }
@@ -80,9 +84,25 @@ content! {
     AccessoryKey { opacity_visible, parent_model, parent_bone, shadow; scale; position, rotation } selected
 }
 
+/// [`KeyPool::differing`] without the records that are free in both: no save keeps what an old key
+/// left there.
+pub(crate) fn differing<'a, K: Content>(
+    a: &'a KeyPool<K>,
+    b: &'a KeyPool<K>,
+    mut each: impl FnMut(u32, Option<&'a K>),
+) {
+    let heads = a.heads().len() as u32;
+    let free = |k: Option<&K>| k.is_none_or(|k| k.frame() == 0);
+    a.differing(b, K::same, |i, now, was| {
+        if i < heads || !free(now) || !free(was) {
+            each(i, was);
+        }
+    });
+}
+
 pub(crate) fn same_pool<K: Content>(a: &KeyPool<K>, b: &KeyPool<K>) -> bool {
     let mut same = true;
-    a.differing(b, K::same, |_, _, _| same = false);
+    differing(a, b, |_, _| same = false);
     same
 }
 

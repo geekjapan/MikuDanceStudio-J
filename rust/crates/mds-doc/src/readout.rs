@@ -60,6 +60,11 @@ pub(crate) fn rotation_edit(deg: [f32; 3], axis: usize, v: f64) -> [f32; 4] {
     Quat::from_matrix(&r).0
 }
 
+/// The rotation of a bone that the readout shows as `deg`.
+pub fn bone_rotation(deg: [f32; 3]) -> [f32; 4] {
+    rotation_edit(deg, 0, deg[0].into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

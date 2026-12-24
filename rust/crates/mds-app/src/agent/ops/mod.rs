@@ -11,6 +11,7 @@
 
 mod display;
 mod history;
+mod keys;
 mod load;
 mod playback;
 mod project;
@@ -20,6 +21,7 @@ pub(super) mod trial;
 pub(super) const FAMILIES: &[&[Op]] = &[
     display::OPS,
     history::OPS,
+    keys::OPS,
     load::OPS,
     playback::OPS,
     project::OPS,
@@ -29,13 +31,24 @@ pub(super) const FAMILIES: &[&[Op]] = &[
 
 use super::edit::{Draft, Stage};
 use super::export::{Output, Plan};
-use super::handles::Handles;
+use super::handles::{fail, Handles};
 use super::{Answer, Fail, Op, Prepared, When};
 use mds_agent::args::{self, Arg, Types};
+use mds_agent::error::Code;
 use mds_agent::rpc::Verb;
 use serde_json::Value;
 
 pub(super) use project::{Mismatch, MissingModel};
+
+/// The last [`Frame`](mds_agent::spec::Frame).
+const LAST_FRAME: i64 = 9_999_999;
+
+/// The fault of a step that the document does not take although its arguments are right.
+fn refused(detail: String) -> Fail {
+    let mut e = fail(Code::Internal, "", "場面を変えられません");
+    e.detail = Some(detail);
+    e
+}
 
 /// An operation that others may stand beside. `changed` and `warnings` come into its result from
 /// what it did to the [`Draft`].

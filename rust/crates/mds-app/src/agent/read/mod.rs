@@ -6,13 +6,13 @@
 pub mod accessory;
 mod app;
 mod bone;
-mod camera;
+pub mod camera;
 mod file;
 mod history;
 mod keys;
 mod model;
 mod morph;
-mod physics;
+pub mod physics;
 mod pose;
 mod project;
 pub mod scene;

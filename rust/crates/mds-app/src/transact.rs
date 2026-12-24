@@ -93,6 +93,17 @@ impl Tx<'_> {
         self.bench.apply(Edit::new(command)?)
     }
 
+    /// The document of the person as the steps before the current one left it, with what they
+    /// selected and marked.
+    pub fn screen(&self) -> &Document {
+        self.bench.screen()
+    }
+
+    /// For what [`mds_doc::keys`] does to the keys.
+    pub fn bench(&mut self) -> &mut Bench {
+        &mut self.bench
+    }
+
     /// The folder that the relative paths of the document start from.
     pub fn dir(&self) -> &Path {
         self.dir
@@ -284,7 +295,10 @@ impl Editor {
             return Ok(r);
         }
         // The keys and the poses belong to the playback.
-        let still = |s: &Scope| matches!(s, Scope::Settings | Scope::Playback | Scope::Media);
+        let still = |s: &Scope| {
+            use Scope::{KeyOptions, Media, Playback, Settings};
+            matches!(s, Settings | Playback | Media | KeyOptions)
+        };
         if playing && !changes.scopes.iter().all(still) {
             return Err(Refused::Busy);
         }

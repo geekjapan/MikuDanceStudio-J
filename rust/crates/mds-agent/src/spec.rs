@@ -828,6 +828,19 @@ impl Arg for KeysSet {
             });
         }
         let keys_at = At::Key(at, "keys");
+        let mut frames = std::collections::HashSet::new();
+        let list = map.get("keys").and_then(Value::as_array);
+        for (i, key) in list.into_iter().flatten().enumerate() {
+            let frame = &key["frame"];
+            // As the key itself reads it: 10.0 is 10.
+            let read = Frame::parse(frame, &keys_at, &mut errors.branch());
+            if read.is_some_and(|frame| !frames.insert(frame)) {
+                errors.add(&At::Key(&At::Index(&keys_at, i), "frame"), || {
+                    let message = "同じフレームのキーが、この前にもあります";
+                    OpError::new(Code::BadArgs, message).got(frame)
+                });
+            }
+        }
         let keys = match (map.get("keys"), head) {
             (None, _) => missing(&keys_at, errors),
             (Some(keys), Some(head)) => Keys::parse(head, keys, &keys_at, errors),

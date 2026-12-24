@@ -145,6 +145,7 @@ pub use global::{GlobalClipboard, GlobalTrack};
 pub use model::{vmd_display_frames, ModelClipboard};
 pub use panel::{ModelFlag, ViewOption};
 pub use pmd_edit::{EnglishName, EnglishNames};
+pub use readout::bone_rotation;
 
 pub use access::{Asset, AssetAccess};
 use mds_formats::pmd::Pmd;
@@ -1964,7 +1965,7 @@ impl Document {
             }
             Command::DeleteSelectedKeys => {
                 if self.camera_mode() {
-                    global::delete_selected(&mut self.pmm)?;
+                    global::delete_selected(&mut self.pmm, true)?;
                 } else {
                     let (i, s) = self.keyed()?;
                     let auto = self.edit.auto_interpolation;
@@ -2042,51 +2043,7 @@ impl Document {
                     SelectAll::Accessory => s::select_all_accessory_frames(p),
                 }
             }
-            Command::FrameLine { morph, insert } => {
-                use mds_ops as f;
-                let bones = !morph && !self.camera_mode();
-                let mut pose = Vec::new();
-                let mut rig = None;
-                if bones {
-                    let m = &self.pmm.models[self.active_model()?];
-                    // The rebuild needs the bone count of the file; a delete
-                    // that rebuilds nothing runs without it.
-                    if !insert
-                        && self.edit.auto_interpolation
-                        && model::line_delete_rebuilds(m, frame)
-                    {
-                        let (i, s) = self.keyed()?;
-                        rig = Some(model::rig(&self.pmm.models[i], &s, true));
-                    }
-                    let m = &self.pmm.models[self.active_model()?];
-                    pose = model::selection_snapshot(m);
-                }
-                let p = &mut self.pmm;
-                let undo = match (morph, insert) {
-                    (false, true) => f::insert_bone_camera_frame_line(p),
-                    (false, false) => f::delete_bone_camera_frame_line(p, rig.as_ref()),
-                    (true, true) => f::insert_morph_light_frame_line(p).map(|()| None),
-                    (true, false) => f::delete_morph_light_frame_line(p).map(|()| None),
-                }
-                .map_err(ops)?;
-                if bones {
-                    // No key moved: the C++ returns before the undo entry and the seek.
-                    let Some(keys) = undo else { return Ok(()) };
-                    let i = self.active_model()?;
-                    self.edit.models[i].history.push(history::Entry::BoneKeys {
-                        frame,
-                        pose,
-                        keys,
-                    });
-                    self.refresh_context();
-                } else if !self.camera_mode() {
-                    self.refresh_context();
-                } else if morph {
-                    refresh::light(&mut self.pmm);
-                } else {
-                    refresh::camera(&mut self.pmm);
-                }
-            }
+            Command::FrameLine { morph, insert } => self.frame_lines(morph, insert, 1)?,
             Command::LoadModel { path, data } => {
                 let file = parse_model(&path, &data)?;
                 let slot = (0..=254u8)

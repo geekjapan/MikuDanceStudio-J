@@ -9,6 +9,9 @@ use crate::key_pool::{
     Key, KeyPool, BONE_KEY_CAPACITY, DISPLAY_KEY_CAPACITY, GLOBAL_KEY_CAPACITY, MORPH_KEY_CAPACITY,
 };
 use crate::text::{FixedSjis, Sjis};
+use std::fmt;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 /// Cap on name tables and track heads, as in `pmm_scene_document.cpp`.
 pub(crate) const MAX_RECORDS: usize = 100_000;
@@ -63,8 +66,8 @@ pub struct Model {
     pub name_en: Sjis,
     pub path: FixedSjis<256>,
     pub group_count: u8,
-    pub bone_names: Vec<Sjis>,
-    pub morph_names: Vec<Sjis>,
+    pub bone_names: Names,
+    pub morph_names: Names,
     /// Bone index of each IK chain.
     pub ik_bones: Vec<i32>,
     /// Bone index of each outside-parent selector.
@@ -82,6 +85,37 @@ pub struct Model {
     pub edge_scale: f32,
     pub toon: u8,
     pub display_order: u8,
+}
+
+/// The names of the bones or of the morphs of a model. The clones share them until one of them
+/// changes its own, as they do the keys: a copy of the document is made for every step of an edit.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Names(Arc<Vec<Sjis>>);
+
+impl From<Vec<Sjis>> for Names {
+    fn from(names: Vec<Sjis>) -> Names {
+        Names(Arc::new(names))
+    }
+}
+
+impl Deref for Names {
+    type Target = Vec<Sjis>;
+
+    fn deref(&self) -> &Vec<Sjis> {
+        &self.0
+    }
+}
+
+impl DerefMut for Names {
+    fn deref_mut(&mut self) -> &mut Vec<Sjis> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl fmt::Debug for Names {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -674,8 +708,8 @@ impl Model {
             name_en,
             path,
             group_count,
-            bone_names,
-            morph_names,
+            bone_names: bone_names.into(),
+            morph_names: morph_names.into(),
             ik_bones,
             selector_bones,
             selection,
@@ -718,11 +752,11 @@ impl Model {
         self.path.write(w);
         w.u8(self.group_count);
         w.count32(bones)?;
-        for n in &self.bone_names {
+        for n in self.bone_names.iter() {
             n.write_u8_prefixed(w)?;
         }
         w.count32(morphs)?;
-        for n in &self.morph_names {
+        for n in self.morph_names.iter() {
             n.write_u8_prefixed(w)?;
         }
         w.count32(ik)?;

@@ -60,13 +60,60 @@ pub fn camera_degrees([x, y, z]: [f32; 3]) -> Value {
 
 /// The rotation of a bone in the degrees of the bone readout.
 pub fn bone_degrees(rotation: [f32; 4]) -> Value {
+    reals(&shown_rotation(rotation))
+}
+
+fn shown_rotation(rotation: [f32; 4]) -> [f32; 3] {
     let length = rotation.iter().map(|v| v * v).sum::<f32>();
     // The readout has no angles for the longer ones, which old files hold.
     let rotation = match (length - 1.0).abs() > 1e-3 {
         true => Quat(rotation).normalize().0,
         false => rotation,
     };
-    reals(&euler_degrees(rotation))
+    euler_degrees(rotation)
+}
+
+/// What a caller means with a number that came as `f32`: 0.1, not 0.10000000149011612.
+pub fn typed(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or(v.into())
+}
+
+/// Whether `shown` is what a caller gives back as `given`.
+fn is_shown(shown: &Value, given: f32) -> bool {
+    shown.as_f64().is_some_and(|shown| shown as f32 == given)
+}
+
+/// The radians for `given` degrees. `now` when it shows as these.
+pub fn radians(given: f32, now: f32) -> f32 {
+    match is_shown(&degrees(now), given) {
+        true => now,
+        false => (typed(given) / 180.0 * PI_READOUT) as f32,
+    }
+}
+
+/// The rotation of a camera key for the degrees of the camera panel. `now` where it shows as these.
+pub fn camera_rotation([x, y, z]: [f32; 3], [u, v, w]: [f32; 3]) -> [f32; 3] {
+    let x = match is_shown(&degrees(-u), x) {
+        true => u,
+        false => 0.0 - radians(x, 0.0),
+    };
+    [x, radians(y, v), radians(z, w)]
+}
+
+/// The rotation of a bone for the degrees of the bone readout. `now` when it shows as these.
+pub fn bone_rotation(given: [f32; 3], now: [f32; 4]) -> [f32; 4] {
+    match shown_rotation(now) == given {
+        true => now,
+        false => mds_doc::bone_rotation(given),
+    }
+}
+
+/// The distance of a self shadow key for the range of the panel. `now` when it shows as this.
+pub fn shadow_distance(range: f32, now: f32) -> f32 {
+    match is_shown(&shadow_range(now), range) {
+        true => now,
+        false => ((10000.0 - typed(range)) / 100000.0) as f32,
+    }
 }
 
 /// The shadow range of the panel.

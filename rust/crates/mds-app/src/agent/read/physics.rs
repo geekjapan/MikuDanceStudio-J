@@ -1,13 +1,15 @@
 //! `physics.get`.
 
-use super::{op, parts, shared, Fail, Op, Reading, View};
+use super::{broken_track, differs, op, parts, shared, Fail, Op, Reading, View};
 use crate::agent::handles::{fail, matches};
 use crate::agent::values::{dialog_degrees, real, reals};
 use mds_agent::args::{Check, Int, Rule, Types};
 use mds_agent::spec::Model;
 use mds_agent::{args, error::Code};
 use mds_formats::pmd::{Joint, Rigid};
+use mds_formats::pmm::Pmm;
 use mds_physics::{BodyPose, Gravity};
+use mds_scene::track::evaluate_gravity;
 use serde_json::{json, Value};
 
 pub(super) const OPS: &[Op] = &[op::<PhysicsGet>()];
@@ -188,6 +190,16 @@ fn settings(view: &View) -> Value {
         "settle_pending": physics.settling(),
         "engine": "Bullet 2.75",
     })
+}
+
+/// Whether the gravity on screen at the frame `now` is not what the keys say.
+pub fn is_gravity_unregistered(p: &Pmm, now: u32) -> Result<bool, Fail> {
+    let keyed = evaluate_gravity(&p.gravity, f64::from(now), true).ok_or_else(broken_track)?;
+    let p = &p.physics;
+    Ok(differs(&[p.gravity_magnitude], &[keyed.acceleration])
+        || differs(&p.gravity_direction, &keyed.direction)
+        || p.gravity_noise != keyed.noise
+        || (p.gravity_noise_enabled != 0) != (keyed.noise_enabled != 0))
 }
 
 pub(super) fn gravity(g: &Gravity) -> Value {

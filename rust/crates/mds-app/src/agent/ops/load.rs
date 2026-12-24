@@ -2,7 +2,7 @@
 //! `background.set` and `audio.set`: the files that a scene is made of.
 
 use super::super::handles::fail;
-use super::{step, Draft, Fail, Op, Step, When};
+use super::{refused, step, Draft, Fail, Op, Step, When, LAST_FRAME};
 use crate::agent::read::scene::{audio_state, audio_type, background, background_types};
 use crate::agent::read::{accessory, file_fault, file_name, shared};
 use crate::agent::values;
@@ -35,8 +35,6 @@ pub(super) const OPS: &[Op] = &[
 
 /// `LoadModelFile` and `LoadAccessoryFile` give the slots 0 to 254.
 const SLOTS: usize = 255;
-/// The last [`Frame`].
-const LAST_FRAME: i64 = 9_999_999;
 
 args! {
     /// PMD か PMX を読み込み、モデルを 1 体足す
@@ -123,13 +121,6 @@ fn unread(at: &str, e: Unread) -> Fail {
 fn unusable(at: &str, path: &str, message: &str, detail: String) -> Fail {
     let mut e = fail(Code::UnsupportedFile, at, message);
     *e = e.got(&json!(path));
-    e.detail = Some(detail);
-    e
-}
-
-/// The fault of a step that the document does not take although its arguments are right.
-pub(super) fn refused(detail: String) -> Fail {
-    let mut e = fail(Code::Internal, "", "場面を変えられません");
     e.detail = Some(detail);
     e
 }

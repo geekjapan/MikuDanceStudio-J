@@ -1,7 +1,8 @@
 //! Frame-line insert and delete (menus 255 to 258). "Insert" shifts every
 //! key at or after the current frame up by one; "delete" unlinks the keys
 //! at the current frame and shifts every later key down by one, merging a
-//! key that lands on frame 0 into its predecessor record.
+//! key that lands on frame 0 into its predecessor record. The `_lines` functions do the same as
+//! `count` times the one of the menu.
 //!
 //! The bone and facial variants edit the active model, the camera and light
 //! variants the global track, by the edit mode (`settings.options[0]`). The
@@ -43,12 +44,12 @@ fn current(pmm: &Pmm) -> u32 {
     pmm.timeline.current_frame as u32
 }
 
-/// Shifts every key of `which` at or after `frame` up by one. `bump` sees
+/// Shifts every key of `which` at or after `frame` up by `count`. `bump` sees
 /// each new frame (the timeline end of the model or of the scene).
 fn insert_line<K: Rec>(
     pool: &mut KeyPool<K>,
     which: Vec<u32>,
-    frame: u32,
+    (frame, count): (u32, u32),
     touch: Touch<K>,
     mut bump: impl FnMut(u32),
 ) -> Result<()> {
@@ -56,8 +57,8 @@ fn insert_line<K: Rec>(
         let key_frame = links(pool, i)?.0;
         if key_frame != 0 && key_frame >= frame {
             touch(pool, i);
-            slot(pool, i)?.set_frame(key_frame.wrapping_add(1));
-            bump(key_frame.wrapping_add(1));
+            slot(pool, i)?.set_frame(key_frame.wrapping_add(count));
+            bump(key_frame.wrapping_add(count));
         }
     }
     Ok(())
@@ -79,15 +80,38 @@ type Rebuild<'a, K> = &'a mut dyn FnMut(&mut KeyPool<K>, u32) -> Result<()>;
 
 fn delete_line<K: Rec>(
     pool: &mut KeyPool<K>,
-    which: Vec<u32>,
-    frame: u32,
+    mut which: Vec<u32>,
+    (frame, count): (u32, u32),
     touch: Touch<K>,
     d: &Delete<K>,
     rebuild: Rebuild<K>,
 ) -> Result<()> {
+    // Those that shift onto frame 0 one by one go into the head; elsewhere the first `count`
+    // frames go.
+    let onto_head = frame == 0;
+    let end = frame.saturating_add(count);
+    let goes = |f: u32| f != 0 && f >= frame && if onto_head { f <= end } else { f < end };
+    // As one line after the other would take them. Those of the first line go among the ones that
+    // shift, by record as in the C++: the undo entry holds a key as the rebuilds before it left it.
+    let first = frame.max(1);
+    which.sort_by_key(|&i| {
+        let f = pool.get(i).map_or(0, |k| k.frame());
+        if goes(f) {
+            f
+        } else {
+            first
+        }
+    });
     for i in which {
         let (key_frame, prev, next) = links(pool, i)?;
-        if key_frame != 0 && key_frame == frame {
+        if !goes(key_frame) {
+            if key_frame != 0 && frame < key_frame {
+                touch(pool, i);
+                slot(pool, i)?.set_frame(key_frame - count);
+            }
+            continue;
+        }
+        if !onto_head {
             for j in [prev, i, next] {
                 touch(pool, j);
             }
@@ -96,22 +120,17 @@ fn delete_line<K: Rec>(
             rebuild(pool, if next != 0 { next } else { prev })?;
             continue;
         }
-        if key_frame != 0 && frame < key_frame {
-            touch(pool, i);
-            let shifted = key_frame - 1;
-            slot(pool, i)?.set_frame(shifted);
-            if shifted == 0 {
-                let src = read(pool, i)?;
-                let dst = slot(pool, prev)?;
-                dst.set_next(src.next());
-                (d.copy)(dst, &src);
-                if src.next() != 0 {
-                    slot(pool, src.next())?.set_previous(prev);
-                }
-                rebuild(pool, if src.next() != 0 { src.next() } else { prev })?;
-                (d.merged)(slot(pool, i)?);
-            }
+        touch(pool, i);
+        slot(pool, i)?.set_frame(0);
+        let src = read(pool, i)?;
+        let dst = slot(pool, prev)?;
+        dst.set_next(src.next());
+        (d.copy)(dst, &src);
+        if src.next() != 0 {
+            slot(pool, src.next())?.set_previous(prev);
         }
+        rebuild(pool, if src.next() != 0 { src.next() } else { prev })?;
+        (d.merged)(slot(pool, i)?);
     }
     Ok(())
 }
@@ -129,7 +148,12 @@ fn clear_bone(k: &mut BoneKey) {
 /// shifts the camera track and raises `last_registered_frame` (and has no
 /// undo: `Ok(None)`).
 pub fn insert_bone_camera_frame_line(pmm: &mut Pmm) -> Result<BoneUndo> {
-    let frame = current(pmm);
+    insert_bone_camera_frame_lines(pmm, 1)
+}
+
+/// [`insert_bone_camera_frame_line`] `count` times.
+pub fn insert_bone_camera_frame_lines(pmm: &mut Pmm, count: u32) -> Result<BoneUndo> {
+    let frame = (current(pmm), count);
     if !camera_mode(pmm) {
         let m = active_model(pmm)?;
         let model = &mut pmm.models[m];
@@ -163,7 +187,12 @@ pub fn insert_bone_camera_frame_line(pmm: &mut Pmm) -> Result<BoneUndo> {
 /// Edit mode 0 shifts the non-head morph keys of the model; the other mode
 /// shifts the light track and raises `last_registered_frame`.
 pub fn insert_morph_light_frame_line(pmm: &mut Pmm) -> Result<()> {
-    let frame = current(pmm);
+    insert_morph_light_frame_lines(pmm, 1)
+}
+
+/// [`insert_morph_light_frame_line`] `count` times.
+pub fn insert_morph_light_frame_lines(pmm: &mut Pmm, count: u32) -> Result<()> {
+    let frame = (current(pmm), count);
     if camera_mode(pmm) {
         let mut last = pmm.timeline.last_registered_frame;
         let which = indices(&pmm.light, |_, _| true);
@@ -211,7 +240,16 @@ pub fn delete_bone_camera_frame_line(
     pmm: &mut Pmm,
     auto_interpolation: Option<&mds_edit::Rig>,
 ) -> Result<BoneUndo> {
-    let frame = current(pmm);
+    delete_bone_camera_frame_lines(pmm, 1, auto_interpolation)
+}
+
+/// [`delete_bone_camera_frame_line`] `count` times.
+pub fn delete_bone_camera_frame_lines(
+    pmm: &mut Pmm,
+    count: u32,
+    auto_interpolation: Option<&mds_edit::Rig>,
+) -> Result<BoneUndo> {
+    let frame = (current(pmm), count);
     if !camera_mode(pmm) {
         let m = active_model(pmm)?;
         let pool = &mut pmm.models[m].bone_keys;
@@ -295,7 +333,12 @@ pub fn delete_bone_camera_frame_line(
 /// color and direction; a light key shifted onto frame 0 gives the head its
 /// direction and color.
 pub fn delete_morph_light_frame_line(pmm: &mut Pmm) -> Result<()> {
-    let frame = current(pmm);
+    delete_morph_light_frame_lines(pmm, 1)
+}
+
+/// [`delete_morph_light_frame_line`] `count` times.
+pub fn delete_morph_light_frame_lines(pmm: &mut Pmm, count: u32) -> Result<()> {
+    let frame = (current(pmm), count);
     if camera_mode(pmm) {
         let which = indices(&pmm.light, |_, _| true);
         return atomic(&mut pmm.light, |p| {

@@ -240,7 +240,7 @@ pub fn pmx_text(name: &str, like: &Pmx) -> PmxText {
 }
 
 /// Saves `chain8.pmx` in `scratch` with other names, and a project with it.
-fn renamed(scratch: &Scratch, names: &[&str]) -> PathBuf {
+pub fn renamed(scratch: &Scratch, names: &[&str]) -> PathBuf {
     let path = scratch.0.join("chain8.pmx");
     let mut model = Pmx::read(&std::fs::read(&path).unwrap()).unwrap();
     for (i, name) in names.iter().enumerate() {

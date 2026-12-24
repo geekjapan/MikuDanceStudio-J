@@ -11,8 +11,9 @@ use mds_app::agent::{Grants, Session};
 use mds_app::audio;
 use mds_app::editor::Editor;
 use mds_app::file::Prompt;
-use mds_app::ui::{accessory_panel, background, file, model_panel, physics, play, view, Ctx};
-use mds_doc::{Command, GlobalTrack, OutsideParent};
+use mds_app::ui::timeline::{self, Row, RowKind};
+use mds_app::ui::{accessory_panel, background, edit, file, model_panel, physics, play, view, Ctx};
+use mds_doc::{Command, Document, GlobalTrack, OutsideParent, Track};
 use mds_formats::path::Access;
 use mds_formats::pmm::Pmm;
 use serde_json::{json, Value};
@@ -41,6 +42,11 @@ fn run(editor: &mut Editor, id: &str) -> Result<(), String> {
 
 /// `path` as `person` left it, for the window and for the agent.
 fn twins(path: &Path, person: &[&str]) -> (Rig, Session) {
+    twins_after(path, person, |_| {})
+}
+
+/// The same with `last` done by the person on both.
+fn twins_after(path: &Path, person: &[&str], last: impl Fn(&mut Editor)) -> (Rig, Session) {
     let [window, agent] = [(); 2].map(|()| {
         let mut editor = Editor::open(path).unwrap();
         let slot = editor.doc.pmm.models.first().map(|m| m.slot);
@@ -63,6 +69,7 @@ fn twins(path: &Path, person: &[&str]) -> (Rig, Session) {
                 }
             }
         }
+        last(&mut editor);
         editor
     });
     let grants = Grants {
@@ -379,14 +386,17 @@ fn scene(editor: &Editor) -> Vec<String> {
 }
 
 fn same_scene(rig: &mut Rig, session: &Session, name: &str) {
+    let differs = difference(rig, session);
+    assert!(differs.is_none(), "{name}: {differs:#?}");
+}
+
+fn difference(rig: &mut Rig, session: &Session) -> Option<Vec<(usize, (String, String))>> {
     rig.editor.pump(0).unwrap();
     let (window, agent) = (scene(&rig.editor), scene(session.scene().unwrap().0));
-    let differ = window.iter().zip(&agent).enumerate();
-    let differ: Vec<_> = differ.filter(|(_, (a, b))| a != b).take(20).collect();
-    assert!(
-        differ.is_empty() && window.len() == agent.len(),
-        "{name}: {differ:#?}"
-    );
+    let mut lines = window.iter().cloned().zip(agent.iter().cloned());
+    let same = window.len() == agent.len() && lines.all(|(a, b)| a == b);
+    let differ = window.into_iter().zip(agent).enumerate();
+    (!same).then(|| differ.filter(|(_, (a, b))| a != b).take(20).collect())
 }
 
 #[test]
@@ -744,5 +754,856 @@ fn the_playing_is_that_of_the_window() {
             // `StopPlayback` cuts the cursor, a hair before 27, off.
             assert_eq!(rig.editor.current_frame(), 26);
         }
+    }
+}
+
+/// `camera3.pmm` with an accessory, which hangs on a bone, its keys, bends in the curves, an
+/// outside parent on a key and a second bone that moves.
+fn with_keys() -> (Project, PathBuf) {
+    let files = copies(&[
+        "camera3.pmm",
+        "chain8.pmd",
+        "chain8.pmx",
+        "chain8_ik.pmx",
+        "morph4.pmx",
+        "accessory/cube.x",
+    ]);
+    let path = files.0.join("ready.pmm");
+    let mut rig = Rig::new(Editor::open(&files.0.join("camera3.pmm")).unwrap());
+    let cube = files.0.join("cube.x");
+    rig.with(|c| file::drop_files(c, &[cube.clone(), cube]));
+    assert_eq!(rig.status, "");
+    let e = &mut rig.editor;
+    let slots: Vec<_> = e.doc.pmm.models.iter().map(|m| m.slot).collect();
+    // Copies and stretches of the window lose the parent of the whole model, those of the agent
+    // do not.
+    let mut on = vec![OutsideParent::None; e.doc.pmm.models[0].selector_pose.len()];
+    on[1] = OutsideParent::Bone {
+        model: slots[1],
+        bone: 1,
+    };
+    for command in [
+        Command::SetFrame(150),
+        Command::RegisterGlobalKeys(vec![GlobalTrack::Accessory(0), GlobalTrack::Gravity]),
+        Command::SetFrame(200),
+        Command::SetAccessoryParentModel(Some(slots[0])),
+        Command::RegisterGlobalKeys(vec![GlobalTrack::Accessory(0), GlobalTrack::Accessory(1)]),
+        Command::SetCameraParentModel(Some(slots[0])),
+        Command::RegisterGlobalKeys(vec![GlobalTrack::Camera]),
+        Command::SelectKeys {
+            track: Track::Global(GlobalTrack::Camera),
+            from: 200,
+            to: 400,
+        },
+        Command::SetKeyInterpolation {
+            channel: 1,
+            end: true,
+            point: [30, 90],
+        },
+        Command::SelectModel(slots[0]),
+        Command::RegisterOutsideParents(on),
+        Command::SelectKeys {
+            track: Track::Bone(1),
+            from: 100,
+            to: 300,
+        },
+        Command::SetKeyInterpolation {
+            channel: 3,
+            end: false,
+            point: [100, 5],
+        },
+        Command::SetFrame(100),
+        Command::SetIkEnabled {
+            chain: 0,
+            on: false,
+        },
+        Command::RegisterDisplayKey,
+        Command::SetFrame(0),
+    ] {
+        e.apply(command).unwrap();
+    }
+    e.save_as(&path).unwrap();
+    (files, path)
+}
+
+type Keys = Vec<(Track, u32)>;
+
+/// The marks for the keys of `tracks` with a frame in `from..=to`.
+fn mark(rig: &mut Rig, tracks: &[Track], from: u32, to: u32) {
+    let doc = &rig.editor.doc;
+    let frames = |t: &Track| timeline::keys_of(doc, *t).into_iter().map(|k| k.0);
+    let of = |t: &Track| {
+        let kept = frames(t).filter(|f| (from..=to).contains(f));
+        kept.map(|f| (*t, f)).collect::<Keys>()
+    };
+    let want: Keys = tracks.iter().flat_map(of).collect();
+    assert!(!want.is_empty());
+    rig.with(|c| timeline::set_marks(c, want)).unwrap();
+}
+
+/// Everything on the timeline of the mode of the window.
+fn every(doc: &Document) -> Vec<Track> {
+    let rows = timeline::rows(doc, &[]);
+    let mut tracks: Vec<_> = rows.iter().filter_map(Row::track).collect();
+    if doc.pmm.settings.options[0] == 0 {
+        let m = doc.selected_model().unwrap();
+        tracks = vec![Track::Display];
+        tracks.extend((0..m.bone_keys.heads().len() as u32).map(Track::Bone));
+        tracks.extend((0..m.morph_keys.heads().len() as u32).map(Track::Morph));
+    }
+    tracks
+}
+
+fn mark_all(rig: &mut Rig, from: u32, to: u32) {
+    let tracks = every(&rig.editor.doc);
+    mark(rig, &tracks, from, to);
+}
+
+fn plus(rig: &mut Rig, kind: RowKind) {
+    let rows = timeline::rows(&rig.editor.doc, &[]);
+    let row: Row = rows.into_iter().find(|row| row.kind == kind).unwrap();
+    rig.with(|c| timeline::click_plus(c, &row)).unwrap();
+}
+
+/// What the person has where the row begins: the mode, the model and the frame.
+#[derive(Clone, Copy)]
+enum Place {
+    Model(usize, u32),
+    Scene(u32),
+}
+
+fn stand(editor: &mut Editor, place: Place) {
+    let (mode, frame) = match place {
+        Place::Model(i, frame) => {
+            let slot = editor.doc.pmm.models[i].slot;
+            (Command::SelectModel(slot), frame)
+        }
+        Place::Scene(frame) => (Command::SelectCameraMode, frame),
+    };
+    for command in [mode, Command::SetFrame(frame)] {
+        editor.apply(command).unwrap();
+    }
+}
+
+const CAMERA: Track = Track::Global(GlobalTrack::Camera);
+
+/// The factor and the amount of each value: the position, the angles, the distance, the field of view.
+const CAMERA_PAIRS: [&str; 16] = [
+    "2", "1", "3", "2", "4", "3", "1.5", "10", "0.5", "20", "2", "30", "2", "-10", "0.5", "7",
+];
+
+/// The rows that work on the keys that are there: the person marks them, the agent names them.
+#[test]
+fn an_edit_of_keys_is_that_of_the_window() {
+    let (_files, path) = with_keys();
+    let globals = json!(["camera", "light", "shadow", "gravity", "accessory:*"]);
+    let m1 = json!(["bone:*", "display"]);
+    let (first, second) = (Place::Model(0, 0), Place::Model(1, 0));
+    let lights = Place::Scene(0);
+    // The curve a deleted key leaves follows the check box of the window, which is `curve` here.
+    type Row<'a> = (&'a str, Place, Box<dyn Fn(&mut Rig)>, Value);
+    fn press(id: &'static str) -> impl Fn(&mut Rig) {
+        move |rig: &mut Rig| rig.run(id).unwrap_or_else(|e| panic!("{id}: {e}"))
+    }
+    fn filled(id: &'static str, values: &'static [&'static str]) -> impl Fn(&mut Rig) {
+        move |rig: &mut Rig| {
+            rig.run(id).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let own = rig.shown().is_some();
+            for (i, value) in values.iter().enumerate() {
+                match own {
+                    true => rig.type_into(i, value),
+                    false => edit::set_text(&rig.egui, i, value),
+                }
+            }
+            let end = if own {
+                rig.ok()
+            } else {
+                rig.with(edit::submit)
+            };
+            end.unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+    }
+    fn marked(from: u32, to: u32, then: impl Fn(&mut Rig)) -> impl Fn(&mut Rig) {
+        move |rig: &mut Rig| {
+            mark_all(rig, from, to);
+            then(rig);
+        }
+    }
+    fn dragged(by: i32) -> impl Fn(&mut Rig) {
+        move |rig: &mut Rig| rig.with(|c| timeline::move_keys(c, by)).unwrap()
+    }
+    fn channel(rig: &mut Rig, n: usize) {
+        rig.with(|c| timeline::update(c, |p| p.curve = n));
+    }
+    let rows: Vec<Row> = vec![
+        (
+            "ctl:423",
+            first,
+            Box::new(marked(100, 300, press("ctl:423"))),
+            json!({ "op": "keys.delete", "select": { "tracks": m1, "from": 100, "to": 300 } }),
+        ),
+        (
+            "key:Delete",
+            first,
+            Box::new(marked(0, 599, press("key:Delete"))),
+            json!({ "op": "keys.delete", "select": { "tracks": m1 } }),
+        ),
+        (
+            // Not at frame 0, where the window loses the rest of the light.
+            "ctl:423",
+            lights,
+            Box::new(marked(1, 300, press("ctl:423"))),
+            json!({ "op": "keys.delete", "select": { "tracks": globals, "from": 1, "to": 300 } }),
+        ),
+        (
+            "ctl:423",
+            lights,
+            Box::new(|rig| {
+                mark(
+                    rig,
+                    &[CAMERA, Track::Global(GlobalTrack::Accessory(0))],
+                    0,
+                    0,
+                );
+                rig.run("ctl:423").unwrap();
+            }),
+            json!({ "op": "keys.delete", "select": { "tracks": ["camera", "accessory:a1"], "frames": [0] } }),
+        ),
+        (
+            "mouse:timeline-key-drag",
+            first,
+            Box::new(marked(200, 599, dragged(17))),
+            json!({ "op": "keys.move", "select": { "tracks": m1, "from": 200 }, "by": 17 }),
+        ),
+        (
+            "mouse:timeline-key-drag",
+            first,
+            Box::new(marked(200, 300, dragged(-500))),
+            json!({ "op": "keys.move", "select": { "tracks": m1, "from": 200, "to": 300 }, "by": -500, "fit": "clamp" }),
+        ),
+        (
+            "mouse:timeline-key-drag",
+            lights,
+            Box::new(marked(200, 300, dragged(900))),
+            json!({ "op": "keys.move", "select": { "tracks": globals, "from": 200, "to": 300 }, "by": 900, "fit": "clamp" }),
+        ),
+        (
+            "ctl:432",
+            first,
+            Box::new(marked(0, 599, |rig| {
+                channel(rig, 4);
+                rig.run("ctl:432").unwrap();
+            })),
+            json!({ "op": "keys.curve", "select": { "tracks": m1 }, "curve": "linear" }),
+        ),
+        (
+            "ctl:433",
+            first,
+            Box::new(|rig| {
+                mark(rig, &[Track::Bone(1)], 100, 100);
+                channel(rig, 3);
+                rig.run("ctl:430").unwrap();
+                mark(rig, &[Track::Bone(1), Track::Bone(2)], 200, 599);
+                channel(rig, 0);
+                rig.run("ctl:431").unwrap();
+            }),
+            json!({ "op": "keys.curve", "select": { "tracks": ["bone:#1", "bone:#2"], "from": 200 }, "channels": ["x"],
+                "from": { "track": "bone:#1", "frame": 100, "channel": "rotation" } }),
+        ),
+        (
+            "ctl:430",
+            lights,
+            Box::new(|rig| {
+                mark(rig, &[CAMERA], 200, 200);
+                channel(rig, 6);
+                rig.run("ctl:430").unwrap();
+                mark(rig, &[CAMERA], 0, 0);
+                rig.run("ctl:431").unwrap();
+            }),
+            json!({ "op": "keys.curve", "select": { "tracks": ["camera"], "frames": [0] }, "from": { "track": "camera", "frame": 200 } }),
+        ),
+        (
+            "mouse:curve-point-drag",
+            first,
+            Box::new(marked(0, 599, |rig| {
+                channel(rig, 2);
+                rig.with(|c| timeline::drag_curve_point(c, true, [40, 200]))
+                    .unwrap();
+                // A drag alone sets no mark that the file is to be saved.
+                rig.editor.modified = true;
+            })),
+            json!({ "op": "keys.curve", "select": { "tracks": ["bone:*"] }, "channels": ["z"], "curve": [null, null, 40, 127] }),
+        ),
+        (
+            "menu:242",
+            lights,
+            Box::new(marked(201, 400, filled("menu:242", &CAMERA_PAIRS))),
+            json!({ "op": "keys.scale", "select": { "tracks": ["camera"], "from": 201 }, "position": { "scale": [2, 3, 4], "add": [1, 2, 3] },
+                "rotation_deg": { "scale": [1.5, 0.5, 2], "add": [10, 20, 30] },
+                "distance": { "scale": 2, "add": 10 }, "fov_deg": { "scale": 0.5, "add": 7 } }),
+        ),
+        (
+            // The panel shows the Z of a camera on a bone with the other sign than the file has.
+            "menu:242",
+            lights,
+            Box::new(marked(200, 200, filled("menu:242", &CAMERA_PAIRS))),
+            json!({ "op": "keys.scale", "select": { "tracks": ["camera"], "frames": [200] }, "position": { "scale": [2, 3, 4], "add": [1, 2, -3] },
+                "rotation_deg": { "scale": [1.5, 0.5, 2], "add": [10, 20, 30] },
+                "distance": { "scale": 2, "add": 10 }, "fov_deg": { "scale": 0.5, "add": 7 } }),
+        ),
+        (
+            "menu:251",
+            first,
+            Box::new(marked(
+                0,
+                599,
+                filled("menu:251", CAMERA_PAIRS.split_at(12).0),
+            )),
+            json!({ "op": "keys.scale", "select": { "tracks": ["bone:*"] }, "position": { "scale": [2, 3, 4], "add": [1, 2, 3] },
+                "rotation_deg": { "scale": [1.5, 0.5, 2], "add": [10, 20, 30] } }),
+        ),
+        (
+            "menu:252",
+            second,
+            Box::new(marked(0, 599, filled("menu:252", &["0.5", "0.25"]))),
+            json!({ "op": "keys.scale", "model": "m2", "select": { "tracks": ["morph:*"] }, "value": { "scale": 0.5, "add": 0.25 } }),
+        ),
+        (
+            "menu:219",
+            first,
+            Box::new(marked(1, 599, filled("menu:219", &["1", "2", "-3"]))),
+            json!({ "op": "keys.offset_center", "select": { "tracks": ["bone:@root"], "from": 1 }, "offset": [1, 2, -3] }),
+        ),
+        (
+            "menu:275",
+            first,
+            Box::new(marked(0, 300, |rig| {
+                rig.run("menu:275").unwrap();
+                rig.with(|c| mds_app::ui::dialog::set_pick(c, 1));
+                rig.ok().unwrap();
+                // Nor does this one.
+                rig.editor.modified = true;
+            })),
+            json!({ "op": "keys.physics", "select": { "tracks": ["bone:*"], "to": 300 }, "enabled": false }),
+        ),
+        (
+            "ctl:424",
+            first,
+            Box::new(filled("ctl:424", &["50", "350", "1.5"])),
+            json!({ "op": "keys.retime", "from": 50, "to": 350, "scale": 1.5 }),
+        ),
+        (
+            "ctl:424",
+            first,
+            Box::new(filled("ctl:424", &["100", "350", "0.01"])),
+            json!({ "op": "keys.retime", "from": 100, "to": 350, "scale": 0.01, "tracks": ["bone:*", "morph:*", "display"] }),
+        ),
+        (
+            "menu:255",
+            Place::Model(0, 100),
+            Box::new(press("menu:255")),
+            json!({ "op": "keys.shift_frames", "tracks": ["bone:*"], "action": "insert", "at": 100 }),
+        ),
+        (
+            "key:K",
+            Place::Model(0, 100),
+            Box::new(press("key:K")),
+            json!({ "op": "keys.shift_frames", "tracks": ["bone:*"], "action": "delete", "at": 100 }),
+        ),
+        (
+            "key:U",
+            Place::Model(1, 1),
+            Box::new(press("key:U")),
+            json!({ "op": "keys.shift_frames", "model": "m2", "tracks": ["morph:*"], "action": "insert", "at": 1 }),
+        ),
+        (
+            "menu:258",
+            Place::Model(1, 100),
+            Box::new(press("menu:258")),
+            json!({ "op": "keys.shift_frames", "model": "m2", "tracks": ["morph:*"], "action": "delete", "at": 100 }),
+        ),
+        (
+            "key:I",
+            Place::Scene(200),
+            Box::new(press("key:I")),
+            json!({ "op": "keys.shift_frames", "tracks": ["camera"], "action": "insert", "at": 200 }),
+        ),
+        (
+            "menu:256",
+            Place::Scene(200),
+            Box::new(press("menu:256")),
+            json!({ "op": "keys.shift_frames", "tracks": ["camera"], "action": "delete", "at": 200 }),
+        ),
+        (
+            "menu:257",
+            Place::Scene(300),
+            Box::new(press("menu:257")),
+            json!({ "op": "keys.shift_frames", "tracks": ["light"], "action": "insert", "at": 300 }),
+        ),
+        (
+            "key:J",
+            Place::Scene(300),
+            Box::new(press("key:J")),
+            json!({ "op": "keys.shift_frames", "tracks": ["light"], "action": "delete", "at": 300 }),
+        ),
+        (
+            "menu:222",
+            first,
+            Box::new(press("menu:222")),
+            json!({ "op": "keys.prune" }),
+        ),
+    ];
+    let mut faults = Vec::new();
+    for person in PERSONS {
+        for (row, place, window, op) in &rows {
+            let (mut rig, mut session) = twins_after(&path, person, |e| stand(e, *place));
+            window(&mut rig);
+            let mut op = op.clone();
+            if op.get("model").is_none() && matches!(place, Place::Model(..)) {
+                op["model"] = "m1".into();
+            }
+            let rebuilds = ["delete", "retime", "shift_frames", "prune"];
+            if person.contains(&"ctl:530")
+                && rebuilds.iter().any(|o| op["op"] == format!("keys.{o}"))
+            {
+                op["curve"] = "keep".into();
+            }
+            done(&mut session, Verb::Edit, op.clone());
+            if let Some(differs) = difference(&mut rig, &session) {
+                if *row == "ctl:424" {
+                    let l = scene(session.scene().unwrap().0);
+                    for (i, _) in &differs {
+                        println!("{}", l[i - 14..i + 4].join("\n"));
+                    }
+                }
+                faults.push(format!("{row} {op} {person:?}: {differs:?}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Where the copies go, from the keys that the person marks to the frame where they stand.
+#[test]
+fn a_copy_is_the_paste_of_the_window() {
+    let (_files, path) = with_keys();
+    type Row<'a> = (&'a str, Place, Box<dyn Fn(&mut Rig)>, Value);
+    fn paste(row: &'static str, from: u32, to: u32) -> impl Fn(&mut Rig) {
+        move |rig: &mut Rig| {
+            mark_all(rig, from, to);
+            rig.run("ctl:420").unwrap();
+            rig.run(row).unwrap();
+        }
+    }
+    let m1 = json!(["bone:*", "display"]);
+    let all = json!(["camera", "light", "shadow", "gravity", "accessory:*"]);
+    let rows: Vec<Row> = vec![
+        (
+            "ctl:421",
+            Place::Model(0, 200),
+            Box::new(paste("ctl:421", 100, 400)),
+            json!({ "tracks": m1, "from": 100, "to": 400 }),
+        ),
+        (
+            "key:Ctrl+V",
+            Place::Scene(130),
+            Box::new(|rig| {
+                mark_all(rig, 150, 400);
+                rig.run("key:Ctrl+C").unwrap();
+                rig.run("key:Ctrl+V").unwrap();
+            }),
+            json!({ "tracks": all, "from": 150, "to": 400 }),
+        ),
+        (
+            "ctl:421 on another model",
+            Place::Model(0, 30),
+            Box::new(|rig| {
+                mark_all(rig, 0, 599);
+                rig.run("ctl:420").unwrap();
+                let slot = rig.editor.doc.pmm.models[2].slot;
+                rig.editor.apply(Command::SelectModel(slot)).unwrap();
+                rig.run("ctl:421").unwrap();
+            }),
+            json!({ "tracks": m1, "to_model": "m3" }),
+        ),
+        (
+            "ctl:422",
+            Place::Model(0, 700),
+            Box::new(|rig| {
+                let bones: Vec<_> = every(&rig.editor.doc)
+                    .into_iter()
+                    .filter(|t| matches!(t, Track::Bone(_)))
+                    .collect();
+                mark(rig, &bones, 0, 599);
+                rig.run("ctl:420").unwrap();
+                rig.run("ctl:422").unwrap();
+            }),
+            json!({ "tracks": ["bone:*"], "mirror": true }),
+        ),
+        (
+            "menu:250",
+            Place::Model(0, 50),
+            Box::new(|rig| {
+                mark(rig, &[Track::Bone(5), Track::Bone(6)], 0, 599);
+                rig.run("ctl:420").unwrap();
+                rig.editor.apply(Command::SelectBones(vec![4])).unwrap();
+                rig.run("menu:250").unwrap();
+                rig.with(edit::submit).unwrap();
+                rig.editor.apply(Command::SelectBones(vec![])).unwrap();
+                rig.editor.doc.pmm.models[0].selection.selected_bone = 1;
+            }),
+            json!({ "tracks": ["bone:#5", "bone:#6"], "onto": "bone:#4" }),
+        ),
+        (
+            "key:F",
+            Place::Scene(300),
+            Box::new(|rig| {
+                let accessory = |slot| Track::Global(GlobalTrack::Accessory(slot));
+                mark(rig, &[accessory(0)], 0, 200);
+                rig.run("ctl:420").unwrap();
+                rig.editor.apply(Command::SelectAccessory(1)).unwrap();
+                rig.run("key:F").unwrap();
+                rig.with(edit::submit).unwrap();
+            }),
+            json!({ "tracks": ["accessory:a1"], "onto": "accessory:a2" }),
+        ),
+    ];
+    let mut faults = Vec::new();
+    for person in PERSONS {
+        for (row, place, window, args) in &rows {
+            let (mut rig, mut session) = twins_after(&path, person, |e| stand(e, *place));
+            window(&mut rig);
+            // The paste of the window leaves the last frame of the scene behind the keys of a model.
+            let p = &mut rig.editor.doc.pmm;
+            let last = p
+                .models
+                .iter()
+                .map(|m| m.selection.max_frame as i32)
+                .max()
+                .unwrap();
+            let registered = &mut p.timeline.last_registered_frame;
+            *registered = (*registered).max(last);
+            let (Place::Model(_, frame) | Place::Scene(frame)) = *place;
+            let mut op = json!({ "op": "keys.copy", "to_frame": frame, "select": {} });
+            for (name, value) in args.as_object().unwrap() {
+                let at = ["tracks", "from", "to"].contains(&name.as_str());
+                let object = if at { &mut op["select"] } else { &mut op };
+                object[name] = value.clone();
+            }
+            if matches!(place, Place::Model(..)) {
+                op["model"] = "m1".into();
+            }
+            done(&mut session, Verb::Edit, op.clone());
+            if let Some(differs) = difference(&mut rig, &session) {
+                faults.push(format!("{row} {op} {person:?}: {differs:?}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The register buttons, with values on the screen that no key has.
+#[test]
+fn a_registration_is_that_of_the_window() {
+    let (_files, path) = with_keys();
+    fn first(e: &mut Editor) {
+        stand(e, Place::Model(0, 100));
+        for command in [
+            Command::SelectBones(vec![1]),
+            Command::SetBonePose {
+                bone: 1,
+                translation: [7.0, 8.0, 9.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+            Command::SetIkEnabled { chain: 0, on: true },
+            // One with a body, which is where the last pass left it.
+            Command::SelectBones(vec![1, 5]),
+        ] {
+            e.apply(command).unwrap();
+        }
+        e.pump(0).unwrap();
+    }
+    fn second(e: &mut Editor) {
+        stand(e, Place::Model(1, 100));
+        for (lane, morph, value) in [(1, 0, 0.5), (2, 2, 0.75)] {
+            let select = Command::SelectMorphLane { lane, morph };
+            e.apply(select).unwrap();
+            e.apply(Command::SetMorph { morph, value }).unwrap();
+        }
+    }
+    fn lights(e: &mut Editor) {
+        stand(e, Place::Scene(300));
+        let camera = e.doc.camera_controls();
+        for command in [
+            Command::SelectAccessory(1),
+            Command::SetCamera {
+                position: [1.0, 2.0, 3.0],
+                rotation: camera.rotation,
+                distance: -12.0,
+                fov: 40.0,
+                perspective: false,
+            },
+            Command::SetLight {
+                color: [0.25; 3],
+                direction: [0.0, -1.0, 0.0],
+            },
+            Command::SetSelfShadow {
+                mode: 2,
+                distance: 0.05,
+            },
+            Command::SetGravity {
+                acceleration: 5.0,
+                noise: 3,
+                direction: [1.0, 0.0, 0.0],
+                noise_enabled: true,
+            },
+        ] {
+            e.apply(command).unwrap();
+        }
+    }
+    type Window = fn(&mut Rig, &str);
+    let press: Window = |rig, row| rig.run(row).unwrap();
+    type Row<'a> = (&'a str, fn(&mut Editor), Window, Value);
+    let rows: Vec<Row> = vec![
+        ("ctl:500", first, press, json!(["bone:#1", "bone:#5"])),
+        (
+            "key:Enter@model-mode",
+            first,
+            press,
+            json!(["bone:#1", "bone:#5"]),
+        ),
+        ("ctl:438", first, press, json!(["display"])),
+        ("menu:229", second, press, json!(["morph:*"])),
+        ("key:H", second, press, json!(["morph:*"])),
+        ("ctl:524", second, press, json!(["morph:@eye"])),
+        ("ctl:527", second, press, json!(["morph:#2"])),
+        ("ctl:452", lights, press, json!(["camera"])),
+        ("ctl:468", lights, press, json!(["light"])),
+        ("ctl:565", lights, press, json!(["shadow"])),
+        ("ctl:487", lights, press, json!(["accessory:a2"])),
+        (
+            "menu:266",
+            lights,
+            |rig, row| {
+                rig.run(row).unwrap();
+                rig.with(mds_app::ui::dialog::register_gravity);
+                rig.cancel();
+            },
+            json!(["gravity"]),
+        ),
+        (
+            "key:Enter@camera-mode",
+            lights,
+            |rig, row| {
+                rig.with(|c| {
+                    timeline::update(c, |p| {
+                        p.global_rows = [true, true, false, true];
+                        p.accessory_rows = vec![0];
+                    });
+                });
+                rig.run(row).unwrap();
+            },
+            json!(["camera", "light", "gravity", "accessory:a1"]),
+        ),
+        (
+            "mouse:timeline-name-rect-click",
+            first,
+            |rig, _| plus(rig, RowKind::Display),
+            json!(["display"]),
+        ),
+        (
+            "mouse:timeline-name-rect-click",
+            second,
+            |rig, _| plus(rig, RowKind::Morph(1)),
+            json!(["morph:#1"]),
+        ),
+        (
+            "mouse:timeline-name-rect-click",
+            lights,
+            |rig, _| plus(rig, RowKind::Global(GlobalTrack::SelfShadow)),
+            json!(["shadow"]),
+        ),
+    ];
+    let mut faults = Vec::new();
+    for person in PERSONS {
+        for (row, there, window, tracks) in &rows {
+            let (mut rig, mut session) = twins_after(&path, person, there);
+            window(&mut rig, row);
+            let mut op = json!({ "op": "keys.register", "tracks": tracks });
+            let slot = rig.editor.doc.pmm.selected_model_slot;
+            let models = &rig.editor.doc.pmm.models;
+            if rig.editor.doc.pmm.settings.options[0] == 0 {
+                let i = models.iter().position(|m| m.slot == slot).unwrap();
+                op["model"] = format!("m{}", i + 1).into();
+            }
+            if person.contains(&"ctl:530") {
+                // Without the check box, a camera key keeps the curve that is there.
+                let camera = rig.editor.doc.pmm.settings.options[0] != 0;
+                op["curve"] = if camera { "keep" } else { "linear" }.into();
+                op["physics"] = false.into();
+            }
+            done(&mut session, Verb::Edit, op.clone());
+            if let Some(differs) = difference(&mut rig, &session) {
+                faults.push(format!("{row} {op} {person:?}: {differs:?}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[test]
+fn the_check_boxes_for_keys_are_those_of_the_window() {
+    let (_files, path) = with_keys();
+    for person in PERSONS {
+        for (row, name) in [
+            ("ctl:499", "physics"),
+            ("ctl:530", "auto_interpolation"),
+            ("key:]", "auto_interpolation"),
+        ] {
+            let (mut rig, mut session) = twins(&path, person);
+            // The window toggles.
+            let on = !person.contains(&if row == "key:]" { "ctl:530" } else { row });
+            rig.run(row).unwrap();
+            let mut op = json!({ "op": "keys.options" });
+            op[name] = (!on).into();
+            done(&mut session, Verb::Edit, op);
+            same(&mut rig, &session, &format!("{row} {person:?}"));
+        }
+    }
+}
+
+/// Many keys in one edit against the same ones by the register buttons, a frame at a time.
+#[test]
+fn keys_in_one_edit_are_those_registered_one_after_the_other() {
+    let (_files, path) = with_keys();
+    let turned = |degrees: f64| {
+        let half = degrees.to_radians() / 2.0;
+        [0.0, half.sin() as f32, 0.0, half.cos() as f32]
+    };
+    // Some of the frames have a key, and the last ones are after all of them.
+    let frames: Vec<u32> = (0..60).map(|i| i * 25 + i % 3).collect();
+    for person in PERSONS {
+        let auto = !person.contains(&"ctl:530");
+        let physics = !person.contains(&"ctl:499");
+        let (mut rig, mut session) = twins(&path, person);
+        let slots: Vec<_> = rig.editor.doc.pmm.models.iter().map(|m| m.slot).collect();
+        let curve = if auto { "auto" } else { "linear" };
+        let mut window = |command| rig.editor.apply(command).unwrap();
+        let mut ops: Vec<Value> = Vec::new();
+        let mut keys: Vec<(Value, Vec<Value>)> = Vec::new();
+        let mut key = |track: Value, value: Value| match keys.iter_mut().find(|k| k.0 == track) {
+            Some((_, of)) => of.push(value),
+            None => keys.push((track, vec![value])),
+        };
+        window(Command::SelectModel(slots[0]));
+        for bone in [1, 4] {
+            for &frame in &frames {
+                window(Command::SetFrame(frame));
+                let x = frame as f32 / 8.0;
+                let rotation = turned(f64::from(frame) / 10.0);
+                let translation = if bone == 1 { [x, 0.5, -x] } else { [0.0; 3] };
+                window(Command::SelectBones(vec![bone]));
+                window(Command::SetBonePose {
+                    bone,
+                    translation,
+                    rotation,
+                });
+                window(Command::RegisterBoneKeys);
+                let mut value = json!({ "frame": frame, "rotation_quat": rotation, "position": translation, "curve": curve });
+                if bone == 6 {
+                    value["physics"] = physics.into();
+                }
+                key(
+                    json!({ "model": "m1", "track": format!("bone:#{bone}") }),
+                    value,
+                );
+            }
+        }
+        for &frame in &frames {
+            window(Command::SetFrame(frame));
+            let on = frame % 2 == 0;
+            window(Command::SetIkEnabled { chain: 0, on });
+            window(Command::RegisterDisplayKey);
+            let ik = json!([{ "bone": "髪ＩＫ", "enabled": on }]);
+            let value = json!({ "frame": frame, "ik": ik });
+            key(json!({ "model": "m1", "track": "display" }), value);
+        }
+        window(Command::SelectModel(slots[1]));
+        for &frame in &frames {
+            window(Command::SetFrame(frame));
+            let value = (frame % 5) as f32 / 4.0;
+            window(Command::SetMorph { morph: 2, value });
+            window(Command::RegisterMorphKey(2));
+            let value = json!({ "frame": frame, "value": value });
+            key(json!({ "model": "m2", "track": "morph:#2" }), value);
+        }
+        window(Command::SelectCameraMode);
+        for &frame in &frames {
+            window(Command::SetFrame(frame));
+            let x = frame as f32 / 8.0;
+            window(Command::SetCameraParentModel(None));
+            window(Command::SetCamera {
+                position: [x, 2.0, -x],
+                rotation: [0.0; 3],
+                distance: -(20.0 + x),
+                fov: 40.0,
+                // Named after the field of the file, where 1 is without it.
+                perspective: false,
+            });
+            window(Command::SetLight {
+                color: [0.25; 3],
+                direction: [x, -1.0, 0.0],
+            });
+            window(Command::SetGravity {
+                acceleration: x,
+                noise: 3,
+                direction: [1.0, 0.0, 0.0],
+                noise_enabled: true,
+            });
+            let tracks = [
+                GlobalTrack::Camera,
+                GlobalTrack::Light,
+                GlobalTrack::Gravity,
+            ];
+            window(Command::RegisterGlobalKeys(tracks.to_vec()));
+            let camera = json!({ "frame": frame, "position": [x, 2, -x], "rotation_deg": [0, 0, 0],
+                "distance": 20.0 + x, "fov_deg": 40, "orthographic": false, "parent": null, "curve": "linear" });
+            key(json!({ "track": "camera" }), camera);
+            let light =
+                json!({ "frame": frame, "color": [0.25, 0.25, 0.25], "direction": [x, -1, 0] });
+            key(json!({ "track": "light" }), light);
+            let gravity = json!({ "frame": frame, "acceleration": x, "direction": [1, 0, 0], "noise": 3, "noise_enabled": true });
+            key(json!({ "track": "gravity" }), gravity);
+        }
+        for (track, of) in keys {
+            let mut op = json!({ "op": "keys.set", "keys": of });
+            for (name, value) in track.as_object().unwrap() {
+                op[name] = value.clone();
+            }
+            ops.push(op);
+        }
+        let answer = session.call(Verb::Edit, &json!({ "ops": ops }));
+        assert_eq!(answer["ok"], true, "{answer}");
+        let tracks = |editor: &Editor| {
+            let p = Pmm::read(&editor.doc.save().unwrap()).unwrap();
+            let mut text = format!("{:#?}", (&p.light, &p.gravity, &p.camera));
+            for m in &p.models {
+                let pools = (&m.bone_keys, &m.morph_keys, &m.display_keys);
+                text += &format!("{pools:#?}{}", m.selection.max_frame);
+            }
+            text.push_str(&p.timeline.last_registered_frame.to_string());
+            let mark = |line: &&str| !line.contains("allocated:") && !line.contains("selected:");
+            text.lines()
+                .filter(mark)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let (window, agent) = (tracks(&rig.editor), tracks(session.scene().unwrap().0));
+        let differ = window.iter().zip(&agent).enumerate();
+        let differ: Vec<_> = differ.filter(|(_, (a, b))| a != b).take(20).collect();
+        assert!(
+            differ.is_empty() && window.len() == agent.len(),
+            "{person:?}: {differ:#?}"
+        );
     }
 }

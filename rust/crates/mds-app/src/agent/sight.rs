@@ -113,6 +113,33 @@ impl<'a> Sight<'a> {
         Ok(differs(&now.translation, &key.translation) || turned(now.rotation, key.rotation))
     }
 
+    /// The same for the value of a morph.
+    pub fn is_morph_unregistered(&self, model: usize, i: usize) -> Result<bool, Fail> {
+        let keyed = self.keyed(model, self.frame())?;
+        let now = self.doc.pmm.models[model].morph_pose[i];
+        Ok(differs(&[now], &keyed.morph_values[i..=i]))
+    }
+
+    /// The same for what a display key holds: whether the model is shown, its IK and its outside
+    /// parents.
+    pub fn is_display_unregistered(&self, model: usize) -> Result<bool, Fail> {
+        let keyed = self.keyed(model, self.frame())?;
+        let now = &self.doc.pmm.models[model];
+        let on = |v: &[u8]| v.iter().map(|v| *v != 0).collect::<Vec<_>>();
+        // The bone of no parent means nothing.
+        let parent = |[model, bone]: [i32; 2]| (model != -1).then_some([model, bone]);
+        let links = now.selector_pose.iter().zip(&keyed.selectors);
+        let tied = links.map(|(now, key)| {
+            (
+                parent([now[2], now[3]]),
+                [key.linked_model, key.linked_bone],
+            )
+        });
+        Ok((now.selection.load_complete != 0) != (keyed.visible != 0)
+            || on(&now.ik_pose) != on(&keyed.ik_enabled)
+            || tied.into_iter().any(|(now, key)| now != parent(key)))
+    }
+
     /// The frame that the person looks at.
     pub fn frame(&self) -> u32 {
         self.doc.pmm.timeline.current_frame.max(0) as u32

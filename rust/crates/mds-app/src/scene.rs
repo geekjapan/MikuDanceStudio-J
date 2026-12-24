@@ -64,6 +64,14 @@ pub(crate) fn texture_lookup<T>(
     lookup(&legacy)
 }
 
+/// Whether the toon `name` of a PMD in `folder` is there.
+pub(crate) fn has_toon(folder: &Path, name: &str) -> bool {
+    let there = |n: &str| {
+        !n.is_empty() && path::resolve_path_ci(&folder.join(n.replace('\\', "/"))).is_some()
+    };
+    texture_lookup(name, true, |n| there(n).then_some(())).is_some()
+}
+
 #[test]
 fn pmd_ansi_lookup_preserves_the_original_name_first() {
     let mut attempts = Vec::new();

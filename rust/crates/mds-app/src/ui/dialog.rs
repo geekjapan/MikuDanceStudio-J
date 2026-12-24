@@ -50,12 +50,11 @@ use super::camera_panel::{atof, atol, euler_degrees, in_camera_mode, window_text
 use super::viewport::{self, RecordTarget};
 use super::{bone_panel, help, model_panel, timeline, Ctx};
 use crate::actions::{self, Action};
-use crate::edit::bone::typed;
+use crate::edit::{bodies, bone::typed};
 pub use crate::record::{AviFormat, AviSettings};
 use egui::{Align2, Context, Id, Key};
 use mds_doc::{Command, EnglishName, GlobalTrack, ModelFile, OutsideParent};
 use mds_formats::pmd::{Joint, Rigid};
-use mds_formats::text::{decode_sjis, FixedSjis};
 
 /// How a dialog's action may be opened.
 #[derive(Clone, Copy)]
@@ -2564,14 +2563,7 @@ fn ok_toon(ctx: &mut Ctx, f: &Form) -> Result<(), String> {
     for (i, typed) in f.t.iter().enumerate() {
         let name = window_text(typed, 256).to_string();
         let default = format!("toon{:02}.bmp", i + 1);
-        let exists = |file: &str| {
-            !file.is_empty()
-                && mds_formats::path::resolve_path_ci(&folder.join(file.replace('\\', "/")))
-                    .is_some()
-        };
-        if name == default
-            || crate::scene::texture_lookup(&name, true, |n| exists(n).then_some(())).is_some()
-        {
+        if name == default || crate::scene::has_toon(&folder, &name) {
             names.push(name);
         } else {
             names.push(old[i].clone());
@@ -2633,7 +2625,7 @@ struct Phys {
     copied: (Option<Rigid>, Option<Joint>),
 }
 
-type Scratch = (Vec<Rigid>, Vec<Joint>);
+type Scratch = bodies::Records;
 
 fn scratch<'a>(ctx: &'a mut Ctx<'_>) -> Result<&'a mut Scratch, String> {
     ctx.editor
@@ -2786,43 +2778,12 @@ fn read_y_limit(text: &mut String, size: usize, en: bool) -> (f32, Option<&'stat
     (value / 180.0 * PI_SHORT, message)
 }
 
-/// A name box into a `FixedSjis`: `sprintf_s` / `strcpy_s` of the typed text, cut to the buffer
-/// (the rest of the buffer keeps its bytes). The ANSI edit box holds the text in Shift-JIS (cp932);
-/// a character it has no code for reads back as `?`.
-fn set_name<const N: usize>(name: &mut FixedSjis<N>, typed: &str) -> Result<(), String> {
-    let typed = window_text(typed, 100);
-    if name.text == typed {
-        return Ok(());
-    }
-    let sjis = shift_jis(typed);
-    let bytes = &sjis[..sjis.len().min(N - 1)];
-    name.raw[..bytes.len()].copy_from_slice(bytes);
-    name.raw[bytes.len()] = 0;
-    name.text = decode_sjis(&name.raw);
-    Ok(())
-}
-
-/// `text` in Shift-JIS, `?` for a character cp932 has no code for (`WideCharToMultiByte`'s
-/// default character).
-fn shift_jis(text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    for c in text.chars() {
-        let mut buf = [0; 4];
-        let (bytes, _, unmapped) = encoding_rs::SHIFT_JIS.encode(c.encode_utf8(&mut buf));
-        match unmapped {
-            true => out.push(b'?'),
-            false => out.extend_from_slice(&bytes),
-        }
-    }
-    out
-}
-
 /// One body box read into the record, as `CollectBodyEdits` (all of them, in order) and the
 /// edit subclass on Enter (`enter`: the mass is clamped too) do.
 fn read_body_box(r: &mut Rigid, f: &mut Form, i: usize, enter: bool) -> Result<(), String> {
     let a = |base: usize| i - base;
     match i {
-        B_NAME => return set_name(&mut r.name, &f.t[i].clone()),
+        B_NAME => bodies::set_name(&mut r.name, window_text(&f.t[i], 100)),
         i if (B_SIZE..B_POS).contains(&i) => r.size[a(B_SIZE)] = read_clamped(&mut f.t[i]),
         i if (B_POS..B_ROT).contains(&i) => r.position[a(B_POS)] = read_float(&f.t[i]),
         i if (B_ROT..B_MASS).contains(&i) => r.rotation[a(B_ROT)] = read_degrees(&f.t[i]),
@@ -2874,7 +2835,7 @@ fn read_joint_box(
         notes.extend(note);
     };
     match i {
-        J_NAME => return set_name(&mut j.name, &f.t[i].clone()),
+        J_NAME => bodies::set_name(&mut j.name, window_text(&f.t[i], 100)),
         i if (J_POS..J_ROT).contains(&i) => j.position[a(J_POS)] = read_float(&f.t[i]),
         i if (J_ROT..J_LIN_UP).contains(&i) => j.rotation[a(J_ROT)] = read_degrees(&f.t[i]),
         i if (J_LIN_UP..J_LIN_LO).contains(&i) => {
@@ -3008,49 +2969,6 @@ fn body_name(r: &Rigid) -> String {
     r.name.text.clone()
 }
 
-/// The new body of `AddRigidBody`: a sphere of size 2 and mass 1 that follows bone 0, in no group
-/// (`mask` is the PMD no-collapse mask, so all bits set).
-fn new_body(n: usize) -> Rigid {
-    let mut raw = [0u8; 20];
-    let text = format!("BODY_{n}");
-    raw[..text.len()].copy_from_slice(text.as_bytes());
-    Rigid {
-        name: FixedSjis { raw, text },
-        bone: 0,
-        group: 0,
-        mask: 0xFFFF,
-        shape: 0,
-        size: [2.0; 3],
-        position: [0.0; 3],
-        rotation: [0.0; 3],
-        mass: 1.0,
-        linear_damping: 0.5,
-        angular_damping: 0.5,
-        restitution: 0.0,
-        friction: 0.5,
-        mode: 0,
-    }
-}
-
-fn new_joint(n: usize) -> Joint {
-    let mut raw = [0u8; 20];
-    let text = format!("JOINT_{n}");
-    raw[..text.len()].copy_from_slice(text.as_bytes());
-    Joint {
-        name: FixedSjis { raw, text },
-        rigid_a: 0,
-        rigid_b: 0,
-        position: [0.0; 3],
-        rotation: [0.0; 3],
-        translation_min: [0.0; 3],
-        translation_max: [0.0; 3],
-        rotation_min: [0.0; 3],
-        rotation_max: [0.0; 3],
-        spring_translation: [0.0; 3],
-        spring_rotation: [0.0; 3],
-    }
-}
-
 /// The body list of the combos and the bodies a joint can name.
 fn physics_names(ctx: &mut Ctx) -> (Vec<String>, Vec<String>) {
     scratch(ctx).map_or_else(
@@ -3086,7 +3004,7 @@ fn physics_click(ctx: &mut Ctx, f: &mut Form, id: u32) -> Result<(), String> {
         685 => {
             physics_collect_body(ctx, f)?;
             let rigids = &mut scratch(ctx)?.0;
-            rigids.push(new_body(rigids.len()));
+            rigids.push(bodies::new_body(rigids.len()));
             f.ph.body = Some(rigids.len() - 1);
             let r = rigids.last().unwrap().clone();
             show_body(f, &r);
@@ -3102,38 +3020,22 @@ fn physics_click(ctx: &mut Ctx, f: &mut Form, id: u32) -> Result<(), String> {
                 )
                 .into());
             }
-            joints.push(new_joint(joints.len()));
+            joints.push(bodies::new_joint(joints.len()));
             f.ph.joint = Some(joints.len() - 1);
             let j = joints.last().unwrap().clone();
             show_joint(f, &j);
         }
         706 => {
             let edit = &mut ctx.editor.doc.edit;
-            let (rigids, joints) = edit
+            let records = edit
                 .physics_scratch
                 .as_mut()
                 .ok_or("the physics model dialog is closed")?;
-            let Some(b) = selected_body.filter(|&b| b < rigids.len()) else {
+            let Some(b) = selected_body.filter(|&b| b < records.0.len()) else {
                 return Ok(());
             };
-            let [body_ids, joint_ids] = edit
-                .physics_sources
-                .get_or_insert_with(|| [(0..rigids.len()).collect(), (0..joints.len()).collect()]);
-            if b < body_ids.len() {
-                body_ids.remove(b);
-            }
-            rigids.remove(b);
-            // Keep the PMX-only metadata on the surviving rows. Newly added
-            // records are appended and have no corresponding source row.
-            let keep = |j: &Joint| j.rigid_a as usize != b && j.rigid_b as usize != b;
-            let mut rows = joints.iter();
-            joint_ids.retain(|_| rows.next().is_some_and(keep));
-            joints.retain(keep);
-            for j in joints.iter_mut() {
-                for r in [&mut j.rigid_a, &mut j.rigid_b] {
-                    *r -= u32::from(*r as usize > b);
-                }
-            }
+            bodies::remove_body(records, &mut edit.physics_sources, b);
+            let (rigids, joints) = records;
             f.ph.body = (!rigids.is_empty()).then_some(0);
             f.ph.joint = (!joints.is_empty()).then_some(0);
             let (r, j) = (rigids.first().cloned(), joints.first().cloned());
@@ -3148,20 +3050,15 @@ fn physics_click(ctx: &mut Ctx, f: &mut Form, id: u32) -> Result<(), String> {
         }
         737 => {
             let edit = &mut ctx.editor.doc.edit;
-            let (rigids, joints) = edit
+            let records = edit
                 .physics_scratch
                 .as_mut()
                 .ok_or("the physics model dialog is closed")?;
-            let Some(s) = f.ph.joint.filter(|&s| s < joints.len()) else {
+            let Some(s) = f.ph.joint.filter(|&s| s < records.1.len()) else {
                 return Ok(());
             };
-            let [_, joint_ids] = edit
-                .physics_sources
-                .get_or_insert_with(|| [(0..rigids.len()).collect(), (0..joints.len()).collect()]);
-            if s < joint_ids.len() {
-                joint_ids.remove(s);
-            }
-            joints.remove(s);
+            bodies::remove_joint(records, &mut edit.physics_sources, s);
+            let joints = &records.1;
             f.ph.joint = (!joints.is_empty()).then_some(0);
             let j = joints.first().cloned();
             match j {
@@ -3174,15 +3071,11 @@ fn physics_click(ctx: &mut Ctx, f: &mut Form, id: u32) -> Result<(), String> {
             f.ph.copied.0 = f.ph.body.and_then(|b| scratch(ctx).ok()?.0.get(b).cloned());
         }
         725 => {
-            // The restitution, friction, name and group stay.
             let (Some(src), Some(b)) = (f.ph.copied.0.clone(), f.ph.body) else {
                 return Ok(());
             };
             let r = scratch(ctx)?.0.get_mut(b).ok_or("no such rigid body")?;
-            (r.bone, r.mode, r.mass) = (src.bone, src.mode, src.mass);
-            (r.linear_damping, r.angular_damping) = (src.linear_damping, src.angular_damping);
-            (r.position, r.rotation, r.size, r.shape) =
-                (src.position, src.rotation, src.size, src.shape);
+            bodies::copy_body(r, &src);
             let r = r.clone();
             show_body(f, &r);
         }
@@ -3197,12 +3090,7 @@ fn physics_click(ctx: &mut Ctx, f: &mut Form, id: u32) -> Result<(), String> {
                 return Ok(());
             };
             let j = scratch(ctx)?.1.get_mut(s).ok_or("no such joint")?;
-            (j.rigid_a, j.rigid_b, j.position, j.rotation) =
-                (src.rigid_a, src.rigid_b, src.position, src.rotation);
-            (j.translation_min, j.translation_max) = (src.translation_min, src.translation_max);
-            (j.rotation_min, j.rotation_max) = (src.rotation_min, src.rotation_max);
-            (j.spring_translation, j.spring_rotation) =
-                (src.spring_translation, src.spring_rotation);
+            bodies::copy_joint(j, &src);
             let j = j.clone();
             show_joint(f, &j);
         }

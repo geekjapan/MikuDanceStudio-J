@@ -1,6 +1,7 @@
 //! The numbers of the document as JSON, with the units and signs of the panels.
 
 use crate::edit::bodies::PI_SHORT;
+use crate::edit::shadow;
 use crate::ui::camera_panel::{euler_degrees, PI_READOUT};
 use mds_math::Quat;
 use serde_json::{json, Value};
@@ -164,7 +165,7 @@ pub fn unit(q: [f32; 4]) -> Option<[f32; 4]> {
 pub fn shadow_distance(range: f32, now: f32) -> f32 {
     match is_shown(&shadow_range(now), range) {
         true => now,
-        false => ((10000.0 - typed(range)) / 100000.0) as f32,
+        false => shadow::distance(typed(range)),
     }
 }
 

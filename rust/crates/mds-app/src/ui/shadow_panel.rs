@@ -11,6 +11,7 @@
 use super::camera_panel::{atof, camera_mode_only, edit_box, in_camera_mode, toggle, window_text};
 use super::{button, Ctx};
 use crate::actions::Action;
+use crate::edit::shadow;
 use mds_doc::{Command, GlobalTrack};
 use mds_render::ShadowMapSize;
 
@@ -87,7 +88,7 @@ pub fn set_slider(ctx: &mut Ctx, position: i32) -> Result<(), String> {
 pub fn set_range(ctx: &mut Ctx, value: f64) -> Result<(), String> {
     camera_mode_only(ctx)?;
     let mode = mode(ctx);
-    let distance = ((10000.0 - value) / 100000.0) as f32;
+    let distance = shadow::distance(value);
     ctx.editor.apply(Command::SetSelfShadow { mode, distance })
 }
 

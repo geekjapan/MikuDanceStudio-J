@@ -35,13 +35,13 @@ mod information;
 use super::{button, Ctx};
 use crate::actions::Action;
 use crate::edit::bone::{self, Pose};
+use crate::edit::camera::slide;
 use crate::editor::Editor;
 use crate::navigation::{self, KeyState, Modifiers, ViewButton, WHEEL_DELTA};
 use egui::{Color32, Event, MouseWheelUnit, PointerButton, Rect, Sense, Stroke, Vec2};
 use mds_doc::navigation::DragButton;
 use mds_doc::CameraControls as Camera;
 use mds_doc::{Command, PhysicsField};
-use mds_math::Mat4;
 use mds_pose::model::{flag, kind};
 use mds_render::View;
 
@@ -649,18 +649,9 @@ fn tool_scale(p: &Pointer, scales: [f32; 3]) -> f32 {
 /// along a world axis (`global`, or with a camera parent) or along the camera's own axis.
 pub fn camera_move(camera: &mut Camera, axis: usize, p: &Pointer, global: bool) {
     let step = (p.cur[1] - p.prev[1]) as f32 * tool_scale(p, [0.5, 0.005, 0.05]);
-    if global {
-        camera.target[axis] += step;
-        return;
-    }
-    let [pitch, yaw, roll] = camera.rotation;
-    let r = Mat4::multiply(&Mat4::rotation_z(-roll), &Mat4::rotation_x(-pitch));
-    let r = Mat4::multiply(&r, &Mat4::rotation_y(-yaw)).0;
-    let mut local = [0.0; 3];
-    local[axis] = step;
-    for j in 0..3 {
-        camera.target[j] += local[0] * r[j] + local[1] * r[4 + j] + local[2] * r[8 + j] + r[12 + j];
-    }
+    let mut way = [0.0; 3];
+    way[axis] = step;
+    slide(camera, way, global);
 }
 
 /// Modes 16..18 on the camera, `ModeAngleAdjust` (`frame_modes.cpp:651`): pitch, yaw or roll.

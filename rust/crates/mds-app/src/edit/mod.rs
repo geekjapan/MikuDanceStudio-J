@@ -2,5 +2,7 @@
 
 pub(crate) mod bodies;
 pub(crate) mod bone;
+pub(crate) mod camera;
 pub(crate) mod load;
 pub(crate) mod mocap;
+pub(crate) mod shadow;

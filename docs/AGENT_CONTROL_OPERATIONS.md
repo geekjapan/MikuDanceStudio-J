@@ -41,7 +41,7 @@
 - 再生中の場面は描かない。`render` は `PLAYING`、`edit` の試写は `preview_error` が `PLAYING` になる。
 - 描き終わるまで 20 秒を超えそうなら、描き始めてから仕事に切り替え、`{ok, base, job, state:"running", total, warnings}` を返す。絵は `job` の `result` と画像で受け取り、時間がかからなかったときと同じ絵になる。`total` は進めるパスの数。最初の 1 枚と、効果をコンパイルした絵の時間は数えない。`settled`、`none`、`preroll` で別々に計算するフレームでも、2 枚目からは効果の読込みも描く時間も数える。コンパイルの結果は、同じ内容なら次の呼出しでも使い回す。`edit` の試写だけは仕事にせず、10 秒を超えそうなら `preroll` に切り替え、それでも 20 秒を超えそうなら `LIMIT` で断る。
 - `export` の応答は `{ok, applied, base, results:[…]}`。全操作の出力先を、中身を作る前に調べる。絵を作る操作が前にあっても、後の操作の `OVERWRITE_DENIED` はすぐ返る。全部作り終えてから書き始める。その前に取り消すと、今の操作が終わった所で、何も書かずに止まる。置き換えたファイルがあれば、その結果に前の内容の場所 `backups:[str]` が付く。書き始めた後に 1 つが失敗するか異常終了すると `ok:false` と `errors` に、書き終えた分の `results` と `applied:true` を添える。CLI で仕事が失敗したときも同じで、その操作の結果は `{job, state:"failed", done, total}` だけになり、ほかに書き終えた操作がなければ `applied:false` になる。
-- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。`render.size` の `TOO_LARGE` は、書出しの上限の 8,192 px を超えたこと。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。絵に出ない設定は、`VIEW_ONLY`（モデルモードのカメラの現在値は視点だけを動かす）、`NOT_DRAWN`（キーに入れないアクセサリの値）、`NO_GROUND_SHADOW`（照明の Y が 0 以上）、`NO_SHADOW`（mode1 で range が 0）、`ORDER_NOT_SHOWN`（エフェクトなしの `before_models`）で知らせる。`PARENT_NOT_LISTED` は、画面の一覧に出ない種類のボーンをカメラの親にしたこと。- キーの操作の警告は、`CURRENT_NOT_TRACK`（登録した場面の値が、系列に従っていない視点やほかのフレームの値かもしれない）、`NOT_MOVABLE`（画面では移動できないボーンに 0 以外の position を入れた）、`OUT_OF_SLIDER`（表情に 0〜1 の外の値を入れた）。`tracks` と `skipped` が 20 件を超えると `TRUNCATED` で全部の件数を返す。どれも書込みは済んでいる。
+- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。`render.size` の `TOO_LARGE` は、書出しの上限の 8,192 px を超えたこと。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。絵に出ない設定は、`VIEW_ONLY`（モデルモードのカメラの現在値は視点だけを動かす）、`NOT_DRAWN`（キーに入れないアクセサリの値）、`NO_GROUND_SHADOW`（照明の Y が 0 以上）、`NO_SHADOW`（mode1 で range が 0）、`ORDER_NOT_SHOWN`（エフェクトなしの `before_models`）で知らせる。`PARENT_NOT_LISTED` は、画面の一覧に出ない種類のボーンをカメラの親にしたこと。- キーの操作の警告は、`CURRENT_NOT_TRACK`（登録した場面の値が、系列に従っていない視点やほかのフレームの値かもしれない）、`NOT_MOVABLE`（画面では移動できないボーンに 0 以外の position を入れた）、`OUT_OF_SLIDER`（表情に 0〜1 の外の値を入れた）、`HEAD_STAYS`（後ろのキーだけがずれ、動かないフレーム 0 のキーから次のキーまでの補間が変わった）。`history.redo` の警告は `UNREGISTERED_LOST`（未登録の値が消えた）。`tracks` と `skipped` が 20 件を超えると `TRUNCATED` で全部の件数を返す。どれも書込みは済んでいる。
 - 絵の警告は、`UNREGISTERED`（現在フレームに未登録の値がある。キーの値で描く照明、アクセサリ、セルフ影は、写っていないものの名前を挙げる）、`FRAME_BEFORE`（フレーム 15,363 から先で、照明、アクセサリ、セルフ影が 1 つ前のフレームの値になった。録画も同じ絵になる）、`SHRUNK`（250,000 バイトに収まるよう縮めた。`size` と `tile` は縮めた後の値）、`TRUNCATED`（`located` を途中で切った）、`PREROLL`（直前の 300 フレームだけ進めた）、`FRAMES_SKIPPED`（前の絵を使う効果のために途中を描くことを省いた）、`NO_EFFECTS`（この環境では効果を使えず、なしで描いた）、`EFFECT`（効果が出した警告か、効果を読めなかった理由。読めなければ、その効果なしで描く）。`PREROLL`、`FRAMES_SKIPPED`、`NO_EFFECTS` は試写だけで、`render` と `image.save` は省かず、効果を使えなければ `NO_EFFECTS` のエラーにする。
 - 姿勢とモーフの操作の警告は、`PHYSICS_WINS`（物理で動くボーンなので、画面では渡した値のとおりにならない）、`DEPENDS_ON_PHYSICS`（物理で動くボーンの姿勢を計算に使ったので、物理を動かすと画面の位置がずれることがある）、`ROOT_PARENT_LEFT_OUT`（親のないボーンの外部親を外すと、root の外部親に付いて位置がずれる）、`NOT_MOVABLE`、`OUT_OF_SLIDER`、`TRUNCATED`。
 - モデルと物理の操作の警告は、`FACES_WHOLE`（`model.save` が、画面の保存と違って面の番号を正しく書いた）、`MISSING_TEXTURES`（書いた場所の隣にテクスチャがない）、`MODEL_OUT_OF_SIGHT`（書いた PMD が読取り範囲の外で、この起動では開き直せない）、`TEXTURES_UNCHECKED`（書いた場所が読取り範囲の外で、テクスチャがあるかを確かめられない）、`NOT_EFFECTIVE`（描画順は場面に入るが、絵はまだ変わらない）、`TRACE_WITH_PMX`（PMD 用の `trace` を、PMX もある場面で選んだ）、`GRAVITY_KEYS_IDLE`（重力のキーは再生と録画に使われない）、`OUT_OF_SLIDER`（エッジの太さが 0〜2 の外）、`TRUNCATED`。
@@ -227,7 +227,7 @@ history.redo(model?:Model, steps?:int[1..30]=1)
 → {changed:bool, redone:int, frame:Frame, can_undo:bool, can_redo:bool}
 ```
 
-注記: Command::Redo。GUI の Ctrl+X はカットではなくやり直し。戻した後に別の編集をすると、やり直しは消える。選択して動かしたボーンを残したままのフレーム移動でも消える。
+注記: Command::Redo。GUI の Ctrl+X はカットではなくやり直し。戻した後に別の編集をすると、やり直しは消える。選択して動かしたボーンを残したままのフレーム移動でも消える。 キーのやり直しは、画面と同じくモデルをキーの値に戻す。そのとき未登録の値が消えれば UNREGISTERED_LOST を警告する。history.restore で戻せる。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -242,7 +242,7 @@ history.restore(revision:int)
 → {changed:bool, revision:int, restored:int, frame:Frame}
 ```
 
-注記: GUI に対応する行はない。edit 1 回が 1 単位で、最大 32 件かつ 256 MiB。戻すこと自体も履歴に積むので、戻す前の revision を指定すればやり直せる。edit が変えた値のどれかが、編集直後の内容と違っていれば CONFLICT で、何も戻さない。無関係な値への人の編集は残る。人がフレームを移すか登録して消えた画面上の値と、別のモデルに替わった番号は飛ばす。フレームを動かしたのが history.undo と history.redo だけなら、フレームも戻る。project.new と project.open より前へ戻すときは、入れ替えた後に人かほかの接続が少しでも変えていれば CONFLICT で、入れ替える前の人の編集は残る。入れ替えた後に、前の場面のファイルへ別の場面を保存していれば、戻った場面は未保存になる。人が窓から別の PMM を開くと、それより前へは戻せない。書き出したファイルと、物理の揺れの途中は戻らない。
+注記: GUI に対応する行はない。edit 1 回が 1 単位で、最大 32 件かつ 256 MiB。戻すこと自体も履歴に積むので、戻す前の revision を指定すればやり直せる。edit が変えた値のどれかが、編集直後の内容と違っていれば CONFLICT で、何も戻さない。無関係な値への人の編集は残る。編集で外れたキーの選択の印も戻る。編集の後に人が印を変えていれば、印は今のまま。人がフレームを移すか登録して消えた画面上の値と、別のモデルに替わった番号は飛ばす。フレームを動かしたのが history.undo と history.redo だけなら、フレームも戻る。project.new と project.open より前へ戻すときは、入れ替えた後に人かほかの接続が少しでも変えていれば CONFLICT で、入れ替える前の人の編集は残る。入れ替えた後に、前の場面のファイルへ別の場面を保存していれば、戻った場面は未保存になる。人が窓から別の PMM を開くと、それより前へは戻せない。書き出したファイルと、物理の揺れの途中は戻らない。
 
 ### `history.list`
 
@@ -490,7 +490,7 @@ pose.get(source:edited|keyed|displayed, model?:Model, bones?:[Bone]|changed|all=
 → {model:Model, source:edited|keyed|displayed, frame:Frame, poses:[{bone:Bone, index:int, position:Vec3, rotation_deg:Vec3, rotation_quat:Quat, unregistered?:bool, world_position?:Vec3}], stale?:bool, total:int, next?:str}
 ```
 
-注記: edited=編集中の値、keyed=frame のキーから求めた値(frame 必須。状態は変えない: mds-scene/src/frame.rs:519)、displayed=IK、付与、物理を含む画面の姿勢。frame は keyed 以外では誤り。displayed は seek 直後に古いことがあり、その場合 stale:true(読取りのために物理を進めない)。world は displayed だけ。返した行を pose.set に戻すときは rotation_deg と rotation_quat の片方だけを残す。position は回転専用のボーンでも 0 とは限らない(編集も登録もでき、画面にも効く)。画面の数値欄は通常 edited だが、トレースモード(mode=trace)の剛体付きボーンでは物理の姿勢(mds-doc/src/lib.rs の selected_bone_readout)で、これは displayed に当たる
+注記: edited=編集中の値、keyed=frame のキーから求めた値(frame 必須。状態は変えない: mds-scene/src/frame.rs:519)、displayed=IK、付与、物理を含む画面の姿勢。frame は keyed 以外では誤り。displayed は seek 直後に古いことがあり、その場合 stale:true(読取りのために物理を進めない)。後の順番のモデルや物理後変形のボーンに付いたモデルも、開いた直後と編集の直後から付いた位置にある(画面はもう 1 回の更新で追い付く)。再生中と、先頭から進める描画と録画の途中では、画面と同じく 1 フレーム遅れて付いていく。world は displayed だけ。返した行を pose.set に戻すときは rotation_deg と rotation_quat の片方だけを残す。position は回転専用のボーンでも 0 とは限らない(編集も登録もでき、画面にも効く)。画面の数値欄は通常 edited だが、トレースモード(mode=trace)の剛体付きボーンでは物理の姿勢(mds-doc/src/lib.rs の selected_bone_readout)で、これは displayed に当たる
 
 ### `pose.set`
 
@@ -601,7 +601,7 @@ pose.load(path:ReadPath, model?:Model, frame?:Frame)
 → {matched:int, unmatched_bones:[str], file_model_name:str, keys?:KeyCount, unregistered?:[Bone]}
 ```
 
-注記: 同名のボーンすべてに当てる(mds-doc/src/pose_file.rs:26)。VPD にないボーンはそのまま。matched は VPD の行のうち、同名のボーンがあった数。捩れ軸固定のボーンの回転は軸へ投影される(同 :60)。ファイルのモデル名が違っても GUI は確認しない。画面がカメラモードでも読み込む(GUI は何もしない)。数でない値があれば UNSUPPORTED_FILE。剛体の付いたボーンは、VPD に書かれた値をそのままキーにする。GUI は物理の計算結果を登録するため、待ち時間で値が変わる。
+注記: 同名のボーンすべてに当てる(mds-doc/src/pose_file.rs:26)。VPD にないボーンはそのまま。matched は VPD の行のうち、同名のボーンがあった数。捩れ軸固定のボーンも、ファイルの回転をそのまま使う。画面は角度を縮める(同 :59)。ファイルのモデル名が違っても GUI は確認しない。画面がカメラモードでも読み込む(GUI は何もしない)。数でない値があれば UNSUPPORTED_FILE。剛体の付いたボーンは、VPD に書かれた値をそのままキーにする。GUI は物理の計算結果を登録するため、待ち時間で値が変わる。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -793,7 +793,7 @@ keys.delete(model?:Model, select:Select, curve?:Rebuild=auto)
 → KeyEdit + {reset:int}
 ```
 
-注記: reset は初期値に戻した先頭キーの数。初期値(rust/crates/mds-doc/src/global.rs:622-668、rust/crates/mds-edit/src/delete.rs:64-107): ボーンは位置 0・回転なし・物理 ON、表情 0、表示は表示・全 IK ON・親なし、カメラは position [0,10,0]・角度 0・距離 45・親なし・linear、照明は color [0.602,0.602,0.602]・direction [-0.5,-1,0.5]、影は mode1・range 8875、重力は 9.8・[0,-1,0]・noise 10・OFF、アクセサリは位置と角度 0・倍率 1・不透明度 1・表示・影なし・親なし。画面の削除は rust/crates/mds-doc/src/lib.rs:1890。罠: 照明・影・重力の先頭キー(frame 0)を本体の処理で消すと head.next=0 になり、選んでいない後続キーまで系列から外れて失われる(cut_head, rust/crates/mds-doc/src/global.rs:593-607, 632-647)。エージェント経路は先頭の値だけを初期値に戻し、後続を残す。リップ・目・まゆの全削除は tracks:["morph:@lip"] などで行う。画面のメニュー 226・228・231 は分類ではなく PMX の表情の種類を見ており、順に UV・ボーン・頂点の表情を消す(PMD では何もしない、rust/crates/mds-ops/src/lib.rs:85-95、rust/crates/mds-doc/src/bulk.rs:38-41)。@lip・@eye・@eyebrow は名前どおりの分類で消す。画面と同じ対象にするには @uv・@bone・@vertex を使う。画面側の処理は最後のキーを孤立させるが、こちらは残さない。last_registered_frame は本体では下がらない。カメラの先頭は視野角と投影が戻らない。
+注記: reset は初期値に戻した先頭キーの数。初期値(rust/crates/mds-doc/src/global.rs:622-668、rust/crates/mds-edit/src/delete.rs:64-107): ボーンは位置 0・回転なし・物理 ON、表情 0、表示は表示・全 IK ON・親なし、カメラは position [0,10,0]・角度 0・距離 45・親なし・linear、照明は color [0.602,0.602,0.602]・direction [-0.5,-1,0.5]、影は mode1・range 8875、重力は 9.8・[0,-1,0]・noise 10・OFF、アクセサリは位置と角度 0・倍率 1・不透明度 1・表示・影なし・親なし。画面の削除は rust/crates/mds-doc/src/lib.rs:1890。罠: 照明・影・重力の先頭キー(frame 0)を本体の処理で消すと head.next=0 になり、選んでいない後続キーまで系列から外れて失われる(cut_head, rust/crates/mds-doc/src/global.rs:593-607, 632-647)。エージェント経路は先頭の値だけを初期値に戻し、後続を残す。リップ・目・まゆの全削除は tracks:["morph:@lip"] などで行う。画面のメニュー 226・228・231 は分類ではなく PMX の表情の種類を見ており、順に UV・ボーン・頂点の表情を消す(PMD では何もしない、rust/crates/mds-ops/src/lib.rs:85-95、rust/crates/mds-doc/src/bulk.rs:38-41)。@lip・@eye・@eyebrow は名前どおりの分類で消す。画面と同じ対象にするには @uv・@bone・@vertex を使う。画面側の処理は最後のキーを孤立させるが、こちらは残さない。last_registered_frame は本体では下がらない。カメラの先頭は視野角と投影が戻らない。 先頭キーしかないボーンを消すとき、画面は番号 0 のボーンの先頭キーの曲線を直線に戻すが、こちらは変えない。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -811,7 +811,7 @@ keys.move(model?:Model, select:Select, by:int, fit?:error|clamp=error)
 → KeyEdit + {moved_by:{min:int,max:int}, fixed:int}
 ```
 
-注記: 選んでいない隣のキーは追い越せない。error は何も動かさず CONFLICTING_KEYS を返し、動かせる最大量を candidates に入れる。clamp は画面と同じく隣の手前で止め、実際の移動量を返す(rust/crates/mds-doc/src/timeline.rs:42-78)。frame 0 の先頭キーは動かず、その数を fixed に返す。選んだキーどうしは一緒に動くので互いに邪魔しない。by=0 は changed:false(本体は 0 でも取消履歴と未保存印を付ける)。最後のキーが Frame の範囲を超えれば BAD_ARGS(clamp でも止まる相手がいない)。フレーム 0 へは先頭キーに当たるので CONFLICTING_KEYS。ある時点から後ろを全部ずらすには {tracks:[…], from:N} を渡す。
+注記: 選んでいない隣のキーは追い越せない。error は何も動かさず CONFLICTING_KEYS を返し、動かせる最大量を candidates に入れる。clamp は画面と同じく隣の手前で止め、実際の移動量を返す(rust/crates/mds-doc/src/timeline.rs:42-78)。frame 0 の先頭キーは動かず、その数を fixed に返す。先頭キーも選び、次のキーとの間で値が変わる系列があれば HEAD_STAYS を警告する。元の動きのまま後ろへずらすには、続けて keys.copy で {tracks:[…], frames:[0]} を to_frame=(動いた量) に写す。動いた量は、フレーム 0 の次のキーのもの。clamp で止まった系列や、次のキーを選んでいない系列があれば系列ごとに違うので、警告は 1 つのフレームを示さず、系列ごとに写すよう案内する。選んだキーどうしは一緒に動くので互いに邪魔しない。by=0 は changed:false(本体は 0 でも取消履歴と未保存印を付ける)。最後のキーが Frame の範囲を超えれば BAD_ARGS(clamp でも止まる相手がいない)。フレーム 0 へは先頭キーに当たるので CONFLICTING_KEYS。ある時点から後ろを全部ずらすには {tracks:[…], from:N} を渡す。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -826,7 +826,7 @@ keys.copy(model?:Model, select:Select, to_frame:Frame, to_model?:Model, onto?:Tr
 → KeyEdit + {merged:int}
 ```
 
-注記: 選んだ中で最も早いキーが to_frame に来て、間隔は保つ。同じフレームの既存キーは置き換える。曲線と物理 ON/OFF も写す。写し元を全部読んでから書くので、範囲が重なってもよい。select が複数種類(カメラと照明など)でも 1 回で写す。to_model の省略は model と同じで、同じモデル内は番号、別モデルは名前(同名は最初の 1 本)で対応させる。画面は同じモデル内でも名前で探すので、同名ボーンでは先頭へ写る。場面の系列は to_model に関係なく同じ系列へ写り、場面の系列だけのときに to_model を渡すと BAD_ARGS。onto は名前を無視して 1 本へ写す指定で、"bone:…" か "accessory:…" だけ。onto のモデルは to_model。写し元は onto と同じ種類の系列だけを使い、他は skipped。複数の系列を渡せば画面と同じく 1 本へ重ね、同じフレームは番号の大きい系列が残り、同じ系列の中では後のフレームのキーが残る。消えた数を merged に返す。mirror はボーンだけに効き、左右の名前を入れ替えて X 移動と Y・Z 回転を反転する(rust/crates/mds-edit/src/register.rs:276-281)。左右のない名前と、反対側がない名前は同じボーンへ反転して写る(rust/crates/mds-edit/src/register.rs:72-86)。移動できないボーンにも位置を書く。表情と表示は skipped。mirror と onto は同時に渡せない。人のクリップボードと印は変えない。空き不足は先に数えて LIMIT。罠: 本体の貼付けは display の root の外部親を写さない(register.rs:361-364)ので補って書く。写し先にない外部親モデルは本体と同じく親なしになる(rust/crates/mds-doc/src/model.rs:488-498)。最後のフレームは写したキーまで伸ばす。画面のモデルのキーの貼付けは伸ばさないので、その先のキーは再生されない。最後のキーが Frame を超えれば BAD_ARGS。
+注記: 選んだ中で最も早いキーが to_frame に来て、間隔は保つ。同じフレームの既存キーは置き換える。曲線と物理 ON/OFF も写す。写し元を全部読んでから書くので、範囲が重なってもよい。select が複数種類(カメラと照明など)でも 1 回で写す。to_model の省略は model と同じで、同じモデル内は番号、別モデルは名前(同名は最初の 1 本)で対応させる。画面は同じモデル内でも名前で探すので、同名ボーンでは先頭へ写る。場面の系列は to_model に関係なく同じ系列へ写り、場面の系列だけのときに to_model を渡すと BAD_ARGS。onto は名前を無視して 1 本へ写す指定で、"bone:…" か "accessory:…" だけ。onto のモデルは to_model。写し元は onto と同じ種類の系列だけを使い、他は skipped。複数の系列を渡せば画面と同じく 1 本へ重ね、同じフレームは番号の大きい系列が残り、同じ系列の中では後のフレームのキーが残る。消えた数を merged に返す。mirror はボーンだけに効き、左右の名前を入れ替えて X 移動と Y・Z 回転を反転する(rust/crates/mds-edit/src/register.rs:276-281)。左右のない名前と、反対側がない名前は同じボーンへ反転して写る(rust/crates/mds-edit/src/register.rs:72-86)。値はキーのまま写す。画面の貼付けは、捩れ軸固定のボーンの角度を縮め(40° が 14.2°)、移動できないボーンの位置を捨てる。表情と表示は skipped。mirror と onto は同時に渡せない。人のクリップボードと印は変えない。空き不足は先に数えて LIMIT。罠: 本体の貼付けは display の root の外部親を写さない(register.rs:361-364)ので補って書く。写し先にない外部親モデルは本体と同じく親なしになる(rust/crates/mds-doc/src/model.rs:488-498)。最後のフレームは写したキーまで伸ばす。画面のモデルのキーの貼付けは伸ばさないので、その先のキーは再生されない。最後のキーが Frame を超えれば BAD_ARGS。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -910,7 +910,7 @@ keys.retime(model?:Model, from:Frame, to:Frame, scale:real[0.00001..], tracks?:[
 → KeyEdit + {merged:int, new_to:int}
 ```
 
-注記: from<to、scale は 0.00001 以上の有限値。1 は changed:false。本体の検査は負の開始、NaN、無限大を通す(rust/crates/mds-ops/src/range.rs:42-50)ので先に拒否する。画面は不正な入力を黙って閉じる。カメラや照明は画面にもない。範囲内の新フレームは from+trunc((frame-from)*scale)、後ろは trunc((to-from)*scale)-(to-from) だけ移る(range.rs:57-66)。縮めると同じフレームに重なって後のキーが残り、消えた数を merged に返す。from=0 でも frame 0 のキーは 0 のままで、別のキーが 0 に来ると上書きされ、それも merged に数える。curve が効くのは from の直前に残るキーの曲線だけで、動いたキーの曲線はそのまま写る。結果が Frame を超えれば BAD_ARGS。罠: 本体は display の root の外部親を失う(range.rs:214-222)ので、控えて書き戻す。matched は from 以後のキーの数で、frame 0 は数えない。同名のボーンも、それぞれの系列で動く。
+注記: from<to、scale は 0.00001 以上の有限値。1 は changed:false。本体の検査は負の開始、NaN、無限大を通す(rust/crates/mds-ops/src/range.rs:42-50)ので先に拒否する。画面は不正な入力を黙って閉じる。カメラや照明は画面にもない。範囲内の新フレームは from+trunc((frame-from)*scale)、後ろは trunc((to-from)*scale)-(to-from) だけ移る(range.rs:57-66)。縮めると同じフレームに重なって後のキーが残り、消えた数を merged に返す。from=0 でも frame 0 のキーは 0 のままで、別のキーが 0 に来ると上書きされ、それも merged に数える。curve が効くのは from の直前に残るキーの曲線だけで、動いたキーの曲線と値はそのまま写る(画面は、捩れ軸固定のボーンの角度を縮める)。結果が Frame を超えれば BAD_ARGS。罠: 本体は display の root の外部親を失う(range.rs:214-222)ので、控えて書き戻す。matched は from 以後のキーの数で、frame 0 は数えない。同名のボーンも、それぞれの系列で動く。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -925,7 +925,7 @@ keys.shift_frames(model?:Model, tracks:[LineFamily], action:insert|delete, at:Fr
 → KeyEdit + {head_overwritten:int}
 ```
 
-注記: 指定した種類の全系列に効き、選択は見ない。表示・影・重力・アクセサリは画面にもないので BAD_ARGS にし、keys.delete と keys.move を案内する。insert は at 以後(frame 0 を除く)を count だけ後ろへ、delete は at から count フレーム分のキーを消して詰める(rust/crates/mds-ops/src/frame_line.rs:52-140)。画面の 1 回が count=1。対象フレームは本体が現在フレームから読むため、at を直接受ける形へ直す。罠: at=0 の delete は frame 0 のキーを消さず、frame 1〜count のキーが順に先頭キーを上書きし、最後の値が frame 0 に残る(上書きされた系列の数を head_overwritten で返す)。ボーンの物理 ON/OFF、カメラの親は上書きされない(rust/crates/mds-ops/src/frame_line.rs:210-290)。insert で Frame を超えるキーがあれば何も変えず BAD_ARGS。
+注記: 指定した種類の全系列に効き、選択は見ない。表示・影・重力・アクセサリは画面にもないので BAD_ARGS にし、keys.delete と keys.move を案内する。insert は at 以後(frame 0 を除く。at=0 では HEAD_STAYS を警告する。手順は keys.move と同じ)を count だけ後ろへ、delete は at から count フレーム分のキーを消して詰める(rust/crates/mds-ops/src/frame_line.rs:52-140)。画面の 1 回が count=1。対象フレームは本体が現在フレームから読むため、at を直接受ける形へ直す。罠: at=0 の delete は frame 0 のキーを消さず、frame 1〜count のキーが順に先頭キーを上書きし、最後の値が frame 0 に残る(上書きされた系列の数を head_overwritten で返す)。ボーンの物理 ON/OFF、カメラの親は上書きされない(rust/crates/mds-ops/src/frame_line.rs:210-290)。insert で Frame を超えるキーがあれば何も変えず BAD_ARGS。 insert はモデルのキーでも場面の最後のフレームを伸ばす。画面の同じ操作は伸ばさないので、後ろへ出たキーは再生も録画もされない。
 
 | GUI の行 | 引数 |
 |---|---|

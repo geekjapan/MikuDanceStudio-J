@@ -68,7 +68,9 @@ fn tracks(v: &Vmd) -> Result<Motion> {
         grouped.entry(k.name.text.clone()).or_default().push(k);
     }
     let mut total = 0;
-    for (name, mut keys) in grouped {
+    let all = grouped.len();
+    for (i, (name, mut keys)) in grouped.into_iter().enumerate() {
+        step(i, all)?;
         keys.sort_by_key(|k| k.frame);
         // 同じ姿勢と補間を複数回保存した VMD がある。評価時だけ 1 点として扱い、
         // 値や物理フラグが異なる重複は従来どおりエラーにする。
@@ -96,7 +98,7 @@ fn tracks(v: &Vmd) -> Result<Motion> {
                     (0..4).any(|j| curve[j] != curve[j + 4] || curve[j + 8] != curve[j + 12]);
                 if nonlinear || rot.dot(p.rot).abs() < 0.995 {
                     total += (end - a.frame) as usize;
-                    ensure!(total <= LIMIT, "補間サンプル過多");
+                    ensure!(total <= LIMIT, excess("補間サンプル過多"));
                     for f in a.frame + 1..end {
                         let ease = |j| {
                             mds_scene::curve::bone_ease(
@@ -137,36 +139,33 @@ pub fn from_vmd(m: &Pmx, v: &Vmd) -> Result<Motion> {
     let t = tracks(v)?;
     for n in t.bones.keys() {
         if !m.bones.iter().any(|b| b.name.text == *n) {
-            eprintln!("未対応ボーン: {n}")
+            tell(Note::UnknownBone(n.clone()))
         }
     }
     for n in t.morphs.keys() {
         if !m.morphs.iter().any(|b| b.name.text == *n && b.kind == 1) {
-            eprintln!("未対応モーフ: {n}")
+            tell(Note::UnknownMorph(n.clone()))
         }
     }
     if v.lights.as_ref().is_some_and(|a| !a.is_empty())
         || v.shadows.as_ref().is_some_and(|a| !a.is_empty())
         || v.ik.as_ref().is_some_and(|a| !a.is_empty())
     {
-        eprintln!("照明・影・IK切替トラックは交換対象外です")
+        tell(Note::LightShadowIkLost)
     }
     Ok(t)
 }
-pub fn bake(
-    m: &Pmx,
-    path: &Path,
-    end: u32,
-    settle: u32,
-    recording: Option<&Path>,
-    with_camera: bool,
-) -> Result<Motion> {
-    let scene = mds_formats::pmm::Pmm::read(&load(path)?)?;
-    let mut motion = if let Some(path) = recording {
+pub fn bake(m: &Pmx, bake: &Bake, with_camera: bool) -> Result<Motion> {
+    let end = bake.end;
+    let scene = match &bake.scene {
+        Scene::File(path) => mds_formats::pmm::Pmm::read(&load(path)?)?,
+        Scene::Bytes(data) => mds_formats::pmm::Pmm::read(data)?,
+    };
+    let mut motion = if let Some(path) = &bake.recording {
         check_bake(m, &scene, end, 0)?;
         recording::read(m, path, end)?
     } else {
-        bake_scene(m, &scene, end, settle)?
+        bake_scene(m, &scene, end, bake.settle)?
     };
     if with_camera {
         match camera::bake_pmm(&scene, end) {
@@ -174,7 +173,7 @@ pub fn bake(
                 motion.camera = samples;
                 motion.camera_controls = keys;
             }
-            Err(e) => eprintln!("PMM のカメラを除外しました。{e}"),
+            Err(e) => tell(Note::CameraLeftOut(e.to_string())),
         }
     }
     Ok(motion)
@@ -192,7 +191,7 @@ fn check_bake(m: &Pmx, scene: &mds_formats::pmm::Pmm, end: u32, settle: u32) -> 
     );
     ensure!(
         (end as u64 + 1 + settle as u64) * (m.bones.len() + m.morphs.len()) as u64 <= LIMIT as u64,
-        "ベイク範囲過大"
+        excess("ベイク範囲過大")
     );
     Ok(())
 }
@@ -208,12 +207,15 @@ pub(super) fn bake_scene(
     let mut sim = mds_physics::PhysicsScene::first_paint(scene, |_| Ok(bytes.clone()))
         .map_err(anyhow::Error::msg)?;
     // 再生カーソルを動かさず、髪や衣装の初期状態だけを馴染ませる。
-    for _ in 0..settle {
+    let all = settle as usize + end as usize + 1;
+    for i in 0..settle {
+        step(i as usize, all)?;
         sim.tick(1. / 60.).map_err(anyhow::Error::msg)?;
     }
     sim.arm_frame_step();
     let mut motion = Motion::default();
     for f in 0..=end {
+        step(settle as usize + f as usize, all)?;
         if f != 0 {
             sim.step().map_err(anyhow::Error::msg)?;
         }
@@ -449,14 +451,14 @@ fn target_name(name: Option<&str>) -> Sjis {
                 return field;
             }
         }
-        eprintln!("VMD の対象モデル名を安全に保存できないため空欄にします");
+        tell(Note::TargetNameLost);
     }
     Sjis::from_raw(vec![0; 20])
 }
 
 pub fn to_vmd(
     mut t: Motion,
-    original: Option<&str>,
+    original: Option<&Path>,
     reduction: Option<reduce::Tolerance>,
 ) -> Result<Vec<u8>> {
     if let Some(tolerance) = reduction {
@@ -464,7 +466,7 @@ pub fn to_vmd(
             original.is_none(),
             "原本を指定した場合はボーンを間引けません"
         );
-        tolerance.apply(&mut t);
+        tolerance.apply(&mut t)?;
     }
     encode(t, original, reduction.is_none(), Default::default())
 }
@@ -476,19 +478,19 @@ pub(super) fn encode_reduced(t: Motion, curves: reduce::bezier::Curves) -> Resul
 
 fn encode(
     t: Motion,
-    original: Option<&str>,
+    original: Option<&Path>,
     skip_rest: bool,
     curves: reduce::bezier::Curves,
 ) -> Result<Vec<u8>> {
     let mut v = if let Some(path) = original {
-        let v = Vmd::read(&load(Path::new(path))?)?;
+        let v = Vmd::read(&load(path)?)?;
         if let Some(expected) = t.source.as_ref() {
             ensure!(
-                *expected == fingerprint(&v.write()?),
+                *expected == fingerprint(&v.write()?)?,
                 "指定した元VMDのハッシュが一致しません"
             );
         } else {
-            eprintln!("元VMDのハッシュなし。トラック名で照合します");
+            tell(Note::NoSourceHash);
         }
         v
     } else {
@@ -514,7 +516,14 @@ fn encode(
     }
     let mut bones = HashSet::new();
     let mut morphs = HashSet::new();
+    let all = 2 * (t.bones.len() + t.morphs.len());
+    let mut done = 0;
+    let mut next = || {
+        done += 1;
+        step(done, all)
+    };
     for (n, a) in &t.bones {
+        next()?;
         if old
             .bones
             .get(n)
@@ -528,6 +537,7 @@ fn encode(
         bones.insert(n.as_str());
     }
     for (n, a) in &t.morphs {
+        next()?;
         if old
             .morphs
             .get(n)
@@ -553,6 +563,7 @@ fn encode(
         &mut duplicate_morphs,
     );
     for (n, a) in &t.bones {
+        next()?;
         if bones.contains(n.as_str()) {
             let name = fixed(n)?;
             let keys = bone_keys.get(n.as_str());
@@ -581,6 +592,7 @@ fn encode(
         }
     }
     for (n, a) in &t.morphs {
+        next()?;
         if morphs.contains(n.as_str()) {
             let name = fixed(n)?;
             let keys = morph_keys.get(n.as_str());
@@ -609,20 +621,17 @@ fn encode(
     }
     ensure!(
         v.bones.len() <= 600000 && v.morphs.len() <= 20000,
-        "VMDキー数上限超過 (ボーン {}/600000、表情 {}/20000)",
-        v.bones.len(),
-        v.morphs.len()
+        excess(format!(
+            "VMDキー数上限超過 (ボーン {}/600000、表情 {}/20000)",
+            v.bones.len(),
+            v.morphs.len()
+        ))
     );
-    eprintln!(
-        "更新ボーン {} / 表情 {}、追加キーの補間は{}",
-        bones.len(),
-        morphs.len(),
-        if curves.is_empty() {
-            "線形"
-        } else {
-            "線形およびベジェ"
-        }
-    );
+    tell(Note::Updated {
+        bones: bones.len(),
+        morphs: morphs.len(),
+        bezier: !curves.is_empty(),
+    });
     camera::write(
         &mut v,
         &t.camera,

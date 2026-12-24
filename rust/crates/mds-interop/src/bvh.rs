@@ -57,7 +57,7 @@ pub fn encode(m: &Pmx, motion: &Motion, scale: f32) -> Result<Vec<u8>> {
         .unwrap_or(0);
     ensure!(
         (end as u64 + 1) * order.len() as u64 <= LIMIT as u64,
-        "BVHフレーム数過大"
+        excess("BVHフレーム数過大")
     );
     writeln!(
         out,
@@ -65,6 +65,7 @@ pub fn encode(m: &Pmx, motion: &Motion, scale: f32) -> Result<Vec<u8>> {
         end + 1
     )?;
     for f in 0..=end {
+        step(f as usize, end as usize)?;
         for (a, tr) in &order {
             let p = a.map_or(
                 Pose {
@@ -88,7 +89,7 @@ pub fn encode(m: &Pmx, motion: &Motion, scale: f32) -> Result<Vec<u8>> {
         }
         out.push('\n')
     }
-    eprintln!("BVHは30fpsのボーン動作のみ。モーフ、IK設定、補間曲線は保存されません");
+    tell(Note::BvhWritten);
     Ok(out.into_bytes())
 }
 struct Parser<'a> {
@@ -168,11 +169,12 @@ pub fn decode(source: &str, s: f32) -> Result<Motion> {
     let end = ((count - 1) as f64 * dt * 30.).round();
     ensure!(
         end < LIMIT as f64 / p.joints.len() as f64,
-        "再サンプリング上限超過"
+        excess("再サンプリング上限超過")
     );
     let joints = std::mem::take(&mut p.joints);
     let mut data = vec![Vec::with_capacity(count); joints.len()];
-    for _ in 0..count {
+    for i in 0..count {
+        step(i, count)?;
         for ((_, channels), a) in joints.iter().zip(&mut data) {
             let mut pose = Pose {
                 pos: Vec3::ZERO,
@@ -201,6 +203,7 @@ pub fn decode(source: &str, s: f32) -> Result<Motion> {
     ensure!(p.words.next().is_none(), "BVH末尾に余分なデータ");
     let mut out = Motion::default();
     for ((name, _), a) in joints.into_iter().zip(data) {
+        check()?;
         let mut track = vec![];
         for f in 0..=end as u32 {
             let t = (f as f64 / (30. * dt)).min((count - 1) as f64);
@@ -220,6 +223,6 @@ pub fn decode(source: &str, s: f32) -> Result<Motion> {
             "重複BVHボーン"
         );
     }
-    eprintln!("BVHは同名・同一レスト骨格を前提に30fpsへ変換します");
+    tell(Note::BvhRead);
     Ok(out)
 }

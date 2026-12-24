@@ -1,5 +1,6 @@
 //! 再配布可能な合成モデルだけで行う往復試験。
 use super::*;
+use import::Contents;
 
 fn model() -> Pmx {
     Pmx::read(include_bytes!("../../../../tests/fixtures/rust/morph4.pmx")).unwrap()
@@ -40,7 +41,7 @@ fn pmx_texture_compatibility_preserves_the_original_and_rounds_alpha() -> Result
     let path = root.join(&copy.textures[0].text);
     assert_eq!(
         copy.textures[0].text,
-        format!("mds-{}.png", fingerprint(&load(&path)?))
+        format!("mds-{}.png", fingerprint(&load(&path)?)?)
     );
     let pixels = image::open(&path)?;
     assert_eq!(pixels.color(), image::ColorType::Rgba8);
@@ -91,7 +92,7 @@ fn png_compatibility_for_embedded_and_utf8_textures_is_opt_in() -> Result<()> {
     assert!(img.to_rgb8().pixels().all(|p| p.0 == [255, 127, 1]));
     m.globals[0] = 1;
     m.textures[0].raw = b"face.png".to_vec();
-    let bytes = texture::pmx(m.clone(), &root.join("utf8.pmx"), None, true)?;
+    let (bytes, ..) = texture::pmx(m.clone(), &root.join("utf8.pmx"), None, true)?;
     let saved = Pmx::read(&bytes)?;
     assert_eq!(saved.textures[0].raw, file.as_bytes());
     // 参照先が実在しても、出力フォルダー外の画像は取り込まない。
@@ -212,6 +213,108 @@ fn model_roundtrip() -> Result<()> {
         assert_eq!(a.uv, b.uv);
         assert!(Vec3::from(a.normal).abs_diff_eq(b.normal.into(), 1e-5));
     }
+    Ok(())
+}
+
+/// 数 MB ごとに区切っても、BIN の base64 と、壊れた base64 のエラーは、一度に処理したときと同じ。
+#[test]
+fn a_large_buffer_is_the_same_text_as_a_whole() -> Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let bin: Vec<u8> = (0..2 * PIECE as u32 + 5).map(|i| (i >> 3) as u8).collect();
+    // 名前の中に uri と同じ文字があっても、足す所を間違えない。
+    let name = r#""uri":"data:application/octet-stream;base64,"#;
+    let doc = json!({"asset":{"generator":name},"buffers":[{"byteLength":bin.len()}]});
+    let glb = gltf::binary::Glb {
+        header: gltf::binary::Header {
+            magic: *b"glTF",
+            version: 2,
+            length: 0,
+        },
+        json: serde_json::to_vec(&doc)?.into(),
+        bin: Some(bin[..].into()),
+    };
+    let file = container::unpack(&glb.to_vec()?)?;
+    let mut root: Value = serde_json::from_slice(&file)?;
+    assert_eq!(root["asset"]["generator"], name);
+    let uri = root["buffers"][0]["uri"].as_str().unwrap().to_owned();
+    let (prefix, payload) = uri.split_once(',').unwrap();
+    assert!(payload == STANDARD.encode(&bin));
+    let packed = container::pack(Path::new("x.gltf"), &file)?;
+    assert!(gltf::binary::Glb::from_slice(&packed)?.bin.unwrap()[..bin.len()] == bin);
+
+    let piece = PIECE / 3 * 4;
+    for (at, broken) in [
+        (piece + 7, "!"),
+        (piece - 2, "A="),
+        (payload.len() - 3, "!"),
+    ] {
+        let mut payload = payload.to_owned();
+        payload.replace_range(at..at + broken.len(), broken);
+        let expected = STANDARD.decode(&payload).map(drop).unwrap_err();
+        root["buffers"][0]["uri"] = json!(format!("{prefix},{payload}"));
+        let error = container::pack(Path::new("x.gltf"), &serde_json::to_vec(&root)?);
+        let error = error.map(drop).unwrap_err();
+        assert_eq!(error.to_string(), expected.to_string());
+    }
+    Ok(())
+}
+
+/// 途中で調べられない処理は、中断のときに終わりを待たない。
+#[test]
+fn what_cannot_be_stopped_is_left_behind() {
+    struct Stopping;
+    impl Watch for Stopping {
+        fn note(&self, _: Note) {}
+        fn step(&self, _: u32) -> bool {
+            true
+        }
+    }
+    let (_open, never) = std::sync::mpsc::channel::<()>();
+    let long = std::time::Duration::from_secs(20);
+    let made = watch::enter(Rc::new(Stopping), || {
+        aside(move || never.recv_timeout(long))
+    });
+    assert!(made.is_err());
+}
+
+/// 頂点数×モーフ数、要素数×アクセサー数には上限がないので、1 つごとに中断を調べる。
+#[test]
+fn many_morphs_and_accessors_can_be_stopped_one_by_one() -> Result<()> {
+    struct Counting(std::cell::Cell<usize>);
+    impl Watch for Counting {
+        fn note(&self, _: Note) {}
+        fn step(&self, _: u32) -> bool {
+            self.0.set(self.0.get() + 1);
+            false
+        }
+    }
+    let mut m = model();
+    m.indices.truncate(3);
+    m.materials.truncate(1);
+    m.materials[0].face_vertex_count = 3;
+    let bytes = export::encode(&m, &Motion::default(), Path::new("."), 0.08, None)?;
+    let root: Value = serde_json::from_slice(&container::unpack(&bytes)?)?;
+    let asked = |morphs: usize, accessors: usize| -> Result<usize> {
+        let mut root = root.clone();
+        let mesh = &mut root["meshes"][0];
+        mesh["extras"]["targetNames"] = Value::Null;
+        let targets = mesh["primitives"][0]["targets"].as_array_mut().unwrap();
+        *targets = vec![targets[0].clone(); morphs];
+        let all = root["accessors"].as_array_mut().unwrap();
+        all.extend(vec![all[0].clone(); accessors]);
+        let glb = container::pack(Path::new("many.gltf"), &serde_json::to_vec(&root)?)?;
+        let count = Rc::new(Counting(Default::default()));
+        let model = watch::enter(count.clone(), || {
+            import::decode(&glb, 0.08, 0, Contents::Geometry, false)
+        })?;
+        assert_eq!(model.0.morphs.len(), morphs);
+        Ok(count.0.get())
+    };
+    let few = asked(1, 0)?;
+    // モーフは、名前の重複の検査と差分の読取りで 1 回ずつ。`aside` を待つ間にも調べるので、
+    // 混んだ機械で `few` が増える分の余裕を残す。
+    assert!(asked(81, 0)? >= few + 120);
+    assert!(asked(1, 80)? >= few + 40);
     Ok(())
 }
 
@@ -390,7 +493,7 @@ fn original_and_edit() -> Result<()> {
     let src = v.write()?;
     let tmp = std::env::temp_dir().join(format!("mds-interop-{}.vmd", std::process::id()));
     save(&tmp, &src)?;
-    let path = tmp.to_str();
+    let path = Some(tmp.as_path());
     assert!(save(&tmp, &[]).is_err());
     let m = model();
     let glb = export::encode(&m, &from_vmd(&m, &v)?, Path::new("."), 0.08, None)?;
@@ -418,7 +521,7 @@ fn repeated_keys_survive_evaluation_and_local_edits() -> Result<()> {
     let src = v.write()?;
     let tmp = std::env::temp_dir().join(format!("mds-repeated-{}.vmd", std::process::id()));
     fs::write(&tmp, &src)?;
-    let path = tmp.to_str();
+    let path = Some(tmp.as_path());
     let mut t = from_vmd(&m, &v)?;
     assert_eq!(t.bones["センター"].len(), 2);
     assert_eq!(t.morphs["まばたき"].len(), 2);
@@ -481,7 +584,7 @@ fn isolated_edit_retains_original_records_and_curves() -> Result<()> {
     let tmp = std::env::temp_dir().join(format!("mds-interval-{}.vmd", std::process::id()));
     let src = v.write()?;
     save(&tmp, &src)?;
-    let bytes = to_vmd(t, tmp.to_str(), None);
+    let bytes = to_vmd(t, Some(&tmp), None);
     fs::remove_file(tmp)?;
     let mut out = Vmd::read(&bytes?)?;
     assert_eq!(out.bones.len(), 4 + 9);
@@ -543,7 +646,7 @@ fn bvh_keeps_small_rotations_on_new_bones() -> Result<()> {
     save(&tmp, &original)?;
     let mut edited = sample();
     edited.bones.extend(input(0.03)?.bones);
-    let added = to_vmd(edited, tmp.to_str(), None);
+    let added = to_vmd(edited, Some(&tmp), None);
     fs::remove_file(tmp)?;
     let added = Vmd::read(&added?)?;
     assert_eq!(added.bones.len(), Vmd::read(&original)?.bones.len() + 3);
@@ -656,7 +759,7 @@ fn restore_model_and_reject_mismatch() -> Result<()> {
 #[test]
 fn restore_split_vertices_only_when_all_copies_agree() -> Result<()> {
     let mut p = model();
-    let hash = || Some(fingerprint(&model().write().unwrap()));
+    let hash = || Some(fingerprint(&model().write().unwrap()).unwrap());
     assert_eq!(
         import::restore(model(), &p, hash(), &[])?.write()?,
         p.write()?
@@ -702,7 +805,7 @@ fn restore_preserves_unreferenced_vertices_dropped_by_blender() -> Result<()> {
     isolated.position = [3.25, -1.5, 11.];
     original.vertices.push(isolated.clone());
     let bytes = original.write()?;
-    let hash = || Some(fingerprint(&bytes));
+    let hash = || Some(fingerprint(&bytes).unwrap());
     let restore =
         |edited: &Pmx, ids: &[usize]| import::restore(original.clone(), edited, hash(), ids);
     assert_eq!(restore(&edited, &ids)?.write()?, bytes);
@@ -1117,7 +1220,7 @@ fn reduce_requires_valid_limits_and_preserves_small_rotations() -> Result<()> {
     let v = Vmd::read(&to_vmd(t, None, Some(limit))?)?;
     assert_eq!(v.bones.len(), 1);
     assert_eq!(v.bones[0].name.text, "右腕");
-    assert!(to_vmd(sample(), Some("unused"), Some(limit)).is_err());
+    assert!(to_vmd(sample(), Some(Path::new("unused")), Some(limit)).is_err());
     Ok(())
 }
 

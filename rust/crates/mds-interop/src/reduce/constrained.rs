@@ -43,12 +43,14 @@ fn moments<'a>(
     // 時刻がボーンごとに極端に異なる素材で、時刻数×全ボーン数の膨張を防ぐ。
     let fixed = order.len().saturating_mul(times.len()) > 4 * LIMIT;
     if fixed {
-        eprintln!("評価時刻が多いため、頂点の影響はレスト姿勢で近似します");
+        tell(Note::RestWeights);
         times.truncate(1);
     }
     let mut out: Vec<Vec<Mat4>> = tracks.iter().map(|_| Vec::new()).collect();
     let mut world = local.clone();
-    for f in times {
+    let all = 3 * times.len();
+    for (i, f) in times.into_iter().enumerate() {
+        step(i, all)?;
         world.copy_from_slice(&local);
         for &i in &order {
             let mut transform = Mat4::IDENTITY;
@@ -138,13 +140,14 @@ fn selected_curves(
     weights: &HashMap<&str, Vec<Mat4>>,
     keep: &[bool],
     tol: Tolerance,
-) -> bezier::Curves {
+) -> Result<bezier::Curves> {
     let mut curves = bezier::Curves::new();
     if !tol.bezier {
-        return curves;
+        return Ok(curves);
     }
     let mut first = 0;
     for (name, track) in &t.bones {
+        check()?;
         let m = &weights[name.as_str()];
         let mut lo = 0;
         let mut map = BTreeMap::new();
@@ -161,7 +164,7 @@ fn selected_curves(
         }
         first += track.len();
     }
-    curves
+    Ok(curves)
 }
 
 #[derive(Default)]
@@ -178,11 +181,15 @@ impl Segments {
             "頂点の評価時刻が不一致です"
         );
         let base = self.offsets.len();
-        let anchors = tol.anchors(track);
+        let anchors = tol.anchors(track)?;
         let mut last = 0;
         for (hi, &anchor) in anchors.iter().enumerate() {
             self.offsets.push(self.edges.len());
+            check()?;
             let mut consider = |lo: usize| -> Result<()> {
+                if hi - lo > bezier::MAX_SPAN {
+                    check()?;
+                }
                 let (sum, _) = best_segment(track, weights, lo, hi, tol);
                 if sum == f64::INFINITY {
                     return Ok(());
@@ -222,9 +229,12 @@ impl Segments {
 
     // 1 キーあたりの費用を固定すると、各トラックは独立な最短経路になる。
     // 費用なしの場合と最少キーの場合から始め、総数の上限へ近づける。
-    fn solve(&self, price: Option<f64>) -> Solution {
+    fn solve(&self, price: Option<f64>) -> Result<Solution> {
         let mut cells = Vec::<(usize, f64, usize)>::with_capacity(self.offsets.len());
         for (i, span) in self.offsets.windows(2).enumerate() {
+            if i % 4096 == 0 {
+                check()?;
+            }
             let mut best = (usize::MAX, f64::INFINITY, i);
             for &(lo, e) in &self.edges[span[0]..span[1]] {
                 let (count, error, _) = cells[lo as usize];
@@ -261,7 +271,7 @@ impl Segments {
             }
             end = i;
         }
-        solution
+        Ok(solution)
     }
 
     // 固定したキーをまたぐ区間だけを候補から外す。前回の固定も維持する。
@@ -286,10 +296,10 @@ impl Segments {
     }
 
     fn choose(&self, budget: usize) -> Result<Vec<bool>> {
-        let mut compact = self.solve(None);
+        let mut compact = self.solve(None)?;
         ensure!(compact.count <= budget,
             "指定した許容差で見つかった最少の候補は {} キーです。区間を分けるか、上限または許容差を調整してください", compact.count);
-        let mut accurate = self.solve(Some(0.));
+        let mut accurate = self.solve(Some(0.))?;
         if accurate.count <= budget {
             return Ok(accurate.keep);
         }
@@ -298,7 +308,7 @@ impl Segments {
                 break;
             }
             let price = (compact.error - accurate.error) / (accurate.count - compact.count) as f64;
-            let next = self.solve(Some(price));
+            let next = self.solve(Some(price))?;
             if next.count <= compact.count || next.count >= accurate.count {
                 break;
             }
@@ -404,7 +414,7 @@ pub(crate) fn fit(
         graph.pin(&pins);
     }
     let mut keep = graph.choose(budget)?;
-    let mut curves = selected_curves(t, &weights, &keep, tol);
+    let mut curves = selected_curves(t, &weights, &keep, tol)?;
     if let Some(limit) = tol.joint_sq {
         // ほかの区間の選択が変わるため、再配分のたびに全コマを検査する。
         // 収束しない場合は誤差超過のデータを書かずに終了する。
@@ -415,17 +425,14 @@ pub(crate) fn fit(
             }
             let new = pins.iter().zip(&keep).filter(|(p, k)| **p && !**k).count();
             ensure!(pass < 24 && new > 0, "関節位置の許容差を満たす候補が見つかりません。区間を分けるか上限を調整してください");
-            eprintln!("関節位置の許容差を超えたため {new} キーを固定して再選択");
+            tell(Note::Pinned(new));
             graph.pin(&pins);
             keep = graph.choose(budget)?;
-            curves = selected_curves(t, &weights, &keep, tol);
+            curves = selected_curves(t, &weights, &keep, tol)?;
         }
     }
     if tol.bezier {
-        eprintln!(
-            "Bézier {} 区間",
-            curves.values().map(BTreeMap::len).sum::<usize>()
-        );
+        tell(Note::Bezier(curves.values().map(BTreeMap::len).sum()));
     }
     let mut mask = keep.into_iter();
     let mut count = 0;
@@ -433,8 +440,9 @@ pub(crate) fn fit(
         track.retain(|_| mask.next().unwrap());
         count += track.len();
     }
-    eprintln!(
-        "ボーンキーを {before} 個から {count} 個に削減。位置と回転の許容差を満たす区間から選択"
-    );
+    tell(Note::Chosen {
+        before,
+        after: count,
+    });
     Ok(curves)
 }

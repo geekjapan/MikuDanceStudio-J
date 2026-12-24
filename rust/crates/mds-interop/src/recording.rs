@@ -8,15 +8,12 @@ pub(super) fn read(m: &Pmx, path: &Path, end: u32) -> Result<Motion> {
     );
     let names = path.with_extension("names");
     ensure!(
-        fs::metadata(&names)
-            .with_context(|| names.display().to_string())?
-            .len()
-            <= 16 << 20,
+        size(&names).with_context(|| names.display().to_string())? <= 16 << 20,
         "姿勢記録の名前表が大きすぎます"
     );
     verify_names(m, &load(&names)?)?;
     let motion = decode(m, &load(path)?, end)?;
-    eprintln!("ボーンと表情は記録姿勢を使用。PMM のモデルキーと物理は再評価しません");
+    tell(Note::Recorded);
     Ok(motion)
 }
 
@@ -126,6 +123,7 @@ fn decode(m: &Pmx, data: &[u8], end: u32) -> Result<Motion> {
     let mut motion = Motion::default();
     let mut world = Vec::with_capacity(m.bones.len());
     for (f, row) in selected.into_iter().enumerate() {
+        step(f, count)?;
         let (repeats, row) = row.with_context(|| format!("フレーム {f} の姿勢記録がありません"))?;
         let (matrices, weights) = row.split_at(64 * m.bones.len());
         world.clear();
@@ -151,10 +149,11 @@ fn decode(m: &Pmx, data: &[u8], end: u32) -> Result<Motion> {
         std::mem::swap(&mut previous, &mut world);
     }
     if warnings > 0 {
-        eprintln!(
-            "記録の要確認箇所が {warnings} コマあります（先頭最大16件 {examples:?}）。親が回転しても物理ボーン {} 本の局所回転が前コマと同じです。記録通りに出力します",
-            pairs.len()
-        );
+        tell(Note::RepeatedPhysics {
+            count: warnings,
+            examples,
+            bones: pairs.len(),
+        });
     }
     Ok(motion)
 }

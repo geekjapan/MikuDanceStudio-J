@@ -18,12 +18,21 @@ pub enum Contents {
     SkinnedAnimation,
 }
 
+/// 時間は JSON の大きさに比例し、途中で止められない。
+fn parse(raw: Value) -> Result<(Value, Result<Document, gltf::Error>)> {
+    aside(move || {
+        let root = serde_json::from_value(raw.clone())?;
+        Ok((raw, Document::from_json(root)))
+    })?
+}
+
 /// Blender が全てゼロのモーフ差分で bufferView と sparse を両方省く場合がある。
 /// gltf クレートにも読めるよう、先頭の 1 要素だけにゼロを指定した sparse に直す。
 /// どの要素数でも、追加する領域はインデックスと最大 1 個の MAT4 だけで済む。
-fn document(raw: &Value, bin: &mut std::borrow::Cow<'_, [u8]>) -> Result<Document> {
-    match Document::from_json(serde_json::from_value(raw.clone())?) {
-        Ok(doc) => return Ok(doc),
+fn document(raw: Value, bin: &mut std::borrow::Cow<'_, [u8]>) -> Result<(Value, Document)> {
+    let (raw, doc) = parse(raw)?;
+    match doc {
+        Ok(doc) => return Ok((raw, doc)),
         Err(gltf::Error::Validation(issues))
             if issues.iter().all(|(path, issue)| {
                 matches!(issue, gltf::json::validation::Error::Missing)
@@ -68,11 +77,11 @@ fn document(raw: &Value, bin: &mut std::borrow::Cow<'_, [u8]>) -> Result<Documen
         }
     }
     root["buffers"][0]["byteLength"] = json!(start + 68);
-    let doc = Document::from_json(serde_json::from_value(root)?)?;
+    let doc = parse(root)?.1?;
     let bytes = bin.to_mut();
     bytes.truncate(length as usize);
     bytes.resize(start + 68, 0);
-    Ok(doc)
+    Ok((raw, doc))
 }
 
 pub fn decode(
@@ -84,10 +93,11 @@ pub fn decode(
 ) -> Result<(Pmx, Motion, MeshExtras)> {
     let geometry = contents == Contents::Geometry;
     let glb = gltf::binary::Glb::from_slice(bytes)?;
-    let mut raw: Value = serde_json::from_slice(&glb.json)?;
+    let json = glb.json.into_owned();
+    let mut raw: Value = aside(move || serde_json::from_slice(&json))??;
     let aliases = vrm::aliases(&mut raw, vrm_file)?;
     let mut bin = glb.bin.context("GLBのBINがありません")?;
-    let doc = document(&raw, &mut bin)?;
+    let (raw, doc) = document(raw, &mut bin)?;
     let buffer = doc.buffers().next().context("バッファなし")?;
     ensure!(
         doc.buffers().len() == 1
@@ -105,6 +115,7 @@ pub fn decode(
         );
     }
     for a in doc.accessors() {
+        check()?;
         ensure!(a.count() > 0 && a.count() <= LIMIT, "無効なアクセサ");
         if let Some(sparse) = a.sparse() {
             let count = sparse.count();
@@ -255,6 +266,7 @@ pub fn decode(
         .morph_targets()
         .len();
     for i in 0..count {
+        check()?;
         let name = raw["meshes"][mesh.index()]["extras"]["targetNames"][i]
             .as_str()
             .map(String::from)
@@ -311,7 +323,7 @@ pub fn decode(
         Motion::default()
     } else {
         if doc.animations().len() > 1 {
-            eprintln!("複数のアニメーションのうち {clip} を使用します")
+            tell(Note::ClipChosen(clip))
         }
         let mut t = Motion::default();
         let anim = doc
@@ -356,7 +368,9 @@ pub fn decode(
         let mut rot = HashMap::new();
         let mut budget = 0;
         let mut seen = HashSet::new();
-        for ch in anim.channels() {
+        let all = 2 * anim.channels().count();
+        for (i, ch) in anim.channels().enumerate() {
+            step(i, all)?;
             let id = ch.target().node().index();
             ensure!(
                 seen.insert((id, ch.target().property() as u8)),
@@ -381,7 +395,7 @@ pub fn decode(
             );
             let k = times.len();
             budget += k;
-            ensure!(budget <= LIMIT, "キー数過大");
+            ensure!(budget <= LIMIT, excess("キー数過大"));
             let frames = times
                 .iter()
                 .map(|t| (t * 30.).round() as u32)
@@ -425,7 +439,7 @@ pub fn decode(
                 out => {
                     let is_camera = Some(id) == cam_id;
                     if !is_camera && !mapping.contains_key(&id) {
-                        eprintln!("ボーン外のノード {id} をスキップ");
+                        tell(Note::NodeSkipped(id));
                         continue;
                     }
                     let (scale, r, l) = locals[id].to_scale_rotation_translation();
@@ -490,7 +504,8 @@ pub fn decode(
                 .as_str()
                 .map(String::from);
         }
-        for (&id, &idx) in &mapping {
+        for (i, (&id, &idx)) in mapping.iter().enumerate() {
+            step(mapping.len() + i, 2 * mapping.len())?;
             if !tr.contains_key(&id) && !rot.contains_key(&id) {
                 continue;
             }
@@ -568,7 +583,7 @@ pub(super) fn replay_rig(model: &mut Pmx) -> Result<()> {
     } else {
         Vec::new()
     };
-    eprintln!("FK 再生用の複製。全ボーンを表示し、IK・付与・軸制限・物理を無効化しました");
+    tell(Note::FkRig);
     Ok(())
 }
 
@@ -669,9 +684,7 @@ fn restore_sdef(
         v.sdef = points;
     }
     if skipped != 0 {
-        eprintln!(
-            "対応するボーンやウェイトが一致しない {skipped} 頂点は線形スキニングで保持します"
-        );
+        tell(Note::SdefMismatched(skipped));
     }
     Ok(())
 }
@@ -718,6 +731,7 @@ fn read_mesh(
     );
     let normal_matrix = matrix.inverse().transpose();
     for p in mesh.primitives() {
+        check()?;
         ensure!(
             p.mode() == Mode::Triangles && p.morph_targets().len() == m.morphs.len(),
             "三角形と同じモーフ数が必要です"
@@ -736,7 +750,7 @@ fn read_mesh(
             let positions = rd.read_positions().context("位置なし")?;
             let base = m.vertices.len();
             let num = positions.len();
-            ensure!(base + num <= 1_000_000, "頂点数上限");
+            ensure!(base + num <= 1_000_000, excess("頂点数上限"));
             if let Some(a) = p.get(&Semantic::Extras("MDS_VERTEX".into())) {
                 use gltf::accessor::{DataType, Dimensions, Iter};
                 ensure!(
@@ -804,13 +818,14 @@ fn read_mesh(
             restore_sdef(&p, bin, matrix, s, original_joints, &mut m.vertices[base..])?;
             restore_bdef_sums(&p, bin, &mut m.vertices[base..])?;
             for (morph, (d, _, _)) in m.morphs.iter_mut().zip(rd.read_morph_targets()) {
+                check()?;
                 if let (Some(values), Offsets::Vertex(dest)) = (d, &mut morph.offsets) {
                     ensure!(values.len() == num, "モーフ数不一致");
                     for (i, v) in values.enumerate() {
                         let delta = reflect(matrix.transform_vector3(v.into())) / s;
                         ensure!(delta.is_finite(), "モーフ異常");
                         if delta != Vec3::ZERO {
-                            ensure!(dest.len() < 1_000_000, "モーフ過大");
+                            ensure!(dest.len() < 1_000_000, excess("モーフ過大"));
                             dest.push(((base + i) as i32, delta.to_array()));
                         }
                     }
@@ -851,7 +866,7 @@ fn read_mesh(
                 "image/jpeg" if data.starts_with(&[255, 216]) => "jpg",
                 _ => bail!("画像形式不正"),
             };
-            let digest = fingerprint(data);
+            let digest = fingerprint(data)?;
             let name = format!("mds-{digest}.{ext}");
             texture = if let Some(i) = m.textures.iter().position(|t| t.text == name) {
                 i as i32
@@ -945,7 +960,7 @@ fn positions(original: &Pmx, edited: &Pmx, ids: &[usize]) -> Result<Vec<Vec3>> {
     // 全ての面を元の番号で照合した後なので、未対応なのは孤立頂点だけ。
     let unused = matched.iter().filter(|p| p.is_none()).count();
     if unused > 0 {
-        eprintln!("面から参照されない {unused} 頂点は元PMXの位置を保持しました");
+        tell(Note::LooseVertices(unused));
     }
     Ok(matched
         .into_iter()
@@ -962,7 +977,7 @@ pub fn restore(
     ids: &[usize],
 ) -> Result<Pmx> {
     ensure!(
-        hash.context("元PMXのハッシュが失われています")? == fingerprint(&original.write()?),
+        hash.context("元PMXのハッシュが失われています")? == fingerprint(&original.write()?)?,
         "元PMXのハッシュ不一致"
     );
     let bones: HashMap<_, _> = edited.bones.iter().map(|b| (&b.name.text, b)).collect();
@@ -995,8 +1010,6 @@ pub fn restore(
             changed += 1;
         }
     }
-    eprintln!(
-        "元PMXの頂点位置のみ {changed} 件更新。法線・UV・材質・モーフなどの編集は反映されません"
-    );
+    tell(Note::PositionsOnly(changed));
     Ok(original)
 }

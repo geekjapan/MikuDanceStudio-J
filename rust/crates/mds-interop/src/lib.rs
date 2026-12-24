@@ -1,7 +1,9 @@
 //! MMD と他の制作環境の間の変換。内部の姿勢は MMD 座標、時刻は 30 fps。
+//! [`convert`] が変換し、[`run`] はその CLI。
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Mat4, Quat, Vec3};
 use mds_formats::{
+    path,
     pmx::*,
     text::{FixedSjis, PmxText, Sjis},
     vmd::{BoneKey, MorphKey, Vmd},
@@ -11,12 +13,14 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::Write,
-    path::Path,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    rc::Rc,
 };
 mod bvh;
 mod camera;
 mod container;
+mod convert;
 mod export;
 mod import;
 mod motion;
@@ -24,8 +28,14 @@ mod recording;
 mod reduce;
 mod texture;
 mod vrm;
-use import::Contents;
+mod watch;
+pub use convert::{
+    convert, misfits, Bake, Converted, Counts, Files, Reduction, Request, Scene, Tracks,
+};
+use convert::{perform, Late};
 use motion::*;
+use watch::{aside, check, part, step, tell, PIECE};
+pub use watch::{Note, Watch};
 const HELP: &str = concat!(
     "mds-interop INPUT OUTPUT [--motion FILE.vmd] [--model FILE.pmx] ",
     "[--original FILE.vmd|FILE.pmx] [--scale 0.08] [--png-depth 8] ",
@@ -33,11 +43,14 @@ const HELP: &str = concat!(
     "[--author NAME] [--clip INDEX] [--rig fk] [--frames FIRST-LAST] [--tracks model|camera] ",
     "[--position-mm MM --rotation-deg DEG] [--bone-keys MAX] [--keep-frames FIRST-LAST] [--joint-weight WEIGHT] [--joint-mm MM] [--interpolation linear|bezier]"
 );
-fn fingerprint(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+fn fingerprint(data: &[u8]) -> Result<String> {
+    let mut hash = Sha256::new();
+    for piece in data.chunks(PIECE) {
+        check()?;
+        hash.update(piece);
+    }
+    let hash = hash.finalize();
+    Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn directory(p: &Path) -> &Path {
@@ -52,12 +65,47 @@ fn suffix(p: &Path) -> String {
         .to_string_lossy()
         .to_ascii_lowercase()
 }
+/// 入力が上限を超えた。
+#[derive(Debug)]
+pub struct Excess(String);
+impl std::fmt::Display for Excess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Excess {}
+fn excess(message: impl Into<String>) -> Excess {
+    Excess(message.into())
+}
+/// 読取りを許可されていない場所なら、ファイルがあるかどうかも答えない。
+fn permitted(p: &Path) -> io::Result<()> {
+    match path::Access::current().holds(p) {
+        Ok(()) => Ok(()),
+        Err(_) => path::open(p).map(drop),
+    }
+}
+fn size(p: &Path) -> io::Result<u64> {
+    permitted(p)?;
+    Ok(fs::metadata(p)?.len())
+}
+fn real(p: &Path) -> io::Result<PathBuf> {
+    permitted(p)?;
+    p.canonicalize()
+}
 fn load(p: &Path) -> Result<Vec<u8>> {
-    ensure!(
-        fs::metadata(p)?.len() <= 512 << 20,
-        "512 MiB を超えるファイルです"
-    );
-    fs::read(p).with_context(|| p.display().to_string())
+    let fits = |size: usize| {
+        ensure!(size <= 512 << 20, excess("512 MiB を超えるファイルです"));
+        Ok(size)
+    };
+    let name = || p.display().to_string();
+    let mut data = Vec::with_capacity(fits(size(p)? as usize)?);
+    let file = path::open(p).with_context(name)?;
+    let piece = || (&file).take(PIECE as u64);
+    while piece().read_to_end(&mut data).with_context(name)? > 0 {
+        fits(data.len())?;
+        check()?;
+    }
+    Ok(data)
 }
 fn save(p: &Path, b: &[u8]) -> Result<()> {
     let mut f = fs::OpenOptions::new()
@@ -182,41 +230,83 @@ pub fn run(args: &[String]) -> Result<()> {
         scale.is_finite() && (1e-6..=1000.).contains(&scale),
         "不正な倍率"
     );
-    let mut data = load(src)?;
-    let a = suffix(src);
-    let b = suffix(dst);
-    let png8 = get("--png-depth").is_some();
-    if a == "pmx" && b == "pmx" {
+    let data = load(src)?;
+    if suffix(src) == "pmx" && suffix(dst) == "pmx" {
         ensure!(
-            png8 && opts.len() == 1,
+            get("--png-depth").is_some() && opts.len() == 1,
             "PMX から PMX への変換は --png-depth 8 専用です"
         );
     }
-    for &key in opts.keys() {
-        let valid = match key {
-            "--motion" => a == "pmx" && b != "vrm",
-            "--model" => a == "vmd",
-            "--original" => b == "vmd" || b == "pmx",
-            "--png-depth" => b == "pmx" && get(key) == Some("8"),
-            "--author" => b == "vrm",
-            "--bake" => a == "pmx" && b != "vrm",
-            "--end" | "--settle-steps" | "--recording" => get("--bake").is_some(),
-            "--clip" => a != "bvh" && b == "vmd",
-            "--rig" => b == "pmx" && get("--original").is_some() && get("--rig") == Some("fk"),
-            "--bone-keys" | "--keep-frames" => {
-                matches!(a.as_str(), "glb" | "gltf" | "vrm")
-                    && b == "vmd"
-                    && get("--original").is_none()
-                    && get("--tracks") != Some("camera")
-            }
-            "--frames" | "--tracks" | "--position-mm" | "--rotation-deg" => {
-                b == "vmd" && get("--original").is_none()
-            }
-            _ => true,
-        };
-        ensure!(valid, "この変換には {key} を指定できません");
+    if let Some(key) = misfits(src, dst, &opts).first() {
+        bail!("この変換には {key} を指定できません");
     }
-    let reduction = match (get("--position-mm"), get("--rotation-deg")) {
+    let mut late = Late::default();
+    let request = Request {
+        input: src.into(),
+        output: dst.into(),
+        scale,
+        model: get("--model").map(Into::into),
+        motion: get("--motion").map(Into::into),
+        original: get("--original").map(Into::into),
+        author: get("--author").map(Into::into),
+        reduction: reduction(&get, scale)?,
+        fk: get("--rig").is_some(),
+        png8: get("--png-depth").is_some(),
+        bake: get("--bake").map(|scene| {
+            let (end, settle) = bake_range(&get).unwrap_or_else(|e| {
+                late.bake = Some(e);
+                (0, 0)
+            });
+            Bake {
+                scene: Scene::File(scene.into()),
+                end,
+                settle,
+                recording: get("--recording").map(Into::into),
+            }
+        }),
+        clip: get("--clip").unwrap_or("0").parse().unwrap_or_else(|e| {
+            late.clip = Some(anyhow::Error::from(e));
+            0
+        }),
+        frames: get("--frames").and_then(|frames| {
+            let range = frame_range(frames);
+            range.map_err(|e| late.frames = Some(e)).ok()
+        }),
+        tracks: match get("--tracks") {
+            None => None,
+            Some("camera") => Some(Tracks::Camera),
+            Some("model") => Some(Tracks::Model),
+            Some(_) => {
+                let message = "--tracks には model または camera を指定してください";
+                late.tracks = Some(anyhow::Error::msg(message));
+                None
+            }
+        },
+    };
+    for (path, bytes) in perform(&request, data, late)?.files {
+        save(&path, &bytes)?;
+    }
+    Ok(())
+}
+
+fn bake_range<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Result<(u32, u32)> {
+    ensure!(
+        get("--recording").is_none() || get("--settle-steps").is_none(),
+        "記録済みの姿勢には --settle-steps を指定できません"
+    );
+    let end = get("--end").context("--end が必要です")?.parse()?;
+    Ok((end, get("--settle-steps").unwrap_or("0").parse()?))
+}
+
+fn frame_range(frames: &str) -> Result<(u32, u32)> {
+    let (first, last) = frames
+        .split_once('-')
+        .context("--frames には 開始-終了 を指定してください")?;
+    Ok((first.parse()?, last.parse()?))
+}
+
+fn reduction<'a>(get: &impl Fn(&str) -> Option<&'a str>, scale: f32) -> Result<Reduction> {
+    let tolerance = match (get("--position-mm"), get("--rotation-deg")) {
         (None, None) => None,
         (Some(mm), Some(deg)) => Some(reduce::Tolerance::new(mm.parse()?, deg.parse()?, scale)?),
         _ => bail!("--position-mm と --rotation-deg は両方指定してください"),
@@ -224,16 +314,16 @@ pub fn run(args: &[String]) -> Result<()> {
     let budget = get("--bone-keys").map(str::parse::<usize>).transpose()?;
     if get("--joint-mm").is_some() || get("--joint-weight").is_some() {
         ensure!(
-            budget.is_some() && reduction.is_some(),
+            budget.is_some() && tolerance.is_some(),
             "--joint-mm と --joint-weight の使用には --bone-keys、--position-mm、--rotation-deg が必要です"
         );
     }
-    let reduction = match (reduction, get("--joint-mm")) {
+    let tolerance = match (tolerance, get("--joint-mm")) {
         (Some(tol), Some(mm)) => Some(tol.with_joints(mm.parse()?, scale)?),
-        _ => reduction,
+        _ => tolerance,
     };
-    let reduction = match (reduction, get("--interpolation")) {
-        (_, None) => reduction,
+    let tolerance = match (tolerance, get("--interpolation")) {
+        (_, None) => tolerance,
         (Some(mut tol), Some(mode @ ("linear" | "bezier"))) if budget.is_some() => {
             tol.bezier = mode == "bezier";
             Some(tol)
@@ -242,8 +332,8 @@ pub fn run(args: &[String]) -> Result<()> {
             "--interpolation は --bone-keys、--position-mm、--rotation-deg とともに linear または bezier で指定してください"
         ),
     };
-    let reduction = match (reduction, get("--keep-frames")) {
-        (_, None) => reduction,
+    let tolerance = match (tolerance, get("--keep-frames")) {
+        (_, None) => tolerance,
         (Some(tol), Some(range)) if budget.is_some() => Some(tol.with_kept_frames(range)?),
         _ => bail!("--keep-frames には --bone-keys、--position-mm、--rotation-deg が必要です"),
     };
@@ -263,174 +353,11 @@ pub fn run(args: &[String]) -> Result<()> {
             "--bone-keys は 1〜600000 で指定してください"
         );
     }
-    let write_vmd = |mut motion: Motion, skin: Option<&Pmx>| -> Result<_> {
-        if let Some(frames) = get("--frames") {
-            let (first, last) = frames
-                .split_once('-')
-                .context("--frames には 開始-終了 を指定してください")?;
-            motion.trim(first.parse()?, last.parse()?)?;
-        }
-        match get("--tracks") {
-            Some("camera") => {
-                ensure!(
-                    reduction.is_none(),
-                    "カメラのみの出力にはボーンの許容差を指定できません"
-                );
-                ensure!(!motion.camera.is_empty(), "カメラのトラックがありません");
-                motion.bones.clear();
-                motion.morphs.clear();
-            }
-            Some("model") => {
-                ensure!(
-                    !motion.bones.is_empty() || !motion.morphs.is_empty(),
-                    "モデルのトラックがありません"
-                );
-                motion.camera.clear();
-                motion.camera_controls = None;
-            }
-            Some(_) => bail!("--tracks には model または camera を指定してください"),
-            None => {}
-        }
-        if let Some(n) = budget {
-            let model = skin.context("スキンが必要です")?;
-            let curves = if let Some(tolerance) = reduction {
-                reduce::constrained::fit(&mut motion, model, n, tolerance, joint_weight)?
-            } else {
-                reduce::fit(&mut motion, model, n)?;
-                Default::default()
-            };
-            return motion::encode_reduced(motion, curves);
-        }
-        to_vmd(motion, get("--original"), reduction)
-    };
-    if a == "gltf" {
-        data = container::pack(src, &data)?;
-    }
-
-    let read_pmx = |bytes: &[u8]| -> Result<Pmx> {
-        let m = Pmx::read(bytes)?;
-        verify(&m)?;
-        Ok(m)
-    };
-    let out = match (a.as_str(), b.as_str()) {
-        ("pmx", "pmx") => {
-            ensure!(
-                directory(src).canonicalize()? == directory(dst).canonicalize()?,
-                "相対テクスチャ維持のため元PMXと同じフォルダに保存してください"
-            );
-            texture::pmx(read_pmx(&data)?, dst, None, true)?
-        }
-        ("pmx" | "vmd", "glb" | "gltf" | "vrm" | "bvh") => {
-            let model = if a == "pmx" {
-                src
-            } else {
-                Path::new(get("--model").context("VMDには --model が必要です")?)
-            };
-            let m = if a == "pmx" {
-                read_pmx(&data)?
-            } else {
-                read_pmx(&load(model)?)?
-            };
-            let v = if a == "vmd" {
-                Some(Vmd::read(&data)?)
-            } else {
-                get("--motion")
-                    .map(|p| -> Result<_> { Ok(Vmd::read(&load(Path::new(p))?)?) })
-                    .transpose()?
-            };
-            let mut motion = if let Some(scene) = get("--bake") {
-                ensure!(v.is_none(), "--bake と VMD は同時指定できません");
-                ensure!(
-                    get("--recording").is_none() || get("--settle-steps").is_none(),
-                    "記録済みの姿勢には --settle-steps を指定できません"
-                );
-                bake(
-                    &m,
-                    Path::new(scene),
-                    get("--end").context("--end が必要です")?.parse()?,
-                    get("--settle-steps").unwrap_or("0").parse()?,
-                    get("--recording").map(Path::new),
-                    b != "bvh",
-                )?
-            } else if let Some(v) = &v {
-                from_vmd(&m, v)?
-            } else {
-                Motion::default()
-            };
-            if let Some(v) = v {
-                if matches!(b.as_str(), "glb" | "gltf") {
-                    motion.camera = camera::sample(&v)?;
-                    motion.camera_controls = camera::controls(&v)?;
-                } else if v.cameras.as_ref().is_some_and(|x| !x.is_empty()) {
-                    ensure!(
-                        !motion.bones.is_empty() || !motion.morphs.is_empty(),
-                        "カメラの交換には GLB または glTF が必要です"
-                    );
-                    eprintln!("{} はカメラを収録しません", b);
-                }
-                motion.source = Some(fingerprint(&v.write()?));
-            }
-            if b == "bvh" {
-                bvh::encode(&m, &motion, scale)?
-            } else {
-                let author = if b == "vrm" {
-                    ensure!(
-                        motion.bones.is_empty() && motion.morphs.is_empty(),
-                        "VRM はモデル専用です"
-                    );
-                    Some(get("--author").context("VRMには --author が必要です")?)
-                } else {
-                    None
-                };
-                export::encode(&m, &motion, directory(model), scale, author)?
-            }
-        }
-        ("glb" | "gltf" | "vrm", "pmx" | "vmd") => {
-            let (model, motion, extras) = import::decode(
-                &data,
-                scale,
-                get("--clip").unwrap_or("0").parse()?,
-                if b == "pmx" {
-                    Contents::Geometry
-                } else if budget.is_some() {
-                    Contents::SkinnedAnimation
-                } else {
-                    Contents::Animation
-                },
-                a == "vrm",
-            )?;
-            if b == "pmx" {
-                if let Some(path) = get("--original") {
-                    let path = Path::new(path);
-                    let original = read_pmx(&load(path)?)?;
-                    ensure!(
-                        original.textures.is_empty()
-                            || directory(path).canonicalize()? == directory(dst).canonicalize()?,
-                        "相対テクスチャ維持のため元PMXと同じフォルダに保存してください"
-                    );
-                    let mut restored =
-                        import::restore(original, &model, motion.source, &extras.source_ids)?;
-                    if get("--rig") == Some("fk") {
-                        import::replay_rig(&mut restored)?;
-                    }
-                    return save(dst, &texture::pmx(restored, dst, None, png8)?);
-                }
-                let sdef = model.vertices.iter().filter(|v| v.weight_kind == 3).count();
-                eprintln!(
-                    "新規PMXに SDEF {sdef} 頂点を復元。元のIK・物理・特殊材質は復元されません"
-                );
-                texture::pmx(model, dst, Some(extras.images), png8)?
-            } else {
-                write_vmd(motion, Some(&model))?
-            }
-        }
-        ("bvh", "vmd") => write_vmd(bvh::decode(std::str::from_utf8(&data)?, scale)?, None)?,
-        _ => bail!("{HELP}"),
-    };
-    if b == "gltf" {
-        return save(dst, &container::unpack(&out)?);
-    }
-    save(dst, &out)
+    Ok(Reduction {
+        tolerance,
+        budget,
+        joint_weight,
+    })
 }
 
 #[cfg(test)]

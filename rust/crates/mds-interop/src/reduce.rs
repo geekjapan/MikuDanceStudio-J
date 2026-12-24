@@ -37,11 +37,15 @@ impl Tolerance {
         })
     }
 
-    pub(super) fn with_kept_frames(mut self, range: &str) -> Result<Self> {
+    pub(super) fn with_kept_frames(self, range: &str) -> Result<Self> {
         let message = "--keep-frames には 開始-終了 を指定してください";
         let (lo, hi) = range.split_once('-').context(message)?;
         let first: u32 = lo.parse().context(message)?;
         let last: u32 = hi.parse().context(message)?;
+        self.keep(first, last)
+    }
+
+    pub(super) fn keep(mut self, first: u32, last: u32) -> Result<Self> {
         ensure!(
             first <= last,
             "--keep-frames の終了は開始以降にしてください"
@@ -75,19 +79,18 @@ impl Tolerance {
         track.iter().all(|&(_, p)| self.error(p, rest) <= 1.)
     }
 
-    fn simplify(self, track: &mut Vec<(u32, Pose)>) {
+    fn simplify(self, track: &mut Vec<(u32, Pose)>) -> Result<()> {
         if self.neutral(track) {
             track.clear();
-            return;
         }
-        if track.len() <= 2 {
-            return;
+        if track.len() > 2 {
+            let mut mask = self.anchors(track)?.into_iter();
+            track.retain(|_| mask.next().unwrap());
         }
-        let mut mask = self.anchors(track).into_iter();
-        track.retain(|_| mask.next().unwrap());
+        Ok(())
     }
 
-    fn anchors(self, track: &[(u32, Pose)]) -> Vec<bool> {
+    fn anchors(self, track: &[(u32, Pose)]) -> Result<Vec<bool>> {
         // 最も大きな誤差が残る位置で区間を分割する。深い再帰と偏った分割を避ける。
         let last = track.len() - 1;
         let mut spans = vec![(0, last)];
@@ -95,17 +98,8 @@ impl Tolerance {
         keep[0] = true;
         keep[last] = true;
         while let Some((lo, hi)) = spans.pop() {
-            let endpoints = [track[lo], track[hi]];
-            let mut worst = 1.;
-            let mut split = None;
-            for (i, &(frame, value)) in track[lo + 1..hi].iter().enumerate() {
-                let error = self.error(pose(&endpoints, frame), value);
-                if error > worst {
-                    worst = error;
-                    split = Some(lo + i + 1);
-                }
-            }
-            if let Some(i) = split {
+            check()?;
+            if let Some(i) = self.worst(track, lo, hi) {
                 let margin = (hi - lo) / 8;
                 let i = i.clamp(lo + margin, hi - margin);
                 keep[i] = true;
@@ -113,21 +107,42 @@ impl Tolerance {
                 spans.push((i, hi));
             }
         }
-        keep
+        Ok(keep)
     }
 
-    pub(super) fn apply(self, motion: &mut Motion) {
+    /// 両端の間で、許容差を最も大きく超えるキー。
+    fn worst(self, track: &[(u32, Pose)], lo: usize, hi: usize) -> Option<usize> {
+        // `pose` と同じ値。全キーを何度も通るので、毎回の区間の検索を省く。
+        let ((first, a), (last, b)) = (track[lo], track[hi]);
+        let length = (last - first) as f32;
+        let mut worst = 1.;
+        let mut split = None;
+        for (i, &(frame, value)) in track[lo + 1..hi].iter().enumerate() {
+            let t = (frame - first) as f32 / length;
+            let line = Pose {
+                pos: a.pos.lerp(b.pos, t),
+                rot: a.rot.slerp(b.rot, t),
+            };
+            let error = self.error(line, value);
+            if error > worst {
+                worst = error;
+                split = Some(lo + i + 1);
+            }
+        }
+        split
+    }
+
+    pub(super) fn apply(self, motion: &mut Motion) -> Result<()> {
         let mut before = 0;
         let mut after = 0;
-        motion.bones.retain(|_, track| {
+        for track in motion.bones.values_mut() {
             before += track.len();
-            self.simplify(track);
+            self.simplify(track)?;
             after += track.len();
-            !track.is_empty()
-        });
-        eprintln!(
-            "ボーンキーを {before} 個から {after} 個に削減。許容差は親基準の入力時刻ごとに評価"
-        );
+        }
+        motion.bones.retain(|_, track| !track.is_empty());
+        tell(Note::WithinTolerance { before, after });
+        Ok(())
     }
 }
 
@@ -302,6 +317,7 @@ pub(super) fn fit(motion: &mut Motion, model: &Pmx, budget: usize) -> Result<()>
         let Some((_, i, lo, hi, cut)) = heap.pop() else {
             break;
         };
+        step(count, budget)?;
         keep[i][cut] = true;
         count += 1;
         enqueue(&mut heap, i, lo, cut)?;
@@ -311,6 +327,9 @@ pub(super) fn fit(motion: &mut Motion, model: &Pmx, budget: usize) -> Result<()>
         let mut mask = mask.into_iter();
         track.retain(|_| mask.next().unwrap());
     }
-    eprintln!("ボーンキーを {before} 個から {count} 個に削減。頂点ウェイトと回転半径で配分");
+    tell(Note::ByInfluence {
+        before,
+        after: count,
+    });
     Ok(())
 }

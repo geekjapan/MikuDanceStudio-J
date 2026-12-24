@@ -46,7 +46,7 @@ pub fn attach(doc: &mut Value, m: &Pmx, author: &str) -> Result<()> {
     }
     doc["extensionsUsed"] = json!(["VRMC_vrm"]);
     doc["extensions"] = json!({"VRMC_vrm":{"specVersion":"1.0","meta":{"name":m.name.text,"authors":[author],"licenseUrl":"https://vrm.dev/licenses/1.0/","avatarPermission":"onlyAuthor","allowRedistribution":false},"humanoid":{"humanBones":human}}});
-    eprintln!("VRM 1.0 の基本骨格のみ。Tポーズの自動補正・揺れ物・表情プリセット未対応。利用権と利用条件を確認してください");
+    tell(Note::VrmWritten);
     Ok(())
 }
 pub fn aliases(raw: &mut Value, required: bool) -> Result<HashMap<usize, String>> {
@@ -63,7 +63,7 @@ pub fn aliases(raw: &mut Value, required: bool) -> Result<HashMap<usize, String>
                 "VRMボーン割り当て異常"
             );
         }
-        eprintln!("VRMの許諾設定・揺れ物・表情プリセットはPMXに引き継がれません");
+        tell(Note::VrmRead);
         if let Some(ext) = raw
             .get_mut("extensionsRequired")
             .and_then(Value::as_array_mut)

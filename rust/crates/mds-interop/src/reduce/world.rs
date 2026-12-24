@@ -77,7 +77,7 @@ pub(super) fn violations(
     let n = order.len();
     ensure!(
         (u64::from(end - start) + 1) * n as u64 <= 4 * LIMIT as u64,
-        "関節位置の検証範囲が過大です。--frames で区間を分けてください"
+        excess("関節位置の検証範囲が過大です。--frames で区間を分けてください")
     );
     let inputs: Vec<_> = model
         .bones
@@ -95,6 +95,7 @@ pub(super) fn violations(
     let mut locals = vec![(Mat4::IDENTITY, Mat4::IDENTITY); n];
     let mut checks = 0;
     for f in start..=end {
+        check()?;
         for &i in order.iter().rev() {
             let p = model.bones[i].parent as usize;
             let (track, rest) = inputs[i];
@@ -123,7 +124,7 @@ pub(super) fn violations(
                 checks += 1;
                 ensure!(
                     checks <= 16 * LIMIT,
-                    "関節の検証範囲が過大です。区間を分けてください"
+                    excess("関節の検証範囲が過大です。区間を分けてください")
                 );
                 let parent = model.bones[j].parent as usize;
                 let (original, current) = locals[j];

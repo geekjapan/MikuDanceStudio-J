@@ -73,7 +73,7 @@ pub fn bake_pmm(scene: &mds_formats::pmm::Pmm, end: u32) -> Result<(Vec<Sample>,
 }
 
 fn sample_keys(mut keys: Vec<&CameraKey>, v1: bool, last: usize) -> Result<Vec<Sample>> {
-    ensure!(last < LIMIT / 4, "カメラのベイク範囲過大");
+    ensure!(last < LIMIT / 4, excess("カメラのベイク範囲過大"));
     keys.sort_by_key(|k| k.frame);
     ensure!(
         keys.windows(2).all(|a| a[0].frame < a[1].frame),
@@ -93,6 +93,9 @@ fn sample_keys(mut keys: Vec<&CameraKey>, v1: bool, last: usize) -> Result<Vec<S
     let mut result = Vec::with_capacity(last + 1);
     let mut left = 0;
     for f in 0..=last as u32 {
+        if f % 1024 == 0 {
+            step(f as usize, last)?;
+        }
         while left + 1 < keys.len() && keys[left + 1].frame <= f {
             left += 1;
         }
@@ -281,7 +284,7 @@ pub fn write(v: &mut Vmd, track: &[Sample], controls: Option<&str>, new_file: bo
         !v.header.starts_with(b"Vocaloid Motion Data file\0"),
         "カメラ変更時は VMD 2 が必要です"
     );
-    eprintln!("カメラの変更区間を 30 fps で変換。変更区間の画角は整数度へ丸めます");
+    tell(Note::CameraResampled);
     let linear = |i: usize| -> Result<CameraKey> {
         let k = &track[i];
         let pivot = k.lens - k.rotation * Vec3::Z * k.distance;

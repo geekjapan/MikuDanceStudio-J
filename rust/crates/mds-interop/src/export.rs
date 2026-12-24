@@ -89,7 +89,7 @@ pub(super) fn embedded_png(bytes: &mut Vec<u8>) -> bool {
 }
 
 fn texture(dir: &Path, name: &str) -> Result<(Vec<u8>, &'static str)> {
-    let file = dir.join(name.replace('\\', "/")).canonicalize()?;
+    let file = real(&dir.join(name.replace('\\', "/")))?;
     ensure!(
         file.starts_with(dir.canonicalize()?)
             && matches!(
@@ -101,16 +101,24 @@ fn texture(dir: &Path, name: &str) -> Result<(Vec<u8>, &'static str)> {
     let mut bytes = load(&file)?;
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         if embedded_png(&mut bytes) {
-            eprintln!("{name} の埋め込み用 PNG から標準 sRGB の iCCP を除きました。画素と元画像は変更していません");
+            tell(Note::ProfileRemoved(name.into()));
         }
         return Ok((bytes, "image/png"));
     }
     if bytes.starts_with(&[255, 216]) {
         return Ok((bytes, "image/jpeg"));
     }
-    let mut out = std::io::Cursor::new(vec![]);
-    image::open(file)?.write_to(&mut out, image::ImageFormat::Png)?;
-    Ok((out.into_inner(), "image/png"))
+    let size = || {
+        let (width, height) = image::image_dimensions(&file).ok()?;
+        Some(u64::from(width) * u64::from(height) * 4)
+    };
+    path::check_image(&file, size)?;
+    let png = aside(move || -> Result<_> {
+        let mut out = std::io::Cursor::new(vec![]);
+        image::open(&file)?.write_to(&mut out, image::ImageFormat::Png)?;
+        Ok(out.into_inner())
+    })??;
+    Ok((png, "image/png"))
 }
 pub fn encode(
     m: &Pmx,
@@ -200,7 +208,7 @@ pub fn encode(
         ws.push(a);
     }
     if qdef > 0 {
-        eprintln!("QDEF {qdef} 頂点を線形スキニングで近似")
+        tell(Note::QdefApproximated(qdef))
     }
     let joints = w.access(&js, n, "VEC4", 5123);
     let weights = w.floats(ws.into_iter(), false)?;
@@ -211,7 +219,7 @@ pub fn encode(
     let ids = w.floats((1..=n).map(|i| [i as f32, 0., 0.]), false)?;
     let mut attributes = vec![("_MDS_VERTEX", ids)];
     if merged > 0 {
-        eprintln!("同じボーンのウェイトを {merged} 頂点で合算しました");
+        tell(Note::WeightsMerged(merged));
     }
     if rescaled > 0 {
         // glTF には正規化した値を渡し、BDEF4 の変形後の倍率を別に残す。
@@ -227,7 +235,7 @@ pub fn encode(
             false,
         )?;
         attributes.push(("_MDS_BDEF_SUM", totals));
-        eprintln!("BDEF4 のウェイト総和を {rescaled} 頂点で追加属性に保存しました");
+        tell(Note::WeightSumsStored(rescaled));
     }
     if sdef != 0 {
         let tag = w.floats(
@@ -257,13 +265,17 @@ pub fn encode(
             )?;
             attributes.push((key, id));
         }
-        eprintln!("SDEF {sdef} 頂点を追加属性に保存。非対応ビューアでは線形スキニングで近似します");
+        tell(Note::SdefStored(sdef));
     }
     let mut names = vec![];
     let mut targets = vec![];
-    for a in &m.morphs {
+    for (i, a) in m.morphs.iter().enumerate() {
+        step(i, 4 * m.morphs.len())?;
         if let Offsets::Vertex(v) = &a.offsets {
-            ensure!(n * (names.len() + 1) <= 16_000_000, "モーフ展開サイズ過大");
+            ensure!(
+                n * (names.len() + 1) <= 16_000_000,
+                excess("モーフ展開サイズ過大")
+            );
             let mut d = vec![Vec3::ZERO; n];
             for (i, x) in v {
                 *d.get_mut(*i as usize).context("モーフ頂点範囲外")? += p(*x)
@@ -277,10 +289,7 @@ pub fn encode(
         "重複モーフ名"
     );
     if names.len() != m.morphs.len() {
-        eprintln!(
-            "頂点以外のモーフ {} 件はGLBに保持されません",
-            m.morphs.len() - names.len()
-        )
+        tell(Note::OtherMorphsLost(m.morphs.len() - names.len()))
     }
     let mut prim = vec![];
     let mut mats = vec![];
@@ -288,7 +297,8 @@ pub fn encode(
     let mut textures = vec![];
     let mut cache = HashMap::new();
     let mut at: usize = 0;
-    for mat in &m.materials {
+    for (i, mat) in m.materials.iter().enumerate() {
+        step(m.materials.len() + i, 4 * m.materials.len())?;
         let end = at
             .checked_add_signed(mat.face_vertex_count as isize)
             .context("面数")?;
@@ -345,7 +355,7 @@ pub fn encode(
         mesh["weights"] = json!(vec![0.; names.len()]);
     }
     let mesh_node = nodes.len();
-    let mut meta = json!({"mdsPmx":fingerprint(&m.write()?),"mdsScale":s});
+    let mut meta = json!({"mdsPmx":fingerprint(&m.write()?)?,"mdsScale":s});
     if let Some(hash) = &motion.source {
         meta["mdsVmd"] = json!(hash);
     }
@@ -362,6 +372,7 @@ pub fn encode(
         samplers.push(json!({"input":input,"output":output,"interpolation":"LINEAR"}));
     };
     for (i, b) in m.bones.iter().enumerate() {
+        step(2 * m.bones.len() + i, 4 * m.bones.len())?;
         if let Some(a) = motion.bones.get(&b.name.text) {
             let time = w.floats(a.iter().map(|(f, _)| [*f as f32 / 30.]), true)?;
             let rest = Vec3::from(b.position) - parent_pos(m, b);
@@ -398,7 +409,10 @@ pub fn encode(
         .map(|x| x.0)
         .collect();
     if !times.is_empty() {
-        ensure!(times.len() * names.len() <= LIMIT, "表情サンプル過多");
+        ensure!(
+            times.len() * names.len() <= LIMIT,
+            excess("表情サンプル過多")
+        );
         let time = w.floats(times.iter().map(|f| [*f as f32 / 30.]), true)?;
         let output = w.floats(
             times.iter().flat_map(|f| {
@@ -410,6 +424,7 @@ pub fn encode(
         )?;
         channel(mesh_node, "weights", time, output);
     }
+    step(3, 4)?;
     if let Some(first) = motion.camera.first() {
         let id = doc["nodes"].as_array().unwrap().len();
         let values = motion
@@ -459,7 +474,7 @@ pub fn encode(
                 false,
             )?,
         );
-        eprintln!("カメラの位置・回転を収録。画角アニメーションと中心までの距離は extras.mdsCameraV1 に保存します");
+        tell(Note::CameraInExtras);
     }
     if !channels.is_empty() {
         doc["animations"] = json!([{"name":"Motion","channels":channels,"samplers":samplers}]);
@@ -470,7 +485,7 @@ pub fn encode(
     doc["buffers"] = json!([{"byteLength":w.bin.len()}]);
     doc["bufferViews"] = json!(w.views);
     doc["accessors"] = json!(w.accessors);
-    eprintln!("GLBでは材質を近似。IK、付与親、物理設定は保存されません。再生用は --bake を使用してください");
+    tell(Note::MaterialsSimplified);
     Ok(Glb {
         header: Header {
             magic: *b"glTF",

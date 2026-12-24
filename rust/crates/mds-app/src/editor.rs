@@ -68,7 +68,7 @@
 
 use crate::mme::{self, Mme, View};
 use crate::playback::{self, Options, Pass, Playback};
-use crate::record::{self, AviSettings, Recording};
+use crate::record::{self, AviSettings, Fault, Recording};
 use crate::revision::Revisions;
 use crate::scene::{self, read_model, Assets, Shot};
 use crate::{audio, file};
@@ -390,9 +390,18 @@ impl Editor {
     /// and the effects that are not saved, stopped and silent. Its physics world is new, as after a
     /// load.
     pub(crate) fn fork(&self) -> Result<Editor, String> {
+        Ok(self.fork_in(self.new_world(&self.doc)?))
+    }
+
+    /// The same with the physics world as it is now: what hangs goes on swinging.
+    pub(crate) fn fork_running(&self) -> Editor {
+        self.fork_in(self.physics.clone())
+    }
+
+    fn fork_in(&self, physics: PhysicsScene) -> Editor {
         let doc = self.doc.clone();
-        Ok(Editor {
-            physics: self.new_world(&doc)?,
+        Editor {
+            physics,
             physics_opens: 1,
             assets: self.assets.fork(&doc, &self.dir),
             mme: self.mme.fork(),
@@ -418,7 +427,7 @@ impl Editor {
             held: false,
             revisions: Revisions::default(),
             doc,
-        })
+        }
     }
 
     /// This scene, to come back to when another project takes its place.
@@ -1148,10 +1157,10 @@ impl Editor {
         let dt = self
             .last_pump_ms
             .map_or(0.0, |t| now_ms.saturating_sub(t) as f32 * 0.001);
-        self.pump_with_delta(now_ms, dt)
+        Ok(self.pump_with_delta(now_ms, dt)?)
     }
 
-    pub(crate) fn pump_with_delta(&mut self, now_ms: u64, dt: f32) -> Result<(), String> {
+    pub(crate) fn pump_with_delta(&mut self, now_ms: u64, dt: f32) -> Result<(), Fault> {
         let result = self.pump_inner(now_ms, dt);
         self.sync_physics_pose();
         if result.is_ok() {
@@ -1160,7 +1169,7 @@ impl Editor {
         result
     }
 
-    fn pump_inner(&mut self, now_ms: u64, dt: f32) -> Result<(), String> {
+    fn pump_inner(&mut self, now_ms: u64, dt: f32) -> Result<(), Fault> {
         self.last_pump_ms = Some(now_ms);
         self.frame_rate.tick(dt);
         let gate = self.render_gate();
@@ -1174,7 +1183,7 @@ impl Editor {
                 // the frame steps.
                 let start = r.settings.start_frame;
                 self.recording = Some(r);
-                return self.arm_steps(start, dt);
+                return Ok(self.arm_steps(start, dt)?);
             }
             return match self.record_pass(&mut r) {
                 Ok(true) => {
@@ -1190,7 +1199,7 @@ impl Editor {
         }
         let Some(mut p) = self.playback else {
             return match gate {
-                true => self.physics.tick(dt),
+                true => Ok(self.physics.tick(dt)?),
                 false => Ok(()),
             };
         };
@@ -1215,7 +1224,7 @@ impl Editor {
             Pass::Stopped => {
                 self.playback = None;
                 self.stop_at(p.cursor)?;
-                return self.physics.tick(dt);
+                return Ok(self.physics.tick(dt)?);
             }
         }
         Ok(())
@@ -1242,7 +1251,7 @@ impl Editor {
     }
 
     /// Esc while recording (`PumpEscStop`): `FinishAviRecord` now.
-    pub fn stop_recording(&mut self) -> Result<(), String> {
+    pub fn stop_recording(&mut self) -> Result<(), Fault> {
         let result = match self.recording.take() {
             Some(r) => self.finish_recording(r),
             None => Ok(()),
@@ -1253,7 +1262,7 @@ impl Editor {
 
     /// One pass of a recording: the frame at the cursor written, N counted, then the frame step
     /// to the next target, or `false` past the end frame.
-    fn record_pass(&mut self, r: &mut Recording) -> Result<bool, String> {
+    fn record_pass(&mut self, r: &mut Recording) -> Result<bool, Fault> {
         let png = matches!(r.settings.format, record::AviFormat::PngSequence);
         let px = self.draw_step(r.step(), r.size(), None, |e, f, stage, view| {
             if e.mme.active() {
@@ -1263,7 +1272,7 @@ impl Editor {
                 mds_render::render_frame_with(r.gpu(), &scene::output_frame(f, png), stage)
             }
         })??;
-        r.write(&px)?;
+        r.write(&px).map_err(Fault::File)?;
         r.n += 1;
         let s = &r.settings;
         if !record::records(r.n, s.start_frame, s.end_frame, s.fps) {
@@ -1361,9 +1370,9 @@ impl Editor {
     }
 
     /// `FinishAviRecord`: the file closed, then `StopPlayback` at the cursor.
-    fn finish_recording(&mut self, r: Recording) -> Result<(), String> {
+    fn finish_recording(&mut self, r: Recording) -> Result<(), Fault> {
         let cursor = r.cursor;
-        let closed = r.finish();
+        let closed = r.finish().map_err(Fault::File);
         self.stop_at(cursor)?;
         closed
     }

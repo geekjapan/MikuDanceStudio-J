@@ -15,11 +15,13 @@ mod image;
 mod keys;
 mod load;
 mod morph;
+mod motion;
 mod playback;
 mod pose;
 mod project;
 #[cfg(test)]
 pub(super) mod trial;
+mod video;
 
 pub(super) const FAMILIES: &[&[Op]] = &[
     display::OPS,
@@ -28,9 +30,11 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     keys::OPS,
     load::OPS,
     morph::OPS,
+    motion::OPS,
     playback::OPS,
     pose::OPS,
     project::OPS,
+    video::OPS,
     #[cfg(test)]
     trial::OPS,
 ];

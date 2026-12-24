@@ -9,6 +9,7 @@ pub mod ac13;
 pub mod ac14;
 pub mod ac15;
 pub mod ac19;
+pub mod ac20;
 pub mod commands;
 pub mod extras;
 
@@ -26,6 +27,7 @@ pub fn cases() -> impl Iterator<Item = &'static Case> {
         ac14::CASES,
         ac15::CASES,
         ac19::CASES,
+        ac20::CASES,
     ]
     .into_iter()
     .flatten()
@@ -40,13 +42,14 @@ pub fn elsewhere() -> impl Iterator<Item = &'static Elsewhere> {
         ac14::ELSEWHERE,
         ac15::ELSEWHERE,
         ac19::ELSEWHERE,
+        ac20::ELSEWHERE,
     ]
     .into_iter()
     .flatten()
 }
 
 /// Dialog controls whose argument changes nothing here, in `row`, with the reason.
-pub const WITHOUT_EFFECT: &[Elsewhere] = &[];
+pub const WITHOUT_EFFECT: &[Elsewhere] = ac20::WITHOUT_EFFECT;
 
 /// One operation on a copy of some fixtures.
 pub struct Case {

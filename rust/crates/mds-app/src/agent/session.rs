@@ -1,12 +1,14 @@
 //! One open scene, and the verbs a caller can use on it.
 
 use super::edit::{self, busy, warning, Stage};
+use super::export::Halt;
 use super::export::{self, Plan};
 use super::grants::{Grants, Writing};
 use super::handles::{fail, Handles};
+use super::job::{End, Job, Jobs, Progress, Stop};
 use super::open;
 use super::read::{gpu, hash, size, Gpu, Opened, Source, View, ROOM};
-use super::render::{self, Studio};
+use super::render::{self, Picture, Studio};
 use super::{ops, values, Fail, Op, Prepared, When};
 use crate::editor::Editor;
 use crate::revision::{Conn, Revisions};
@@ -18,11 +20,12 @@ use mds_agent::spec::{self, Step};
 use mds_doc::Command;
 use mds_formats::path::Access;
 use serde_json::{json, Value};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::time::Duration;
 
 /// A scene without a window.
 pub struct Session {
@@ -30,7 +33,12 @@ pub struct Session {
     scene: Result<Scene, Fail>,
     gpu: OnceCell<Option<Gpu>>,
     studio: Studio,
+    jobs: Jobs,
 }
+
+/// How long a call waits for a job that it stopped. The first frame with a large effect takes
+/// longer; then the job stops after it.
+const STOPS: Duration = Duration::from_secs(25);
 
 struct Scene {
     editor: Editor,
@@ -92,6 +100,7 @@ impl Session {
             scene,
             gpu: OnceCell::new(),
             studio: Studio::default(),
+            jobs: Jobs::default(),
         }
     }
 
@@ -114,7 +123,8 @@ impl Session {
     }
 
     /// [`Session::call`] for a caller who can cancel it: then an export that has not written
-    /// anything yet stops, without an answer. The other verbs go on to their end.
+    /// anything yet stops, without an answer, and a wait for a job ends. The other verbs go on to
+    /// their end.
     pub fn call_until(
         &mut self,
         verb: Verb,
@@ -127,11 +137,7 @@ impl Session {
             Verb::Render => self.render(params).map(Some),
             Verb::Export => self.export(params, cancelled),
             Verb::Help => help(params, ROOM).map(Some),
-            _ => {
-                let message =
-                    "この動詞はまだ使えません。使えるのは read、edit、render、export、help です";
-                Err(only(fail(Code::BadArgs, "", message)))
-            }
+            Verb::Job => self.job(params, cancelled).map(Some),
         });
         let answer = answer.unwrap_or_else(|e| Err(only(e)));
         answer.unwrap_or_else(|errors| Some(errors.to_json()))
@@ -158,6 +164,7 @@ impl Session {
             &scene.opened,
             &scene.access,
             &self.gpu,
+            self.jobs.last(),
         );
         let mut results = Vec::new();
         let mut errors = Errors::default();
@@ -213,6 +220,7 @@ impl Session {
         if let Some(fault) = scene.fault.as_ref().filter(|_| !opens) {
             return Err(only(fault.clone()));
         }
+        idle(&self.jobs)?;
         scene.is_ready(Verb::Edit, &edit.ops)?;
         let access = scene.access.clone();
         let done = access.enter(|| scene.edit(&edit, prepared, &self.gpu));
@@ -234,7 +242,9 @@ impl Session {
                 )),
                 false => {
                     let room = ROOM.saturating_sub(size(&answer));
-                    picture(scene, &self.gpu, &self.studio, preview, Some(room))
+                    drawn(scene, &self.gpu, |handles| {
+                        render::preview(&self.studio, &scene.editor, handles, preview, room)
+                    })
                 }
             };
             match drawn {
@@ -267,13 +277,138 @@ impl Session {
         if let Some(fault) = &scene.fault {
             return Err(only(fault.clone()));
         }
+        idle(&self.jobs)?;
         scene.look();
-        let drawn = picture(scene, &self.gpu, &self.studio, &render, None);
-        let (mut answer, images) = drawn.map_err(only)?;
+        let picture = drawn(scene, &self.gpu, |handles| {
+            render::picture(&self.studio, &scene.editor, handles, &render, ROOM)
+        });
+        let base = scene.opened.base.clone();
+        let whole = move |(mut answer, images): (Value, Value)| {
+            answer["base"] = base.into();
+            answer["images"] = images;
+            answer
+        };
+        let mut answer = match picture.map_err(only)? {
+            Picture::Drawn(drawn) => whole(drawn),
+            Picture::Later(total, draw) => {
+                let work = move |progress: &Progress| match draw(progress) {
+                    Ok(drawn) => End::Done(whole(drawn)),
+                    Err(Halt::Stopped) => End::Cancelled(None),
+                    Err(Halt::Failed(e)) => End::Failed(e),
+                };
+                let id = self.jobs.next();
+                let job = scene.access.enter(|| Job::start(id, total, false, work));
+                let job = job.map_err(|e| {
+                    let mut fault = fail(Code::Internal, "", "仕事を始められません");
+                    fault.detail = Some(e.to_string());
+                    only(fault)
+                })?;
+                let status = job.status();
+                self.jobs.begin(job);
+                status
+            }
+        };
         answer["ok"] = true.into();
-        answer["base"] = scene.opened.base.as_str().into();
-        answer["images"] = images;
         Ok(answer)
+    }
+
+    fn job(&mut self, params: &Value, caller: &Cancelled) -> Result<Value, Errors> {
+        let mut errors = Errors::default();
+        let asked = args::read::<spec::Job>("job", params, &At::Root, &mut errors);
+        let Some(asked) = asked else {
+            return Err(errors);
+        };
+        let job = match (self.jobs.last(), &asked.job) {
+            (last, Some(id)) => {
+                let named = last.filter(|job| job.id == *id);
+                named.ok_or_else(|| {
+                    let message = "この番号の仕事はありません。残っているのは、最後の 1 件だけです";
+                    let mut e = fail(Code::NotFound, "job", message);
+                    *e = e
+                        .got(&json!(id))
+                        .candidates(last.map(|job| job.id.as_str()));
+                    only(e)
+                })?
+            }
+            (Some(last), None) => last,
+            (None, None) => return Ok(json!({ "ok": true, "job": null })),
+        };
+        let mut wait = Duration::from_secs(asked.wait_s as u64);
+        let stops = asked.cancel && job.is_running();
+        if stops {
+            if asked.keep_partial && !job.keeps {
+                let message = "この仕事は、途中までの結果を残せません。keep_partial なしで止めます";
+                return Err(only(fail(Code::BadArgs, "keep_partial", message)));
+            }
+            job.stop(match asked.keep_partial {
+                true => Stop::Keep,
+                false => Stop::Discard,
+            });
+            wait = STOPS;
+        }
+        // The requests behind one that stops the job need it stopped.
+        job.wait(Some(wait), || match stops {
+            true => caller.is_over(),
+            false => caller.hurries(),
+        });
+        let mut answer = job.report();
+        answer["ok"] = true.into();
+        Ok(answer)
+    }
+
+    /// `answer` of this session, once the job that it began has ended: with what came of that.
+    pub fn finish(&mut self, mut answer: Value) -> Value {
+        let Some(job) = self.jobs.last() else {
+            return answer;
+        };
+        let began = |v: &Value| v["state"] == "running" && v["job"] == job.id.as_str();
+        let results = answer["results"].as_array();
+        let place = results.and_then(|results| results.iter().position(began));
+        if place.is_none() && !began(&answer) {
+            return answer;
+        }
+        job.wait(None, || false);
+        match (job.outcome(), place) {
+            (Some(Ok(result)), Some(i)) => answer["results"][i] = result,
+            (Some(Ok(result)), None) => {
+                answer = result;
+                answer["ok"] = true.into();
+            }
+            (Some(Err(mut e)), Some(i)) => {
+                let at = item(Verb::Export, i);
+                e.at = match e.at.as_str() {
+                    "" => at.to_string(),
+                    inner => format!("{at}.{inner}"),
+                };
+                let mut errors = vec![e.to_json()];
+                // An operation after it can have failed before it did.
+                errors.extend(answer["errors"].as_array().into_iter().flatten().cloned());
+                answer["errors"] = errors.into();
+                answer["ok"] = false.into();
+                // The files of the others stay.
+                let others = answer["results"]
+                    .as_array()
+                    .is_some_and(|all| all.len() > 1);
+                answer["applied"] = others.into();
+                answer["results"][i] = job.status();
+            }
+            (Some(Err(e)), None) => answer = only(e).to_json(),
+            // Nobody else is there to stop it.
+            (None, _) => {}
+        }
+        answer
+    }
+
+    /// Waits for the job that still runs, and says why one failed.
+    pub fn settle(&mut self) -> Result<(), Fail> {
+        let Some(job) = self.jobs.last() else {
+            return Ok(());
+        };
+        job.wait(None, || false);
+        match job.outcome() {
+            Some(Err(e)) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// `None` when it was cancelled in time.
@@ -286,10 +421,12 @@ impl Session {
         if let Some(fault) = &scene.fault {
             return Err(only(fault.clone()));
         }
+        idle(&self.jobs)?;
         scene.is_ready(Verb::Export, &steps)?;
         scene.look();
         let access = scene.access.clone();
-        let export = || scene.export(&steps, prepared, &self.gpu, &self.studio, cancelled);
+        let (gpu, studio, jobs) = (&self.gpu, &self.studio, &mut self.jobs);
+        let export = || scene.export(&steps, prepared, gpu, studio, jobs, cancelled);
         let done = access.enter(export);
         access.take_refused();
         done
@@ -476,6 +613,7 @@ impl Scene {
         prepared: Vec<Prepared>,
         gpu: &OnceCell<Option<Gpu>>,
         studio: &Studio,
+        jobs: &mut Jobs,
         cancelled: &Cancelled,
     ) -> Result<Option<Value>, Errors> {
         let mut errors = Errors::default();
@@ -487,6 +625,7 @@ impl Scene {
             gpu,
             studio,
             writing: &self.writing,
+            job: Cell::new(false),
         };
         let mut taken = BTreeSet::new();
         let mut ready = Vec::new();
@@ -522,7 +661,7 @@ impl Scene {
         }
         let mut results = Vec::new();
         for (i, op) in made.into_iter().enumerate() {
-            let done = guarded(|| export::write(op, &mut self.editor, &mut self.writing));
+            let done = guarded(|| export::write(op, &mut self.editor, &self.writing, jobs));
             match done.and_then(|done| done) {
                 Ok(result) => results.push(result),
                 Err(e) => {
@@ -542,23 +681,29 @@ impl Scene {
     }
 }
 
-/// The picture of `render` and what is told of it. `preview`: it is that of an edit, whose answer
-/// has so many characters left.
-fn picture(
+/// Refuses everything that would change the scene, or begin a second job, while one runs.
+fn idle(jobs: &Jobs) -> Result<(), Errors> {
+    let Some(job) = jobs.running() else {
+        return Ok(());
+    };
+    let message = format!(
+        "仕事 {} が終わるまで待ちます。job で調べ、cancel:true で止められます",
+        job.id
+    );
+    Err(only(fail(Code::Recording, "", &message)))
+}
+
+/// What `draw` makes of the scene, if there is something to draw with.
+fn drawn<T>(
     scene: &Scene,
     device: &OnceCell<Option<Gpu>>,
-    studio: &Studio,
-    render: &spec::Render,
-    preview: Option<usize>,
-) -> Result<(Value, Value), Fail> {
+    draw: impl FnOnce(&Handles) -> Result<T, Fail>,
+) -> Result<T, Fail> {
     if let Some(why) = busy(&scene.editor) {
         return Err(why);
     }
     gpu(device).ok_or_else(render::no_gpu)?;
-    let handles = &scene.opened.handles;
-    let (hurry, room) = (preview.is_some(), preview.unwrap_or(ROOM));
-    let draw = || render::picture(studio, &scene.editor, handles, render, hurry, room);
-    guarded(|| scene.access.enter(draw))?
+    guarded(|| scene.access.enter(|| draw(&scene.opened.handles)))?
 }
 
 /// The place of item `i` in the list of `verb`.
@@ -595,7 +740,7 @@ fn prepare(verb: Verb, steps: &[Step], mut errors: Errors) -> Result<Vec<Prepare
 }
 
 /// `f`, or the fault that a panic in it is. The process goes on, with the edits that nobody saved.
-fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, Fail> {
+pub(super) fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, Fail> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|panic| {
         let mut e = fail(
             Code::Internal,
@@ -665,7 +810,9 @@ fn verbs() -> Value {
     json!({
         "read": args::usage::<spec::Read>("read", types),
         "edit": args::usage::<spec::Edit>("edit", types),
+        "render": args::usage::<spec::Render>("render", types),
         "export": args::usage::<spec::Export>("export", types),
+        "job": args::usage::<spec::Job>("job", types),
         "help": args::usage::<spec::Help>("help", types),
     })
 }
@@ -876,6 +1023,62 @@ mod tests {
 
     fn image(answer: &Value) -> &str {
         answer["images"][0]["data"].as_str().expect("a picture")
+    }
+
+    /// What would take too long for one call goes on as a job, with the same picture in the end.
+    #[test]
+    fn a_slow_picture_becomes_a_job() {
+        let dir = std::env::temp_dir().join(format!("mds-agent-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (session, quick) = (&mut session(), &mut session());
+        session.studio.patience = Duration::ZERO;
+        quick.studio.patience = Duration::MAX;
+        let render = json!({ "frames": [1500], "size": 128 });
+        let wanted = quick.call(Verb::Render, &render);
+        let began = session.call(Verb::Render, &render);
+        assert_eq!(
+            (&began["ok"], &began["job"], &began["state"]),
+            (&json!(true), &json!("j1"), &json!("running")),
+            "{began}"
+        );
+        let edited = edit(session, json!({ "ops": [key(3)] }));
+        assert_eq!(edited["errors"][0]["code"], "RECORDING", "{edited}");
+        let told = session.call(Verb::Job, &json!({ "wait_s": 25 }));
+        assert_eq!(told["done"], began["total"], "{told}");
+        assert_eq!(image(&told), image(&wanted));
+        assert_eq!(told["result"]["frames"], json!([1500]));
+        // The command line waits, and says it as if it had not taken long.
+        let began = session.call(Verb::Render, &render);
+        let mut whole = session.finish(began);
+        whole["base"] = wanted["base"].clone();
+        assert_eq!(whole, wanted);
+
+        let save = |name: &str| {
+            let op = json!({ "op": "image.save", "path": dir.join(name), "frame": 1500,
+                "size": [128, 72], "allow_missing": true });
+            json!({ "ops": [op, { "op": "trial.write", "path": dir.join("x") }] })
+        };
+        let wanted = quick.call(Verb::Export, &save("quick.png"));
+        std::fs::remove_file(dir.join("x")).unwrap();
+        let began = session.call(Verb::Export, &save("slow.png"));
+        assert_eq!(began["results"][0]["state"], "running", "{began}");
+        assert!(!dir.join("slow.png").exists() && dir.join("x").exists());
+        let done = session.finish(began);
+        assert_eq!(
+            done["results"][0]["warnings"],
+            wanted["results"][0]["warnings"]
+        );
+        assert_eq!(done["results"][0]["state"], "done", "{done}");
+        let [slow, quick] = ["slow.png", "quick.png"].map(|n| std::fs::read(dir.join(n)).unwrap());
+        assert!(slow == quick);
+
+        session.call(Verb::Render, &json!({ "frames": [900_000] }));
+        let keep = json!({ "cancel": true, "keep_partial": true });
+        let refused = session.call(Verb::Job, &keep);
+        assert_eq!(refused["errors"][0]["at"], "keep_partial", "{refused}");
+        let stopped = session.call(Verb::Job, &json!({ "cancel": true }));
+        assert_eq!(stopped["state"], "cancelled", "{stopped}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The preview shows the pose that the edit left on screen, which moving to the frame would

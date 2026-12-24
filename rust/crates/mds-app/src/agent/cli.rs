@@ -112,7 +112,9 @@ pub fn main(args: &[OsString]) -> ExitCode {
                 Err(answer) => return print(&answer),
             };
             let verb = Verb::of(verb).unwrap_or(Verb::Help);
-            let answer = Session::open(project, grants).call(verb, &params);
+            let mut session = Session::open(project, grants);
+            let answer = session.call(verb, &params);
+            let answer = session.finish(answer);
             print(&put(answer, verb, options.out.as_deref()))
         }
     }
@@ -258,7 +260,8 @@ fn run(file: &OsStr, project: Option<&Path>, grants: Grants, out: Option<&Path>)
     };
     let mut session = Session::open(project, grants);
     for (verb, params) in steps {
-        let answer = put(session.call(verb, &params), verb, out);
+        let answer = session.call(verb, &params);
+        let answer = put(session.finish(answer), verb, out);
         let status = print(&answer);
         if answer["ok"] != true {
             return status;
@@ -308,7 +311,14 @@ fn api(project: Option<&Path>, grants: Grants, child: bool) -> std::io::Result<(
             break;
         }
     }
-    Ok(())
+    // The MCP server is there as long as its client is. Then nobody can ask for the job any more,
+    // and dropping the session ends it. Others may leave it to its end.
+    match child {
+        true => Ok(()),
+        false => session
+            .settle()
+            .map_err(|e| std::io::Error::other(e.to_json().to_string())),
+    }
 }
 
 fn serve(options: &Options) {

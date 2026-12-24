@@ -1,7 +1,7 @@
 //! `project.new`, `project.open`, `project.save` and `app.quit`.
 
 use super::super::edit::{warning, Stage};
-use super::super::export::{Made, Output, Plan};
+use super::super::export::{Made, Output, Plan, Work};
 use super::super::handles::fail;
 use super::super::open::{Dropped, Request};
 use super::super::values;
@@ -282,7 +282,10 @@ impl Export for ProjectSave {
             files: [path.clone()].into_iter().chain(emm).collect(),
             overwrite: self.overwrite,
             project: Some(path),
-            make: Box::new(move |_| Ok(Made { write, result })),
+            make: Box::new(move |_| {
+                let work = Work::Now(write);
+                Ok(Made { work, result })
+            }),
         })
     }
 }

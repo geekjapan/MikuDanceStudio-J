@@ -1549,9 +1549,11 @@ dependencies = [
  "pollster 1.0.1",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.5",
  "serde_json",
  "sha2",
  "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

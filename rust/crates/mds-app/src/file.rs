@@ -486,6 +486,24 @@ impl Pending {
         self.temporaries.push((i, temporary));
         Ok(())
     }
+
+    /// The file that becomes the `i`th name, for contents that come bit by bit. [`Pending::sync`]
+    /// goes before they are published.
+    pub fn open(&mut self, i: usize) -> Result<File, OutputError> {
+        let out = &self.outs[i];
+        let (temporary, file) = temporary_output(out)
+            .map_err(|e| OutputError::File(format!("{}: {e}", out.display())))?;
+        self.temporaries.push((i, temporary));
+        Ok(file)
+    }
+
+    pub fn sync(&self) -> Result<(), OutputError> {
+        self.temporaries.iter().try_for_each(|(i, temporary)| {
+            let file = OpenOptions::new().write(true).open(temporary);
+            let synced = file.and_then(|file| file.sync_all());
+            synced.map_err(|e| OutputError::File(format!("{}: {e}", self.outs[*i].display())))
+        })
+    }
 }
 
 impl Drop for Pending {
@@ -589,6 +607,35 @@ fn utc(time: SystemTime) -> String {
     }
     let (day, h, m, s) = (days + 1, s / 3600, s / 60 % 60, s % 60);
     format!("{year}{month:02}{day:02}T{h:02}{m:02}{s:02}Z")
+}
+
+/// How many bytes this user can still write into `folder`.
+#[cfg(unix)]
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    let of = rustix::fs::statvfs(folder)?;
+    Ok(of.f_bavail.saturating_mul(of.f_frsize))
+}
+
+/// How many bytes this user can still write into `folder`.
+#[cfg(windows)]
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let name: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: the name ends in a zero, `free` is there for the call, and the others may be null.
+    let done = unsafe {
+        GetDiskFreeSpaceExW(
+            name.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    match done {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(free),
+    }
 }
 
 /// An OK/Cancel question the C++ asks before it drops the scene (`MB_OKCANCEL`, English texts).

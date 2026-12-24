@@ -8,6 +8,7 @@ mod limits;
 mod locate;
 mod models;
 mod pixels;
+mod video;
 
 use mds_agent::rpc::Verb;
 use mds_app::agent::{Grants, Session};

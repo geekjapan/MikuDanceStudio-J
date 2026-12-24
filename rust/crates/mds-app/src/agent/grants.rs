@@ -8,6 +8,7 @@ use mds_agent::error::Code;
 use mds_formats::path::Access;
 use serde_json::json;
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub struct Grants {
     pub read: Access,
@@ -31,15 +32,24 @@ impl From<Access> for Grants {
 /// The part of [`Grants`] for files that are written, with those that were.
 pub struct Writing {
     access: Access,
-    pub outputs: Outputs,
+    /// A job writes its files, too.
+    outputs: Arc<Mutex<Outputs>>,
 }
 
 impl Writing {
     pub fn new(access: Access, overwrite: bool) -> Writing {
         Writing {
             access,
-            outputs: Outputs::new(overwrite),
+            outputs: Arc::new(Mutex::new(Outputs::new(overwrite))),
         }
+    }
+
+    pub fn outputs(&self) -> MutexGuard<'_, Outputs> {
+        self.outputs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn share(&self) -> Arc<Mutex<Outputs>> {
+        self.outputs.clone()
     }
 
     /// Refuses a file that may not be written, or whose folder is not there.

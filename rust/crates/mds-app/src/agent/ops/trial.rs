@@ -1,7 +1,7 @@
 //! Operations for the tests of what runs them: a step that works, one that fails, one that panics
 //! and one that leaves nothing, and an export that works or panics.
 
-use super::super::export::{Made, Output, Plan};
+use super::super::export::{Made, Output, Plan, Work};
 use super::super::handles::fail;
 use super::{export, step, Draft, Export, Fail, Op, Step};
 use mds_agent::args;
@@ -113,10 +113,10 @@ impl Export for Write {
                     made.map_err(|e| failed(e.to_string()))?;
                 }
                 Ok(Made {
-                    write: Box::new(move |_, pending| {
+                    work: Work::Now(Box::new(move |_, pending| {
                         assert!(!self.panics, "on purpose");
                         pending.write(0, |_| Ok(())).map_err(|e| e.to_string())
-                    }),
+                    })),
                     result: json!({}),
                 })
             }),

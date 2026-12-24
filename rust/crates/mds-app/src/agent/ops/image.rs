@@ -1,13 +1,15 @@
 //! `render.size` and `image.save`.
 
 use super::super::edit::warning;
-use super::super::export::{Made, Output, Plan};
+use super::super::export::{unwritten, Later, Made, Output, Plan, Ran, Work};
 use super::super::handles::fail;
 use super::super::open::missing_files;
 use super::super::read::{gpu, has_unregistered, name_blocked, shared};
-use super::super::render::{camera_value, no_gpu, unseen_warning, Physics, Take};
+use super::super::render::{camera_value, no_gpu, unseen_warning, Film, Missed, Physics, Take};
 use super::super::values;
 use super::{export, step, Draft, Export, Fail, Op, Step};
+use crate::editor::Editor;
+use crate::file::Pending;
 use mds_agent::args;
 use mds_agent::args::{Check, Int, Rule, Types};
 use mds_agent::error::Code;
@@ -22,7 +24,7 @@ use std::path::Path;
 pub(super) const OPS: &[Op] = &[step::<RenderSize>(), export::<ImageSave>()];
 
 /// The longest side of a picture that is written.
-const SIDE: u32 = 8192;
+pub(super) const SIDE: u32 = 8192;
 
 const PHYSICS_NEEDS_FRAME: Rule = Rule::Check(Check {
     schema: r#"{"dependentRequired":{"physics":["frame"],"from":["frame"]}}"#,
@@ -103,7 +105,7 @@ impl Step for RenderSize {
 
 impl Export for ImageSave {
     const NAME: &'static str = "image.save";
-    const RETURNS: &'static str = "{written:[WritePath], format:bmp|jpg|png|dds|dib|pfm|hdr, size:[int,int], frame:Frame, camera:str, physics:live|from_start|preroll|settled|none, effects:bool, missing_files:[str], warnings:[Warning]}";
+    const RETURNS: &'static str = "{written:[WritePath], format:bmp|jpg|png|dds|dib|pfm|hdr, size:[int,int], frame:Frame, camera:str, physics:live|from_start|preroll|settled|none, effects:bool, missing_files:[str], warnings:[Warning], job?:str, state?:running|done, total?:int}";
     fn outputs(types: &mut Types) {
         shared!(types: WritePath Frame);
     }
@@ -140,16 +142,7 @@ impl Export for ImageSave {
             let message = format!("from は frame（{frame}）以下にします");
             return refuse(Code::BadArgs, "from", &message, &json!(from));
         }
-        let missing = missing_files(plan.editor, plan.source);
-        let missing: Vec<_> = missing.iter().map(|file| file["file"].clone()).collect();
-        if !missing.is_empty() && !self.allow_missing {
-            let message =
-                "見つからない素材があります。そのまま書くなら allow_missing:true を渡します";
-            let mut e = fail(Code::File, "allow_missing", message);
-            let names: Vec<_> = missing.iter().filter_map(Value::as_str).take(20).collect();
-            e.detail = Some(names.join("\n"));
-            return Err(e);
-        }
+        let missing = missing(plan, self.allow_missing)?;
         gpu(plan.gpu).ok_or_else(no_gpu)?;
         let files = vec![path.to_owned()];
         let overwrite = self.overwrite;
@@ -160,6 +153,20 @@ impl Export for ImageSave {
             make: Box::new(move |plan| self.draw(plan, format, size, frame, missing)),
         })
     }
+}
+
+/// The names of the files of the scene that are not there, if it may be drawn without them.
+pub(super) fn missing(plan: &Plan, allowed: bool) -> Result<Vec<Value>, Fail> {
+    let missing = missing_files(plan.editor, plan.source);
+    let missing: Vec<_> = missing.iter().map(|file| file["file"].clone()).collect();
+    if missing.is_empty() || allowed {
+        return Ok(missing);
+    }
+    let message = "見つからない素材があります。そのまま書くなら allow_missing:true を渡します";
+    let mut e = fail(Code::File, "allow_missing", message);
+    let names: Vec<_> = missing.iter().filter_map(Value::as_str).take(20).collect();
+    e.detail = Some(names.join("\n"));
+    Err(e)
 }
 
 impl ImageSave {
@@ -186,51 +193,89 @@ impl ImageSave {
             }
             warnings.extend(unseen_warning(plan.editor, plan.handles, &self.camera));
         }
-        let film = plan.studio.draw(
-            plan.editor,
-            Take {
-                frames: vec![frame],
-                unmoved: None,
-                from: self.from as u32,
-                physics: match self.frame {
-                    Some(_) => self.physics.into(),
-                    None => Physics::Live,
-                },
-                camera: self.camera,
-                effects: self.effects,
-                size,
-                clear: format == "png",
-                display: None,
-                locate: Vec::new(),
-                hurry: false,
+        let take = Take {
+            frames: vec![frame],
+            unmoved: None,
+            from: self.from as u32,
+            physics: match self.frame {
+                Some(_) => self.physics.into(),
+                None => Physics::Live,
             },
-        )?;
-        warnings.extend(film.warnings);
-        result["physics"] = film.physics.text().into();
-        result["effects"] = film.effects.into();
-        if !film.blocked.is_empty() {
-            let (named, cut) = name_blocked(film.blocked);
-            result["blocked"] = named;
-            if let Some(message) = cut {
-                warnings.push(warning("TRUNCATED", &message, Some("blocked".into())));
+            camera: self.camera,
+            effects: self.effects,
+            size,
+            clear: format == "png",
+            display: None,
+            locate: Vec::new(),
+            hurry: false,
+        };
+        let finish = move |film| encoded(film, format, size, warnings);
+        let film = match plan.studio.draw(plan.editor, take.clone()) {
+            Err(Missed::Slow(_)) if plan.takes_job() => {
+                let later = plan.studio.later(plan.editor, take)?;
+                let run = move |mut pending: Pending, progress: &_| {
+                    let (bytes, told) = finish((later.film)(progress)?)?;
+                    let written =
+                        pending.write(0, |file| file.write_all(&bytes).map_err(|e| e.to_string()));
+                    written.map_err(|e| unwritten(e.to_string()))?;
+                    Ok(Ran {
+                        pending,
+                        partial: false,
+                        warnings: Vec::new(),
+                        told,
+                    })
+                };
+                let work = Work::Later(Later {
+                    total: later.total,
+                    keeps: false,
+                    list: "written",
+                    run: Box::new(run),
+                });
+                return Ok(Made { work, result });
             }
-        }
-        result["warnings"] = warnings.into();
-        let rgba = &film.shots[0].rgba;
-        let name = Path::new("image").with_extension(format);
-        let bytes = still::encode(&name, size[0], size[1], rgba);
-        let bytes = bytes.map_err(|detail| {
-            let mut e = fail(Code::Internal, "", "画像を作れませんでした");
-            e.detail = Some(detail);
-            e
-        })?;
+            film => film.map_err(Missed::fault)?,
+        };
+        let (bytes, told) = finish(film)?;
+        let told = told.as_object().into_iter().flatten();
+        told.for_each(|(key, value)| result[key] = value.clone());
+        let write = move |_: &Editor, pending: &mut Pending| {
+            let written =
+                pending.write(0, |file| file.write_all(&bytes).map_err(|e| e.to_string()));
+            written.map_err(|e| e.to_string())
+        };
         Ok(Made {
-            write: Box::new(move |_, pending| {
-                let written =
-                    pending.write(0, |file| file.write_all(&bytes).map_err(|e| e.to_string()));
-                written.map_err(|e| e.to_string())
-            }),
+            work: Work::Now(Box::new(write)),
             result,
         })
     }
+}
+
+/// The contents of the file of `film`, and what the result says of it.
+fn encoded(
+    film: Film,
+    format: &str,
+    size: [u32; 2],
+    mut warnings: Vec<Value>,
+) -> Result<(Vec<u8>, Value), Fail> {
+    let mut result = json!({});
+    warnings.extend(film.warnings);
+    result["physics"] = film.physics.text().into();
+    result["effects"] = film.effects.into();
+    if !film.blocked.is_empty() {
+        let (named, cut) = name_blocked(film.blocked);
+        result["blocked"] = named;
+        if let Some(message) = cut {
+            warnings.push(warning("TRUNCATED", &message, Some("blocked".into())));
+        }
+    }
+    result["warnings"] = warnings.into();
+    let rgba = &film.shots[0].rgba;
+    let name = Path::new("image").with_extension(format);
+    let bytes = still::encode(&name, size[0], size[1], rgba);
+    let bytes = bytes.map_err(|detail| {
+        let mut e = fail(Code::Internal, "", "画像を作れませんでした");
+        e.detail = Some(detail);
+        e
+    })?;
+    Ok((bytes, result))
 }

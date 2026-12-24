@@ -6,7 +6,7 @@
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -197,13 +197,27 @@ pub(crate) fn messages(input: impl Read, out: Out, mut each: impl FnMut(Message)
 
 /// Whether nobody waits for the answer to a request any more.
 #[derive(Clone, Default)]
-pub struct Cancelled(Arc<AtomicBool>);
+pub struct Cancelled {
+    set: Arc<AtomicBool>,
+    /// The other side is gone, and with it soon the process.
+    gone: Arc<AtomicBool>,
+    /// The requests that come after this one.
+    behind: Arc<AtomicUsize>,
+}
 impl Cancelled {
     pub fn get(&self) -> bool {
-        self.0.load(Relaxed)
+        self.set.load(Relaxed)
     }
     pub fn set(&self) {
-        self.0.store(true, Relaxed);
+        self.set.store(true, Relaxed);
+    }
+    /// Whether the answer is of no more use: it is cancelled, or nobody is there to get it.
+    pub fn is_over(&self) -> bool {
+        self.get() || self.gone.load(Relaxed)
+    }
+    /// Whether one that only waits is to make way: it is over, or another request waits behind.
+    pub fn hurries(&self) -> bool {
+        self.is_over() || self.behind.load(Relaxed) > 0
     }
 }
 
@@ -230,6 +244,15 @@ struct Queue {
     /// The one that the caller took last.
     begun: Option<(Value, Cancelled)>,
     ended: bool,
+    /// [`Cancelled::gone`] of them all.
+    gone: Arc<AtomicBool>,
+    /// The length of `requests`, for [`Cancelled::hurries`].
+    length: Arc<AtomicUsize>,
+}
+impl Queue {
+    fn count(&self) {
+        self.length.store(self.requests.len(), Relaxed);
+    }
 }
 /// The requests in their order. Waits for the next one until the input has ended.
 pub struct Requests(Arc<(Mutex<Queue>, Condvar)>);
@@ -240,6 +263,7 @@ impl Iterator for Requests {
         let wait = |queue: &mut Queue| queue.requests.is_empty() && !queue.ended;
         let mut queue = news.wait_while(queue.lock().unwrap(), wait).unwrap();
         let next = queue.requests.pop_front();
+        queue.count();
         let begun = next.as_ref();
         queue.begun = begun.map(|r| (r.reply.id.clone(), r.cancelled.clone()));
         next
@@ -268,6 +292,7 @@ pub fn listen(
                     let id = m.params.get("requestId");
                     let place = queue.requests.iter().position(|r| Some(&r.reply.id) == id);
                     let request = place.and_then(|i| queue.requests.remove(i));
+                    queue.count();
                     let begun = queue.begun.as_ref();
                     if let Some((_, cancelled)) = begun.filter(|(begun, _)| Some(begun) == id) {
                         cancelled.set();
@@ -283,15 +308,26 @@ pub fn listen(
                 return reply.error(NO_METHOD, format!("Method not found: {}", m.method));
             };
             let params = m.params.into();
-            queue.lock().unwrap().requests.push_back(Request {
+            let mut queue = queue.lock().unwrap();
+            let cancelled = Cancelled {
+                gone: queue.gone.clone(),
+                behind: queue.length.clone(),
+                ..Cancelled::default()
+            };
+            queue.requests.push_back(Request {
                 verb,
                 params,
-                cancelled: Cancelled::default(),
+                cancelled,
                 reply,
             });
+            queue.count();
+            drop(queue);
             news.notify_one();
         });
-        queue.lock().unwrap().ended = true;
+        let mut last = queue.lock().unwrap();
+        last.ended = true;
+        last.gone.store(until.is_some(), Relaxed);
+        drop(last);
         news.notify_one();
         if let Some(until) = until {
             std::thread::sleep(until);
@@ -299,4 +335,39 @@ pub fn listen(
         }
     });
     requests
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::time::Instant;
+
+    fn soon(what: impl Fn() -> bool) -> bool {
+        let start = Instant::now();
+        while !what() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+        what()
+    }
+
+    /// A request that only waits makes way for the next one, and every one for the end of the
+    /// process.
+    #[test]
+    fn a_request_hurries_when_there_is_no_reason_to_wait() {
+        let line = |id| json!({ "jsonrpc": "2.0", "id": id, "method": "job" }).to_string();
+        let input = || Cursor::new([line(1), line(2), String::new()].join("\n"));
+        for (until, over) in [(None, false), (Some(Duration::from_secs(3600)), true)] {
+            let mut requests = listen(input(), std::io::sink(), until);
+            let first = requests.next().unwrap();
+            assert!(soon(|| first.cancelled.hurries()));
+            let ended = || requests.0 .0.lock().unwrap().ended;
+            assert!(soon(ended));
+            assert_eq!(first.cancelled.is_over(), over);
+            let second = requests.next().unwrap();
+            assert!(!second.cancelled.get());
+            let second = &second.cancelled;
+            assert_eq!((second.is_over(), second.hurries()), (over, over));
+        }
+    }
 }

@@ -1,7 +1,7 @@
 //! The operations on the pose of the bones, `outside_parent.set` and `pose.save`. With a frame they
 //! write keys there and leave the screen alone; without one they change what is on screen.
 
-use super::super::export::{Made, Output, Plan};
+use super::super::export::{Made, Output, Plan, Work};
 use super::super::handles::fail;
 use super::super::read::{file_fault, shared};
 use super::super::sight::Sight;
@@ -619,12 +619,12 @@ impl Export for PoseSave {
                     e
                 })?;
                 Ok(Made {
-                    write: Box::new(move |_, pending| {
+                    work: Work::Now(Box::new(move |_, pending| {
                         let write = |w: &mut std::io::BufWriter<std::fs::File>| {
                             w.write_all(&vpd).map_err(|e| e.to_string())
                         };
                         pending.write(0, write).map_err(|e| e.to_string())
-                    }),
+                    })),
                     result,
                 })
             }),

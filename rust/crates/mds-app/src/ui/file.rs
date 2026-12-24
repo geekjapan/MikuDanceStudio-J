@@ -830,7 +830,7 @@ pub fn record_path(ctx: &mut Ctx, path: &Path, settings: &AviSettings) -> Result
 
 /// Esc while recording (`PumpEscStop`): the recording ends now.
 fn stop_recording(ctx: &mut Ctx) -> Result<(), String> {
-    ctx.editor.stop_recording()
+    Ok(ctx.editor.stop_recording()?)
 }
 
 /// Menu 284 (`MDS_CMD_TOGGLE_WAVE_ON_FRAME`).

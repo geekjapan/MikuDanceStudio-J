@@ -242,7 +242,16 @@ fn run(case: &Case) -> Outcome {
     let list = if case.edits { "ops" } else { "reads" };
     let params = json!({ list: [step] }).to_string();
     let before = state(&session, &scratch.0);
-    let answer = session.call(case.verb, &serde_json::from_str(&params).unwrap());
+    let mut answer = session.call(case.verb, &serde_json::from_str(&params).unwrap());
+    // What it does is done at the end of its job.
+    while answer["results"][0]["state"] == "running" {
+        let job = session.call(Verb::Job, &json!({ "wait_s": 25 }));
+        if let Some(error) = job.get("error") {
+            answer = json!({ "ok": false, "errors": [error] });
+        } else if job["state"] != "running" {
+            answer["results"][0] = job["result"].clone();
+        }
+    }
     let changed = state(&session, &scratch.0) != before;
     let fault = match answer["ok"] == true {
         false => Some(answer.to_string()),

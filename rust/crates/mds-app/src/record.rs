@@ -104,22 +104,47 @@ pub fn png_path(path: &Path, k: u32) -> PathBuf {
     path.with_file_name(format!("{stem}_{k:05}.png"))
 }
 
+/// The frames that a recording of `settings` has. The first one is written before the end frame is
+/// looked at.
+pub(crate) fn passes(settings: &AviSettings) -> u32 {
+    let (start, end, fps) = (settings.start_frame, settings.end_frame, settings.fps);
+    (1..).find(|&n| !records(n, start, end, fps)).unwrap_or(0)
+}
+
 /// Every file a recording of `settings` to `path` makes.
 pub fn output_paths(settings: &AviSettings, path: &Path) -> Vec<PathBuf> {
-    let (start, end, fps) = (settings.start_frame, settings.end_frame, settings.fps);
     match settings.format {
         AviFormat::UncompressedAvi => vec![path.to_path_buf()],
-        // The first frame is written before the end frame is looked at.
-        AviFormat::PngSequence => (0..)
-            .take_while(|&n| n == 0 || records(n, start, end, fps))
-            .map(|n| png_path(path, n))
-            .collect(),
+        AviFormat::PngSequence => (0..passes(settings)).map(|n| png_path(path, n)).collect(),
     }
 }
 
 /// Opens the file of recorded frame `n`; an AVI is all in that of frame 0. It says what is wrong
 /// with the name in it.
 pub(crate) type Open = Box<dyn FnMut(u32) -> Result<File, String> + Send>;
+
+/// Why a recording stopped before its end.
+#[derive(Debug)]
+pub enum Fault {
+    /// One of its files, which it names.
+    File(String),
+    /// Anything else.
+    Scene(String),
+}
+
+impl From<String> for Fault {
+    fn from(e: String) -> Fault {
+        Fault::Scene(e)
+    }
+}
+
+impl From<Fault> for String {
+    fn from(e: Fault) -> String {
+        match e {
+            Fault::File(e) | Fault::Scene(e) => e,
+        }
+    }
+}
 
 enum Sink {
     Avi {
@@ -142,6 +167,8 @@ pub struct Recording {
     pub n: u32,
     /// `PlaybackCursorSeconds`.
     pub cursor: f32,
+    /// The bytes of the PNG files so far.
+    pub(crate) bytes: u64,
     /// `recordPlaybackStartPending`: the frame steps start after the next pass.
     pub pending: bool,
     sink: Sink,
@@ -164,7 +191,7 @@ impl Recording {
         settings: &AviSettings,
         path: &Path,
         wave: Option<&Arc<Wave>>,
-    ) -> Result<Recording, String> {
+    ) -> Result<Recording, Fault> {
         let (format, out) = (settings.format, path.to_path_buf());
         let open = move |n| {
             let file = match format {
@@ -182,13 +209,13 @@ impl Recording {
         path: &Path,
         wave: Option<&Arc<Wave>>,
         mut open: Open,
-    ) -> Result<Recording, String> {
+    ) -> Result<Recording, Fault> {
         let [width, height] = [settings.width, settings.height].map(|n| n.max(1) as u32);
-        let gpu = Gpu::new()?.ok_or("no wgpu adapter")?;
-        let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let gpu = Gpu::new()?.ok_or_else(|| "no wgpu adapter".to_string())?;
+        let mut open_first = || open(0).map_err(Fault::File);
         let sink = match settings.format {
             AviFormat::PngSequence => {
-                let first = Some(open(0)?);
+                let first = Some(open_first()?);
                 Sink::Png { open, first }
             }
             AviFormat::UncompressedAvi => {
@@ -196,7 +223,8 @@ impl Recording {
                     Some(w) => {
                         let f = w.format;
                         if !matches!(f.bits_per_sample, 8 | 16) {
-                            return Err("the AVI takes 8 or 16 bit WAV only".into());
+                            let message = "the AVI takes 8 or 16 bit WAV only";
+                            return Err(Fault::Scene(message.into()));
                         }
                         let start = audio::byte_at(
                             w,
@@ -218,8 +246,8 @@ impl Recording {
                         bits: w.format.bits_per_sample,
                     }),
                 };
-                let writer =
-                    AviWriter::new(BufWriter::new(open(0)?), config).map_err(|e| fail(&e))?;
+                let writer = AviWriter::new(BufWriter::new(open_first()?), config)
+                    .map_err(|e| Fault::File(format!("{}: {e}", path.display())))?;
                 Sink::Avi {
                     writer: Box::new(writer),
                     sound,
@@ -231,6 +259,7 @@ impl Recording {
             path: path.to_path_buf(),
             n: 0,
             cursor: crate::playback::frame_to_seconds(settings.start_frame),
+            bytes: 0,
             pending: true,
             sink,
             gpu,
@@ -251,6 +280,7 @@ impl Recording {
         match &mut self.sink {
             Sink::Png { open, first } => {
                 let png = mds_render::encode_png(w, h, rgba);
+                self.bytes += png.len() as u64;
                 let mut file = first.take().map_or_else(|| open(self.n), Ok)?;
                 let name = png_path(&self.path, self.n);
                 file.write_all(&png)

@@ -14,7 +14,9 @@ use mds_app::audio;
 use mds_app::editor::Editor;
 use mds_app::file::Prompt;
 use mds_app::ui::timeline::{self, Row, RowKind};
-use mds_app::ui::{accessory_panel, background, edit, file, model_panel, physics, play, view, Ctx};
+use mds_app::ui::{
+    accessory_panel, background, dialog, edit, file, model_panel, physics, play, view, Ctx,
+};
 use mds_doc::{Command, Document, GlobalTrack, OutsideParent, Track};
 use mds_formats::path::Access;
 use mds_formats::pmm::Pmm;
@@ -1635,5 +1637,160 @@ fn a_picture_is_that_of_the_window() {
             assert!(window == agent, "{person:?}: {format}");
         }
         same(&mut rig, &session, "image.save");
+    }
+}
+
+/// Menu 210: the marked keys of the model, and those of the camera, the light and the shadow.
+#[test]
+fn a_motion_is_that_of_the_window() {
+    let (files, path) = with_keys();
+    let window = files.0.join("window.vmd");
+    let agent = files.0.join("agent.vmd");
+    for (i, person) in PERSONS.iter().enumerate() {
+        for (place, from, to, keys) in [
+            (Place::Model(0, 0), 0, 599, json!(null)),
+            (
+                Place::Model(0, 0),
+                150,
+                300,
+                json!({ "tracks": ["bone:*", "display"], "from": 150, "to": 300 }),
+            ),
+            (
+                Place::Model(1, 0),
+                0,
+                0,
+                json!({ "tracks": ["bone:*", "morph:*", "display"], "frames": [0] }),
+            ),
+            (Place::Scene(0), 0, 599, json!(null)),
+            (
+                Place::Scene(0),
+                100,
+                200,
+                json!({ "tracks": ["camera", "light", "shadow"], "from": 100, "to": 200 }),
+            ),
+        ] {
+            let (mut rig, mut session) = twins_after(&path, person, |e| stand(e, place));
+            // The rows of the scene have gravity and the accessories, too, which no motion holds.
+            mark_all(&mut rig, from, to);
+            file::answer(Some(window.with_extension("")));
+            rig.run("menu:210").unwrap();
+            let bytes = fs::read(&window).unwrap();
+            let content = match place {
+                Place::Model(..) => "model",
+                Place::Scene(_) => "camera",
+            };
+            let mut save = json!({ "op": "motion.save", "path": agent.with_extension(""),
+                "content": content });
+            if let Place::Model(m, _) = place {
+                save["model"] = format!("m{}", m + 1).into();
+            }
+            if !keys.is_null() {
+                save["select"] = keys;
+            }
+            let name = format!("{i} {content} {from}..{to}");
+            save["overwrite"] = true.into();
+            done(&mut session, Verb::Export, save.clone());
+            assert!(fs::read(&agent).unwrap() == bytes, "{name}");
+
+            // The marks of the person are "selected".
+            let mut session = Session::over(
+                rig.editor,
+                Grants {
+                    overwrite: true,
+                    ..Access::default().into()
+                },
+            );
+            save["select"] = "selected".into();
+            done(&mut session, Verb::Export, save);
+            assert!(fs::read(&agent).unwrap() == bytes, "{name}, selected");
+        }
+    }
+}
+
+/// Menu 223 and its form: what swings starts anew at the first frame of the video, where the
+/// person is elsewhere.
+#[test]
+fn a_video_is_that_of_the_window() {
+    for person in PERSONS {
+        let project = copies(&SWING);
+        let sound = fixtures().join("media/wav/pcm16_stereo_44100.wav");
+        let load = |e: &mut Editor| {
+            let path = sound.to_string_lossy().into_owned();
+            let data = fs::read(&sound).unwrap();
+            for command in [
+                Command::LoadWave { path, data },
+                Command::SetRenderSize {
+                    width: 160,
+                    height: 90,
+                },
+            ] {
+                e.apply(command).unwrap();
+            }
+        };
+        let path = project.0.join("swing600.pmm");
+        for (row, format, wave) in [("avi", 0, true), ("avi", 0, false), ("png", 1, false)] {
+            let (mut rig, mut session) = twins_after(&path, person, load);
+            let [window, agent] =
+                ["window", "agent"].map(|who| project.0.join(format!("{who}.{row}")));
+            file::answer(Some(window.clone()));
+            rig.run("menu:223").unwrap();
+            for (i, text) in ["20", "26", "59.94"].into_iter().enumerate() {
+                rig.type_into(i, text);
+            }
+            rig.with(|c| dialog::set_pick(c, format));
+            rig.with(|c| dialog::set_check(c, 0, wave));
+            rig.ok().unwrap();
+            let settings = dialog::take_avi_request(&rig.egui).unwrap();
+            rig.with(|c| file::record_path(c, &window, &settings))
+                .unwrap();
+            let mut now = 0;
+            while rig.editor.recording.is_some() {
+                rig.editor.pump(now * 16).unwrap();
+                now += 1;
+            }
+            let before = all(session.scene().unwrap().0);
+            let record = json!({ "op": "video.record", "path": agent, "from": 20, "to": 26,
+                "fps": 59.94, "wave": wave, "camera": "live", "physics": "live",
+                "allow_missing": true });
+            let record = match row {
+                // A sequence has no sound to ask for.
+                "png" => {
+                    let mut record = record;
+                    record.as_object_mut().unwrap().remove("wave");
+                    record
+                }
+                _ => record,
+            };
+            done(&mut session, Verb::Export, record);
+            let ended = session.call(Verb::Job, &json!({ "wait_s": 25 }));
+            assert_eq!(ended["state"], "done", "{ended}");
+            let files = |who: &str| -> Vec<Vec<u8>> {
+                let mut paths: Vec<_> = fs::read_dir(&project.0)
+                    .unwrap()
+                    .map(|f| f.unwrap().path())
+                    .filter(|p| {
+                        let name = p.file_name().unwrap().to_str().unwrap();
+                        name.starts_with(who) && name.ends_with(row)
+                    })
+                    .collect();
+                paths.sort();
+                paths.iter().map(|p| fs::read(p).unwrap()).collect()
+            };
+            let (window, agent) = (files("window"), files("agent"));
+            assert!(
+                !window.is_empty() && window == agent,
+                "{person:?} {row} {wave}"
+            );
+            assert!(
+                all(session.scene().unwrap().0) == before,
+                "{person:?} {row}"
+            );
+            for entry in fs::read_dir(&project.0).unwrap() {
+                let file = entry.unwrap().path();
+                if file.extension().is_some_and(|e| e == row) {
+                    fs::remove_file(file).unwrap();
+                }
+            }
+        }
     }
 }

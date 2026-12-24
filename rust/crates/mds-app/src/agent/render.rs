@@ -5,7 +5,9 @@
 mod sheet;
 
 use super::edit::warning;
+use super::export::Halt;
 use super::handles::{fail, Handles, Names};
+use super::job::Progress;
 use super::read::{has_unregistered, name_blocked, size, unseen};
 use super::values::radians;
 use super::Fail;
@@ -30,7 +32,7 @@ use std::time::{Duration, Instant};
 /// Of the frame steps, as a recording at this rate makes them.
 const FPS: f32 = 30.0;
 /// One pump of a window.
-const PUMP: f32 = 1.0 / 60.0;
+pub const PUMP: f32 = 1.0 / 60.0;
 /// The pumps after which the bodies hang still.
 const SETTLE: u32 = 30;
 /// How many frames before the picture `preroll` starts.
@@ -39,7 +41,8 @@ pub const PREROLL: u32 = 300;
 const SHEET: u32 = 1536;
 const BYTES: usize = 250_000;
 /// An edit whose preview would take longer than the first does with less physics, one that would
-/// take longer than the second does without the preview. A `render` has the second only.
+/// take longer than the second does without the preview. A `render` has the second only: then a job
+/// goes on with it.
 const HURRY: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The first steps say little about the rest.
@@ -79,6 +82,7 @@ impl From<RenderPhysics> for Physics {
 }
 
 /// What to draw.
+#[derive(Clone)]
 pub struct Take {
     /// Ascending.
     pub frames: Vec<u32>,
@@ -123,19 +127,60 @@ pub struct Film {
     behind: Vec<u32>,
 }
 
-type Job = Box<dyn FnOnce(&mut Kept) + Send>;
+/// Why there is no [`Film`].
+pub enum Missed {
+    /// It would take too long for one call. A job can draw it.
+    Slow(Fail),
+    Fault(Fail),
+    /// The job was told to stop.
+    Stopped,
+}
+
+impl From<Fail> for Missed {
+    fn from(e: Fail) -> Missed {
+        Missed::Fault(e)
+    }
+}
+
+impl Missed {
+    /// For a caller that cannot have a job.
+    pub fn fault(self) -> Fail {
+        match self {
+            Missed::Slow(e) | Missed::Fault(e) => e,
+            Missed::Stopped => broken("止められました".into()),
+        }
+    }
+}
+
+/// What a job does to come by a `T`.
+pub type Slow<T> = Box<dyn FnOnce(&Progress) -> Result<T, Halt> + Send>;
+
+type Task = Box<dyn FnOnce(&mut Kept) + Send>;
 
 /// The thread that draws. It starts with the first picture.
-#[derive(Default)]
 pub struct Studio {
-    thread: RefCell<Option<(Sender<Job>, JoinHandle<()>)>>,
+    thread: RefCell<Option<(Sender<Task>, JoinHandle<()>)>>,
+    /// The effects that were compiled, for the jobs, too.
+    pub shaders: Shaders,
+    /// What a call may take: [`PATIENCE`], but in tests.
+    pub patience: Duration,
+}
+
+impl Default for Studio {
+    fn default() -> Studio {
+        Studio {
+            thread: RefCell::default(),
+            shaders: Shaders::default(),
+            patience: PATIENCE,
+        }
+    }
 }
 
 impl Drop for Studio {
     /// The driver must not run on while the process ends.
     fn drop(&mut self) {
-        if let Some((jobs, thread)) = self.thread.take() {
-            drop(jobs);
+        if let Some((tasks, thread)) = self.thread.take() {
+            drop(tasks);
             let _ = thread.join();
         }
     }
@@ -143,20 +188,21 @@ impl Drop for Studio {
 
 impl Studio {
     /// Draws `take` from `editor` as it stands.
-    pub fn draw(&self, editor: &Editor, take: Take) -> Result<Film, Fail> {
+    pub fn draw(&self, editor: &Editor, take: Take) -> Result<Film, Missed> {
         let base = Base::of(editor, &take).map_err(broken)?;
         let access = Access::current();
         let (done, film) = channel();
-        let job: Job = Box::new(move |kept| {
+        let patience = self.patience;
+        let task: Task = Box::new(move |kept| {
             let mut draw = || {
-                let film = || kept.film(&base, &take);
+                let film = || kept.film(&base, &take, patience, None);
                 let drawn = access.enter(|| catch_unwind(AssertUnwindSafe(film)));
-                let drawn =
-                    drawn.unwrap_or_else(|_| Err(broken("描画の途中で異常が起きました".into())));
+                let drawn = drawn
+                    .unwrap_or_else(|_| Err(broken("描画の途中で異常が起きました".into()).into()));
                 // Not from the look at the files beside the scene that came before.
                 let refused = access.take_refused().into_iter();
                 let blocked = refused.map(|r| r.path).collect();
-                let failed = matches!(&drawn, Err(e) if e.code == Code::Internal);
+                let failed = matches!(&drawn, Err(Missed::Fault(e)) if e.code == Code::Internal);
                 // The device may be lost, and then it draws nothing any more.
                 let old = failed && kept.device.take().is_some_and(|device| device.used);
                 (drawn.map(|film| Film { blocked, ..film }), old)
@@ -169,14 +215,43 @@ impl Studio {
             let _ = done.send(drawn);
         });
         let mut thread = self.thread.borrow_mut();
-        let (jobs, _) = match &mut *thread {
+        let (tasks, _) = match &mut *thread {
             Some(running) => running,
-            none => none.insert(start().map_err(|e| broken(e.to_string()))?),
+            none => none.insert(start(&self.shaders).map_err(|e| broken(e.to_string()))?),
         };
-        let _ = jobs.send(job);
+        let _ = tasks.send(task);
         film.recv()
-            .unwrap_or_else(|_| Err(broken("描画のスレッドが終わりました".into())))
+            .unwrap_or_else(|_| Err(broken("描画のスレッドが終わりました".into()).into()))
     }
+
+    /// The same for a job, which takes as long as it takes.
+    pub fn later(&self, editor: &Editor, take: Take) -> Result<Later, Fail> {
+        let base = Base::of(editor, &take).map_err(broken)?;
+        let runs = runs(&take, take.physics);
+        let every = base.looks_back();
+        let passes = |run: &Run| run.steps() + run.draws(every);
+        let mut kept = Kept::new(&self.shaders);
+        Ok(Later {
+            total: runs.iter().map(passes).sum(),
+            film: Box::new(move |progress| {
+                let film = kept.film(&base, &take, PATIENCE, Some(progress));
+                let film = film.map_err(|e| match e {
+                    Missed::Stopped => Halt::Stopped,
+                    e => Halt::Failed(e.fault()),
+                })?;
+                let refused = Access::current().take_refused().into_iter();
+                let blocked = refused.map(|r| r.path).collect();
+                Ok(Film { blocked, ..film })
+            }),
+        })
+    }
+}
+
+/// A [`Film`] that a job draws.
+pub struct Later {
+    /// The passes of the physics and the pictures.
+    pub total: u32,
+    pub film: Slow<Film>,
 }
 
 #[cfg(test)]
@@ -184,35 +259,30 @@ impl Studio {
     /// As a driver that starts again leaves the device.
     pub fn lose_device(&self) {
         let thread = self.thread.borrow();
-        let (jobs, _) = thread.as_ref().expect("it has drawn");
+        let (tasks, _) = thread.as_ref().expect("it has drawn");
         let lose = |kept: &mut Kept| kept.device.as_ref().unwrap().gpu.device.destroy();
-        jobs.send(Box::new(lose)).unwrap();
+        tasks.send(Box::new(lose)).unwrap();
     }
 
     /// How often it has compiled an effect.
     fn compiled(&self) -> usize {
-        let thread = self.thread.borrow();
-        let (jobs, _) = thread.as_ref().expect("it has drawn");
-        let (tell, told) = channel();
-        let count = move |kept: &mut Kept| tell.send(kept.shaders.added()).unwrap();
-        jobs.send(Box::new(count)).unwrap();
-        told.recv().unwrap()
+        self.shaders.added()
     }
 }
 
-fn start() -> std::io::Result<(Sender<Job>, JoinHandle<()>)> {
-    let (jobs, inbox) = channel::<Job>();
+fn start(shaders: &Shaders) -> std::io::Result<(Sender<Task>, JoinHandle<()>)> {
+    let (tasks, inbox) = channel::<Task>();
+    let mut kept = Kept::new(shaders);
     let thread = std::thread::Builder::new()
         .name("agent-render".into())
         // As much as the main thread has: the effects are read by recursion.
         .stack_size(8 << 20)
         .spawn(move || {
-            let mut kept = Kept::default();
-            for job in inbox {
-                job(&mut kept);
+            for task in inbox {
+                task(&mut kept);
             }
         })?;
-    Ok((jobs, thread))
+    Ok((tasks, thread))
 }
 
 fn broken(detail: String) -> Fail {
@@ -295,6 +365,11 @@ impl Base {
             editor: copy,
             fixed,
         })
+    }
+
+    /// Whether a picture depends on the ones before it.
+    fn looks_back(&self) -> bool {
+        self.editor.mme.active() || matches!(self.editor.doc.pmm.view.capture_mode, 1 | 2)
     }
 }
 
@@ -420,7 +495,10 @@ fn runs(take: &Take, physics: Physics) -> Vec<Run> {
 }
 
 /// How long the pictures of a take may take.
-struct Pace {
+struct Pace<'a> {
+    /// The job that draws them takes as long as it takes.
+    job: Option<&'a Progress>,
+    passes: u32,
     limit: Duration,
     steps: Part,
     /// The first picture of each run, with which its effects load.
@@ -461,6 +539,8 @@ impl Part {
 enum Stop {
     /// All of it would take this long.
     Slow(Duration),
+    /// The job was told to.
+    Halted,
     Broken(String),
 }
 
@@ -470,12 +550,14 @@ impl From<String> for Stop {
     }
 }
 
-impl Pace {
+impl<'a> Pace<'a> {
     /// The first step and the first picture of all are not counted: they say little of the rest.
-    fn new(limit: Duration, runs: &[Run], every: bool) -> Pace {
+    fn new(limit: Duration, runs: &[Run], every: bool, job: Option<&'a Progress>) -> Pace<'a> {
         let firsts = runs.len() as u32;
         let draws: u32 = runs.iter().map(|run| run.draws(every)).sum();
         Pace {
+            job,
+            passes: 0,
             limit,
             steps: Part::new(runs.iter().map(Run::steps).sum(), true),
             firsts: Part::new(firsts, true),
@@ -500,11 +582,17 @@ impl Pace {
 
     fn pass<T>(
         &mut self,
-        part: fn(&mut Pace) -> &mut Part,
+        part: fn(&mut Self) -> &mut Part,
         work: impl FnOnce() -> Result<(T, bool), String>,
     ) -> Result<T, Stop> {
         let began = Instant::now();
         let (done, compiled) = work()?;
+        self.passes += 1;
+        if let Some(job) = self.job {
+            return job
+                .tell(self.passes)
+                .map_or(Ok(done), |_| Err(Stop::Halted));
+        }
         let part = part(self);
         match (std::mem::take(&mut part.skips), compiled) {
             (true, _) => {}
@@ -525,7 +613,6 @@ impl Pace {
 }
 
 /// What stays between the pictures.
-#[derive(Default)]
 struct Kept {
     device: Option<Device>,
     shaders: Shaders,
@@ -541,7 +628,20 @@ struct Device {
 }
 
 impl Kept {
-    fn film(&mut self, base: &Base, take: &Take) -> Result<Film, Fail> {
+    fn new(shaders: &Shaders) -> Kept {
+        Kept {
+            device: None,
+            shaders: shaders.clone(),
+        }
+    }
+
+    fn film(
+        &mut self,
+        base: &Base,
+        take: &Take,
+        patience: Duration,
+        job: Option<&Progress>,
+    ) -> Result<Film, Missed> {
         let device = match &mut self.device {
             Some(device) => device,
             none => {
@@ -554,7 +654,7 @@ impl Kept {
                 })
             }
         };
-        let film = device.film(base, take)?;
+        let film = device.film(base, take, patience, job)?;
         device.used = true;
         // Not when it fails: the device may be lost, and a new one draws this again.
         if film.effects {
@@ -565,11 +665,17 @@ impl Kept {
 }
 
 impl Device {
-    fn film(&mut self, base: &Base, take: &Take) -> Result<Film, Fail> {
+    fn film(
+        &mut self,
+        base: &Base,
+        take: &Take,
+        patience: Duration,
+        job: Option<&Progress>,
+    ) -> Result<Film, Missed> {
         let limit = self.gpu.device.limits().max_texture_dimension_2d;
         if take.size.iter().any(|&side| side > limit) {
             let message = format!("この GPU で描ける大きさは 1 辺 {limit} 画素までです");
-            return Err(fail(Code::Limit, "size", &message));
+            return Err(fail(Code::Limit, "size", &message).into());
         }
         let mut warnings = Vec::new();
         let mut effects = base.editor.mme.active();
@@ -577,14 +683,14 @@ impl Device {
             let message = "この環境ではエフェクトを使えません";
             if !take.hurry {
                 let message = format!("{message}。effects:false なら描けます");
-                return Err(fail(Code::NoEffects, "effects", &message));
+                return Err(fail(Code::NoEffects, "effects", &message).into());
             }
             let message = format!("{message}。エフェクトなしで描きました");
             warnings.push(warning("NO_EFFECTS", &message, None));
             effects = false;
         }
         let mut physics = take.physics;
-        let mut limit = PATIENCE;
+        let mut limit = patience;
         if take.hurry && physics == Physics::FromStart {
             limit = HURRY;
         }
@@ -604,7 +710,7 @@ impl Device {
             };
             let looks_back = effects || matches!(base.editor.doc.pmm.view.capture_mode, 1 | 2);
             let every = looks_back && !take.hurry;
-            let mut pace = Pace::new(limit, &runs, every);
+            let mut pace = Pace::new(limit, &runs, every, job);
             let mut skipped = 0;
             let mut told = BTreeSet::new();
             let drawn = runs.iter().try_for_each(|run| {
@@ -624,14 +730,17 @@ impl Device {
             });
             match drawn {
                 Ok(()) => {}
-                Err(Stop::Broken(detail)) => return Err(broken(detail)),
+                Err(Stop::Halted) => return Err(Missed::Stopped),
+                Err(Stop::Broken(detail)) => return Err(broken(detail).into()),
                 Err(Stop::Slow(_)) if limit == HURRY => {
-                    (physics, limit) = (Physics::Preroll, PATIENCE);
+                    (physics, limit) = (Physics::Preroll, patience);
                     let message = format!("from から順に進めると 10 秒を超えそうなので、直前の {PREROLL} フレームだけ進めました。揺れは書き出したものと違います");
                     warnings.push(warning("PREROLL", &message, None));
                     continue;
                 }
-                Err(Stop::Slow(whole)) => return Err(too_slow(whole, take, physics, effects)),
+                Err(Stop::Slow(whole)) => {
+                    return Err(Missed::Slow(too_slow(whole, take, physics, effects)));
+                }
             }
             film.shots.sort_by_key(|shot| shot.frame);
             if skipped > 0 {
@@ -661,7 +770,7 @@ impl Device {
         take: &Take,
         run: &Run,
         every: bool,
-        pace: &mut Pace,
+        pace: &mut Pace<'_>,
         film: &mut Film,
     ) -> Result<(), Stop> {
         let fixed = base.fixed.as_ref();
@@ -887,93 +996,124 @@ pub fn camera_value(camera: &ShotCamera) -> Value {
     <ShotCamera as mds_agent::args::Arg>::json(camera)
 }
 
-/// What a `render` returns besides `ok` and `base`, and its picture. With `hurry` it is the
-/// preview of an edit. `room`: the characters that the answer has left.
+/// What a `render` returns besides `ok` and `base`, and its picture.
+type Pictured = Result<(Value, Value), Fail>;
+
+/// The preview of an edit. `room`: the characters that the answer has left.
+pub fn preview(
+    studio: &Studio,
+    editor: &Editor,
+    handles: &Handles,
+    render: &spec::Render,
+    room: usize,
+) -> Pictured {
+    let asked = asked(editor, handles, render, true)?;
+    let film = studio.draw(editor, asked.take.clone());
+    asked.told(film.map_err(Missed::fault)?, room)
+}
+
+/// The picture of a `render`, or what a job that draws it counts to and does.
+pub enum Picture {
+    Drawn((Value, Value)),
+    Later(u32, Slow<(Value, Value)>),
+}
+
 pub fn picture(
     studio: &Studio,
     editor: &Editor,
     handles: &Handles,
     render: &spec::Render,
-    hurry: bool,
     room: usize,
-) -> Result<(Value, Value), Fail> {
-    let asked = asked(editor, handles, render, hurry)?;
-    let drawn = asked.take.size;
-    let frames = asked.take.frames.clone();
-    let film = studio.draw(editor, asked.take)?;
-    let (sheet, bytes) = sheet::fitted(&film.shots, drawn, BYTES).map_err(broken)?;
-    let tile = sheet.tile;
-
-    let mut warnings = asked.warnings;
-    warnings.extend(film.warnings);
-    if tile != drawn {
-        let message = "絵が細かくてファイルが大きくなりすぎるので、縮めました。細部は、カメラを寄せるか frames を減らして見ます";
-        warnings.push(warning("SHRUNK", message, Some("size".into())));
-    }
-    let mut out = json!({
-        "frames": frames,
-        "size": sheet.size,
-        "tile": tile,
-        "columns": sheet.columns,
-        "camera": camera_value(&render.camera),
-        "physics": film.physics.text(),
-        "effects": film.effects,
-        "warnings": warnings,
-    });
-    if matches!(film.physics, Physics::FromStart | Physics::Preroll) {
-        out["from"] = render.from.into();
-    }
-    if !film.blocked.is_empty() {
-        let (named, cut) = name_blocked(film.blocked);
-        out["blocked"] = named;
-        if let Some(message) = cut {
-            let warnings = out["warnings"].as_array_mut().expect("just made");
-            warnings.push(warning("TRUNCATED", &message, Some("blocked".into())));
+) -> Result<Picture, Fail> {
+    let asked = asked(editor, handles, render, false)?;
+    match studio.draw(editor, asked.take.clone()) {
+        Ok(film) => asked.told(film, room).map(Picture::Drawn),
+        Err(Missed::Slow(_)) => {
+            let Later { total, film } = studio.later(editor, asked.take.clone())?;
+            let draw = move |progress: &Progress| Ok(asked.told(film(progress)?, room)?);
+            Ok(Picture::Later(total, Box::new(draw)))
         }
+        Err(e) => Err(e.fault()),
     }
-    if !asked.names.is_empty() {
-        let scale = [0, 1].map(|k| tile[k] as f32 / drawn[k] as f32);
-        let mut room = room.saturating_sub(size(&out));
-        let mut located = Vec::new();
-        'shots: for (i, shot) in film.shots.iter().enumerate() {
-            let [left, top] = sheet.place(i);
-            for (point, (model, bone)) in shot.points.iter().zip(&asked.names) {
-                let [x, y] = [0, 1].map(|k| point.at[k] * scale[k]);
-                let inside =
-                    (0.0..tile[0] as f32).contains(&x) && (0.0..tile[1] as f32).contains(&y);
-                let (place, at) = match (point.behind, inside) {
-                    (true, _) => ("behind", Value::Null),
-                    (_, false) => ("outside", Value::Null),
-                    _ => {
-                        let at = [x + left as f32, y + top as f32];
-                        (
-                            "inside",
-                            json!(at.map(|v| (f64::from(v) * 10.0).round() / 10.0)),
-                        )
-                    }
-                };
-                let item = json!({ "frame": shot.frame, "model": model, "bone": bone,
-                    "place": place, "at": at });
-                let Some(left) = room.checked_sub(size(&item) + 1) else {
-                    break 'shots;
-                };
-                room = left;
-                located.push(item);
+}
+
+impl Asked {
+    fn told(self, film: Film, room: usize) -> Pictured {
+        let drawn = self.take.size;
+        let (sheet, bytes) = sheet::fitted(&film.shots, drawn, BYTES).map_err(broken)?;
+        let tile = sheet.tile;
+
+        let mut warnings = self.warnings;
+        warnings.extend(film.warnings);
+        if tile != drawn {
+            let message = "絵が細かくてファイルが大きくなりすぎるので、縮めました。細部は、カメラを寄せるか frames を減らして見ます";
+            warnings.push(warning("SHRUNK", message, Some("size".into())));
+        }
+        let mut out = json!({
+            "frames": self.take.frames,
+            "size": sheet.size,
+            "tile": tile,
+            "columns": sheet.columns,
+            "camera": camera_value(&self.take.camera),
+            "physics": film.physics.text(),
+            "effects": film.effects,
+            "warnings": warnings,
+        });
+        if matches!(film.physics, Physics::FromStart | Physics::Preroll) {
+            out["from"] = self.take.from.into();
+        }
+        if !film.blocked.is_empty() {
+            let (named, cut) = name_blocked(film.blocked);
+            out["blocked"] = named;
+            if let Some(message) = cut {
+                let warnings = out["warnings"].as_array_mut().expect("just made");
+                warnings.push(warning("TRUNCATED", &message, Some("blocked".into())));
             }
         }
-        let all: usize = film.shots.iter().map(|shot| shot.points.len()).sum();
-        if located.len() < all {
-            let message = format!(
-                "全部で {all} 件のうち、先頭の {} 件だけです。locate か frames を減らします",
-                located.len()
-            );
-            let warnings = out["warnings"].as_array_mut().expect("just made");
-            warnings.push(warning("TRUNCATED", &message, Some("located".into())));
+        if !self.names.is_empty() {
+            let scale = [0, 1].map(|k| tile[k] as f32 / drawn[k] as f32);
+            let mut room = room.saturating_sub(size(&out));
+            let mut located = Vec::new();
+            'shots: for (i, shot) in film.shots.iter().enumerate() {
+                let [left, top] = sheet.place(i);
+                for (point, (model, bone)) in shot.points.iter().zip(&self.names) {
+                    let [x, y] = [0, 1].map(|k| point.at[k] * scale[k]);
+                    let inside =
+                        (0.0..tile[0] as f32).contains(&x) && (0.0..tile[1] as f32).contains(&y);
+                    let (place, at) = match (point.behind, inside) {
+                        (true, _) => ("behind", Value::Null),
+                        (_, false) => ("outside", Value::Null),
+                        _ => {
+                            let at = [x + left as f32, y + top as f32];
+                            (
+                                "inside",
+                                json!(at.map(|v| (f64::from(v) * 10.0).round() / 10.0)),
+                            )
+                        }
+                    };
+                    let item = json!({ "frame": shot.frame, "model": model, "bone": bone,
+                    "place": place, "at": at });
+                    let Some(left) = room.checked_sub(size(&item) + 1) else {
+                        break 'shots;
+                    };
+                    room = left;
+                    located.push(item);
+                }
+            }
+            let all: usize = film.shots.iter().map(|shot| shot.points.len()).sum();
+            if located.len() < all {
+                let message = format!(
+                    "全部で {all} 件のうち、先頭の {} 件だけです。locate か frames を減らします",
+                    located.len()
+                );
+                let warnings = out["warnings"].as_array_mut().expect("just made");
+                warnings.push(warning("TRUNCATED", &message, Some("located".into())));
+            }
+            out["located"] = located.into();
         }
-        out["located"] = located.into();
+        let data = STANDARD.encode(bytes);
+        Ok((out, json!([{ "mime_type": "image/jpeg", "data": data }])))
     }
-    let data = STANDARD.encode(bytes);
-    Ok((out, json!([{ "mime_type": "image/jpeg", "data": data }])))
 }
 
 #[cfg(test)]
@@ -1013,7 +1153,7 @@ mod tests {
             (Physics::Live, true, [0, 2, 0]),
         ] {
             let runs = runs(&take(&[0, 30, 60], physics), physics);
-            let pace = Pace::new(PATIENCE, &runs, every);
+            let pace = Pace::new(PATIENCE, &runs, every, None);
             assert_eq!(counted(&pace), wanted, "{}", physics.text());
         }
     }
@@ -1037,7 +1177,7 @@ mod tests {
             ([true, false, false], 1),
             ([false, false, false], 1),
         ] {
-            let mut pace = Pace::new(TRUST, &runs, true);
+            let mut pace = Pace::new(TRUST, &runs, true, None);
             let drawn = compiled.iter().take_while(|one| start(&mut pace, **one));
             assert_eq!(drawn.count(), wanted, "{compiled:?}");
         }
@@ -1049,7 +1189,7 @@ mod tests {
         let mut take = take(&[0, 99], Physics::FromStart);
         take.unmoved = Some(0);
         let runs = runs(&take, Physics::FromStart);
-        let mut pace = Pace::new(TRUST * 4, &runs, true);
+        let mut pace = Pace::new(TRUST * 4, &runs, true, None);
         assert!(start(&mut pace, false) && start(&mut pace, false));
         assert!(pace.draw(|| Ok(((), false))).is_ok());
         assert_eq!(counted(&pace), [128, 1, 99]);
@@ -1078,12 +1218,14 @@ mod tests {
         let (dir, editor) = with_effect("counted");
         let take = take(&[0, 30, 60], Physics::Settled);
         let base = Base::of(&editor, &take).unwrap();
-        let mut kept = Kept::default();
-        let mut film = kept.film(&base, &take).unwrap_or_else(|e| panic!("{e:?}"));
+        let mut kept = Kept::new(&Shaders::default());
+        let mut film = kept
+            .film(&base, &take, PATIENCE, None)
+            .unwrap_or_else(|e| panic!("{:?}", e.fault()));
         let device = kept.device.as_mut().unwrap();
         for (forgets, wanted) in [(false, 2), (true, 1)] {
             let runs = runs(&take, take.physics);
-            let mut pace = Pace::new(PATIENCE, &runs, false);
+            let mut pace = Pace::new(PATIENCE, &runs, false, None);
             for (i, run) in runs.iter().enumerate() {
                 if forgets && i == 1 {
                     device.shaders = Shaders::default();
@@ -1109,7 +1251,7 @@ mod tests {
                 studio.lose_device();
             }
             let film = studio.draw(&editor, take(&[0, 3], Physics::Settled));
-            let film = film.unwrap_or_else(|e| panic!("{e:?}"));
+            let film = film.unwrap_or_else(|e| panic!("{:?}", e.fault()));
             assert_eq!(film.warnings, [] as [Value; 0]);
             pictures.push(
                 film.shots

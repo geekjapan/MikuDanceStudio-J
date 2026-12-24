@@ -38,6 +38,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
 ];
 
 use super::handles::{fail, Handles};
+use super::job::Job;
 use super::sight::{broken_track, differs, turned, Sight};
 use super::values;
 use super::{Fail, Op, Prepared, When};
@@ -127,6 +128,8 @@ pub struct View<'a> {
     pub opened: &'a Opened,
     access: &'a Access,
     gpu: &'a OnceCell<Option<Gpu>>,
+    /// The last one of the session.
+    pub job: Option<&'a Job>,
     sight: Sight<'a>,
     /// What is left of [`ROOM`]; below zero, of [`SPARE`].
     room: Cell<isize>,
@@ -163,6 +166,7 @@ impl<'a> View<'a> {
         opened: &'a Opened,
         access: &'a Access,
         gpu: &'a OnceCell<Option<Gpu>>,
+        job: Option<&'a Job>,
     ) -> View<'a> {
         View {
             editor,
@@ -170,6 +174,7 @@ impl<'a> View<'a> {
             opened,
             access,
             gpu,
+            job,
             sight: Sight::new(&editor.doc, &opened.handles),
             room: Cell::new(ROOM as isize),
             query: Cell::default(),

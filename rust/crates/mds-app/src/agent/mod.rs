@@ -9,6 +9,7 @@
 //! * [`edit`] and [`export`]: how a request runs them, whole or not at all.
 //! * [`render`]: the pictures of the scene, which are drawn from copies of it.
 //! * [`open`]: how a PMM opens whose models are not all there.
+//! * [`job`]: what goes on after the call that began it.
 //! * [`grants`]: the folders and files that the operations may read and write.
 //! * [`handles`]: `m1`, `a1` and the names of bones and morphs, as a caller writes them.
 //! * [`lines`]: the tracks of the document as `bone:…`, `camera` and so on.
@@ -22,6 +23,7 @@ mod edit;
 mod export;
 mod grants;
 mod handles;
+mod job;
 mod lines;
 mod open;
 mod ops;

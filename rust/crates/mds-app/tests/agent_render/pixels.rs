@@ -75,7 +75,7 @@ fn cube(dir: &Scratch, change: impl Fn(&str) -> String, capture: i32) {
 
 /// The scenes: without effects, with one, with one that keeps the pictures before, and with a
 /// cube that has the last picture on it.
-fn scenes() -> Vec<(&'static str, Scratch)> {
+pub fn scenes() -> Vec<(&'static str, Scratch)> {
     let make = |mix: Option<f32>| {
         let dir = Scratch::new(&["chain8.pmx"]);
         project(&dir.0, &DANCER);
@@ -745,15 +745,18 @@ fn a_preview_says_what_it_left_out() {
     assert!(answer.get("images").is_none());
 }
 
-/// Hours of physics: a preview takes the end of it and says so, and nothing else does.
+/// Hours of physics: a picture goes on as a job, a preview takes the end of it and says so.
 #[test]
 fn what_takes_too_long_is_not_waited_for() {
     let dir = Scratch::new(&["chain8.pmx"]);
     project(&dir.0, &DANCER);
     let session = &mut dir.session("dancer.pmm");
     let far = json!({ "frames": [2_000_000] });
-    let at = refused(session, Verb::Render, far.clone());
-    assert_eq!(at, ("LIMIT".into(), "from".into()));
+    let answer = ok(session, Verb::Render, far.clone());
+    assert_eq!(answer["state"], "running", "{answer}");
+    assert!(answer.get("images").is_none());
+    let answer = ok(session, Verb::Job, json!({ "cancel": true }));
+    assert_eq!(answer["state"], "cancelled", "{answer}");
     let size = json!({ "op": "render.size", "width": 640 });
     let answer = ok(
         session,

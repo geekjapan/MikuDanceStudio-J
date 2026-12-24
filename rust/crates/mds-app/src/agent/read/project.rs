@@ -53,7 +53,7 @@ impl Reading for ProjectGet {
             "models": models.collect::<Vec<_>>(),
             "accessories": accessories.collect::<Vec<_>>(),
             "playing": view.editor.playing(),
-            "job": null,
+            "job": view.job.map(|job| job.status()),
             "can": view.can(),
             "gui": null,
         }))

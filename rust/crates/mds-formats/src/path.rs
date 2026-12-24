@@ -105,6 +105,13 @@ impl Access {
         })))
     }
 
+    /// The same folders with a list of refusals of its own, for work beside this one's.
+    pub fn apart(&self) -> Access {
+        self.0
+            .as_ref()
+            .map_or_else(Access::default, |scope| Access::to(scope.roots.clone()))
+    }
+
     /// The access in force on this thread.
     pub fn current() -> Access {
         IN_FORCE.with_borrow(Access::clone)

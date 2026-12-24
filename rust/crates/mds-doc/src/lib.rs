@@ -117,6 +117,7 @@ mod fit_model;
 pub mod frame;
 pub mod global;
 pub mod history;
+pub mod keys;
 mod lip_sync;
 pub mod model;
 pub mod navigation;
@@ -209,7 +210,7 @@ pub enum ModelFile {
 }
 
 /// A key track, for selection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Track {
     /// The bone track of the selected model's bone `n`.
     Bone(u32),

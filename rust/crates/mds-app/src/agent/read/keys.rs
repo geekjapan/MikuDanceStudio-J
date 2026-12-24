@@ -1,20 +1,16 @@
 //! `keys.get`.
 
-use super::{bone, camera, op, physics, Fail, Op, Reading, View};
-use crate::agent::handles::fail;
-use crate::agent::lines::{self, Line};
+use super::{camera, op, physics, Fail, Op, Reading, View};
+use crate::agent::lines;
 use crate::agent::values::{bone_degrees, camera_degrees, opacity, real, reals, shadow_range};
-use crate::ui::timeline::{active, camera_mode};
 use mds_agent::args;
 use mds_agent::args::{Arg, Int, Types};
-use mds_agent::error::Code;
-use mds_agent::spec::{self, Model, Select, SelectPart};
-use mds_doc::{GlobalTrack, Track};
-use mds_formats::pmm::{self, AccessoryKey, CameraKey, DisplayKey, GravityKey, LightKey};
-use mds_formats::pmm::{MorphKey, SelfShadowKey};
+use mds_agent::spec::{self, Model, Select};
+use mds_doc::keys::{AnyKey, Line};
+use mds_doc::Track;
+use mds_formats::pmm::DisplayKey;
 use mds_physics::Gravity;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
 
 pub(super) const OPS: &[Op] = &[op::<KeysGet>()];
 
@@ -43,71 +39,6 @@ args! {
     }
 }
 
-/// A key of any track.
-#[derive(Clone, Copy)]
-enum AnyKey<'a> {
-    Bone(&'a pmm::BoneKey),
-    Morph(&'a MorphKey),
-    Display(&'a DisplayKey),
-    Camera(&'a CameraKey),
-    Light(&'a LightKey),
-    Shadow(&'a SelfShadowKey),
-    Gravity(&'a GravityKey),
-    Accessory(&'a AccessoryKey),
-}
-
-impl AnyKey<'_> {
-    fn frame(&self) -> u32 {
-        match self {
-            AnyKey::Bone(k) => k.frame,
-            AnyKey::Morph(k) => k.frame,
-            AnyKey::Display(k) => k.frame,
-            AnyKey::Camera(k) => k.frame,
-            AnyKey::Light(k) => k.frame,
-            AnyKey::Shadow(k) => k.frame,
-            AnyKey::Gravity(k) => k.frame,
-            AnyKey::Accessory(k) => k.frame,
-        }
-    }
-    fn is_marked(&self) -> bool {
-        let mark = match self {
-            AnyKey::Bone(k) => k.allocated,
-            AnyKey::Morph(k) => k.allocated,
-            AnyKey::Display(k) => k.allocated,
-            AnyKey::Camera(k) => k.selected,
-            AnyKey::Light(k) => k.selected,
-            AnyKey::Shadow(k) => k.selected,
-            AnyKey::Gravity(k) => k.selected,
-            AnyKey::Accessory(k) => k.selected,
-        };
-        mark != 0
-    }
-}
-
-fn keys<'a>(view: &View<'a>, line: Line) -> Vec<AnyKey<'a>> {
-    let p = &view.doc().pmm;
-    let model = line.model.map(|m| &p.models[m]);
-    match (line.track, model) {
-        (Track::Bone(b), Some(m)) => m.bone_keys.track(b).map(AnyKey::Bone).collect(),
-        (Track::Morph(n), Some(m)) => m.morph_keys.track(n).map(AnyKey::Morph).collect(),
-        (Track::Display, Some(m)) => m.display_keys.track(0).map(AnyKey::Display).collect(),
-        (Track::Global(GlobalTrack::Camera), _) => p.camera.track(0).map(AnyKey::Camera).collect(),
-        (Track::Global(GlobalTrack::Light), _) => p.light.track(0).map(AnyKey::Light).collect(),
-        (Track::Global(GlobalTrack::SelfShadow), _) => {
-            p.self_shadow.track(0).map(AnyKey::Shadow).collect()
-        }
-        (Track::Global(GlobalTrack::Gravity), _) => {
-            p.gravity.track(0).map(AnyKey::Gravity).collect()
-        }
-        (Track::Global(GlobalTrack::Accessory(slot)), _) => {
-            let accessory = p.accessories.iter().find(|a| a.slot == slot);
-            let keys = accessory.into_iter().flat_map(|a| a.keys.track(0));
-            keys.map(AnyKey::Accessory).collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
 impl Reading for KeysGet {
     const NAME: &'static str = "keys.get";
     const RETURNS: &'static str =
@@ -118,11 +49,9 @@ impl Reading for KeysGet {
     }
 
     fn read(self, view: &View) -> Result<Value, Fail> {
-        let found = match &self.select {
-            Select::Selected => self.marked(view)?,
-            Select::Part(part) => self.within(view, std::slice::from_ref(part), "select.tracks")?,
-            Select::Parts(parts) => self.within(view, parts, "")?,
-        };
+        let held = lines::keys(view, &self.model, &self.select)?.into_iter();
+        let found = held.flat_map(|(line, keys)| keys.into_iter().map(move |(_, key)| (line, key)));
+        let found: Vec<(Line, AnyKey)> = found.collect();
         if found.iter().any(|(_, key)| key.frame() > 9_999_999) {
             let message = "9999999 を超えるフレームのキーがあります。画面では扱えません";
             view.warn("OUT_OF_RANGE_KEYS", message, Some("tracks".into()));
@@ -158,93 +87,13 @@ impl Reading for KeysGet {
     }
 }
 
-type Found<'a> = Vec<(Line, AnyKey<'a>)>;
-
 impl KeysGet {
-    /// What a person marked: of `model`, or else of the side that the window shows.
-    fn marked<'a>(&self, view: &View<'a>) -> Result<Found<'a>, Fail> {
-        let doc = view.doc();
-        let lines = match (&self.model, active(doc)) {
-            (Some(_), _) => {
-                lines::of_model(view, view.opened.handles.find_model(doc, &self.model)?)
-            }
-            (None, _) if camera_mode(doc) => lines::of_scene(view),
-            (None, Some(m)) => lines::of_model(view, m),
-            (None, None) => Vec::new(),
-        };
-        let all = lines.into_iter().flat_map(|line| {
-            let keys = keys(view, line).into_iter();
-            keys.map(move |key| (line, key))
-        });
-        Ok(all.filter(|(_, key)| key.is_marked()).collect())
-    }
-
-    /// Every key that one of `parts` holds, once.
-    fn within<'a>(
-        &self,
-        view: &View<'a>,
-        parts: &[SelectPart],
-        at: &str,
-    ) -> Result<Found<'a>, Fail> {
-        let mut lines: Vec<(Line, Vec<&SelectPart>)> = Vec::new();
-        for (i, part) in parts.iter().enumerate() {
-            let at = match at {
-                "" => format!("select[{i}].tracks"),
-                at => at.into(),
-            };
-            let model = || {
-                Ok(vec![view
-                    .opened
-                    .handles
-                    .find_model(view.doc(), &self.model)?])
-            };
-            for line in lines::select(view, &part.tracks, &at, model)? {
-                match lines.iter_mut().find(|(known, _)| *known == line) {
-                    Some((_, parts)) => parts.push(part),
-                    None => lines.push((line, vec![part])),
-                }
-            }
-        }
-        if self.model.is_some() && lines.iter().all(|(line, _)| line.model.is_none()) {
-            let message = "場面の系列だけのときは渡せません";
-            return Err(fail(Code::BadArgs, "model", message));
-        }
-        let frames = |part: &SelectPart| {
-            let frames = part.frames.iter().flatten();
-            frames.copied().collect::<BTreeSet<i64>>()
-        };
-        let mut found = Vec::new();
-        for (line, parts) in lines {
-            let parts: Vec<_> = parts.into_iter().map(|part| (part, frames(part))).collect();
-            let physical = match (line.model, line.track) {
-                (Some(m), Track::Bone(b)) => view.is_physical(m, b as usize),
-                _ => false,
-            };
-            let holds = |key: &AnyKey, (part, frames): &(&SelectPart, BTreeSet<i64>)| {
-                let frame = i64::from(key.frame());
-                let in_time = match part.frames {
-                    Some(_) => frames.contains(&frame),
-                    None => part.from <= frame && part.to.is_none_or(|to| frame <= to),
-                };
-                let as_wanted = part.physics.is_none_or(|on| match key {
-                    AnyKey::Bone(k) => physical && (k.physics_disabled == 0) == on,
-                    _ => false,
-                });
-                in_time && as_wanted
-            };
-            let mut keys = keys(view, line);
-            keys.retain(|key| parts.iter().any(|part| holds(key, part)));
-            found.extend(keys.into_iter().map(|key| (line, key)));
-        }
-        Ok(found)
-    }
-
     /// `KeyValue`.
     fn value(&self, view: &View, line: Line, key: AnyKey) -> Value {
         let mut out = match (key, line.model, line.track) {
             (AnyKey::Bone(k), Some(m), Track::Bone(b)) => {
                 let mut out = json!({});
-                if bone::is_movable(view, m, b as usize) {
+                if view.is_movable(m, b as usize) {
                     out["position"] = reals(&k.position);
                 }
                 match self.quat {

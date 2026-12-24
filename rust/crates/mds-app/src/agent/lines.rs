@@ -1,20 +1,15 @@
 //! The tracks of the document, of any model, under the names a caller gives them.
 
 use super::handles::{fail, matches, Names};
-use super::read::View;
+use super::sight::Sight;
 use super::Fail;
-use crate::ui::timeline::{global_tracks, morph_lane};
+use crate::ui::timeline::{active, camera_mode, global_tracks, morph_lane};
 use mds_agent::args::Arg;
 use mds_agent::error::Code;
-use mds_agent::spec::{self, MorphSet, TrackGlob, Tracks};
+use mds_agent::spec::{self, Model, MorphSet, Select, SelectPart, TrackGlob, Tracks};
+use mds_doc::keys::{AnyKey, Line};
 use mds_doc::{GlobalTrack, ModelFile, Track};
-
-/// A track, with the index of its model in `pmm.models` if it is one of a model.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Line {
-    pub model: Option<usize>,
-    pub track: Track,
-}
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const SCENE: [(&str, GlobalTrack); 4] = [
     ("camera", GlobalTrack::Camera),
@@ -24,14 +19,14 @@ const SCENE: [(&str, GlobalTrack); 4] = [
 ];
 
 /// The tracks of the scene, the accessories in the order of their IDs.
-pub fn of_scene(view: &View) -> Vec<Line> {
-    let tracks = global_tracks(view.doc()).into_iter();
+pub fn of_scene(sight: &Sight) -> Vec<Line> {
+    let tracks = global_tracks(sight.doc()).into_iter();
     tracks.map(|track| Line { model: None, track }).collect()
 }
 
 /// The display track of a model, then its bones and its morphs.
-pub fn of_model(view: &View, model: usize) -> Vec<Line> {
-    let m = &view.doc().pmm.models[model];
+pub fn of_model(sight: &Sight, model: usize) -> Vec<Line> {
+    let m = &sight.doc().pmm.models[model];
     let mut tracks = vec![Track::Display];
     tracks.extend((0..m.bone_names.len() as u32).map(Track::Bone));
     tracks.extend((0..m.morph_names.len() as u32).map(Track::Morph));
@@ -43,12 +38,12 @@ pub fn of_model(view: &View, model: usize) -> Vec<Line> {
 }
 
 /// The name of a track that finds it again.
-pub fn label(view: &View, line: Line) -> String {
+pub fn label(sight: &Sight, line: Line) -> String {
     match (line.track, line.model) {
-        (Track::Bone(b), Some(m)) => format!("bone:{}", view.bones(m).label(b as usize)),
-        (Track::Morph(n), Some(m)) => format!("morph:{}", view.morphs(m).label(n as usize)),
+        (Track::Bone(b), Some(m)) => format!("bone:{}", sight.bones(m).label(b as usize)),
+        (Track::Morph(n), Some(m)) => format!("morph:{}", sight.morphs(m).label(n as usize)),
         (Track::Global(GlobalTrack::Accessory(slot)), _) => {
-            format!("accessory:{}", view.accessory(slot))
+            format!("accessory:{}", sight.accessory(slot))
         }
         (Track::Global(g), _) => {
             let named = SCENE.iter().find(|(_, track)| *track == g);
@@ -61,14 +56,14 @@ pub fn label(view: &View, line: Line) -> String {
 /// The tracks that a request asks for, each once, in the order of the request. `one_model` is
 /// the model they belong to, and is asked for only when a track needs it.
 pub fn select(
-    view: &View,
+    sight: &Sight,
     wanted: &[Tracks],
     at: &str,
     mut one_model: impl FnMut() -> Result<Vec<usize>, Fail>,
 ) -> Result<Vec<Line>, Fail> {
-    let mut found: Vec<Line> = Vec::new();
+    let (mut found, mut known) = (Vec::new(), HashSet::new());
     for (i, tracks) in wanted.iter().enumerate() {
-        let some = one(view, tracks, &mut one_model).map_err(|mut e| {
+        let some = one(sight, tracks, &mut one_model).map_err(|mut e| {
             if e.at.is_empty() {
                 e.at = format!("{at}[{i}]");
             }
@@ -83,15 +78,13 @@ pub fn select(
             *e = e.got(&Tracks::json(tracks));
             return Err(e);
         }
-        let new = |line: &Line| !found.contains(line);
-        let some: Vec<_> = some.into_iter().filter(new).collect();
-        found.extend(some);
+        found.extend(some.into_iter().filter(|line| known.insert(*line)));
     }
     Ok(found)
 }
 
 fn one(
-    view: &View,
+    sight: &Sight,
     tracks: &Tracks,
     models: &mut impl FnMut() -> Result<Vec<usize>, Fail>,
 ) -> Result<Vec<Line>, Fail> {
@@ -128,47 +121,47 @@ fn one(
         Tracks::One(spec::Track::Shadow) => scene(GlobalTrack::SelfShadow),
         Tracks::One(spec::Track::Gravity) => scene(GlobalTrack::Gravity),
         Tracks::One(spec::Track::Accessory(name)) => {
-            let i = view.opened.handles.find_accessory(view.doc(), name);
+            let i = sight.handles.find_accessory(sight.doc(), name);
             let i = i.map_err(|e| in_track(e, "accessory:"))?;
-            scene(GlobalTrack::Accessory(view.doc().pmm.accessories[i].slot))
+            scene(GlobalTrack::Accessory(sight.doc().pmm.accessories[i].slot))
         }
         Tracks::One(spec::Track::Display) => in_models(&|_| Ok(vec![Track::Display])),
         Tracks::One(spec::Track::Bone(bone)) => {
-            in_models(&|m| Ok(vec![Track::Bone(find_bone(view, m, bone)? as u32)]))
+            in_models(&|m| Ok(vec![Track::Bone(find_bone(sight, m, bone)? as u32)]))
         }
         Tracks::One(spec::Track::Morph(morph)) => in_models(&|m| {
-            let i = view.morphs(m).find(&morph.0, morph.number());
+            let i = sight.morphs(m).find(&morph.0, morph.number());
             let i = i.map_err(|e| in_track(e, "morph:"))?;
             Ok(vec![Track::Morph(i as u32)])
         }),
         Tracks::Matching(TrackGlob::Accessory(pattern)) => {
-            let all = of_scene(view).into_iter();
+            let all = of_scene(sight).into_iter();
             Ok(all
-                .filter(|line| accessory_fits(view, line, pattern))
+                .filter(|line| accessory_fits(sight, line, pattern))
                 .collect())
         }
         Tracks::Matching(TrackGlob::Bone(pattern)) => in_models(&|m| {
-            let names = view.bones(m);
+            let names = sight.bones(m);
             Ok(fitting(names, |i| names.matches(i, pattern), Track::Bone))
         }),
         Tracks::Matching(TrackGlob::BoneSet(set)) => in_models(&|m| {
-            let fits = |i| view.in_bone_set(m, i, *set);
-            Ok(fitting(view.bones(m), fits, Track::Bone))
+            let fits = |i| sight.in_bone_set(m, i, *set);
+            Ok(fitting(sight.bones(m), fits, Track::Bone))
         }),
         Tracks::Matching(TrackGlob::Morph(pattern)) => in_models(&|m| {
-            let names = view.morphs(m);
-            let fits = |i| names.matches(i, pattern) && !is_base(view, m, i);
+            let names = sight.morphs(m);
+            let fits = |i| names.matches(i, pattern) && !is_base(sight, m, i);
             Ok(fitting(names, fits, Track::Morph))
         }),
         Tracks::Matching(TrackGlob::MorphSet(set)) => in_models(&|m| {
-            let fits = |i| in_morph_set(view, m, i, *set);
-            Ok(fitting(view.morphs(m), fits, Track::Morph))
+            let fits = |i| in_morph_set(sight, m, i, *set);
+            Ok(fitting(sight.morphs(m), fits, Track::Morph))
         }),
     }
 }
 
-fn find_bone(view: &View, model: usize, bone: &spec::Bone) -> Result<usize, Fail> {
-    let found = view.bones(model).find(&bone.0, bone.number());
+fn find_bone(sight: &Sight, model: usize, bone: &spec::Bone) -> Result<usize, Fail> {
+    let found = sight.bones(model).find(&bone.0, bone.number());
     found.map_err(|e| in_track(e, "bone:"))
 }
 
@@ -185,26 +178,26 @@ fn fitting(names: &Names, fits: impl Fn(usize) -> bool, track: fn(u32) -> Track)
     all.map(|i| track(i as u32)).collect()
 }
 
-fn accessory_fits(view: &View, line: &Line, pattern: &str) -> bool {
+fn accessory_fits(sight: &Sight, line: &Line, pattern: &str) -> bool {
     let Track::Global(GlobalTrack::Accessory(slot)) = line.track else {
         return false;
     };
-    let mut all = view.doc().pmm.accessories.iter();
+    let mut all = sight.doc().pmm.accessories.iter();
     all.any(|a| a.slot == slot && matches(pattern, &a.name.text))
 }
 
 /// The first morph of a PMD is the shape that the others start from.
-fn is_base(view: &View, model: usize, i: usize) -> bool {
-    i == 0 && matches!(view.doc().models[model], ModelFile::Pmd(_))
+pub fn is_base(sight: &Sight, model: usize, i: usize) -> bool {
+    i == 0 && matches!(sight.doc().models[model], ModelFile::Pmd(_))
 }
 
-fn in_morph_set(view: &View, model: usize, i: usize, set: MorphSet) -> bool {
-    let lane = |n| morph_lane(view.doc(), model, i as u32) == Some(n);
-    let kind = |n| match &view.doc().models[model] {
+fn in_morph_set(sight: &Sight, model: usize, i: usize, set: MorphSet) -> bool {
+    let lane = |n| morph_lane(sight.doc(), model, i as u32) == Some(n);
+    let kind = |n| match &sight.doc().models[model] {
         ModelFile::Pmx(p) => p.morphs.get(i).is_some_and(|m| m.kind == n),
         _ => false,
     };
-    !is_base(view, model, i)
+    !is_base(sight, model, i)
         && match set {
             MorphSet::Eyebrow => lane(0),
             MorphSet::Eye => lane(1),
@@ -214,4 +207,94 @@ fn in_morph_set(view: &View, model: usize, i: usize, set: MorphSet) -> bool {
             MorphSet::Bone => kind(2),
             MorphSet::Uv => kind(3),
         }
+}
+
+/// A track with those of its keys that a selection holds, each with its place in the pool.
+pub type Held<'a> = (Line, Vec<(u32, AnyKey<'a>)>);
+
+/// The keys that `select` holds, by track in the order of the request. A track of which it holds
+/// none is there, too.
+pub fn keys<'a>(
+    sight: &Sight<'a>,
+    model: &Option<Model>,
+    select: &Select,
+) -> Result<Vec<Held<'a>>, Fail> {
+    match select {
+        Select::Selected => marked(sight, model),
+        Select::Part(part) => within(sight, model, std::slice::from_ref(part), "select.tracks"),
+        Select::Parts(parts) => within(sight, model, parts, ""),
+    }
+}
+
+/// What a person marked: of `model`, or else of the side that the window shows.
+fn marked<'a>(sight: &Sight<'a>, model: &Option<Model>) -> Result<Vec<Held<'a>>, Fail> {
+    let doc = sight.doc();
+    let lines = match (model, active(doc)) {
+        (Some(_), _) => of_model(sight, sight.handles.find_model(doc, model)?),
+        (None, _) if camera_mode(doc) => of_scene(sight),
+        (None, Some(m)) => of_model(sight, m),
+        (None, None) => Vec::new(),
+    };
+    let held = lines.into_iter().map(|line| {
+        let mut keys = doc.keys_of(line);
+        keys.retain(|(_, key)| key.is_marked());
+        (line, keys)
+    });
+    Ok(held.filter(|(_, keys)| !keys.is_empty()).collect())
+}
+
+/// Every key that one of `parts` holds, once.
+fn within<'a>(
+    sight: &Sight<'a>,
+    model: &Option<Model>,
+    parts: &[SelectPart],
+    at: &str,
+) -> Result<Vec<Held<'a>>, Fail> {
+    let mut lines: Vec<(Line, Vec<usize>)> = Vec::new();
+    let mut places = HashMap::new();
+    for (i, part) in parts.iter().enumerate() {
+        let at = match at {
+            "" => format!("select[{i}].tracks"),
+            at => at.into(),
+        };
+        let one = || Ok(vec![sight.handles.find_model(sight.doc(), model)?]);
+        for line in select(sight, &part.tracks, &at, one)? {
+            let place = *places.entry(line).or_insert(lines.len());
+            match lines.get_mut(place) {
+                Some((_, parts)) => parts.push(i),
+                None => lines.push((line, vec![i])),
+            }
+        }
+    }
+    if model.is_some() && lines.iter().all(|(line, _)| line.model.is_none()) {
+        let message = "場面の系列だけのときは渡せません";
+        return Err(fail(Code::BadArgs, "model", message));
+    }
+    let frames = |part: &SelectPart| {
+        let frames = part.frames.iter().flatten();
+        frames.copied().collect::<BTreeSet<i64>>()
+    };
+    let frames: Vec<_> = parts.iter().map(frames).collect();
+    let held = lines.into_iter().map(|(line, of)| {
+        let physical = match (line.model, line.track) {
+            (Some(m), Track::Bone(b)) => sight.is_physical(m, b as usize),
+            _ => false,
+        };
+        let holds = |key: &AnyKey, i: usize| {
+            let (part, frame) = (&parts[i], i64::from(key.frame()));
+            let in_time = match part.frames {
+                Some(_) => frames[i].contains(&frame),
+                None => part.from <= frame && part.to.is_none_or(|to| frame <= to),
+            };
+            let as_wanted = part.physics.is_none_or(|on| match key {
+                AnyKey::Bone(k) => physical && (k.physics_disabled == 0) == on,
+                _ => false,
+            });
+            in_time && as_wanted
+        };
+        let mut keys = sight.doc().keys_of(line);
+        keys.retain(|(_, key)| of.iter().any(|&i| holds(key, i)));
+        (line, keys)
+    });
+    Ok(held.collect())
 }

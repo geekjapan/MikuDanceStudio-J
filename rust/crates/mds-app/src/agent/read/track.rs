@@ -1,11 +1,12 @@
 //! `track.list`.
 
 use super::{op, shared, Fail, Op, Reading, View};
-use crate::agent::lines::{self, Line};
+use crate::agent::lines;
 use crate::ui::timeline::keys_in;
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
 use mds_agent::spec::{Model, Tracks};
+use mds_doc::keys::Line;
 use mds_doc::Track;
 use mds_formats::key_pool::{Key, KeyPool};
 use serde_json::{json, Value};

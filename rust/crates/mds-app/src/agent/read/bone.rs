@@ -59,7 +59,7 @@ impl Reading for BoneList {
                 None => true,
                 Some(BoneFilter::Edited) => view.is_unregistered(m, i)?,
                 Some(BoneFilter::Keyed) => keys_in(doc, Some(m), Track::Bone(i as u32)).len() > 1,
-                Some(BoneFilter::Movable) => is_movable(view, m, i),
+                Some(BoneFilter::Movable) => view.is_movable(m, i),
                 Some(BoneFilter::Ik) => is_ik(view, m, i),
                 Some(BoneFilter::Physics) => view.is_physical(m, i),
                 Some(BoneFilter::OutsideParent) => takes_outside_parent(&posed[i]),
@@ -81,7 +81,7 @@ impl Reading for BoneList {
                 "name": names.full(i),
                 "track": format!("bone:{label}"),
                 "parent": usize::try_from(b.parent).ok(),
-                "movable": is_movable(view, m, i),
+                "movable": view.is_movable(m, i),
                 "ik": is_ik(view, m, i),
                 "physics": view.is_physical(m, i),
                 "visible": b.flags & flag::VISIBLE != 0,
@@ -134,16 +134,6 @@ fn detail(view: &View, m: usize, i: usize, out: &mut Value) {
 
 fn takes_outside_parent(b: &mds_pose::model::Bone) -> bool {
     b.kind == kind::MOVE || b.kind == kind::IK
-}
-
-/// Whether the window lets a person move the bone. A PMD says it by the kind.
-pub(super) fn is_movable(view: &View, m: usize, i: usize) -> bool {
-    match &view.doc().models[m] {
-        ModelFile::Pmx(p) => p.bones[i].flags & flag::MOVABLE != 0,
-        _ => view
-            .posed(m)
-            .is_ok_and(|m| takes_outside_parent(&m.bones[i])),
-    }
 }
 
 fn is_ik(view: &View, m: usize, i: usize) -> bool {

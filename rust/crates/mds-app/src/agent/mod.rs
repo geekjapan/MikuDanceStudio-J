@@ -11,6 +11,7 @@
 //! * [`grants`]: the folders and files that the operations may read and write.
 //! * [`handles`]: `m1`, `a1` and the names of bones and morphs, as a caller writes them.
 //! * [`lines`]: the tracks of the document as `bone:…`, `camera` and so on.
+//! * [`sight`]: the names of a document and what its models can do.
 //! * [`values`]: the numbers of the document as the panels show them.
 //!
 //! [`View`]: read::View
@@ -25,6 +26,7 @@ mod open;
 mod ops;
 mod read;
 mod session;
+mod sight;
 mod values;
 
 pub use grants::Grants;

@@ -1,10 +1,11 @@
 //! `selection.get`.
 
 use super::{op, shared, Fail, Op, Reading, View};
-use crate::agent::lines::{self, Line};
+use crate::agent::lines;
 use crate::ui::timeline::{active, camera_mode, marks};
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
+use mds_doc::keys::Line;
 use mds_doc::Track;
 use serde_json::{json, Value};
 

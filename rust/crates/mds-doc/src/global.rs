@@ -160,7 +160,7 @@ pub(crate) fn bump(pmm: &mut Pmm, placed: Placed, frame: u32) {
 }
 
 /// A global track, or an accessory's track by accessory slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GlobalTrack {
     Camera,
     Light,

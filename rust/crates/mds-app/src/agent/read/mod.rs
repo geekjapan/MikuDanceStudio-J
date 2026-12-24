@@ -37,23 +37,22 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     track::OPS,
 ];
 
-use super::handles::{fail, Handles, Names};
+use super::handles::{fail, Handles};
+use super::sight::{broken_track, differs, turned, Sight};
 use super::values;
 use super::{Fail, Op, Prepared, When};
 use crate::editor::Editor;
 use mds_agent::args::{self, Arg, Types};
 use mds_agent::error::{Code, OpError};
 use mds_agent::rpc::Verb;
-use mds_agent::spec::BoneSet;
-use mds_doc::Document;
 use mds_formats::path::{is_refusal, Access, Reason};
-use mds_pose::model::{kind, Model as Posed};
-use mds_scene::frame::{evaluate_model, ModelPose};
+use mds_pose::model::Model as Posed;
 use serde_json::{json, Value};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 /// One reading operation: its arguments, and what it does with them.
@@ -127,9 +126,7 @@ pub struct View<'a> {
     pub opened: &'a Opened,
     access: &'a Access,
     gpu: &'a OnceCell<Option<Gpu>>,
-    names: Vec<[OnceCell<Names<'a>>; 2]>,
-    /// The last frame that [`View::keyed`] was asked for.
-    keyed: RefCell<Option<(usize, u32, std::rc::Rc<ModelPose>)>>,
+    sight: Sight<'a>,
     /// What is left of [`ROOM`]; below zero, of [`SPARE`].
     room: Cell<isize>,
     query: Cell<u64>,
@@ -151,6 +148,13 @@ pub struct Page {
     pub next: Option<String>,
 }
 
+impl<'a> Deref for View<'a> {
+    type Target = Sight<'a>;
+    fn deref(&self) -> &Sight<'a> {
+        &self.sight
+    }
+}
+
 impl<'a> View<'a> {
     pub fn new(
         editor: &'a Editor,
@@ -165,13 +169,7 @@ impl<'a> View<'a> {
             opened,
             access,
             gpu,
-            names: editor
-                .doc
-                .models
-                .iter()
-                .map(|_| Default::default())
-                .collect(),
-            keyed: RefCell::default(),
+            sight: Sight::new(&editor.doc, &opened.handles),
             room: Cell::new(ROOM as isize),
             query: Cell::default(),
             warnings: RefCell::default(),
@@ -226,10 +224,6 @@ impl<'a> View<'a> {
     /// Names `files` in the `blocked` of this result.
     pub fn block(&self, files: &[PathBuf]) {
         self.blocked.borrow_mut().extend_from_slice(files);
-    }
-
-    pub fn doc(&self) -> &'a Document {
-        &self.editor.doc
     }
 
     pub fn warn(&self, code: &str, message: &str, at: Option<String>) {
@@ -289,102 +283,12 @@ impl<'a> View<'a> {
         })
     }
 
-    pub fn bones(&self, model: usize) -> &Names<'a> {
-        self.names[model][0].get_or_init(|| Names::bones(self.doc(), model))
-    }
-
-    pub fn morphs(&self, model: usize) -> &Names<'a> {
-        self.names[model][1].get_or_init(|| Names::morphs(self.doc(), model))
-    }
-
-    /// The ID of the model at `model` in `pmm.models`.
-    pub fn model(&self, model: usize) -> String {
-        let slot = self.doc().pmm.models[model].slot;
-        self.opened.handles.model(slot).unwrap_or_default()
-    }
-
-    /// The ID of the accessory in `slot`.
-    pub fn accessory(&self, slot: u8) -> String {
-        self.opened.handles.accessory(slot).unwrap_or_default()
-    }
-
-    /// `BoneAt` of a bone as the document stores it, `null` without a model in the slot.
-    pub fn bone_at(&self, slot: i32, bone: i32) -> Value {
-        let models = &self.doc().pmm.models;
-        let model = models.iter().position(|m| i32::from(m.slot) == slot);
-        model.map_or(Value::Null, |m| {
-            let bone = self.bones(m).label(bone.max(0) as usize);
-            json!({ "model": self.model(m), "bone": bone })
-        })
-    }
-
-    /// `OutsideParent` of a selector.
-    pub fn outside_parent(&self, [model, bone]: [i32; 2]) -> Value {
-        match model {
-            -2 => "ground".into(),
-            _ => self.bone_at(model, bone),
-        }
-    }
-
-    /// The bone that a selector moves; -1 is the whole model.
-    pub fn child_bone(&self, model: usize, bone: i32) -> String {
-        match usize::try_from(bone) {
-            Ok(bone) => self.bones(model).label(bone),
-            Err(_) => "root".into(),
-        }
-    }
-
     /// The model as the physics last left it on screen.
     pub fn posed(&self, model: usize) -> Result<&'a Posed, Fail> {
         let slot = self.doc().pmm.models[model].slot;
         let mut all = self.editor.physics.scene.models.iter();
         all.find(|m| m.slot == slot)
             .ok_or_else(|| fail(Code::Internal, "", "モデルの姿勢がありません"))
-    }
-
-    /// The pose that the keys of a model give at `frame`.
-    pub fn keyed(&self, model: usize, frame: u32) -> Result<std::rc::Rc<ModelPose>, Fail> {
-        let mut last = self.keyed.borrow_mut();
-        if let Some((m, f, pose)) = &*last {
-            if (*m, *f) == (model, frame) {
-                return Ok(pose.clone());
-            }
-        }
-        let pose = evaluate_model(&self.doc().pmm.models[model], frame);
-        let pose = std::rc::Rc::new(pose.ok_or_else(broken_track)?);
-        *last = Some((model, frame, pose.clone()));
-        Ok(pose)
-    }
-
-    /// Whether bone `i` was moved and not registered: its value is not that of its keys.
-    pub fn is_unregistered(&self, model: usize, i: usize) -> Result<bool, Fail> {
-        let keyed = self.keyed(model, self.editor.current_frame())?;
-        let now = &self.doc().pmm.models[model].bone_pose[i];
-        let key = &keyed.bones[i];
-        Ok(differs(&now.translation, &key.translation) || turned(now.rotation, key.rotation))
-    }
-
-    /// Whether the bone can have others attached to it, and "select all" of the window takes it.
-    pub fn is_operable(&self, model: usize, i: usize) -> bool {
-        let bone = self.posed(model).ok().and_then(|m| m.bones.get(i));
-        bone.is_some_and(|b| b.kind < kind::INERT_TIP || b.kind == kind::FIXED_AXIS)
-    }
-
-    /// Whether a rigid body that the physics moves is attached to the bone.
-    pub fn is_physical(&self, model: usize, i: usize) -> bool {
-        let bone = self.posed(model).ok().and_then(|m| m.bones.get(i));
-        bone.is_some_and(|b| b.has_rigid_body != 0)
-    }
-
-    pub fn in_bone_set(&self, model: usize, i: usize, set: BoneSet) -> bool {
-        match set {
-            BoneSet::Physics => self.is_physical(model, i),
-            BoneSet::Root => self
-                .posed(model)
-                .is_ok_and(|m| m.bones.get(i).is_some_and(|b| b.parent < 0)),
-            BoneSet::Unregistered => self.is_unregistered(model, i).unwrap_or(false),
-            BoneSet::Operable => self.is_operable(model, i),
-        }
     }
 
     pub fn gpu(&self) -> Option<&'a Gpu> {
@@ -480,24 +384,6 @@ pub fn hash(v: impl Hash) -> u64 {
 /// In characters, as the limits of the clients count.
 pub fn size(v: &Value) -> usize {
     v.to_string().chars().count()
-}
-
-/// Two evaluations of the same keys differ by less than this.
-const SAME: f32 = 1e-4;
-
-fn differs(a: &[f32], b: &[f32]) -> bool {
-    // Not `any(… > SAME)`: a value that is no number differs.
-    !a.iter().zip(b).all(|(a, b)| (a - b).abs() <= SAME)
-}
-
-/// The opposite quaternion is the same rotation.
-fn turned(a: [f32; 4], b: [f32; 4]) -> bool {
-    differs(&a, &b) && differs(&a, &b.map(|v| -v))
-}
-
-fn broken_track() -> Fail {
-    let message = "キーのつながりが壊れていて、値を求められません";
-    fail(Code::UnsupportedFile, "", message)
 }
 
 /// The fault of a file that a caller named in `at`.

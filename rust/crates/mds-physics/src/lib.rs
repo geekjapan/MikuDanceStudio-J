@@ -144,6 +144,10 @@ pub struct PhysicsScene {
     /// `MDS_CMD_TOGGLE_PLAYBACK_PHYSICS_ON_OFF` (`command_view_menu.cpp`):
     /// playback runs in physics mode 2.
     pub always_on_off: bool,
+    /// A stopped pump alone shows what those of a window that go on lead to: a model whose outside
+    /// parent is posed after it stands there at once. Off, it takes one more pump for each such
+    /// link, as in the C++.
+    pub links_at_once: bool,
     /// `DeltaTime`.
     delta_time: f32,
     /// `g_CatchupDtBudget`: what the main step of `PhysicsFrame` steps.
@@ -233,6 +237,7 @@ impl PhysicsScene {
             next_joint: 0,
             saved_mode: scene.physics_mode,
             always_on_off: false,
+            links_at_once: false,
             scene,
             world,
             settle: false,
@@ -553,7 +558,44 @@ impl PhysicsScene {
         }
         self.delta_time = delta_time;
         self.budget = delta_time;
+        if self.links_at_once {
+            self.pose_links();
+        }
         self.physics_frame()
+    }
+
+    /// Repeats the pose passes of [`physics_frame`](Self::physics_frame) until no bone moves, if a
+    /// model has an outside parent. That one can be posed later: its model comes after this one, or
+    /// the bone, or one above it, comes after the physics.
+    fn pose_links(&mut self) {
+        let models = &self.scene.models;
+        let mut parents = models.iter().flat_map(|m| &m.selectors);
+        if !parents.any(|s| s.linked_model >= 0) {
+            return;
+        }
+        let count = self.scene.physics_mode;
+        let first = if self.settle { 0 } else { count };
+        let stands = |scene: &Scene| -> Vec<[u32; 16]> {
+            let bones = scene.models.iter().flat_map(|m| &m.bones);
+            bones.map(|b| b.mat_extra.0.map(f32::to_bits)).collect()
+        };
+        let mut was = stands(&self.scene);
+        // Two that hang on each other in a circle never come to rest.
+        for _ in 0..=self.scene.models.len() {
+            self.note(Op::Pose(0, first));
+            let settling = &self.settle_slots;
+            self.scene
+                .ordered_pass_with(0, |slot| match count > 0 && settling.contains(&slot) {
+                    true => 0,
+                    false => first,
+                });
+            self.pose(1, count);
+            let now = stands(&self.scene);
+            if now == was {
+                break;
+            }
+            was = now;
+        }
     }
 
     /// One pump while playing with `target` (start plus wall clock) not past

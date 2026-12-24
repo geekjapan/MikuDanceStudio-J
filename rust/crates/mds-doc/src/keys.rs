@@ -6,7 +6,7 @@
 
 use crate::global::{self, DEFAULT_CAMERA_CURVE};
 use crate::retarget::{Bench, Edit, KeyOptions, Target};
-use crate::scope::Content;
+use crate::scope::{same_pool, Content};
 use crate::{bulk, model, not, Command, Document, Error, GlobalTrack, Track};
 use mds_edit::{mirrored_bone, Batch, BoneClip, BoneTarget, MorphClip};
 use mds_formats::key_pool::{Key, KeyPool};
@@ -79,6 +79,32 @@ impl AnyKey<'_> {
             (AnyKey::Shadow(a), AnyKey::Shadow(b)) => same(*a, *b),
             (AnyKey::Gravity(a), AnyKey::Gravity(b)) => same(*a, *b),
             (AnyKey::Accessory(a), AnyKey::Accessory(b)) => same(*a, *b),
+            _ => false,
+        }
+    }
+
+    /// Whether the values between this key and `next`, the one after it, are neither: they move
+    /// from the one to the other.
+    pub fn leads_elsewhere(&self, next: &AnyKey) -> bool {
+        match (self, next) {
+            (AnyKey::Bone(a), AnyKey::Bone(b)) => {
+                (a.position, a.rotation) != (b.position, b.rotation)
+            }
+            (AnyKey::Morph(a), AnyKey::Morph(b)) => a.value != b.value,
+            (AnyKey::Camera(a), AnyKey::Camera(b)) => {
+                (a.eye, a.target, a.distance, a.fov) != (b.eye, b.target, b.distance, b.fov)
+            }
+            (AnyKey::Light(a), AnyKey::Light(b)) => {
+                (a.color, a.direction) != (b.color, b.direction)
+            }
+            (AnyKey::Shadow(a), AnyKey::Shadow(b)) => a.distance != b.distance,
+            (AnyKey::Gravity(a), AnyKey::Gravity(b)) => {
+                (a.acceleration, a.direction) != (b.acceleration, b.direction)
+            }
+            (AnyKey::Accessory(a), AnyKey::Accessory(b)) => {
+                (a.position, a.rotation, a.scale) != (b.position, b.rotation, b.scale)
+                    || a.opacity_visible != b.opacity_visible
+            }
             _ => false,
         }
     }
@@ -703,7 +729,8 @@ impl Document {
         Ok(())
     }
 
-    /// Registers `clips` in the model at `i` from frame `first` on, as the paste of the window does.
+    /// Registers `clips` in the model at `i` from frame `first` on, as the paste of the window does,
+    /// but with the values of the keys as they are.
     fn paste_clips(
         &mut self,
         i: usize,
@@ -740,7 +767,7 @@ impl Document {
                 };
                 let to = match reflected {
                     true => BoneTarget::Reflected(to),
-                    false => BoneTarget::Selected(to as i32),
+                    false => BoneTarget::Exact(to),
                 };
                 t.register_bone_key_recording(&extra, &clip, offset, to, |_, _| {})?;
             }
@@ -959,7 +986,24 @@ impl Bench {
         if self.doc().camera_mode() {
             return global::delete_selected(&mut self.keys_mut(None)?.pmm, false);
         }
-        self.apply_as(Edit::new(Command::DeleteSelectedKeys)?, Some(options))
+        let first = |doc: &Document| {
+            let keys = &doc.selected_model()?.bone_keys;
+            let marked = keys.track(0).any(|k| k.allocated != 0);
+            keys.get(0).map(|k| (marked, k.next == 0, k.interpolation))
+        };
+        let was = first(self.doc());
+        self.apply_as(Edit::new(Command::DeleteSelectedKeys)?, Some(options))?;
+        // The window takes the first key of the first bone for the one beside the only key of any
+        // other bone, and straightens its curves.
+        if let (Some((marked, _, curves)), Some((_, alone, now))) = (was, first(self.doc())) {
+            if !(marked && alone) && now != curves {
+                let doc = self.doc_mut();
+                let i = doc.active_model()?;
+                let key = doc.pmm.models[i].bone_keys.get_mut(0);
+                key.ok_or(corrupt())?.interpolation = curves;
+            }
+        }
+        Ok(())
     }
 
     /// Copies keys, all to one model or to the scene, so that the one at the frame `from` comes to
@@ -1137,11 +1181,23 @@ impl Bench {
         count: u32,
         options: KeyOptions,
     ) -> Result<(), Error> {
+        let pools = |doc: &Document| {
+            let m = doc.selected_model()?;
+            Some((m.bone_keys.clone(), m.morph_keys.clone()))
+        };
+        let before = pools(self.doc());
         let e = &mut self.doc_mut().edit;
         let theirs = std::mem::replace(&mut e.auto_interpolation, options.auto_interpolation);
         let done = self.doc_mut().frame_lines(morph, insert, count);
         self.doc_mut().edit.auto_interpolation = theirs;
         self.doc_mut().unlink_free_records();
+        // The window leaves the last frame of the scene behind the keys of a model.
+        if let (true, Some(was), Some(now)) = (insert, before, pools(self.doc())) {
+            if !(same_pool(&was.0, &now.0) && same_pool(&was.1, &now.1)) {
+                let i = self.doc().active_model()?;
+                self.doc_mut().bump_last_registered(i);
+            }
+        }
         done
     }
 }

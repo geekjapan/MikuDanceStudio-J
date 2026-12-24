@@ -14,6 +14,7 @@ pub mod ac19;
 pub mod ac20;
 pub mod ac23;
 pub mod ac24;
+mod ac_f1;
 pub mod commands;
 pub mod extras;
 

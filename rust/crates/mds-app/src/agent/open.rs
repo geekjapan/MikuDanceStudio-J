@@ -50,7 +50,8 @@ pub fn plain(path: &Path, access: &Access) -> Result<(Editor, Source), Fail> {
     let editor = Editor::open_document(path, doc, false);
     let mut editor = editor.map_err(|e| broken(e, path))?;
     // What a window does before it shows the first frame. Without it no bone is where the keys
-    // put it.
+    // put it. This pass is the only one until an edit.
+    editor.physics.links_at_once = true;
     editor.pump(0).map_err(|e| broken(e, path))?;
     let source = source(stamp, wave, access);
     Ok((editor, source))
@@ -191,6 +192,7 @@ impl<'a> Request<'a> {
 
         let wave = wave_of(&opening.doc);
         let mut editor = opening.open(true).map_err(|e| broken(e, path))?;
+        editor.physics.links_at_once = true;
         editor.pump(0).map_err(|e| broken(e, path))?;
         let source = source(stamp, wave, access);
         Ok(Found {

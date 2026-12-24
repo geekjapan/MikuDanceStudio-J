@@ -66,8 +66,18 @@ impl Alone for HistoryRedo {
 fn turn(stage: &mut Stage, model: &Option<Model>, undo: bool, steps: i64) -> Result<Value, Fail> {
     let i = stage.handles.find_model(&stage.editor.doc, model)?;
     let slot = stage.editor.doc.pmm.models[i].slot;
+    let dropped = match undo {
+        true => 0,
+        false => stage.editor.doc.dropped_by_redo(slot, steps as u32).len(),
+    };
     let turned = (stage.editor).turn_back(stage.conn, slot, undo, steps as u32);
     let (done, doc) = turned.map_err(|e| stage.refused(e))?;
+    if dropped > 0 {
+        let message = format!(
+            "キーのやり直しで画面がキーの値に戻り、登録していない値が {dropped} 件消えました。必要なら history.restore で前の revision へ戻せます"
+        );
+        stage.warn("UNREGISTERED_LOST", &message, "model");
+    }
     let ring = &doc.edit.models[i].history;
     let mut out = json!({
         "changed": done > 0,

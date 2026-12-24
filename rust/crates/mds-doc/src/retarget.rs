@@ -799,6 +799,14 @@ fn unlink_free<K: Content>(pool: &mut KeyPool<K>) {
     }
 }
 
+fn same_marks<K: Content>(a: &KeyPool<K>, b: &KeyPool<K>) -> bool {
+    let mut same = true;
+    let mark = |k: Option<&K>| k.map_or(0, K::mark);
+    let each = |_, a, b| same &= mark(a) == mark(b);
+    a.differing(b, |a, b| a.mark() == b.mark(), each);
+    same
+}
+
 /// A key that stands where `before` has one of the same frame takes the mark of that one. A key
 /// of the edit has none.
 fn take_marks<K: Content>(pool: &mut KeyPool<K>, before: &KeyPool<K>) {
@@ -904,6 +912,40 @@ impl Document {
         Ok((doc, changes, done))
     }
 
+    /// The values of the model in `slot` that no key held and that are gone after up to `steps`
+    /// redos: like the button of the window, the redo of keys shows what the keys say.
+    pub fn dropped_by_redo(&self, slot: u8, steps: u32) -> Vec<Value> {
+        let Some(i) = scope::model(&self.pmm, slot) else {
+            return Vec::new();
+        };
+        let mut doc = self.clone();
+        let mut dropped = Vec::new();
+        for _ in 0..steps {
+            if !doc.edit.models[i].history.redo_dirty {
+                break;
+            }
+            let before = doc.clone();
+            doc.step_history(i, false);
+            // Before the first seek the frames beside an outside parent may be others.
+            let link =
+                |doc: &Document, n| doc.pmm.models[i].selector_pose[n as usize][2..].to_vec();
+            let mut values = doc.changed_values(&before);
+            values.retain(|v| match *v {
+                Value::Parent(of, n) => of == slot && link(&doc, n) != link(&before, n),
+                _ => v.model() == Some(slot) && !doc.same_value(&before, *v, false),
+            });
+            if values.is_empty() {
+                continue;
+            }
+            let (was, is) = (before.by_keys(&[slot]), doc.by_keys(&[slot]));
+            values.retain(|v| !was.has(&before, *v) && is.has(&doc, *v));
+            dropped.extend(values);
+        }
+        dropped.sort_unstable();
+        dropped.dedup();
+        dropped
+    }
+
     /// The marks of the keys that the commands of the current mode act on.
     fn clear_marks(&mut self) {
         let (camera_mode, slot) = (self.camera_mode(), self.pmm.selected_model_slot);
@@ -925,7 +967,54 @@ impl Document {
         }
     }
 
-    fn marks_from(&mut self, before: &Document) {
+    /// Whether the same keys are marked in both.
+    pub(crate) fn same_marks(&self, other: &Document) -> bool {
+        let (p, q) = (&self.pmm, &other.pmm);
+        let models = self.kept(other).into_iter().all(|(i, j)| {
+            let (a, b) = (&p.models[i], &q.models[j]);
+            same_marks(&a.bone_keys, &b.bone_keys)
+                && same_marks(&a.morph_keys, &b.morph_keys)
+                && same_marks(&a.display_keys, &b.display_keys)
+        });
+        models
+            && same_marks(&p.camera, &q.camera)
+            && same_marks(&p.light, &q.light)
+            && same_marks(&p.self_shadow, &q.self_shadow)
+            && same_marks(&p.gravity, &q.gravity)
+            && p.accessories.iter().all(|a| {
+                let of = scope::accessory(q, a.slot);
+                of.is_none_or(|j| same_marks(&a.keys, &q.accessories[j].keys))
+            })
+    }
+
+    /// The frames beside the outside parents as in `then`, whose keys are back. A PMM may hold others
+    /// there than its keys say, and an edit of the model brought them in line. Not where someone
+    /// else did it: they are no longer those of `after`, the end of the edits, in `now`.
+    pub(crate) fn frames_from(&mut self, then: &Document, after: &Document, now: &Document) {
+        if [after, now, self].iter().any(|d| d.frame() != then.frame()) {
+            return;
+        }
+        for (i, j) in self.kept(then) {
+            let (m, was) = (&mut self.pmm.models[i], &then.pmm.models[j]);
+            let of = |doc: &Document| scope::model(&doc.pmm, was.slot);
+            let (Some(a), Some(n)) = (of(after), of(now)) else {
+                continue;
+            };
+            let (a, n) = (&after.pmm.models[a], &now.pmm.models[n]);
+            if !scope::same_pool(&m.display_keys, &was.display_keys) {
+                continue;
+            }
+            let theirs = a.selector_pose.iter().zip(&n.selector_pose);
+            let mine = m.selector_pose.iter_mut().zip(&was.selector_pose);
+            for ((v, was), (a, n)) in mine.zip(theirs) {
+                if a == n && v[2..] == was[2..] {
+                    *v = *was;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn marks_from(&mut self, before: &Document) {
         for (i, j) in self.kept(before) {
             let (m, was) = (&mut self.pmm.models[i], &before.pmm.models[j]);
             take_marks(&mut m.bone_keys, &was.bone_keys);

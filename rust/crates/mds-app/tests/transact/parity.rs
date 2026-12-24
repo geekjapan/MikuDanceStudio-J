@@ -848,7 +848,7 @@ fn stand(doc: &Document) -> BTreeMap<String, String> {
 }
 
 /// The frame and the mark of every key: a marked one is selected on the timeline.
-fn marks(doc: &Document) -> BTreeMap<(String, u32), (u32, u8)> {
+pub fn marks(doc: &Document) -> BTreeMap<(String, u32), (u32, u8)> {
     fn list<K: mds_formats::key_pool::Key>(
         out: &mut BTreeMap<(String, u32), (u32, u8)>,
         name: String,

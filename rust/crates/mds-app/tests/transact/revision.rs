@@ -1,7 +1,7 @@
 //! Who changed what since an agent last looked, and the way back to before an edit. Where the
 //! way back is open, the scene is compared with a twin to which no agent ever came.
 
-use super::parity::content;
+use super::parity::{content, marks};
 use super::scene::{large_edit, Person, CHAIN, FACE, HAIR, IK, LIPS};
 use super::window::bone_keys;
 use super::{apply, bones, files, key, read, run, spread, Agent as _};
@@ -10,7 +10,7 @@ use mds_app::revision::Conn;
 use mds_app::transact::{Refused, Tx};
 use mds_doc::retarget::Target;
 use mds_doc::scope::Scope;
-use mds_doc::{Command as C, GlobalTrack as G, OutsideParent};
+use mds_doc::{Command as C, Document, GlobalTrack as G, OutsideParent, Track};
 
 /// What the person does.
 type Act = fn(&mut Editor);
@@ -188,6 +188,46 @@ fn of_two_agents_the_one_that_has_not_read_the_edit_of_the_other_is_refused() {
     assert_eq!(distance(&e, 55), Some(-53.0));
     assert_eq!(e.revert(&mut one, 0), Ok(2));
     assert_eq!([50, 55].map(|f| distance(&e, f)), [None; 2]);
+}
+
+/// The keys that an edit moved are marked again after the way back, but not if the person marked
+/// others since.
+#[test]
+fn the_way_back_marks_the_keys_that_were() {
+    let select = |track, to| C::SelectKeys { track, from: 0, to };
+    let start = || {
+        let mut e = Person::Model.editor();
+        apply(&mut e, [C::SelectModel(IK), select(Track::Bone(1), 9999)]);
+        let were = marks(&e.doc);
+        assert!(were.values().any(|(frame, mark)| *frame > 0 && *mark != 0));
+        let mut agent = e.connect();
+        for _ in 0..2 {
+            e.transact(&mut agent, |tx| {
+                tx.at(Target::Model(IK), 0)?;
+                let (morph, insert) = (false, true);
+                run(tx, [C::FrameLine { morph, insert }])
+            })
+            .unwrap();
+        }
+        assert_ne!(marks(&e.doc), were);
+        (e, agent, were)
+    };
+    let (mut e, mut agent, were) = start();
+    assert_eq!(e.revert(&mut agent, 0), Ok(2));
+    assert_eq!(marks(&e.doc), were);
+
+    let (mut e, mut agent, were) = start();
+    apply(&mut e, [select(Track::Bone(2), 0)]);
+    let marked = |doc: &Document| {
+        let marks = marks(doc).into_iter();
+        marks
+            .filter(|(_, (_, mark))| *mark != 0)
+            .collect::<Vec<_>>()
+    };
+    let now = marked(&e.doc);
+    assert_eq!(e.revert(&mut agent, 0), Ok(2));
+    assert_eq!(marked(&e.doc), now);
+    assert_ne!(marks(&e.doc), were);
 }
 
 /// The person puts another model into the slot that the agent read.

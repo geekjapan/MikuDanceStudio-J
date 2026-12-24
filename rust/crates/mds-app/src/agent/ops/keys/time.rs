@@ -98,6 +98,28 @@ fn room(all: &[u32], picked: &[Key]) -> (i64, Option<i64>) {
     (back, forward)
 }
 
+/// Warns when keys went on without the one at frame 0 before them, and the way between the two is
+/// another one now. `heads` are the tracks whose key at frame 0 was to move, with how far the next
+/// key went.
+fn warn_head(draft: &mut Draft, done: &Done, heads: &[(Line, i64)]) {
+    let stretched = heads.iter().filter(|(_, by)| *by != 0).any(|(line, _)| {
+        let keys = done.before.keys_of(*line);
+        matches!(&keys[..], [(_, head), (_, next), ..] if head.leads_elsewhere(next))
+    });
+    if !stretched {
+        return;
+    }
+    let mut message = "フレーム 0 のキーは動かないので、次のキーまでの補間の長さが変わり、その間の姿勢が元と違います".to_string();
+    let first = heads[0].1;
+    if heads.iter().all(|(_, by)| *by == first) && first > 0 {
+        message += &format!("。元の動きのままずらすには、続けて keys.copy で、同じ系列の select.frames=[0] を to_frame={first} に写します");
+    } else if heads.iter().all(|(_, by)| *by >= 0) {
+        // One frame for all of them would come behind keys that went less far.
+        message += "。次のキーの動いた量が系列ごとに違うので、keys.copy でフレーム 0 のキーを写すなら、系列ごとに、その量を to_frame にします";
+    }
+    draft.warn("HEAD_STAYS", &message, None);
+}
+
 impl KeysMove {
     /// Refuses a move that would push a key against another one, or out of the time.
     fn check(&self, draft: &Draft, picks: &Picks) -> Result<(), Fail> {
@@ -156,14 +178,22 @@ impl Step for KeysMove {
             }
         }
         let (mut moved, mut fixed) = (None::<[i64; 2]>, 0);
+        let mut stay = Vec::new();
         for Picked { line, keys } in picks.lines.iter().filter(|p| !p.keys.is_empty()) {
             let heads = keys.iter().filter(|key| key.frame == 0).count();
             fixed += heads;
             let after = draft.tx.doc().keys_of(*line);
             let after: HashMap<u32, u32> = after.iter().map(|(i, k)| (*i, k.frame())).collect();
+            let went = |place: u32, frame: u32| {
+                let now = after.get(&place).copied().unwrap_or(frame);
+                i64::from(now) - i64::from(frame)
+            };
+            let next = done.before.keys_of(*line).get(1).copied();
+            if let Some((place, next)) = next.filter(|_| heads > 0) {
+                stay.push((*line, went(place, next.frame())));
+            }
             for key in keys.iter().filter(|key| key.frame != 0) {
-                let now = after.get(&key.place).copied().unwrap_or(key.frame);
-                let by = i64::from(now) - i64::from(key.frame);
+                let by = went(key.place, key.frame);
                 let [min, max] = moved.unwrap_or([by; 2]);
                 moved = Some([min.min(by), max.max(by)]);
             }
@@ -172,6 +202,7 @@ impl Step for KeysMove {
             }
         }
         let [min, max] = moved.unwrap_or_default();
+        warn_head(draft, &done, &stay);
         let more = json!({ "moved_by": { "min": min, "max": max }, "fixed": fixed });
         Ok(done.answer(draft, more))
     }
@@ -340,6 +371,10 @@ impl Step for KeysShiftFrames {
             let count = self.count as u32;
             let shifted = draft.tx.bench().frame_lines(morph, insert, count, options);
             shifted.map_err(keys_fault)?;
+        }
+        if insert && self.at == 0 {
+            let heads = shifted.iter().map(|(line, _)| (*line, self.count));
+            warn_head(draft, &done, &heads.collect::<Vec<_>>());
         }
         let mut heads = 0;
         for (line, Shifted { gone, moved }) in shifted {

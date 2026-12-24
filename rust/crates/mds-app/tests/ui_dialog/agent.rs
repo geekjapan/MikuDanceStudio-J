@@ -1167,6 +1167,9 @@ fn an_edit_of_keys_is_that_of_the_window() {
         for (row, place, window, op) in &rows {
             let (mut rig, mut session) = twins_after(&path, person, |e| stand(e, *place));
             window(&mut rig);
+            if op["action"] == "insert" && matches!(place, Place::Model(..)) {
+                reach_the_keys(&mut rig);
+            }
             let mut op = op.clone();
             if op.get("model").is_none() && matches!(place, Place::Model(..)) {
                 op["model"] = "m1".into();
@@ -1190,6 +1193,14 @@ fn an_edit_of_keys_is_that_of_the_window() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// A paste and an insert of the window leave the last frame of the scene behind the keys of a model.
+fn reach_the_keys(rig: &mut Rig) {
+    let p = &mut rig.editor.doc.pmm;
+    let last = p.models.iter().map(|m| m.selection.max_frame as i32).max();
+    let registered = &mut p.timeline.last_registered_frame;
+    *registered = (*registered).max(last.unwrap());
 }
 
 /// Where the copies go, from the keys that the person marks to the frame where they stand.
@@ -1282,16 +1293,7 @@ fn a_copy_is_the_paste_of_the_window() {
         for (row, place, window, args) in &rows {
             let (mut rig, mut session) = twins_after(&path, person, |e| stand(e, *place));
             window(&mut rig);
-            // The paste of the window leaves the last frame of the scene behind the keys of a model.
-            let p = &mut rig.editor.doc.pmm;
-            let last = p
-                .models
-                .iter()
-                .map(|m| m.selection.max_frame as i32)
-                .max()
-                .unwrap();
-            let registered = &mut p.timeline.last_registered_frame;
-            *registered = (*registered).max(last);
+            reach_the_keys(&mut rig);
             let (Place::Model(_, frame) | Place::Scene(frame)) = *place;
             let mut op = json!({ "op": "keys.copy", "to_frame": frame, "select": {} });
             for (name, value) in args.as_object().unwrap() {

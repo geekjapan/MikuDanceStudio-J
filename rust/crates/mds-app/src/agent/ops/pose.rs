@@ -1010,7 +1010,11 @@ impl Step for PoseLoad {
         load.map_err(|e| refused(e.to_string()))?;
         for &b in &bones {
             let pose = &loaded.pmm.models[stand.model].bone_pose[b];
-            set_pose(draft, b, pose.translation, pose.rotation)?;
+            // The window shrinks the angle of a bone with a fixed axis. This is the file's.
+            let mut last = vpd.bones.iter().rev();
+            let last = last.find(|of| cut(&of.name.raw) == names[b]);
+            let rotation = last.map_or(pose.rotation, |of| of.rotation);
+            set_pose(draft, b, pose.translation, rotation)?;
         }
         warn_driven(draft, stand.model, &bones);
         let out = json!({

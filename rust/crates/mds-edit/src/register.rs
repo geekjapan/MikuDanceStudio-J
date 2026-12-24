@@ -57,6 +57,9 @@ pub enum BoneTarget {
     Mirrored,
     /// This bone, whatever the clip's name, with the pose reflected as for `Mirrored`.
     Reflected(u32),
+    /// This bone, whatever the clip's name, with the rotation and the position of the clip as they
+    /// are: neither the twist correction, which shrinks an angle, nor a position left out.
+    Exact(u32),
 }
 
 fn cstr(s: &[u8]) -> &[u8] {
@@ -274,15 +277,19 @@ impl Tracks {
             BoneTarget::Named | BoneTarget::Vmd => named(cstr(&clip.name)),
             BoneTarget::Selected(-1) => None,
             BoneTarget::Selected(i) => Some(there(i as u32)?),
-            BoneTarget::Reflected(i) => Some(there(i)?),
+            BoneTarget::Reflected(i) | BoneTarget::Exact(i) => Some(there(i)?),
             BoneTarget::Mirrored => mirrored_bone(rig, &clip.name),
         };
         let Some(bone) = bone else {
             return Ok(());
         };
-        let mirrored = matches!(target, BoneTarget::Mirrored | BoneTarget::Reflected(_));
+        let exact = matches!(target, BoneTarget::Exact(_));
+        let reflected = matches!(target, BoneTarget::Reflected(_));
+        let mirrored = reflected || target == BoneTarget::Mirrored;
+        // The correction makes a little less than 1 of the w of no rotation.
+        let unturned = reflected && clip.rotation == [0.0, 0.0, 0.0, 1.0];
         let mut rotation = clip.rotation;
-        if rig.bones[bone].twist {
+        if rig.bones[bone].twist && !exact && !unturned {
             let axis = twist_axis(rig, extra, bone)?;
             rotation = if mirrored {
                 mirrored_twist(axis, rotation)
@@ -290,7 +297,7 @@ impl Tracks {
                 correct_twist(axis, rotation, target == BoneTarget::Vmd)
             };
         }
-        let write_position = rig.bones[bone].writes_position;
+        let write_position = rig.bones[bone].writes_position || exact;
         let cursor = &mut self.search_cursor;
         let placed = put(
             &mut self.bone,
@@ -304,6 +311,7 @@ impl Tracks {
         )?;
         let (Put::Exact(at) | Put::Append(at) | Put::Insert(at)) = placed;
         let k = slot(&mut self.bone, rig, at)?;
+        let was = (k.rotation, k.position);
         k.rotation = rotation;
         if mirrored {
             // FillMirroredBoneRecord: the reflection, and always the position.
@@ -311,6 +319,11 @@ impl Tracks {
             k.rotation[2] = -k.rotation[2];
             k.position = clip.position;
             k.position[0] = -k.position[0];
+            // The reflection of 0 is -0. Over a key of the same pose that is no change.
+            let over = reflected && matches!(placed, Put::Exact(_));
+            if over && was == (k.rotation, k.position) {
+                (k.rotation, k.position) = was;
+            }
         } else if write_position {
             k.position = clip.position;
         }

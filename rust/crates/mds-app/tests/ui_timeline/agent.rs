@@ -245,10 +245,13 @@ fn an_edit_of_keys_leaves_the_keys_that_the_cpp_left() {
         let (set, script, _, ops, file) = case;
         let mut cpp = Pmm::read(&expected_in(set, script, file)).unwrap();
         let agent = after(case);
-        // A paste of the window leaves the last frame of the scene behind the keys of a model.
+        // A paste and an insert of the window leave the last frame of the scene behind the keys of a
+        // model.
         let last = cpp.models.iter().map(|m| m.selection.max_frame as i32);
         let last = last.max().unwrap_or(0);
-        if ops.to_string().contains("keys.copy") {
+        let op = &ops[0];
+        let inserted = op["action"] == "insert" && matches!(*script, "bones" | "morphs");
+        if ops.to_string().contains("keys.copy") || inserted {
             let registered = &mut cpp.timeline.last_registered_frame;
             *registered = (*registered).max(last);
         }

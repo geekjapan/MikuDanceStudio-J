@@ -405,12 +405,19 @@ impl<'a> TakeBack<'a> {
             gone = self.gone(doc);
             self.rings(doc, scopes, &mut gone, taken);
         })?;
+        // An edit takes the mark off the keys it moves. While nobody marked others since, those that
+        // are back have theirs.
+        let next = self.edits.iter().skip(1).map(|e| e.before).chain([now]);
+        if (self.edits.iter().zip(next)).all(|(e, next)| e.after.same_marks(next)) {
+            doc.marks_from(then);
+        }
         gone.retain(|Taken { gone, .. }| {
             !gone.numbers.is_empty() || !gone.stale.is_empty() || !gone.poses.is_empty()
         });
         if self.turned {
             doc.pmm.timeline.current_frame = then.pmm.timeline.current_frame;
         }
+        doc.frames_from(then, self.edits[self.edits.len() - 1].after, now);
         Ok((doc, changes, gone))
     }
 

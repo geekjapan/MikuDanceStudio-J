@@ -833,6 +833,7 @@ fn unknown(name: &str, verb: Option<Verb>) -> OpError {
 fn new_scene() -> Result<(Editor, Source), Fail> {
     let new = || {
         let mut editor = Editor::empty();
+        editor.physics.links_at_once = true;
         // `Document::startup` alone has no light: every model would be black.
         editor.apply(Command::NewScene)?;
         editor.modified = false;

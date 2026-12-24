@@ -130,11 +130,13 @@ pub(super) fn position([x, y, z]: [f32; 3], parented: bool) -> Value {
 }
 
 fn is_other(a: &Camera, b: &Camera) -> bool {
+    let parent = |c: &Camera| (c.parent_model >= 0).then_some((c.parent_model, c.parent_bone));
     let numbers = |c: &Camera| {
         let ([x, y, z], [u, v, w]) = (c.position, c.rotation);
-        [x, y, z, u, v, w, c.distance, c.fov]
+        // On a bone the picture takes the distance from Z and writes it over that of the key.
+        let distance = parent(c).map_or(c.distance, |_| 0.0);
+        [x, y, z, u, v, w, distance, c.fov]
     };
-    let parent = |c: &Camera| (c.parent_model >= 0).then_some((c.parent_model, c.parent_bone));
     differs(&numbers(a), &numbers(b))
         || (a.perspective != 0) != (b.perspective != 0)
         || parent(a) != parent(b)

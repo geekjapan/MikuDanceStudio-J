@@ -419,6 +419,7 @@ impl Editor {
         fresh.message_seen = self.message_seen;
         fresh.held = self.held;
         fresh.physics_opens += self.physics_opens;
+        fresh.physics.links_at_once = self.physics.links_at_once;
         let (old, new) = (&mut self.mme, &mut fresh.mme);
         new.switches = old.switches;
         new.vkd3d = old.vkd3d.take();
@@ -444,8 +445,9 @@ impl Editor {
         self.fork_in(self.physics.clone())
     }
 
-    fn fork_in(&self, physics: PhysicsScene) -> Editor {
+    fn fork_in(&self, mut physics: PhysicsScene) -> Editor {
         let doc = self.doc.clone();
+        physics.links_at_once = true;
         Editor {
             physics,
             physics_opens: 1,
@@ -847,6 +849,7 @@ impl Editor {
     /// `app_defaults.cpp:239`).
     fn reapply_physics_menus(&self, physics: &mut PhysicsScene) -> Result<(), String> {
         physics.always_on_off = self.physics.always_on_off;
+        physics.links_at_once = self.physics.links_at_once;
         if !self.floor {
             physics.set_floor_visible(false)?;
         }
@@ -1147,6 +1150,7 @@ impl Editor {
     /// `doc` with the poses that the physics gives its bones once they are at rest there.
     pub(crate) fn at_rest(&self, mut doc: Document) -> Result<Document, String> {
         let mut physics = self.new_world(&doc)?;
+        physics.links_at_once = true;
         physics.tick(0.0)?;
         Self::take_physics_pose(&mut doc, &physics);
         Ok(doc)

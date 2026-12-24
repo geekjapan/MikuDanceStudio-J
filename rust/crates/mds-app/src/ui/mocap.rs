@@ -5,8 +5,8 @@
 //! `WM_TIMER` 101 walks from 1 to 4 every 1500 ms, `src/window/wndproc.cpp:206`), the three
 //! option bytes, whose starting values are the app's (`app_defaults.cpp:199`: mirror on, lost
 //! bone off, red man on), and the frame-rate counter the smoothing window reads. The running
-//! session (the [`Sensor`], the per-model [`Capture`]) sits beside it under its own id, never
-//! cloned: a trace holds up to 12600 samples.
+//! session ([`Tracker`]) sits beside it under its own id, never cloned: a trace holds up to 12600
+//! samples.
 //!
 //! * Menu 291 starts a session (`OpenNiInit`, `src/app/oni_kinect.cpp`) or stops it
 //!   (`DisableKinect`); 296 asks for an `.oni` file and starts a session on it. Both open
@@ -31,12 +31,12 @@
 
 use super::{help, Ctx};
 use crate::actions::{Action, Mode};
+use crate::edit::mocap::Tracker;
 use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect};
 use mds_doc::Command;
 use mds_kinect::joints::{Joints, TrackedJoint, LOST};
 use mds_kinect::session::record_gate;
-use mds_kinect::{Bone, Capture, IkChain, PumpInput, Sensor, Session};
-use std::collections::BTreeMap;
+use mds_kinect::{PumpInput, Sensor, Session};
 use std::sync::{Arc, Mutex};
 
 /// What the status line says for every function that needs a sensor.
@@ -118,13 +118,9 @@ pub fn update<R>(egui: &egui::Context, f: impl FnOnce(&mut State) -> R) -> R {
     egui.data_mut(|d| f(d.get_temp_mut_or_default::<State>(state_id())))
 }
 
-/// A running session: what `OpenNiInit` leaves behind.
 struct Live {
-    sensor: Box<dyn Sensor>,
-    session: Session,
+    tracker: Tracker,
     texture: Option<egui::TextureHandle>,
-    /// The Kinect fields of each model, by slot (`currentJoints`, `skeletonHistory`, the trace).
-    captures: BTreeMap<u8, Capture>,
 }
 
 #[derive(Clone, Default)]
@@ -195,7 +191,7 @@ pub fn attach_window(cc: &eframe::CreationContext<'_>) {
 pub fn detach_window(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<HostWindow>(state_id()));
     if let Some(live) = device(ctx).with(Option::take) {
-        live.sensor.stop();
+        live.tracker.sensor.stop();
     }
 }
 
@@ -244,16 +240,10 @@ pub fn start_session(
         ctx.editor.doc.pmm.view.fps_limit,
     );
     ctx.editor.doc.pmm.view.fps_limit = fps_limit;
-    let mut live = Live {
-        sensor,
-        session,
+    let live = Live {
+        tracker: Tracker::new(sensor, session, selected),
         texture: None,
-        captures: BTreeMap::new(),
     };
-    if let Some(slot) = selected {
-        live.captures
-            .insert(slot, Capture::new(session.version.code()));
-    }
     device(&egui).with(|d| *d = Some(live));
     update(&egui, |s| {
         (s.kinect, s.stage, s.tracking) = (true, 0, false)
@@ -268,11 +258,11 @@ fn stop_session(ctx: &mut Ctx) {
         return;
     };
     if let Some(live) = device(&egui).with(Option::take) {
-        live.sensor.stop();
+        live.tracker.sensor.stop();
         ctx.editor
             .doc
             .seek_after_kinect(&mut ctx.editor.physics.scene.models);
-        ctx.editor.doc.pmm.view.fps_limit = live.session.stop();
+        ctx.editor.doc.pmm.view.fps_limit = live.tracker.session.stop();
     }
     update(&egui, |s| {
         (s.kinect, s.stage, s.tracking) = (false, 0, false)
@@ -295,8 +285,7 @@ fn record(ctx: &mut Ctx) -> Result<(), String> {
         update(&egui, |s| (s.stage, s.stage_since_ms) = (1, now));
         device(&egui).with(|d| {
             if let Some(live) = d {
-                let v = live.session.version.code();
-                live.captures.values_mut().for_each(|c| c.version = v);
+                live.tracker.set_versions();
             }
         });
     } else {
@@ -459,43 +448,6 @@ fn selected_models<'a>(
     Some((m, live))
 }
 
-/// The selected model's bones and IK chains as `ModelStandardPoseSetup` reads them: the PMM
-/// names (Shift-JIS, which PMX bones also get on load), the bind height of the live model, the
-/// saved pose.
-fn standard_bones(
-    m: &mds_formats::pmm::Model,
-    live: &mds_pose::model::Model,
-) -> (Vec<Bone>, Vec<IkChain>) {
-    let bones = m
-        .bone_names
-        .iter()
-        .zip(&m.bone_pose)
-        .zip(&live.bones)
-        .map(|((name, pose), bone)| {
-            let mut field = [0u8; 20];
-            let n = name.raw.len().min(19);
-            field[..n].copy_from_slice(&name.raw[..n]);
-            Bone {
-                name: field,
-                bind_y: bone.position[1],
-                translation: pose.translation,
-                rotation: pose.rotation,
-            }
-        })
-        .collect();
-    let ik = live
-        .iks
-        .iter()
-        .filter_map(|c| {
-            Some(IkChain {
-                bone: usize::try_from(c.bone_index).ok()?,
-                enabled: c.enabled != 0,
-            })
-        })
-        .collect();
-    (bones, ik)
-}
-
 /// One window pass of the Kinect: the frame-rate counter, `WM_TIMER` 101, the tracking probe
 /// with `ManageKinectRecordGate`, `PumpKinectSkeleton`, and the overlay.
 pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
@@ -535,25 +487,19 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
         let mut st = st;
         st.tracking = false;
         if !frame_step {
-            st.tracking = live.sensor.is_tracking();
-            let gate = record_gate(&live.session, st.stage, st.tracking, model);
-            live.sensor.draw_depth_map(gate.draw_depth_map);
+            st.tracking = live.tracker.sensor.is_tracking();
+            let gate = record_gate(&live.tracker.session, st.stage, st.tracking, model);
+            live.tracker.sensor.draw_depth_map(gate.draw_depth_map);
             if !gate.record_menu_enabled {
                 st.stage = 0;
             }
         }
         let mut finished = None;
         if let Some((saved, scene)) = selected_models(ctx) {
-            let slot = saved.slot;
-            let (mut bones, ik) = standard_bones(saved, scene);
-            let version = live.session.version.code();
-            let capture = live
-                .captures
-                .entry(slot)
-                .or_insert_with(|| Capture::new(version));
-            let samples = capture.trace().len() as u32;
-            let sensor = &mut live.sensor;
-            let pump = capture.pump_with_pose(
+            let samples = live.tracker.samples(saved.slot);
+            let pump = live.tracker.pump(
+                saved,
+                scene,
                 PumpInput {
                     tracking: st.tracking,
                     model_mode: model,
@@ -564,30 +510,16 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
                     mirror: st.mirror,
                     lost_bone: st.lost_bone,
                 },
-                |id, slot| sensor.joint(id, slot),
-                &mut bones,
-                &ik,
-                |index, translation, rotation| {
-                    let pose = &mut saved.bone_pose[index];
-                    let bone = &mut scene.bones[index];
-                    if let Some(t) = translation {
-                        pose.translation = t;
-                        bone.trans = t;
-                    }
-                    if let Some(q) = rotation {
-                        pose.rotation = q;
-                        bone.rot_quat = q;
-                    }
-                },
             );
-            if st.virtual_kinect && !live.session.from_file && st.tracking && st.red_man && model {
-                preview = Some(capture.joints.clone());
+            let shown = !live.tracker.session.from_file && st.tracking && st.red_man && model;
+            if st.virtual_kinect && shown {
+                preview = live.tracker.joints(saved.slot).cloned();
             }
             st.stage = pump.stage;
             finished = pump.finished.map(|keys| (samples, keys));
         }
         let depth = if st.red_man && !frame_step && finished.is_none() {
-            live.sensor.depth_image().map(|image| {
+            live.tracker.sensor.depth_image().map(|image| {
                 let pixels = egui::ColorImage::from_rgba_unmultiplied(image.size, &image.rgba);
                 match &mut live.texture {
                     Some(texture) => {

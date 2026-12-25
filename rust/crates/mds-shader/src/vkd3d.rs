@@ -7,6 +7,7 @@
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 
+use crate::apart::{Apart, Program};
 use libloading::Library;
 
 /// Environment variable that names the library file to load.
@@ -239,6 +240,7 @@ pub struct Vkd3d {
     free_messages: FreeMessagesFn,
     path: PathBuf,
     version: String,
+    apart: Option<Apart>,
     // Keeps the function pointers above valid.
     _lib: Library,
 }
@@ -303,9 +305,16 @@ impl Vkd3d {
                 free_messages: *lib.get(b"vkd3d_shader_free_messages\0").map_err(err)?,
                 path: path.to_path_buf(),
                 version,
+                apart: None,
                 _lib: lib,
             })
         }
+    }
+
+    /// Compiles and scans in a process of its own from now on, which `program` starts.
+    pub fn apart(mut self, program: Program) -> Vkd3d {
+        self.apart = Some(Apart::new(program));
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -326,6 +335,9 @@ impl Vkd3d {
         entry: &str,
         target: Target,
     ) -> Result<Vec<u8>, CompileError> {
+        if let Some(apart) = &self.apart {
+            return apart.compile(&self.path, [source, source_name, profile, entry], target);
+        }
         let cstr = |s: &str| {
             CString::new(s).map_err(|_| CompileError {
                 code: -1,
@@ -438,6 +450,9 @@ impl Vkd3d {
         profile: &str,
         entry: &str,
     ) -> Result<Scan, CompileError> {
+        if let Some(apart) = &self.apart {
+            return apart.scan(&self.path, [source, source_name, profile, entry]);
+        }
         let cstr = |s: &str| {
             CString::new(s).map_err(|_| CompileError {
                 code: -1,
@@ -632,6 +647,7 @@ mod tests {
             free_messages: mock_free_messages,
             path: PathBuf::new(),
             version: String::new(),
+            apart: None,
             _lib: lib,
         };
         for result in [-4, 0] {

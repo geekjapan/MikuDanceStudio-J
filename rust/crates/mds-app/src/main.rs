@@ -13,6 +13,16 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|a| a == "--agent") {
         return mds_app::agent::cli::main(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--vkd3d-worker") {
+        let library = args.get(1).map(std::path::Path::new).unwrap_or("".as_ref());
+        return match mds_shader::apart::serve(library) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("mds-app: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().is_some_and(|a| a == "--agent-listen") {
         let opened = mds_app::agent::cli::listening(&args[1..]);
         return match opened.and_then(|(pmm, allowed)| window::run(pmm, false, Some(allowed))) {

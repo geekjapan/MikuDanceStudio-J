@@ -1790,7 +1790,9 @@ dependencies = [
  "naga",
  "pollster 1.0.1",
  "rspirv",
+ "rustix 1.1.5",
  "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

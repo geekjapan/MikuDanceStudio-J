@@ -65,7 +65,7 @@ fn shown(editor: &Editor, effect: &Path) -> String {
 }
 
 /// Whether effects draw here: an adapter and the vkd3d-shader library.
-fn ready() -> bool {
+pub fn ready() -> bool {
     let gpu = mds_mmert::Gpu::new().ok().flatten().is_some();
     let ready = gpu && mds_shader::vkd3d::Vkd3d::open(&vkd3d_lib()).is_ok();
     if !ready {

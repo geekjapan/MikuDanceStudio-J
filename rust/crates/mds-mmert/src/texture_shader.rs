@@ -52,7 +52,9 @@ pub fn compile(vk: &Vkd3d, fx: &mds_fx::Effect, r: &Resource) -> Result<String, 
         .compile_hlsl(&source, &r.name, "ps_3_0", "mds_fill", Target::SpirvBinary)
         .map_err(|e| fail(e.summary()))?;
     let words = spirv_fix::words(&bytes).map_err(&fail)?;
-    let mut module = backend::parse_spirv(&words, false).map_err(&fail)?;
+    let deep = words.len();
+    let module = backend::deep(deep, || backend::parse_spirv(&words, false));
+    let mut module = module.flatten().map_err(&fail)?;
     // POSITION を使わない関数では、PSIZE が v0 に詰められる。
     let scan = vk
         .scan_hlsl(&source, &r.name, "ps_3_0", "mds_fill")
@@ -78,7 +80,8 @@ pub fn compile(vk: &Vkd3d, fx: &mds_fx::Effect, r: &Resource) -> Result<String, 
     {
         return Err(fail("texture shader requires external bindings".into()));
     }
-    backend::translate(module).wgsl.map_err(fail)
+    let wgsl = backend::deep(deep, || backend::translate(module).wgsl);
+    wgsl.flatten().map_err(fail)
 }
 
 pub fn fill(gpu: &Gpu, tex: &wgpu::Texture, shader: &str) -> Result<(), LoadError> {

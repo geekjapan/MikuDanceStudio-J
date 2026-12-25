@@ -60,6 +60,11 @@ rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 raw-window-handle = { version = "0.6", optional = true }
 
+# A process of its own that is the compiler's child, too.
+[[test]]
+name = "listening"
+harness = false
+
 [dev-dependencies]
 png = "0.18"
 pollster = "1"

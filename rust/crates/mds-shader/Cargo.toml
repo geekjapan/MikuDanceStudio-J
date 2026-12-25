@@ -24,3 +24,10 @@ rspirv = "=0.13.0"
 naga = { version = "=30.0.1", features = ["spv-in", "wgsl-in", "wgsl-out", "msl-out", "hlsl-out"] }
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 pollster = "1"
+
+# The memory limit of the process that compiles.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

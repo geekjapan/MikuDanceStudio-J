@@ -50,6 +50,10 @@ pub const TABLE: &[Extra] = &[
         "開いた画面にエージェントを入れる入口。画面が開いてからは変えられない",
     ),
     not("--agent", "この入口そのもの"),
+    not(
+        "--vkd3d-worker",
+        "開いた画面がシェーダーの変換を頼む子プロセス。人もエージェントも直接は使わない",
+    ),
     not("--mds-script", "移植の試験の台本。同じ編集は各操作で行う"),
     not("--mds-trace", PROBE),
     not("--mds-mesh-dump", PROBE),

@@ -16,7 +16,10 @@ mod probe;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use mds_agent::child::this_program;
 use mds_doc::{Asset, Document, ModelFile};
 use mds_formats::path::{self, Access};
 use mds_mmert::emm::{self, Assignment, Live};
@@ -50,6 +53,27 @@ impl Default for Switches {
             skip_validation: false,
         }
     }
+}
+
+/// Whether the shaders compile in a process of their own.
+static APART: AtomicBool = AtomicBool::new(false);
+
+/// From now on an effect that breaks the compiler does not end this process.
+pub(crate) fn compile_apart() {
+    APART.store(true, Ordering::Relaxed);
+}
+
+/// This program as a process that calls [`mds_shader::apart::serve`].
+fn worker(library: &Path) -> Command {
+    let mut command = Command::new(this_program().unwrap_or_default());
+    command.arg("--vkd3d-worker").arg(library);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW
+        command.creation_flags(0x0800_0000);
+    }
+    command
 }
 
 /// The view an MME frame is drawn from.
@@ -597,11 +621,15 @@ impl Mme {
     }
 
     pub(crate) fn compiler(&self) -> Result<Vkd3d, String> {
-        match &self.vkd3d {
+        let vk = match &self.vkd3d {
             Some(p) => Vkd3d::open(p),
             None => Vkd3d::load(),
-        }
-        .map_err(|e| format!("MME: vkd3d-shader: {e}"))
+        };
+        let vk = vk.map_err(|e| format!("MME: vkd3d-shader: {e}"))?;
+        Ok(match APART.load(Ordering::Relaxed) {
+            true => vk.apart(worker),
+            false => vk,
+        })
     }
 
     /// The objects changed (a model or accessory loaded or deleted): the assignment follows

@@ -742,8 +742,8 @@ impl Host {
             binding: binding.clone(),
             active: true,
         };
+        let known = self.shaders.as_ref();
         let loaded = binding.access.enter(|| {
-            let known = self.shaders.as_ref();
             Effect::load_reporting(gpu, vk, file, root, self.backbuffer, known, &mut |line| {
                 report.shader_warning(file, line);
             })
@@ -763,6 +763,12 @@ impl Host {
                 }
                 if let Some(e) = &effect.hlsl_error {
                     report.load_failure(file, e, optional);
+                }
+                // The window only logs the draws that a pass without a program leaves out.
+                let mut programs = effect.programs.iter().flatten();
+                let refused = programs.find_map(|program| program.as_ref().err());
+                if let (Some(_), Some(e), None) = (known, refused, &effect.hlsl_error) {
+                    report.warnings.push(format!("{}\n\n{e}", file.display()));
                 }
                 if optional && (effect.sas.has_errors || effect.hlsl_error.is_some()) {
                     self.rejected.push(rejected());

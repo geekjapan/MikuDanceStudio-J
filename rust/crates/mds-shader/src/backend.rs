@@ -22,6 +22,26 @@ fn validate(module: &naga::Module, caps: Capabilities) -> Result<ModuleInfo, Str
         .map_err(|e| format!("naga validation: {}", e.emit_to_string("")))
 }
 
+/// Runs `work` with a shader whose SPIR-V has `words`. naga calls itself for every level of an
+/// expression and of a block, and a shader has no more levels than instructions, so a stack that
+/// grows with the shader is deep enough where that of the caller can overflow.
+pub fn deep<T: Send>(words: usize, work: impl FnOnce() -> T + Send) -> Result<T, String> {
+    // A level of an expression takes 0.7 KB, or 20 KB without optimization, and has at least four
+    // words. One of blocks takes 1.4 KB, or 40 KB, and has at least twelve.
+    let each = if cfg!(debug_assertions) {
+        8 << 10
+    } else {
+        1 << 10
+    };
+    std::thread::scope(|threads| {
+        let thread = std::thread::Builder::new().stack_size((1 << 20) + words * each);
+        let thread = thread
+            .spawn_scoped(threads, work)
+            .map_err(|e| format!("no stack for a shader of {words} words: {e}"))?;
+        thread.join().map_err(|e| std::panic::resume_unwind(e))
+    })
+}
+
 /// Reads SPIR-V with naga. `flip_y` flips the Y of `Position`, as naga-cli does by default.
 pub fn parse_spirv(words: &[u32], flip_y: bool) -> Result<naga::Module, String> {
     let opts = naga::front::spv::Options {

@@ -138,6 +138,7 @@ impl Live {
         gpu: Gpu,
         folder: PathBuf,
     ) -> std::io::Result<Live> {
+        crate::mme::compile_apart();
         let token = Token::new()?;
         let door = Arc::new(Door {
             egui: egui.clone(),

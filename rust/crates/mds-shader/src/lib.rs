@@ -24,6 +24,7 @@
 //!   SPIR-V is unaffected; [`vkd3d::Vkd3d::scan_hlsl`] gives the I/O declarations that the
 //!   assembly listing would.
 
+pub mod apart;
 pub mod backend;
 pub mod ctab;
 pub mod gpu;
@@ -293,8 +294,11 @@ pub fn compile_with(
             return c;
         }
     };
-    let module = match backend::parse_spirv(&words, opts.flip_y) {
-        Ok(m) => m,
+    let outputs = backend::deep(words.len(), || {
+        backend::parse_spirv(&words, opts.flip_y).map(backend::translate)
+    });
+    let outputs = match outputs.flatten() {
+        Ok(outputs) => outputs,
         Err(e) => {
             let mut c = Compiled::fail(Status::NagaFail, source, ep, e);
             c.spirv = Some(words);
@@ -304,7 +308,6 @@ pub fn compile_with(
             return c;
         }
     };
-    let outputs = backend::translate(module);
     let error = [&outputs.wgsl, &outputs.msl, &outputs.hlsl]
         .into_iter()
         .find_map(|r| r.as_ref().err().cloned());

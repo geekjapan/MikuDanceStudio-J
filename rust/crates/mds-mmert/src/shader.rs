@@ -623,6 +623,7 @@ pub(crate) fn compile_for_effect(
     }
     let source = compiled.source;
     let ep = compiled.entry_point;
+    let words = compiled.spirv.map_or(0, |spirv| spirv.len());
     let mut module = compiled.outputs.ok_or("no naga module")?.module;
     let scan = vk
         .scan_hlsl(&source, &name, &entry.profile, &ep)
@@ -787,15 +788,17 @@ pub(crate) fn compile_for_effect(
         Stage::Fragment => BTreeMap::new(),
     };
 
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all() & naga::back::wgsl::supported_capabilities(),
-    )
-    .validate(&module)
-    .map_err(|e| format!("rebound module: {}", e.emit_to_string("")))?;
-    let wgsl =
+    let write = || {
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all() & naga::back::wgsl::supported_capabilities(),
+        )
+        .validate(&module)
+        .map_err(|e| format!("rebound module: {}", e.emit_to_string("")))?;
         naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
-            .map_err(|e| format!("rebound module wgsl-out: {e}"))?;
+            .map_err(|e| format!("rebound module wgsl-out: {e}"))
+    };
+    let wgsl = mds_shader::backend::deep(words, write).flatten()?;
     Ok(Shader {
         stage,
         wgsl,

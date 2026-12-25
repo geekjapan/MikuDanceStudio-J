@@ -182,6 +182,7 @@ pub(crate) fn emd(mme: &Mme, doc: &Document, o: usize, path: &Path) -> Vec<u8> {
 /// `MmeUiReloadAllEffects` (`mme_ui.cpp:614`): every effect compiles again from the assignment as
 /// it is; the EMM is not read again.
 pub(crate) fn reload(mme: &mut Mme) {
+    mds_shader::apart::forget();
     // The C++ keeps the dialog's offscreen edits on the effect's targets, which load anew.
     mme.offscreen.clear();
     mme.unload();

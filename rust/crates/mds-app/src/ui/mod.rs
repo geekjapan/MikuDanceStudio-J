@@ -31,6 +31,7 @@
 
 use crate::actions::{self, Action};
 use crate::editor::Editor;
+use crate::transact::InHand;
 use crate::viewport::WindowViewport;
 use egui::{Event, Id, Key};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -402,7 +403,7 @@ fn panel_tab(ui: &egui::Ui, shift: Option<bool>) {
 }
 
 /// Runs `f`, which opens the window `name` of the system and holds up this thread until it closes.
-pub(crate) fn native<R>(name: &str, f: impl FnOnce() -> R) -> R {
+pub fn native<R>(name: &str, f: impl FnOnce() -> R) -> R {
     struct Closed;
     impl Drop for Closed {
         fn drop(&mut self) {
@@ -417,6 +418,26 @@ pub(crate) fn native<R>(name: &str, f: impl FnOnce() -> R) -> R {
 fn open_native() -> MutexGuard<'static, Option<String>> {
     static OPEN: Mutex<Option<String>> = Mutex::new(None);
     OPEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The window of the system that holds up the thread of the window, for the other threads.
+pub(crate) fn native_window() -> Option<String> {
+    open_native().clone()
+}
+
+/// The form that keeps the person from everything else, by its title.
+pub(crate) fn blocking(egui: &egui::Context) -> Option<&'static str> {
+    let title = edit::current(egui).map(|form| form.title);
+    let title = title.or_else(|| dialog::blocking(egui))?;
+    Some(help::pick(egui, title.0, title.1))
+}
+
+/// The open windows that a person works beside.
+pub(crate) fn in_hand(egui: &egui::Context) -> Vec<InHand> {
+    let mut windows = dialog::in_hand(egui);
+    windows.extend(view::in_hand(egui));
+    windows.extend(mme::in_hand(egui));
+    windows
 }
 
 /// Whether a mouse button is down in the main window or in the separate one with the picture, whose

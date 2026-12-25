@@ -18,6 +18,15 @@ pub struct Grants {
     pub overwrite: bool,
 }
 
+/// What the person who opened a window lets the agents do there.
+pub struct Allowed {
+    pub grants: Grants,
+    /// To drop what is not saved.
+    pub discard: bool,
+    /// To open the sensor.
+    pub device: bool,
+}
+
 /// New files in the same folders.
 impl From<Access> for Grants {
     fn from(read: Access) -> Grants {
@@ -42,6 +51,14 @@ impl Writing {
         Writing {
             access,
             outputs: Arc::new(Mutex::new(Outputs::new(overwrite))),
+        }
+    }
+
+    /// The same files that were written, and other folders.
+    pub fn within(&self, access: Access) -> Writing {
+        Writing {
+            access,
+            outputs: self.outputs.clone(),
         }
     }
 

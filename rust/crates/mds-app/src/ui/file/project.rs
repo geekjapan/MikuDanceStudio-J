@@ -30,11 +30,13 @@ fn key() -> egui::Id {
 }
 
 pub(super) fn pending(ctx: &Ctx) -> bool {
-    ctx.egui.as_ref().is_some_and(|e| {
-        e.data(|d| {
-            d.get_temp_raw(egui::util::id_type_map::RawKey::new::<Saved>(key()))
-                .is_some()
-        })
+    ctx.egui.as_ref().is_some_and(is_pending)
+}
+
+pub(super) fn is_pending(egui: &egui::Context) -> bool {
+    egui.data(|d| {
+        d.get_temp_raw(egui::util::id_type_map::RawKey::new::<Saved>(key()))
+            .is_some()
     })
 }
 

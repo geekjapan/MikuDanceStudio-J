@@ -24,8 +24,10 @@ use super::help;
 use super::Ctx;
 use crate::actions::Action;
 use crate::editor::Editor;
+use crate::transact::InHand;
 use egui::{Id, ViewportCommand};
-use mds_doc::Command;
+use mds_doc::scope::Scope;
+use mds_doc::{Command, Document};
 
 /// The View menu's switches.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -272,29 +274,24 @@ pub(super) fn close_separate_window(egui: &egui::Context) {
     with(egui, |o| o.separate_window = false);
 }
 
-fn send(ctx: &Ctx, cmd: ViewportCommand) {
-    if let Some(egui) = &ctx.egui {
-        egui.send_viewport_cmd(cmd);
-    }
-}
-
-fn set_fullscreen(ctx: &mut Ctx, on: bool) -> Result<(), String> {
-    update(ctx, |o| o.fullscreen = on)?;
-    send(ctx, ViewportCommand::Fullscreen(on));
-    Ok(())
+pub(crate) fn set_fullscreen(egui: &egui::Context, on: bool) {
+    with(egui, |o| o.fullscreen = on);
+    egui.send_viewport_cmd(ViewportCommand::Fullscreen(on));
 }
 
 fn toggle_fullscreen(ctx: &mut Ctx) -> Result<(), String> {
-    let on = update(ctx, |o| o.fullscreen)?;
-    set_fullscreen(ctx, !on)
+    let egui = ctx.egui.as_ref().ok_or("no window")?;
+    set_fullscreen(egui, !with(egui, |o| o.fullscreen));
+    Ok(())
 }
 
 /// Esc while full screen (`PumpFullscreenKeys`, `pump_edit_keys.cpp:308`); nothing otherwise.
 fn leave_fullscreen(ctx: &mut Ctx) -> Result<(), String> {
-    match update(ctx, |o| o.fullscreen)? {
-        true => set_fullscreen(ctx, false),
-        false => Ok(()),
+    let egui = ctx.egui.as_ref().ok_or("no window")?;
+    if with(egui, |o| o.fullscreen) {
+        set_fullscreen(egui, false);
     }
+    Ok(())
 }
 
 /// Slider 534 at `position`: `FrameNormalization = 100 - position`
@@ -486,6 +483,36 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     if let Some(rgb) = o.outline_dialog {
         outline_dialog(&egui, ctx, rgb);
     }
+}
+
+/// The windows of this file that are open. That of the ground shadow color is not here: what it
+/// holds is not in the document.
+pub(super) fn in_hand(egui: &egui::Context) -> Vec<InHand> {
+    let (edge, outline) = with(egui, |o| (o.edge_dialog, o.outline_dialog.is_some()));
+    let edge = edge.then(|| InHand {
+        name: help::pick(egui, "エッジ太さ設定", "thickness of edge line"),
+        holds: holds_edge,
+    });
+    let outline = outline.then(|| InHand {
+        name: help::pick(egui, "エッジ色", "edge line color"),
+        holds: |before, after, _| {
+            let color = |doc: &Document| doc.pmm.appearance.outline_color;
+            color(before) != color(after)
+        },
+    });
+    edge.into_iter().chain(outline).collect()
+}
+
+/// [`InHand::holds`] of the thickness of the edges of the selected model.
+pub(super) fn holds_edge(before: &Document, after: &Document, _: &[Scope]) -> bool {
+    let edge = |doc: &Document| doc.selected_model().map(|m| (m.slot, m.edge_scale));
+    edge(before) != edge(after)
+}
+
+/// The title of the window of the ground shadow color, if it is open.
+pub(crate) fn shadow_color_window(egui: &egui::Context) -> Option<&'static str> {
+    let title = help::pick(egui, "地面影色設定", "ground shadow color");
+    with(egui, |o| o.shadow_color_dialog).then_some(title)
 }
 
 /// Window of menu 253: the slider 0 to 200 and the value as `"%3.2f"`. It closes when the

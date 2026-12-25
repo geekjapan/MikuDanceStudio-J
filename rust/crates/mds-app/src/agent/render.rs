@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -129,8 +129,8 @@ pub struct Film {
 }
 
 /// Why there is no [`Film`].
-pub enum Missed {
-    /// It would take too long for one call. A job can draw it.
+enum Missed {
+    /// It would take too long for one call.
     Slow(Fail),
     Fault(Fail),
     /// The job was told to stop.
@@ -144,12 +144,23 @@ impl From<Fail> for Missed {
 }
 
 impl Missed {
-    /// For a caller that cannot have a job.
-    pub fn fault(self) -> Fail {
+    fn fault(self) -> Fail {
         match self {
             Missed::Slow(e) | Missed::Fault(e) => e,
             Missed::Stopped => broken("止められました".into()),
         }
+    }
+}
+
+/// The same for a caller, who may have a job that draws it when it only takes too long.
+pub struct Undrawn {
+    pub why: Fail,
+    pub later: Option<Later>,
+}
+
+impl From<Fail> for Undrawn {
+    fn from(why: Fail) -> Undrawn {
+        Undrawn { why, later: None }
     }
 }
 
@@ -189,11 +200,23 @@ impl Drop for Studio {
 
 impl Studio {
     /// Draws `take` from `editor` as it stands.
-    pub fn draw(&self, editor: &Editor, take: Take) -> Result<Film, Missed> {
+    pub fn draw(&self, editor: &Editor, take: Take) -> Result<Film, Undrawn> {
+        let film = self.begin(editor, take, |film| film)?;
+        film.recv().unwrap_or_else(|_| Err(gone().into()))
+    }
+
+    /// Begins to draw `take` from `editor` as it stands, and sends what `then` makes of it on the
+    /// thread that draws.
+    pub fn begin<T: Send + 'static>(
+        &self,
+        editor: &Editor,
+        take: Take,
+        then: impl FnOnce(Result<Film, Undrawn>) -> T + Send + 'static,
+    ) -> Result<Receiver<T>, Fail> {
         let base = Base::of(editor, &take).map_err(broken)?;
         let access = Access::current();
         let (done, film) = channel();
-        let patience = self.patience;
+        let (patience, shaders) = (self.patience, self.shaders.clone());
         let task: Task = Box::new(move |kept| {
             let mut draw = || {
                 let film = || kept.film(&base, &take, patience, None);
@@ -213,7 +236,14 @@ impl Studio {
                 (Err(_), true) => draw().0,
                 (drawn, _) => drawn,
             };
-            let _ = done.send(drawn);
+            let drawn = drawn.map_err(|e| match e {
+                Missed::Slow(why) => Undrawn {
+                    why,
+                    later: Some(Later::of(base, take, &shaders)),
+                },
+                e => e.fault().into(),
+            });
+            let _ = done.send(then(drawn));
         });
         let mut thread = self.thread.borrow_mut();
         let (tasks, _) = match &mut *thread {
@@ -221,18 +251,23 @@ impl Studio {
             none => none.insert(start(&self.shaders).map_err(|e| broken(e.to_string()))?),
         };
         let _ = tasks.send(task);
-        film.recv()
-            .unwrap_or_else(|_| Err(broken("描画のスレッドが終わりました".into()).into()))
+        Ok(film)
     }
 
     /// The same for a job, which takes as long as it takes.
     pub fn later(&self, editor: &Editor, take: Take) -> Result<Later, Fail> {
         let base = Base::of(editor, &take).map_err(broken)?;
+        Ok(Later::of(base, take, &self.shaders))
+    }
+}
+
+impl Later {
+    fn of(base: Base, take: Take, shaders: &Shaders) -> Later {
         let runs = runs(&take, take.physics);
         let every = base.looks_back();
         let passes = |run: &Run| run.steps() + run.draws(every);
-        let mut kept = Kept::new(&self.shaders);
-        Ok(Later {
+        let mut kept = Kept::new(shaders);
+        Later {
             total: runs.iter().map(passes).sum(),
             film: Box::new(move |progress| {
                 let film = kept.film(&base, &take, PATIENCE, Some(progress));
@@ -244,7 +279,7 @@ impl Studio {
                 let blocked = refused.map(|r| r.path).collect();
                 Ok(Film { blocked, ..film })
             }),
-        })
+        }
     }
 }
 
@@ -284,6 +319,11 @@ fn start(shaders: &Shaders) -> std::io::Result<(Sender<Task>, JoinHandle<()>)> {
             }
         })?;
     Ok((tasks, thread))
+}
+
+/// Instead of what [`Studio::begin`] was to send.
+pub fn gone() -> Fail {
+    broken("描画のスレッドが終わりました".into())
 }
 
 fn broken(detail: String) -> Fail {
@@ -1011,19 +1051,21 @@ pub fn camera_value(camera: &ShotCamera) -> Value {
 }
 
 /// What a `render` returns besides `ok` and `base`, and its picture.
-type Pictured = Result<(Value, Value), Fail>;
+pub type Pictured = Result<(Value, Value), Fail>;
 
-/// The preview of an edit. `room`: the characters that the answer has left.
+/// Begins the preview of an edit. `room`: the characters that the answer has left.
 pub fn preview(
     studio: &Studio,
     editor: &Editor,
     handles: &Handles,
     render: &spec::Render,
     room: usize,
-) -> Pictured {
+) -> Result<Receiver<Pictured>, Fail> {
     let asked = asked(editor, handles, render, true)?;
-    let film = studio.draw(editor, asked.take.clone());
-    asked.told(film.map_err(Missed::fault)?, room)
+    let take = asked.take.clone();
+    studio.begin(editor, take, move |film| {
+        asked.told(film.map_err(|e| e.why)?, room)
+    })
 }
 
 /// The picture of a `render`, or what a job that draws it counts to and does.
@@ -1032,6 +1074,7 @@ pub enum Picture {
     Later(u32, Slow<(Value, Value)>),
 }
 
+/// Begins the picture of a `render`.
 pub fn picture(
     studio: &Studio,
     editor: &Editor,
@@ -1039,18 +1082,18 @@ pub fn picture(
     handles: &Handles,
     render: &spec::Render,
     room: usize,
-) -> Result<Picture, Fail> {
+) -> Result<Receiver<Result<Picture, Fail>>, Fail> {
     let mut asked = asked(editor, handles, render, false)?;
     asked.warnings.extend(missing_warning(editor, source));
-    match studio.draw(editor, asked.take.clone()) {
+    let take = asked.take.clone();
+    studio.begin(editor, take, move |film| match film {
         Ok(film) => asked.told(film, room).map(Picture::Drawn),
-        Err(Missed::Slow(_)) => {
-            let Later { total, film } = studio.later(editor, asked.take.clone())?;
+        Err(Undrawn { later, why }) => {
+            let Later { total, film } = later.ok_or(why)?;
             let draw = move |progress: &Progress| Ok(asked.told(film(progress)?, room)?);
             Ok(Picture::Later(total, Box::new(draw)))
         }
-        Err(e) => Err(e.fault()),
-    }
+    })
 }
 
 impl Asked {
@@ -1267,7 +1310,7 @@ mod tests {
                 studio.lose_device();
             }
             let film = studio.draw(&editor, take(&[0, 3], Physics::Settled));
-            let film = film.unwrap_or_else(|e| panic!("{:?}", e.fault()));
+            let film = film.unwrap_or_else(|e| panic!("{:?}", e.why));
             assert_eq!(film.warnings, [] as [Value; 0]);
             pictures.push(
                 film.shots

@@ -5,10 +5,12 @@ use super::job::Jobs;
 use super::read::physics::World;
 use super::read::scene::{Screen, ShadowMap, Sound};
 use super::read::{gpu, name_blocked, size, Gpu, Source};
+use super::session::Visitor;
 use super::Fail;
 use crate::editor::Editor;
 use crate::revision::Conn;
 use crate::transact::{Refused, Tx};
+use crate::ui::view;
 use mds_agent::error::Code;
 use mds_doc::scope::Scope;
 use mds_doc::value::Value as Shown;
@@ -37,6 +39,8 @@ pub struct Beside<'a> {
     /// The sound of the scene. The edit loads it again when it is done.
     pub wave: Option<Arc<Wave>>,
     pub playing: bool,
+    /// Whether the scene is that of a window.
+    pub live: bool,
     /// The frame on screen, that of the playhead while playing.
     pub frame: u32,
     /// Whether the scene draws through effects.
@@ -133,6 +137,8 @@ pub struct Stage<'a> {
     pub late: &'a mut f64,
     pub jobs: &'a mut Jobs,
     pub warnings: Vec<Value>,
+    /// The scene is that of a window, and a person works in it.
+    pub visitor: Option<&'a Visitor>,
 }
 
 impl Stage<'_> {
@@ -179,6 +185,7 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
         gpu: stage.gpu,
         wave: stage.editor.wave.clone(),
         playing: stage.editor.playing(),
+        live: stage.visitor.is_some(),
         frame: stage.editor.shown_frame(),
         effects: stage.editor.mme.active(),
         sound,
@@ -187,6 +194,7 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
         shadow_map,
         room: NAMES,
     };
+    let shadow_color = view::shadow_color_window(stage.egui).filter(|_| stage.visitor.is_some());
     let handles = &mut stage.handles;
     let done = stage.editor.transact(stage.conn, |tx| {
         let mut results = Vec::new();
@@ -215,6 +223,11 @@ pub fn steps(stage: &mut Stage, steps: Vec<Step>) -> Result<Vec<Value>, (Option<
                 let (named, cut) = name_blocked(blocked);
                 result["blocked"] = named;
                 warnings.extend(cut.map(|m| warning("TRUNCATED", &m, Some("blocked".into()))));
+            }
+            let holds = beside.screen.shadow_gray != screen.shadow_gray;
+            if let Some(window) = shadow_color.filter(|_| holds) {
+                failed = Some((Some(i), in_hand(window)));
+                return Err(String::new());
             }
             result["changed"] = (tx.close()? || beside.shown() != before).into();
             result["warnings"] = warnings.into();
@@ -256,6 +269,13 @@ pub fn busy(editor: &Editor) -> Option<Fail> {
     Some(fail(code, "", message))
 }
 
+/// Why nothing that the open `window` holds may be edited now.
+pub fn in_hand(window: &str) -> Fail {
+    let message =
+        format!("「{window}」の窓が開いています。閉じるまで、その窓が持つ値は変えられません");
+    fail(Code::UiBusy, "", &message)
+}
+
 pub fn why(refused: Refused, editor: &Editor, handles: &Handles) -> Fail {
     let with = |code, message, detail| {
         let mut e = fail(code, "", message);
@@ -273,6 +293,7 @@ pub fn why(refused: Refused, editor: &Editor, handles: &Handles) -> Fail {
             *e = e.candidates(names.into_iter().take(20));
             e
         }
+        Refused::InHand(window) => in_hand(window),
         Refused::Failed(detail) => with(Code::File, "場面を変えられません", detail),
         Refused::Panicked(detail) => {
             let message = "処理の途中で異常が起きました。同じ呼出しは、また失敗します";

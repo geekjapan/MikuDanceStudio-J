@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a session outlives its closed input while a request still runs.
@@ -226,8 +226,8 @@ pub struct Request {
     pub verb: Verb,
     pub params: Value,
     pub cancelled: Cancelled,
+    pub came: Instant,
     reply: Reply,
-    came: Instant,
 }
 impl Request {
     pub fn answer(self, result: Value) {
@@ -242,8 +242,8 @@ impl Request {
 #[derive(Default)]
 struct Queue {
     requests: VecDeque<Request>,
-    /// The one that the caller took last.
-    begun: Option<(Value, Cancelled)>,
+    /// Those that the caller took and still has.
+    begun: Vec<(Value, Weak<AtomicBool>)>,
     ended: bool,
     /// [`Cancelled::gone`] of them all.
     gone: Arc<AtomicBool>,
@@ -254,6 +254,14 @@ impl Queue {
     fn count(&self) {
         self.length.store(self.requests.len(), Relaxed);
     }
+    fn take(&mut self, place: usize) -> Option<Request> {
+        let request = self.requests.remove(place)?;
+        self.count();
+        self.begun.retain(|(_, set)| set.strong_count() > 0);
+        let set = Arc::downgrade(&request.cancelled.set);
+        self.begun.push((request.reply.id.clone(), set));
+        Some(request)
+    }
 }
 /// The requests in their order. Waits for the next one until the input has ended.
 pub struct Requests(Arc<(Mutex<Queue>, Condvar)>);
@@ -263,11 +271,7 @@ impl Iterator for Requests {
         let (queue, news) = &*self.0;
         let wait = |queue: &mut Queue| queue.requests.is_empty() && !queue.ended;
         let mut queue = news.wait_while(queue.lock().unwrap(), wait).unwrap();
-        let next = queue.requests.pop_front();
-        queue.count();
-        let begun = next.as_ref();
-        queue.begun = begun.map(|r| (r.reply.id.clone(), r.cancelled.clone()));
-        next
+        queue.take(0)
     }
 }
 
@@ -283,6 +287,23 @@ impl Requests {
         drop(queue);
         some.then(|| self.next()).flatten()
     }
+
+    /// The one that `choose` picks of those that are there, by its place. While it chooses nobody
+    /// else gets one, so that each request is either run or given up, and never both.
+    pub fn pick(
+        &self,
+        choose: impl FnOnce(&VecDeque<Request>) -> Option<usize>,
+    ) -> Option<Request> {
+        let mut queue = self.0 .0.lock().unwrap();
+        let place = choose(&queue.requests)?;
+        queue.take(place)
+    }
+
+    /// Whether the input has ended and there is nothing left of it.
+    pub fn are_over(&self) -> bool {
+        let queue = self.0 .0.lock().unwrap();
+        queue.ended && queue.requests.is_empty()
+    }
 }
 
 /// Reads requests on another thread, so that the caller can run them on its own. A request that
@@ -296,6 +317,16 @@ pub fn listen(
     output: impl Write + Send + 'static,
     until: Option<Duration>,
 ) -> Requests {
+    listen_with(input, output, until, || ())
+}
+
+/// [`listen`] for a caller that does not wait: `wake` tells it of each request and of the end.
+pub fn listen_with(
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    until: Option<Duration>,
+    wake: impl Fn() + Send + 'static,
+) -> Requests {
     let shared = Arc::<(Mutex<Queue>, Condvar)>::default();
     let requests = Requests(shared.clone());
     std::thread::spawn(move || {
@@ -308,9 +339,9 @@ pub fn listen(
                     let place = queue.requests.iter().position(|r| Some(&r.reply.id) == id);
                     let request = place.and_then(|i| queue.requests.remove(i));
                     queue.count();
-                    let begun = queue.begun.as_ref();
-                    if let Some((_, cancelled)) = begun.filter(|(begun, _)| Some(begun) == id) {
-                        cancelled.set();
+                    let begun = queue.begun.iter().filter(|(begun, _)| Some(begun) == id);
+                    for set in begun.filter_map(|(_, set)| set.upgrade()) {
+                        set.store(true, Relaxed);
                     }
                     drop(queue);
                     if let Some(request) = request {
@@ -339,12 +370,14 @@ pub fn listen(
             queue.count();
             drop(queue);
             news.notify_one();
+            wake();
         });
         let mut last = queue.lock().unwrap();
         last.ended = true;
         last.gone.store(until.is_some(), Relaxed);
         drop(last);
         news.notify_one();
+        wake();
         if let Some(until) = until {
             std::thread::sleep(until);
             std::process::exit(3);

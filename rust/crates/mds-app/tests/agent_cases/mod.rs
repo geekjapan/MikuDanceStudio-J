@@ -13,6 +13,7 @@ pub mod ac17;
 pub mod ac18;
 pub mod ac19;
 pub mod ac20;
+pub mod ac21;
 pub mod ac23;
 pub mod ac24;
 mod ac_f1;
@@ -57,6 +58,7 @@ pub fn elsewhere() -> impl Iterator<Item = &'static Elsewhere> {
         ac18::ELSEWHERE,
         ac19::ELSEWHERE,
         ac20::ELSEWHERE,
+        ac21::ELSEWHERE,
         ac23::ELSEWHERE,
         ac24::ELSEWHERE,
     ]

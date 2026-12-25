@@ -42,8 +42,18 @@ pub enum Refused {
     /// Someone else changed these since the agent last read them. A model in the list may be there
     /// only because another one came into its slot.
     Conflict(Vec<Scope>),
+    /// It would change what this window shows as its own, and the window would put that back.
+    InHand(&'static str),
     Failed(String),
     Panicked(String),
+}
+
+/// A window that a person works beside and that holds some of the values of the scene.
+pub(crate) struct InHand {
+    /// What the person reads on it.
+    pub name: &'static str,
+    /// Whether an edit from one document to the other changes what it holds.
+    pub holds: fn(&Document, &Document, &[Scope]) -> bool,
 }
 
 /// What the steps of an edit work through.
@@ -375,6 +385,10 @@ impl Editor {
         mapping: Mapping,
         made: Vec<Made>,
     ) -> Result<(), Refused> {
+        let mut windows = self.in_hand.iter();
+        if let Some(window) = windows.find(|w| (w.holds)(&self.doc, &doc, &changes.scopes)) {
+            return Err(Refused::InHand(window.name));
+        }
         let built = guarded(|| Built::new(&self.doc, &doc, &changes, &self.dir, made))?;
         if conn.dry_run {
             return Ok(());

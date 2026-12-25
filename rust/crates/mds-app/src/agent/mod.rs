@@ -11,6 +11,8 @@
 //! * [`open`]: how a PMM opens whose models are not all there.
 //! * [`job`]: what goes on after the call that began it.
 //! * [`grants`]: the folders and files that the operations may read and write.
+//! * [`live`]: how agents from outside get into an open window.
+//! * [`visit`]: how one of them goes there.
 //! * [`handles`]: `m1`, `a1` and the names of bones and morphs, as a caller writes them.
 //! * [`lines`]: the tracks of the document as `bone:…`, `camera` and so on.
 //! * [`sight`]: the names of a document and what its models can do.
@@ -25,6 +27,7 @@ mod grants;
 mod handles;
 mod job;
 mod lines;
+mod live;
 mod open;
 mod ops;
 mod read;
@@ -32,8 +35,11 @@ mod render;
 mod session;
 mod sight;
 mod values;
+mod visit;
 
-pub use grants::Grants;
+pub use grants::{Allowed, Grants};
+pub use live::Live;
+pub use read::Gpu;
 pub use session::Session;
 
 use mds_agent::args::Types;

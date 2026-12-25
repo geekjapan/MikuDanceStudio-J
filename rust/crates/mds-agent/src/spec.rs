@@ -1404,6 +1404,8 @@ args! {
     pub struct Export {
         /// 上から順に実行する操作
         ops: Vec<Step>,
+        /// 読取りの応答の base。その後に別のプロジェクトへ替わっていれば断る
+        base: Option<String>,
     }
     /// 時間のかかる仕事を調べるか止める
     pub struct Job where [PARTIAL_NEEDS_CANCEL] {

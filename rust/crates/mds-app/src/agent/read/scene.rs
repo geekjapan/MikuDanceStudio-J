@@ -13,6 +13,8 @@ use crate::ui::{physics, view as display_options};
 use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::spec::Frame;
+use mds_doc::scope::Scope;
+use mds_doc::value::Value as Shown;
 use mds_doc::Document;
 use mds_formats::pmm::{Background, Pmm};
 use mds_media::movie::Movie;
@@ -75,6 +77,14 @@ impl Reading for SceneGet {
         let frame = self.frame.map_or(view.editor.current_frame(), |f| f as u32);
         let mut out = json!({});
         for part in parts(&self.parts, &ALL) {
+            view.sees(match part {
+                ScenePart::Light => Some(Scope::Shown(Shown::Light)),
+                ScenePart::Shadow => Some(Scope::Shown(Shown::SelfShadow)),
+                ScenePart::Background | ScenePart::Audio => Some(Scope::Media),
+                ScenePart::Display => Some(Scope::Settings),
+                ScenePart::Playback => Some(Scope::Playback),
+                ScenePart::Mocap => None,
+            });
             let (key, value) = match part {
                 ScenePart::Light => ("light", light(view, frame)?),
                 ScenePart::Shadow => ("shadow", shadow(view, frame)?),

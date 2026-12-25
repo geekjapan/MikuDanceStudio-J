@@ -115,7 +115,7 @@ impl Alone for HistoryRestore {
             let mut e = stage.refused(refused);
             if e.code == Code::Conflict {
                 e.message =
-                    "戻す編集の後に、ほかの人が同じものを変えました。何も戻していません".into();
+                    "戻す編集の後に、ほかの人が同じものを変えました。何も戻していません。人が戻した編集をもう一度入れるには、読み直し、その応答の base を渡します".into();
             }
             e
         })?;

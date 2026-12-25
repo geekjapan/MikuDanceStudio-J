@@ -45,6 +45,10 @@ pub const TABLE: &[Extra] = &[
     op("--interop --author", &["interop.convert"]),
     op("--interop --clip", &["interop.convert"]),
     op("--virtual-kinect", &["mocap.start"]),
+    not(
+        "--agent-listen",
+        "開いた画面にエージェントを入れる入口。画面が開いてからは変えられない",
+    ),
     not("--agent", "この入口そのもの"),
     not("--mds-script", "移植の試験の台本。同じ編集は各操作で行う"),
     not("--mds-trace", PROBE),

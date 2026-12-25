@@ -1,7 +1,7 @@
 //! `selection.set` and `timeline.seek`: what the person sees selected, and the frame that is on
 //! screen. The other operations go by neither.
 
-use super::super::edit::NAMES;
+use super::super::edit::{in_hand, NAMES};
 use super::super::handles::fail;
 use super::super::lines::{self, label, of_model, of_scene, of_shown};
 use super::super::read::scene::is_light_turned;
@@ -449,6 +449,10 @@ impl Alone for SelectionSet {
         self.mark(&mut doc, stage)?;
         self.take_tool(&mut doc)?;
 
+        let mut windows = stage.editor.in_hand.iter();
+        if let Some(window) = windows.find(|w| (w.holds)(&stage.editor.doc, &doc, &[])) {
+            return Err(in_hand(window.name));
+        }
         let shown = |doc: &Document, panel: &Option<Panel>| {
             let value = value(&Sight::new(doc, &stage.handles), panel.as_ref());
             (value, timeline::marks(doc))

@@ -116,6 +116,11 @@ impl Step for DisplaySet {
                 "画面の欄の値だけが変わります。描画と保存に使うのは、state にある PMM の値です";
             idle.push(json!({ "field": "ground_shadow_brightness", "reason": reason }));
         }
+        let coarse = beside.live && beside.gpu().is_some_and(|gpu| !gpu.antialias);
+        if self.antialias == Some(true) && coarse {
+            let reason = "この画面の GPU では、画面の絵を滑らかにできません";
+            idle.push(json!({ "field": "antialias", "reason": reason }));
+        }
         let pmm = &draft.tx.doc().pmm;
         if self.hide_models == Some(true) {
             let reason = if !beside.playing && pmm.timeline.edit_mode < 2 {

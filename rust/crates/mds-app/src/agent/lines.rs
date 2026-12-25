@@ -8,6 +8,7 @@ use mds_agent::args::Arg;
 use mds_agent::error::Code;
 use mds_agent::spec::{self, Model, MorphSet, Select, SelectPart, TrackGlob, Tracks};
 use mds_doc::keys::{AnyKey, Line};
+use mds_doc::scope::Scope;
 use mds_doc::{Document, GlobalTrack, ModelFile, Track};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -41,6 +42,18 @@ pub fn of_model(sight: &Sight, model: usize) -> Vec<Line> {
 pub fn of_shown(doc: &Document, track: Track) -> Line {
     let model = active(doc).filter(|_| !matches!(track, Track::Global(_)));
     Line { model, track }
+}
+
+/// What someone who changes the keys of `line` changes.
+pub fn scope(doc: &Document, line: Line) -> Option<Scope> {
+    match (line.track, line.model) {
+        (Track::Global(GlobalTrack::Camera), _) => Some(Scope::Camera),
+        (Track::Global(GlobalTrack::Light), _) => Some(Scope::Light),
+        (Track::Global(GlobalTrack::SelfShadow), _) => Some(Scope::SelfShadow),
+        (Track::Global(GlobalTrack::Gravity), _) => Some(Scope::Gravity),
+        (Track::Global(GlobalTrack::Accessory(slot)), _) => Some(Scope::Accessory(slot)),
+        (_, model) => Some(Scope::Model(doc.pmm.models.get(model?)?.slot)),
+    }
 }
 
 /// The name of a track that finds it again.

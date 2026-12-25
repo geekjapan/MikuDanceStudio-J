@@ -105,6 +105,26 @@ impl Access {
         })))
     }
 
+    /// What both this and one for `roots` allow.
+    pub fn narrowed<P: AsRef<Path>>(
+        &self,
+        roots: impl IntoIterator<Item = P>,
+    ) -> io::Result<Access> {
+        let narrow = Access::within(roots)?;
+        let Some(whole) = &self.0 else {
+            return Ok(narrow);
+        };
+        let wanted = narrow.0.iter().flat_map(|scope| scope.roots.iter());
+        let both = wanted.flat_map(|wanted| {
+            whole.roots.iter().filter_map(move |root| {
+                // Of a folder and one inside it, the one inside.
+                let inner = wanted.1.starts_with(&root.1).then_some(wanted);
+                inner.or_else(|| root.1.starts_with(&wanted.1).then_some(root))
+            })
+        });
+        Ok(Access::to(both.cloned().collect()))
+    }
+
     /// The same folders with a list of refusals of its own, for work beside this one's.
     pub fn apart(&self) -> Access {
         self.0
@@ -452,6 +472,35 @@ pub fn resolve_path_ci(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrower_access_never_reaches_further() {
+        let name = format!("mds-formats-narrow-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        for part in ["whole/part", "other"] {
+            fs::create_dir_all(dir.join(part)).unwrap();
+            fs::write(dir.join(part).join("a.x"), b"mesh").unwrap();
+        }
+        let whole = Access::within([dir.join("whole")]).unwrap();
+        fs::write(dir.join("whole/a.x"), b"mesh").unwrap();
+        let reads = |access: &Access| {
+            ["whole/a.x", "whole/part/a.x", "other/a.x"]
+                .map(|file| access.enter(|| read(&dir.join(file)).is_ok()))
+        };
+        let part = whole.narrowed([dir.join("whole/part")]).unwrap();
+        assert_eq!(reads(&part), [false, true, false]);
+        // Asking for more gives what there was, and for something else nothing at all.
+        assert_eq!(reads(&whole.narrowed([&dir]).unwrap()), [true, true, false]);
+        assert_eq!(
+            reads(&whole.narrowed([dir.join("other")]).unwrap()),
+            [false; 3]
+        );
+        assert_eq!(
+            reads(&Access::default().narrowed([&dir]).unwrap()),
+            [true; 3]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn windows_components_and_parent_lookup() {

@@ -6,6 +6,8 @@ use crate::agent::values::{bone_degrees, reals};
 use mds_agent::args::{Check, Int, Rule, Types};
 use mds_agent::spec::{Bone, Frame, Model};
 use mds_agent::{args, error::Code};
+use mds_doc::scope::Scope;
+use mds_doc::value::Value as Shown;
 use mds_math::{Mat4, Quat};
 use mds_pose::model::Bone as Posed;
 use serde_json::{json, Value};
@@ -117,7 +119,11 @@ impl Reading for PoseGet {
                     .collect::<Result<_, _>>()?
             }
         };
+        let slot = view.doc().pmm.models[m].slot;
         let page = view.page(&chosen, self.limit, &self.cursor, |&i| {
+            if matches!(self.source, PoseSource::Edited) {
+                view.sees([Scope::Shown(Shown::Bone(slot, i as u32))]);
+            }
             let (position, rotation) = poses[i];
             let mut out = json!({
                 "bone": names.label(i),

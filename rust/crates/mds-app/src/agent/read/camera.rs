@@ -7,6 +7,8 @@ use crate::agent::values::{camera_degrees, degrees, real, reals};
 use mds_agent::args;
 use mds_agent::args::Types;
 use mds_agent::spec::Frame;
+use mds_doc::scope::Scope;
+use mds_doc::value::Value as Shown;
 use mds_doc::{CameraControls, CenteredCamera, Document};
 use mds_scene::frame::Camera;
 use mds_scene::track::{evaluate_camera, CameraMode};
@@ -37,6 +39,7 @@ impl Reading for CameraGet {
         let frame = self.frame.map_or(now, |f| f as u32);
         // In model mode the same numbers are the view of the person at the window.
         let unregistered = doc.follows_global_keys() && is_unregistered(doc, now)?;
+        view.sees([Shown::Camera, Shown::View, Shown::Reference].map(Scope::Shown));
         Ok(json!({
             "at": at_frame(frame, has_key(&p.camera, frame), value(view, &keyed(doc, frame)?)),
             "current": value(view, &current(doc)),

@@ -13,9 +13,9 @@ use crate::error::Code;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{self, Error, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 /// From the accept to the client's proof, in total.
@@ -191,15 +191,13 @@ impl Drop for Place {
     }
 }
 
-/// Listens on a free loopback port, returns it, and answers each request line with `answer`'s
-/// line. A line break in that ends the connection. The threads live as long as the process.
-pub fn serve(
-    token: Token,
-    answer: impl Fn(String) -> String + Send + Sync + 'static,
-) -> io::Result<u16> {
+/// Listens on a free loopback port, returns it, and calls `each` with every client that proved
+/// itself, on a thread of its own. The connection ends with its [`Guest`]. The threads live as long
+/// as the process.
+pub fn serve(token: Token, each: impl Fn(Guest) + Send + Sync + 'static) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
-    let answer = Arc::new(answer);
+    let each = Arc::new(each);
     let (strangers, clients) = (Arc::default(), Arc::<AtomicUsize>::default());
     std::thread::Builder::new()
         .name("agent-accept".into())
@@ -212,24 +210,147 @@ pub fn serve(
             let Some(stranger) = Place::take(&strangers, STRANGERS) else {
                 continue;
             };
-            let (answer, clients) = (answer.clone(), clients.clone());
+            let (each, clients) = (each.clone(), clients.clone());
             let _ = std::thread::Builder::new()
                 .name("agent-client".into())
                 .spawn(move || -> io::Result<()> {
                     let mut lines = Lines::new(stream)?;
                     admit(&mut lines, &token)?;
                     drop(stranger);
-                    let Some(_client) = Place::take(&clients, CLIENTS) else {
+                    let Some(place) = Place::take(&clients, CLIENTS) else {
                         return lines.write(json!({ "error": Code::Busy.text() }).to_string());
                     };
                     lines.write(json!({ "ready": true }).to_string())?;
-                    while let Some(request) = lines.read(REQUEST_LINE, None)? {
-                        lines.write(answer(request))?;
-                    }
+                    each(Guest { lines, place });
                     Ok(())
                 });
         })?;
     Ok(port)
+}
+
+/// A client that proved itself. One of [`CLIENTS`] until all of it is dropped.
+pub struct Guest {
+    lines: Lines,
+    place: Place,
+}
+impl Guest {
+    /// The next line, of at most [`REQUEST_LINE`] bytes; `None` at the end.
+    pub fn read(&mut self) -> io::Result<Option<String>> {
+        self.lines.read(REQUEST_LINE, None)
+    }
+
+    /// Both directions, for two threads. What is written leaves on a third one, so that a client
+    /// which does not read holds up nobody.
+    pub fn split(self) -> io::Result<(Incoming, Outgoing, Line)> {
+        let Lines { stream, buffer } = self.lines;
+        stream.set_read_timeout(None)?;
+        let line = Line(Arc::new(Shared {
+            stream: stream.try_clone()?,
+            unsent: AtomicUsize::new(0),
+            _place: self.place,
+        }));
+        let (send, unsent) = mpsc::channel::<Vec<u8>>();
+        let (mut to, sent) = (stream.try_clone()?, line.clone());
+        std::thread::Builder::new()
+            .name("agent-replies".into())
+            .spawn(move || {
+                for bytes in unsent {
+                    if to.write_all(&bytes).is_err() {
+                        sent.cut();
+                    }
+                    sent.0.unsent.fetch_sub(1, Ordering::AcqRel);
+                }
+            })?;
+        let incoming = Incoming {
+            stream,
+            buffer,
+            length: 0,
+            _line: line.clone(),
+        };
+        let outgoing = Outgoing {
+            send,
+            line: line.clone(),
+        };
+        Ok((incoming, outgoing, line))
+    }
+}
+
+struct Shared {
+    stream: TcpStream,
+    /// The writes that have not left yet.
+    unsent: AtomicUsize,
+    _place: Place,
+}
+
+/// The connection of a [`Guest::split`].
+#[derive(Clone)]
+pub struct Line(Arc<Shared>);
+impl Line {
+    /// Ends it in both directions.
+    pub fn cut(&self) {
+        let _ = self.0.stream.shutdown(Shutdown::Both);
+    }
+
+    /// Whether everything written has left, or was lost with the client.
+    pub fn is_sent(&self) -> bool {
+        self.0.unsent.load(Ordering::Acquire) == 0
+    }
+}
+
+/// What a client sends. A line longer than [`REQUEST_LINE`] is an error, and so is an end inside
+/// a line: it was cut off, and must not run.
+pub struct Incoming {
+    stream: TcpStream,
+    /// What came with the lines that [`Guest::read`] took.
+    buffer: Vec<u8>,
+    /// Of the line that is not complete.
+    length: usize,
+    _line: Line,
+}
+impl Read for Incoming {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let n = match self.buffer.is_empty() {
+            true => self.stream.read(to)?,
+            false => {
+                let n = self.buffer.len().min(to.len());
+                to[..n].copy_from_slice(&self.buffer[..n]);
+                self.buffer.drain(..n);
+                n
+            }
+        };
+        if n == 0 && self.length > 0 && !to.is_empty() {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        for part in to[..n].split_inclusive(|b| *b == b'\n') {
+            self.length += part.len();
+            if self.length > REQUEST_LINE + 1 {
+                return Err(bad("line too long"));
+            }
+            if part.ends_with(b"\n") {
+                self.length = 0;
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// What goes to a client.
+pub struct Outgoing {
+    send: mpsc::Sender<Vec<u8>>,
+    line: Line,
+}
+impl Write for Outgoing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.line.0.unsent.fetch_add(1, Ordering::AcqRel);
+        self.send.send(bytes.into()).map_err(|_| {
+            self.line.0.unsent.fetch_sub(1, Ordering::AcqRel);
+            ErrorKind::BrokenPipe
+        })?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub struct Client(Lines);
@@ -252,6 +373,8 @@ impl Client {
         lines.write(json!({ "proof": hex(&proof) }).to_string())?;
         let last = lines.handshake_line(deadline)?;
         if last["ready"] == true {
+            // An answer may take as long as the person does.
+            lines.stream.set_read_timeout(None)?;
             Ok(Self(lines))
         } else if last["error"] == Code::Busy.text() {
             Err(ErrorKind::ResourceBusy.into())
@@ -272,8 +395,7 @@ impl Client {
             .ok_or_else(|| ErrorKind::UnexpectedEof.into())
     }
 
-    /// The connection itself, for tests of what the server does with broken input.
-    #[doc(hidden)]
+    /// The connection itself, for one that passes on what others say.
     pub fn stream(&self) -> &TcpStream {
         &self.0.stream
     }

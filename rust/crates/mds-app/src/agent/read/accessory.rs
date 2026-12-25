@@ -7,6 +7,8 @@ use crate::agent::values::{self, opacity, real, reals};
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
 use mds_agent::spec::{Acc, Frame};
+use mds_doc::scope::Scope;
+use mds_doc::value::Value as Shown;
 use mds_formats::pmm::{self, AccessoryState};
 use mds_scene::frame::Accessory;
 use mds_scene::track::evaluate_accessory;
@@ -56,6 +58,7 @@ impl Reading for AccessoryList {
         }
         let page = view.page(&order, self.limit, &self.cursor, |&i| {
             let a = &p.accessories[i];
+            view.sees([Scope::Shown(Shown::Accessory(a.slot))]);
             let of = |a: &Accessory| value(a, view.bone_at(a.parent_model, a.parent_bone));
             let (path, found) = view.asset(&a.path.text);
             Ok(json!({

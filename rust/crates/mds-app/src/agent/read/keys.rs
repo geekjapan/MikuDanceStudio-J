@@ -67,6 +67,7 @@ impl Reading for KeysGet {
         let page = view.page(&found, self.limit, &self.cursor, |(line, key)| {
             if last.replace(*line) != Some(*line) {
                 view.spend(&head(*line));
+                view.sees(lines::scope(view.doc(), *line));
             }
             Ok(self.value(view, *line, *key))
         })?;

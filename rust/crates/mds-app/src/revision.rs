@@ -47,8 +47,6 @@ pub struct Conn {
     /// When it last asked for a value of the model in each slot, and so saw which one is there.
     /// To move the values with the frame is not to ask for them.
     met: BTreeMap<u8, u64>,
-    /// When it last changed each scope itself that it had read.
-    wrote: BTreeMap<Scope, u64>,
     /// What [`Editor::checkpoints`] calls its next edit.
     pub ops: Vec<&'static str>,
     /// Its edits go as far as they can without a change, and are refused as they would be.
@@ -60,6 +58,8 @@ pub struct Conn {
     /// Its edits are not refused for what it has not read, which stays unread: they go by the file
     /// that it wrote.
     pub unread_too: bool,
+    /// The person has it take back its edits: that is news to the agent.
+    pub(crate) for_person: bool,
 }
 
 impl Conn {
@@ -69,23 +69,23 @@ impl Conn {
             since,
             read: BTreeMap::new(),
             met: BTreeMap::new(),
-            wrote: BTreeMap::new(),
             ops: Vec::new(),
             dry_run: false,
             while_playing: false,
             unread_too: false,
+            for_person: false,
         }
     }
 
-    /// The same agent, which has read everything as it was at `clock` ([`Editor::clock`]) and knows
-    /// its own edits since. What it does goes back into this one with [`Conn::join`].
+    /// Tells it from the other agents of the scene.
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The same agent, which has read everything as it was at `clock` ([`Editor::clock`]) and
+    /// nothing since. What it does goes back into this one with [`Conn::join`].
     pub fn as_of(&self, clock: u64) -> Conn {
-        let since = self.wrote.iter().filter(|(_, at)| **at > clock);
-        Conn {
-            read: since.map(|(scope, at)| (*scope, *at)).collect(),
-            wrote: self.wrote.clone(),
-            ..Conn::new(self.id, clock)
-        }
+        Conn::new(self.id, clock)
     }
 
     /// `other` is from [`Conn::as_of`], `clock` too, and has made an edit.
@@ -99,7 +99,6 @@ impl Conn {
             let known = self.read.entry(scope).or_insert(at);
             *known = at.max(*known);
         }
-        self.wrote = other.wrote;
     }
 
     fn read_at(&self, scope: Scope) -> u64 {
@@ -148,6 +147,8 @@ struct Done {
     /// For a revert: the edits that it took back, and what the undo rings may still know of them.
     back: Vec<u64>,
     taken: Vec<Taken>,
+    /// The person asked for it, at this [`Revisions::clock`].
+    asked: Option<u64>,
     /// Another project came with it: the scene before.
     place: Option<Place>,
     ops: Vec<&'static str>,
@@ -161,17 +162,45 @@ pub struct Checkpoint {
     pub ops: Option<Vec<&'static str>>,
 }
 
+/// The last change of something. An agent need not read what it did itself, so for the one who made
+/// it, the last one before that counts which anybody else made.
+#[derive(Clone, Copy, Default)]
+struct Change {
+    at: u64,
+    /// The [`Conn::id`]. `None`: a person, or what followed from something else.
+    by: Option<u32>,
+    before: u64,
+}
+
+impl Change {
+    /// When it last became news for `conn`.
+    fn news(&self, conn: &Conn) -> u64 {
+        match self.by == Some(conn.id) {
+            true => self.before,
+            false => self.at,
+        }
+    }
+
+    fn next(self, at: u64, by: Option<u32>) -> Change {
+        let before = match self.by == by {
+            true => self.before,
+            false => self.at,
+        };
+        Change { at, by, before }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Revisions {
     now: u64,
     /// Goes on with every change that is seen, of the content and of the values on screen. All
     /// the times here are of it.
     clock: u64,
-    /// When each scope last changed.
-    changed: BTreeMap<Scope, u64>,
+    /// Of each scope.
+    changed: BTreeMap<Scope, Change>,
     /// When the model in each slot last became another one, or none, and the accessory in each
     /// another one.
-    arrived: BTreeMap<Scope, u64>,
+    arrived: BTreeMap<Scope, Change>,
     /// When another project came, and all of it changed.
     project: u64,
     last: Option<Past>,
@@ -250,6 +279,7 @@ impl Revisions {
             after,
             back: Vec::new(),
             taken: Vec::new(),
+            asked: conn.for_person.then_some(self.clock),
             place,
             ops: std::mem::take(&mut conn.ops),
         });
@@ -283,31 +313,36 @@ impl Revisions {
         new.collect()
     }
 
-    /// `scopes` and `values` are not the same in `now` as at the last look.
-    fn count(&mut self, scopes: &[Scope], values: &[Value], now: Past) {
+    /// `scopes` and `values` are not the same in `now` as at the last look. `by`: [`Change::by`].
+    fn count(&mut self, scopes: &[Scope], values: &[Value], now: Past, by: Option<u32>) {
         self.clock += u64::from(!scopes.is_empty() || !values.is_empty());
-        for scope in scopes {
-            self.changed.insert(*scope, self.clock);
-            if let (Scope::Model(slot), Some(last)) = (*scope, &self.last) {
-                if !last.doc.same_model(&now.doc, slot) {
-                    self.arrived.insert(*scope, self.clock);
-                }
+        let another = scopes.iter().copied().filter(|scope| {
+            let last = self.last.as_ref();
+            matches!(scope, Scope::Model(slot)
+                if last.is_some_and(|last| !last.doc.same_model(&now.doc, *slot)))
+        });
+        let came = self.came(scopes, &now.doc);
+        let accessories = came.iter().map(|slot| Scope::Accessory(*slot));
+        let arrived: Vec<Scope> = another.chain(accessories).collect();
+        let shown = came.into_iter().map(Value::Accessory);
+        let shown = shown.chain(values.iter().copied()).map(Scope::Shown);
+        let changed = scopes.iter().copied().chain(shown);
+        for (of, scopes) in [
+            (&mut self.arrived, arrived),
+            (&mut self.changed, changed.collect()),
+        ] {
+            for scope in scopes {
+                let change = of.entry(scope).or_default();
+                *change = change.next(self.clock, by);
             }
         }
-        for slot in self.came(scopes, &now.doc) {
-            self.arrived.insert(Scope::Accessory(slot), self.clock);
-            let value = Scope::Shown(Value::Accessory(slot));
-            self.changed.insert(value, self.clock);
-        }
-        let values = values.iter().map(|v| Scope::Shown(*v));
-        self.changed.extend(values.map(|v| (v, self.clock)));
         self.last = Some(now);
     }
 
     /// Whether the model or accessory of `scope` came since `conn` learned which one is there: from
     /// its keys, from the list, or at `met`.
     fn is_new(&self, conn: &Conn, scope: Scope, met: u64) -> bool {
-        let arrived = self.arrived.get(&scope).copied().unwrap_or(0);
+        let arrived = self.arrived.get(&scope).map_or(0, |c| c.news(conn));
         let read = conn.read_at(scope).max(conn.read_at(Scope::Objects));
         arrived.max(self.project) > read.max(met)
     }
@@ -315,7 +350,7 @@ impl Revisions {
     /// Which scopes of an edit, and which models that it names by their slot, `conn` has not read
     /// since someone else changed them.
     pub(crate) fn unread(&self, conn: &Conn, edit: &Changes) -> Vec<Scope> {
-        let at = |scope: &Scope| self.changed.get(scope).copied().unwrap_or(0);
+        let at = |scope: &Scope| self.changed.get(scope).map_or(0, |c| c.news(conn));
         // The view stands off its center.
         let of_view = edit.scopes.contains(&Scope::Shown(Value::View));
         let center = of_view.then_some(Scope::Shown(Value::Reference));
@@ -338,7 +373,7 @@ impl Revisions {
         let changed = self
             .changed
             .iter()
-            .filter(|(s, at)| !matches!(s, Scope::Shown(_)) && **at > conn.read_at(**s));
+            .filter(|(s, c)| !matches!(s, Scope::Shown(_)) && c.news(conn) > conn.read_at(**s));
         let changed = changed.map(|(s, _)| *s);
         let project = (self.project > conn.since).then_some(Scope::Objects);
         changed.chain(project).collect()
@@ -363,11 +398,10 @@ impl Revisions {
             ..Changes::default()
         };
         let unread = self.unread(conn, &edit);
-        self.count(&scopes, &values, after.clone());
+        let by = (!conn.for_person).then_some(conn.id);
+        self.count(&scopes, &values, after.clone(), by);
         self.now += 1;
         edit.scopes.retain(|s| !unread.contains(s));
-        conn.wrote
-            .extend(edit.scopes.iter().map(|s| (*s, self.clock)));
         conn.reads(edit.scopes, self.clock);
         self.push(conn, scopes, before, after, None);
     }
@@ -426,7 +460,7 @@ impl Editor {
         let last = self.revisions.last.as_ref();
         let scopes = last.map_or(Vec::new(), |last| last.changed(&now));
         let values = last.map_or(Vec::new(), |last| now.doc.changed_values(&last.doc));
-        self.revisions.count(&scopes, &values, now);
+        self.revisions.count(&scopes, &values, now, None);
         self.revisions.now += u64::from(!scopes.is_empty());
     }
 
@@ -441,6 +475,38 @@ impl Editor {
         self.observe();
         self.revisions.conns += 1;
         Conn::new(self.revisions.conns, self.revisions.clock)
+    }
+
+    /// The agent with this [`Conn::id`] after it went away: its edits are its own, and it has read
+    /// everything as it is now.
+    pub(crate) fn rejoin(&mut self, id: u32) -> Conn {
+        self.observe();
+        Conn::new(id, self.revisions.clock)
+    }
+
+    /// The latest [`Editor::clock`] that `conn` can go by ([`Conn::as_of`]) and still be told of
+    /// all that someone else changed and it has not read.
+    pub(crate) fn known(&self, conn: &Conn) -> u64 {
+        let changed = self.revisions.changed.iter();
+        let news = changed.map(|(scope, change)| (*scope, change.news(conn)));
+        let unread = news.filter(|(scope, at)| *at > conn.read_at(*scope));
+        let first = unread.map(|(_, at)| at - 1).min();
+        first.unwrap_or(self.revisions.clock)
+    }
+
+    /// The [`Conn::id`], the revision and the operations of the last edit of an agent that nobody
+    /// took back.
+    pub(crate) fn last_of_an_agent(&self) -> Option<(u32, u64, &[&'static str])> {
+        let r = &self.revisions;
+        let gone = r.gone(u64::MAX);
+        let mut edits = r.done.iter().rev().filter(|d| d.back.is_empty());
+        let last = edits.find(|d| !gone.contains(&d.revision))?;
+        Some((last.conn, last.revision, &last.ops))
+    }
+
+    /// When the project came that is here, as [`Editor::clock`] tells the time.
+    pub(crate) fn project_since(&self) -> u64 {
+        self.revisions.project
     }
 
     /// The time of [`Conn::as_of`] now.
@@ -478,6 +544,9 @@ impl Editor {
     ) -> Result<(), Refused> {
         if self.playing() || self.held {
             return Err(Refused::Busy);
+        }
+        if let Some(window) = self.in_hand.first() {
+            return Err(Refused::InHand(window.name));
         }
         self.observe();
         let unread = self.revisions.unread_content(conn);
@@ -534,7 +603,7 @@ impl Editor {
             _ => false,
         };
         let changed = self.revisions.changed.iter();
-        let changed = changed.filter(|(s, at)| **at > before && moved(**s));
+        let changed = changed.filter(|(s, change)| change.at > before && moved(**s));
         let changed: Vec<Scope> = changed.map(|(s, _)| *s).collect();
         conn.reads(changed, self.revisions.clock);
         r
@@ -565,6 +634,15 @@ impl Editor {
         }
         let since = r.done.iter().filter(|d| d.revision > revision);
         let mine: Vec<&Done> = since.clone().filter(|d| d.conn == conn.id).collect();
+        // To bring back what the person took back, the agent has to know of that.
+        let untold = mine.iter().flat_map(|d| {
+            let untold = |s: &&Scope| d.asked > Some(conn.read_at(**s));
+            d.scopes.iter().filter(untold).copied()
+        });
+        let untold: BTreeSet<Scope> = untold.collect();
+        if !untold.is_empty() {
+            return Err(Refused::Conflict(untold.into_iter().collect()));
+        }
         let gone: Vec<u64> = mine.iter().map(|d| d.revision).collect();
         let mut replaced = since.filter(|d| d.place.is_some());
         let Some(first) = replaced.next() else {

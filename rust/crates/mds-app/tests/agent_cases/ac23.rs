@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const DEVICE: &str = "needs Windows, a sensor or an .oni file, and an open window (AC-21): by hand";
+const DEVICE: &str = "needs Windows and a sensor or an .oni file: by hand. tests/live: a_sensor_needs_the_leave_of_the_person";
 
 pub const ELSEWHERE: &[Elsewhere] = &[
     Elsewhere {

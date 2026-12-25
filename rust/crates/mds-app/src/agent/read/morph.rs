@@ -6,6 +6,8 @@ use crate::ui::timeline::{keys_in, morph_lane};
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
 use mds_agent::spec::Model;
+use mds_doc::scope::Scope;
+use mds_doc::value::Value as Shown;
 use mds_doc::{ModelFile, Track};
 use serde_json::{json, Value};
 
@@ -57,7 +59,9 @@ impl Reading for MorphList {
                 && !(self.nonzero && values[i] == 0.0)
         });
         let english = doc.models[m].english_names().map(|e| e.lists);
+        let slot = doc.pmm.models[m].slot;
         let page = view.page(&chosen, self.limit, &self.cursor, |&i| {
+            view.sees([Scope::Shown(Shown::Morph(slot, i as u32))]);
             let category = match morph_lane(doc, m, i as u32) {
                 Some(0) => "eyebrow",
                 Some(1) => "eye",

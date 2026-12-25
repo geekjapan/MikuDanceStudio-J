@@ -30,6 +30,7 @@ mod selection;
 #[cfg(test)]
 pub(super) mod trial;
 mod video;
+pub(super) mod window;
 
 pub(super) const FAMILIES: &[&[Op]] = &[
     accessory::OPS,
@@ -51,6 +52,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     project::OPS,
     selection::OPS,
     video::OPS,
+    window::OPS,
     #[cfg(test)]
     trial::OPS,
 ];

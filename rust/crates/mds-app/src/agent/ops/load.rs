@@ -200,6 +200,9 @@ impl Step for ModelLoad {
         let broken = |e| unusable("path", &self.path.0, "モデルとして読めません", e);
         let added = draft.tx.add_model(self.path.0.clone(), data);
         let (slot, mesh) = added.map_err(broken)?;
+        if let Some(gpu) = draft.beside.gpu().filter(|_| draft.beside.live) {
+            gpu.check(mesh, "path")?;
+        }
         let missing = names_of(mesh.missing_textures());
         let missing = not_there(draft, missing);
         let missing = draft.list("missing_textures", missing);

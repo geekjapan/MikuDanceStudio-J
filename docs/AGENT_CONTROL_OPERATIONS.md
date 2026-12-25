@@ -35,7 +35,9 @@
 - 1 回の応答は 40,000 文字まで。一覧は途中で切って `next` を返す。まとめた読取りは、前の結果が残した分を使う。一覧でない部分も入りきらないときは `LIMIT` で、分けて読む。
 - 応答のパスは文字列。UTF-8 でない名前（Linux で開いた Shift_JIS のフォルダーなど）は、読めない所を `�` で示す。その文字列を引数にしても開けないので、`--project` とカレントフォルダーで渡す。
 - PMM のモデルが許可フォルダーの外にあると、場面は開かず、`PATH_DENIED` の `detail` にそのパスを返す。許可フォルダーの中にモデルがないだけなら `FILE` で、`detail` は PMM に書かれた名前になる。古い版（0001）の PMM は最初に読めないモデルで解析が止まるので、`detail` もその 1 件だけになる。
-- `read` の応答は `base` を返す。`edit` に渡すと、その時点まで読んだものとして競合を調べる。別の画面の `base` は `CONFLICT` になる。省くと、接続した時点と、その後の自分の編集までを読んだものとする。`read` をしただけでは進まないので、人の変更を読んだ後の編集には、その応答の `base` を渡す。
+- `read` の応答は `base` を返す。`edit` に渡すと、その時点まで読んだものとして競合を調べる。別の画面の `base` は `CONFLICT` になる。省くと、接続した時点、その後の自分の編集、同じ接続の `read` が返した系列までを読んだものとする。`project.get` だけでは、カメラやモデルの中身を読んだことにならない。
+- 開いている画面（`--live`）に、つないだ直後の `edit` と `export` は、`read` をするか、その画面の `base` を渡すまで `CONFLICT`。CLI の `edit --live` と `export --live` は 1 回ごとにつなぐので、`base` を省くと `BAD_ARGS`。`edit` の応答の `base` は、間に人が変えてまだ読んでいないものがあれば、その前の時点になる。
+- 開いている画面では、人の操作が先になる。人がボタンを押している間は離すのを待つ。`UI_BUSY` は、フォームか OS の画面が開いているか、画面が応答しないこと。`edit` を断ったときは何も変わっておらず、後から実行されることもない。
 - `edit` の応答は `{ok, applied, revision, base, results:[…]}`。`dry_run:true` では `applied` が false で、`results` は実行したときと同じ形になり、場面、版、番号は変わらない。`preview` を渡すと、編集の後の試写が `preview` に付き、値は `render` の応答と同じ。描けなければ、編集は成功のまま `preview:null` と、理由の `preview_error` を返す。`dry_run:true` と一緒に渡すと `BAD_ARGS`。
 - `render` の応答は `{ok, base, frames:[Frame], size:[int,int], tile:[int,int], columns:int, camera:ShotCamera, physics:live|from_start|preroll|settled|none, effects:bool, warnings:[Warning], from?:Frame, located?:[{frame, model, bone, place:inside|outside|behind, at?:[num,num]}], blocked?:[str]}` と画像 1 枚。フレームを番号の順に左上から並べ、番号を焼き込んだ JPEG（250,000 バイトまで。超える絵は縮める）で、`size` は全体、`tile` は 1 フレーム分の大きさ。引数の `size` は 1 フレームの長辺で、枚数が多ければ全体の幅が 1,536 px に収まるよう縮める。`at` は一覧の画像の中の画素で、カメラの後ろのボーンには付かない。`located` は、応答が 40,000 文字に収まる所で切る。
 - 再生中の場面は描かない。`render` は `PLAYING`、`edit` の試写は `preview_error` が `PLAYING` になる。
@@ -1628,11 +1630,11 @@ mocap.set(mirror?:bool, reset_lost_bones?:bool, show_performer?:bool)
 センサー、.oni、仮想入力、骨格の記録のどれかから追跡を始める。編集、停止中、AC-23。経路は「実行」、単独。
 
 ```
-mocap.start(source:MocapSource, model?:Model, sample_fps?:int[1..300]=30, discard_unregistered?:bool=false)
+mocap.start(source:MocapSource, model?:Model, sample_fps?:int[1..300], discard_unregistered?:bool=false)
 → MocapState
 ```
 
-注記: GUI は追跡中の model の姿勢を毎サンプル上書きし、未登録の姿勢を確認せずに捨てる。ここでは画面の姿勢は動かさないが、未登録の姿勢が残っていれば UNREGISTERED_EDITS。discard_unregistered:true で捨てて続け、model を現在フレームの系列値へ戻す。対象モデルは終了まで固定する(現行は選択中のモデルに追従)。画面なしでは録画の間だけサンプルが進むので、始めただけでは tracking は false のまま。動かせる標準名のボーンが 1 本もなければ NO_STANDARD_BONES で警告する。すでに追跡中なら RECORDING で拒否し、先に mocap.stop を呼ばせる。GUI は新しい入力を開く前に前の追跡を止めるため、失敗すると両方失う(mds-app/src/ui/mocap.rs:373)。 "device" と {oni} は Windows、dxopenni 機能、起動中の GUI、--allow-device が必要(:203)。それ以外は LIVE_ONLY か DEVICE_DENIED。画面への接続(AC-21)ができるまでは、いつも LIVE_ONLY。{oni} は表示の上限を 30 fps に下げ、終了時に戻す。パスは CP932 で 255 バイトまでで、現行は長いと切り詰める(mocap.rs の試験 fixed_oni_path)ため、ここでは BAD_ARGS。GUI はカメラモードでは .oni を断るが、ここでは model を受けるのでモードに依存しない。 "virtual" は 120 サンプル周期の見本の動き、{frames} は記録の再生で、どこでも使える(mds-kinect/src/virtual_sensor.rs)。画面からは起動引数 --virtual-kinect のときだけ見本を選べる。 sample_fps は "virtual" と {frames} の平滑化窓(sample_fps/10 個の平均で最大 30 個、10 未満は平滑化なし、mds-kinect/src/capture.rs:125、joints.rs:114)だけに使う。現行は画面更新の実測値で決まり結果が再現しない。実機と {oni} では BAD_ARGS。{frames} は、読めない形、サンプルが 0 個、±1000000 mm の外の座標を UNSUPPORTED_FILE で断る。1 回の edit に単独で置く。
+注記: GUI は追跡中の model の姿勢を毎サンプル上書きし、未登録の姿勢を確認せずに捨てる。ここでは画面の姿勢は動かさないが、未登録の姿勢が残っていれば UNREGISTERED_EDITS。discard_unregistered:true で捨てて続け、model を現在フレームの系列値へ戻す。対象モデルは終了まで固定する(現行は選択中のモデルに追従)。画面なしでは録画の間だけサンプルが進むので、始めただけでは tracking は false のまま。動かせる標準名のボーンが 1 本もなければ NO_STANDARD_BONES で警告する。すでに追跡中なら RECORDING で拒否し、先に mocap.stop を呼ばせる。GUI は新しい入力を開く前に前の追跡を止めるため、失敗すると両方失う(mds-app/src/ui/mocap.rs:373)。 "device" と {oni} は Windows、dxopenni 機能、起動中の GUI、--allow-device が必要(:203)。それ以外は LIVE_ONLY か DEVICE_DENIED。人が画面で追跡しているときも RECORDING。{oni} は表示の上限を 30 fps に下げ、終了時に戻す。パスは CP932 で 255 バイトまでで、現行は長いと切り詰める(mocap.rs の試験 fixed_oni_path)ため、ここでは BAD_ARGS。GUI はカメラモードでは .oni を断るが、ここでは model を受けるのでモードに依存しない。 "virtual" は 120 サンプル周期の見本の動き、{frames} は記録の再生で、どこでも使える(mds-kinect/src/virtual_sensor.rs)。画面からは起動引数 --virtual-kinect のときだけ見本を選べる。 sample_fps は "virtual" と {frames} の平滑化窓(sample_fps/10 個の平均で最大 30 個、10 未満は平滑化なし、mds-kinect/src/capture.rs:125、joints.rs:114)だけに使い、省くと 30。現行は画面更新の実測値で決まり結果が再現しない。実機と {oni} では BAD_ARGS。{frames} は、読めない形、サンプルが 0 個、±1000000 mm の外の座標を UNSUPPORTED_FILE で断る。1 回の edit に単独で置く。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1663,7 +1665,7 @@ mocap.stop(discard?:bool=false)
 → {stopped:bool, registered?:MocapResult, discarded_samples?:int}
 ```
 
-注記: 録画中なら、今のサンプルで終えて、登録が済んでから返す。録画がこの呼出しより先に終わっていれば、キーは登録済みで(仕事の後の最初の呼出しなので)、stopped:false。結果は job、取り消しは history.undo。現行の追跡停止(menu:291)は録画中に押すと録画分を失い、録画停止(menu:292)は登録して追跡も終える。discard:true が前者、省略が後者。録画していなければ追跡だけを終える。追跡していなければ stopped:false。GUI は終了時に model を現在フレームへ戻し、表示の上限を復元し、物理を初期化する(mds-app/src/ui/mocap.rs の stop_session)。画面なしでは、どれも変えていないので何もしない。
+注記: 録画中なら、今のサンプルで終えて、登録が済んでから返す。録画がこの呼出しより先に終わっていれば、キーは登録済みで(仕事の後の最初の呼出しなので)、stopped:false。結果は job、取り消しは history.undo。現行の追跡停止(menu:291)は録画中に押すと録画分を失い、録画停止(menu:292)は登録して追跡も終える。discard:true が前者、省略が後者。録画していなければ追跡だけを終える。追跡していなければ stopped:false。GUI は終了時に model を現在フレームへ戻し、表示の上限を復元し、物理を初期化する(mds-app/src/ui/mocap.rs の stop_session)。エージェントが始めた追跡では、{oni} の表示の上限のほかは変えていないので、上限だけを戻す。人が画面で始めた追跡も終える。人が録画している間は RECORDING で、discard:true でも止められない。
 
 | GUI の行 | 引数 |
 |---|---|

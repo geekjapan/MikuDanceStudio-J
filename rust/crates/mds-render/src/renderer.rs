@@ -980,6 +980,23 @@ impl Renderer {
             .collect()
     }
 
+    /// The bytes of the largest buffer and the side of the largest texture that `mesh` takes.
+    pub fn needs(mesh: &Mesh) -> (u64, u32) {
+        let vertices = mesh.vertex_count() as u64 * BODY_STRIDE.max(EDGE_STRIDE);
+        let pictures = mesh.materials.iter().flat_map(|m| {
+            let t = &m.textures;
+            let sphere = t.sphere.as_ref().map(|(image, _)| image);
+            [t.texture.as_ref(), sphere, t.toon.as_ref()]
+        });
+        let sides = pictures
+            .flatten()
+            .map(|image| image.width.max(image.height));
+        (
+            vertices.max(mesh.indices.len() as u64 * 4),
+            sides.max().unwrap_or(0),
+        )
+    }
+
     /// 読み込んだメッシュを最初の描画と同じバッファで準備する。
     /// 途中で失敗した場合は、それまでのシーンのバッファを保持する。
     pub fn prepare_models<'a>(

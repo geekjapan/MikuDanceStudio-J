@@ -1,7 +1,7 @@
 //! `mds-app --agent …`: one call or a list of them on the command line, or a session for a
 //! client that speaks MCP or the API.
 
-use super::{ops, values, Grants, Session, EXAMPLES};
+use super::{ops, values, visit, Allowed, Grants, Session, EXAMPLES};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use mds_agent::error::{At, Code, Errors, OpError};
 use mds_agent::rpc::{self, Request, Verb};
@@ -18,11 +18,17 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "使い方:
   mds-app --agent read|render|export|help [--project <pmm>] [--args <JSON>]
   mds-app --agent run <steps.json|-> [--project <pmm>]   編集はこれで行い、最後の手順の project.save で保存する
-  mds-app --agent mcp|api [--project <pmm>]
+  mds-app --agent mcp|api [--project <pmm>|--live [<pid>]]
+  mds-app --agent-listen [<pmm>]   接続を許可した編集画面を開く
+  mds-app --agent sessions   接続できる編集画面の一覧
+  mds-app --agent read|edit|render|export|job --live [<pid>] [--args <JSON>]   開いている画面に 1 回だけ頼む
 --read-root <dir>: 読取りを許可するフォルダー。繰り返せる。省略はカレントフォルダー
 --write-root <dir>: 書込みを許可するフォルダー。繰り返せる。省略はカレントフォルダー
+  --live では、画面の許可を狭めるだけ。省略は画面の許可のまま
 --out <dir>: render、export、run の画像を、このフォルダーの新しいファイルに書く。省略は JSON の中の base64
 --allow-overwrite: このセッションが作っていないファイルの置換えを許可する。前の内容は .bak に残る
+--allow-discard: 画面で、保存していない変更を捨てるのを許可する。--agent-listen だけ
+--allow-device: 画面で、動きのセンサーを使うのを許可する。--agent-listen だけ
 手順の形: {\"steps\":[{\"edit\":{…}},{\"export\":{…}},…]}";
 
 /// The verbs of the steps of `run`.
@@ -30,6 +36,15 @@ const STEPS: [Verb; 4] = [Verb::Read, Verb::Edit, Verb::Render, Verb::Export];
 
 /// The verbs that one call on a scene can be of. An edit would be gone with its scene.
 const ALONE: [Verb; 4] = [Verb::Read, Verb::Render, Verb::Export, Verb::Help];
+
+/// The verbs that one call on a window can be of. It says itself what it read before.
+const ONCE: [Verb; 5] = [
+    Verb::Read,
+    Verb::Edit,
+    Verb::Render,
+    Verb::Export,
+    Verb::Job,
+];
 
 /// How long the session may go on with a cancelled call. An export stops after the picture that it
 /// is at, and the slowest that is known to end is the first one with ray-mmd: 130 s on one core. To
@@ -44,16 +59,20 @@ const LEFT: Duration = Duration::from_millis(200);
 const CHILD: &str = "--child-of-mcp";
 
 #[derive(Default)]
-struct Options {
-    project: Option<PathBuf>,
-    read_roots: Vec<PathBuf>,
-    write_roots: Vec<PathBuf>,
-    allow_overwrite: bool,
-    args: Option<String>,
-    child: bool,
-    out: Option<PathBuf>,
+pub(super) struct Options {
+    pub project: Option<PathBuf>,
+    pub read_roots: Vec<PathBuf>,
+    pub write_roots: Vec<PathBuf>,
+    pub allow_overwrite: bool,
+    pub allow_discard: bool,
+    pub allow_device: bool,
+    /// To work on a window, of this process if it says one.
+    pub live: Option<Option<u32>>,
+    pub args: Option<String>,
+    pub child: bool,
+    pub out: Option<PathBuf>,
     /// What is no flag.
-    file: Option<OsString>,
+    pub file: Option<OsString>,
 }
 
 /// Runs what follows `--agent`.
@@ -68,17 +87,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let started = options(mode, rest).and_then(|mut options| {
-        let within = |flag: &str, roots: &mut Vec<PathBuf>| {
-            if roots.is_empty() {
-                roots.push(".".into());
-            }
-            Access::within(roots).map_err(|e| format!("{flag}: {e}"))
-        };
-        let grants = Grants {
-            read: within("--read-root", &mut options.read_roots)?,
-            write: within("--write-root", &mut options.write_roots)?,
-            overwrite: options.allow_overwrite,
-        };
+        let grants = grants(&mut options)?;
         Ok((options, grants))
     });
     let (options, grants) = match started {
@@ -96,18 +105,26 @@ pub fn main(args: &[OsString]) -> ExitCode {
         }
     };
     let project = options.project.as_deref();
+    let live = options.live.is_some();
     match mode {
+        "sessions" => print(&visit::sessions()),
         "mcp" => {
             serve(&options);
             ExitCode::SUCCESS
         }
-        "api" => match api(project, grants, options.child) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("mds-app: {e}");
-                ExitCode::FAILURE
+        "api" => {
+            let done = match live {
+                true => visit::bridge(&options),
+                false => api(project, grants, options.child),
+            };
+            match done {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("mds-app: {e}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         "run" => run(
             options.file.as_deref().unwrap_or(OsStr::new("-")),
             project,
@@ -120,39 +137,86 @@ pub fn main(args: &[OsString]) -> ExitCode {
                 Err(answer) => return print(&answer),
             };
             let verb = Verb::of(verb).unwrap_or(Verb::Help);
-            let mut session = Session::open(project, grants);
-            let answer = session.call(verb, &params);
-            let answer = session.finish(answer);
+            let answer = match live {
+                true => visit::once(&options, verb, &params).unwrap_or_else(|e| failed(*e)),
+                false => {
+                    let mut session = Session::open(project, grants);
+                    let answer = session.call(verb, &params);
+                    session.finish(answer)
+                }
+            };
             print(&put(answer, verb, options.out.as_deref()))
         }
     }
 }
 
+/// What follows `--agent-listen`: the project to open, and what the agents may do in the window.
+pub fn listening(args: &[OsString]) -> Result<(Option<PathBuf>, Allowed), String> {
+    let mut options = options(LISTEN, args).map_err(|e| format!("{e}\n{USAGE}"))?;
+    let allowed = Allowed {
+        grants: grants(&mut options)?,
+        discard: options.allow_discard,
+        device: options.allow_device,
+    };
+    // Agents are told it, and they have another current folder.
+    let file = options.file.map(std::path::absolute).transpose();
+    Ok((file.map_err(|e| e.to_string())?, allowed))
+}
+
+fn grants(options: &mut Options) -> Result<Grants, String> {
+    let live = options.live.is_some();
+    let within = |flag: &str, roots: &mut Vec<PathBuf>| {
+        if roots.is_empty() && !live {
+            roots.push(".".into());
+        }
+        Access::within(roots).map_err(|e| format!("{flag}: {e}"))
+    };
+    Ok(Grants {
+        read: within("--read-root", &mut options.read_roots)?,
+        write: within("--write-root", &mut options.write_roots)?,
+        overwrite: options.allow_overwrite,
+    })
+}
+
+/// The mode of [`options`] for a window.
+const LISTEN: &str = "--agent-listen";
+
 fn options(mode: &str, args: &[OsString]) -> Result<Options, String> {
-    let one = ALONE.iter().any(|verb| verb.name() == mode);
-    if !one && !["run", "mcp", "api"].contains(&mode) {
+    let of = |verbs: &[Verb]| verbs.iter().any(|verb| verb.name() == mode);
+    let (one, once) = (of(&ALONE), of(&ONCE));
+    let listens = mode == LISTEN;
+    if !(one || once || listens || ["run", "mcp", "api", "sessions"].contains(&mode)) {
         return Err(format!("--agent {mode} はありません"));
     }
     let mut options = Options::default();
-    let mut args = args.iter();
+    let mut args = args.iter().peekable();
     while let Some(given) = args.next() {
         let arg = &*given.to_string_lossy();
+        if arg == "--live" && (once || ["mcp", "api"].contains(&mode)) {
+            let pid = args.peek().and_then(|next| next.to_str()?.parse().ok());
+            options.live = Some(pid);
+            args.next_if(|_| pid.is_some());
+            continue;
+        }
         let mut value = || args.next().ok_or(format!("{arg} の値がありません"));
         match arg {
-            "--project" => {
+            _ if mode == "sessions" => return Err(format!("{arg} は使えません")),
+            "--project" if !listens => {
                 let path = std::path::absolute(value()?).map_err(|e| format!("{arg}: {e}"))?;
                 options.project = Some(path);
             }
             "--read-root" => options.read_roots.push(value()?.into()),
             "--write-root" => options.write_roots.push(value()?.into()),
             "--allow-overwrite" => options.allow_overwrite = true,
-            "--args" if one => {
+            "--allow-discard" if listens => options.allow_discard = true,
+            "--allow-device" if listens => options.allow_device = true,
+            "--args" if one || once => {
                 let text = value()?
                     .to_str()
                     .ok_or(format!("{arg} が UTF-8 ではありません"))?;
                 options.args = Some(text.into());
             }
-            "--out" if mode == "run" || one => {
+            "--out" if mode == "run" || one || once => {
                 let dir = std::path::absolute(value()?).map_err(|e| format!("{arg}: {e}"))?;
                 if !dir.is_dir() {
                     return Err(format!(
@@ -163,9 +227,9 @@ fn options(mode: &str, args: &[OsString]) -> Result<Options, String> {
                 options.out = Some(dir);
             }
             CHILD if mode == "api" => options.child = true,
-            file if mode == "run"
+            file if (mode == "run" || listens)
                 && options.file.is_none()
-                && (file == "-" || !file.starts_with('-')) =>
+                && (file == "-" && !listens || !file.starts_with('-')) =>
             {
                 options.file = Some(given.clone());
             }
@@ -174,6 +238,15 @@ fn options(mode: &str, args: &[OsString]) -> Result<Options, String> {
     }
     if mode == "run" && options.file.is_none() {
         return Err("手順のファイルがありません".into());
+    }
+    if options.live.is_some() && (options.project.is_some() || options.allow_overwrite) {
+        let message = "--live と一緒に使えるのは --read-root と --write-root だけです。作品とほかの許可は、画面を開くときに決まります";
+        return Err(message.into());
+    }
+    if once && !one && options.live.is_none() {
+        let message =
+            "は開いている画面でだけ使えます。--live を付けるか、画面なしの編集なら run を使います";
+        return Err(format!("--agent {mode} {message}"));
     }
     Ok(options)
 }
@@ -187,7 +260,7 @@ fn parse(text: &str) -> Result<Value, Value> {
     })
 }
 
-fn failed(e: OpError) -> Value {
+pub(super) fn failed(e: OpError) -> Value {
     failed_at(&At::Root, e)
 }
 
@@ -345,6 +418,10 @@ fn serve(options: &Options) {
         let program = child::this_program().unwrap_or_else(|_| "mds-app".into());
         let mut command = Command::new(program);
         command.args(["--agent", "api", CHILD]);
+        if let Some(pid) = options.live {
+            command.arg("--live");
+            command.args(pid.map(|pid| pid.to_string()));
+        }
         // After a crash the file may be what broke it, and the client was told that the scene
         // is gone.
         if let Some(project) = options.project.as_ref().filter(|_| !again) {
@@ -364,5 +441,6 @@ fn serve(options: &Options) {
         command
     };
     let (ops, examples) = (&ops[..], EXAMPLES);
-    mcp::serve(mcp::Catalog { ops, examples }, STUCK, session);
+    let live = options.live.is_some();
+    mcp::serve(mcp::Catalog { ops, examples }, STUCK, live, session);
 }

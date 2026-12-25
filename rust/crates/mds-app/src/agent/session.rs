@@ -24,28 +24,98 @@ use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-/// A scene without a window.
+/// A scene without a window, or the side of a window that its guests ask. The window lends its
+/// editor for each call, with [`Session::lend`].
 pub struct Session {
     /// Why there is none: it could not be made, or the session has ended.
     scene: Result<Scene, Fail>,
     gpu: OnceCell<Option<Gpu>>,
     studio: Studio,
     jobs: Jobs,
+    /// `app.quit` was asked of a window, which was at this [`Editor::clock`].
+    closing: Option<u64>,
 }
 
 /// How long a call waits for a job that it stopped. The first frame with a large effect takes
 /// longer; then the job stops after it.
 const STOPS: Duration = Duration::from_secs(25);
 
-struct Scene {
-    editor: Editor,
-    egui: egui::Context,
+/// One who calls: what it may do, and what it knows of the scene.
+pub(super) struct Caller {
     access: Access,
     writing: Writing,
     conn: Conn,
+    /// It shares the scene with a person.
+    visitor: Option<Visitor>,
+}
+
+pub struct Visitor {
+    /// It may drop what the person did not save.
+    pub discard: bool,
+    /// It may open the sensor.
+    pub device: bool,
+    /// Which project it has looked at, by [`Editor::project_since`]. It edits no other: its orders
+    /// may be for the one of another window, or for the one before.
+    pub knows: Option<u64>,
+}
+
+/// A call that waits for what runs beside it.
+pub(super) enum Wait {
+    Render {
+        base: String,
+        picture: Receiver<Result<Picture, Fail>>,
+    },
+    /// The edit is done, with this answer.
+    Preview {
+        answer: Value,
+        picture: Receiver<render::Pictured>,
+    },
+    Job {
+        job: Arc<Job>,
+        until: Instant,
+        /// It told the job to stop.
+        stops: bool,
+    },
+    /// Its job is the export itself, which is mostly soon done.
+    Export {
+        job: Arc<Job>,
+        answer: Value,
+        until: Instant,
+    },
+}
+
+/// What came of a call so far.
+pub(super) enum Begun {
+    /// `None` when it was cancelled in time.
+    Done(Option<Value>),
+    Waits(Wait),
+}
+
+impl Begun {
+    /// What is there of the answer already, if it did something.
+    pub(super) fn answer(&self) -> Option<&Value> {
+        match self {
+            Begun::Done(answer) => answer.as_ref(),
+            Begun::Waits(Wait::Preview { answer, .. } | Wait::Export { answer, .. }) => {
+                Some(answer)
+            }
+            Begun::Waits(_) => None,
+        }
+    }
+}
+
+/// How long an export with a job of one picture waits for it.
+const SOON: Duration = Duration::from_secs(20);
+
+struct Scene {
+    editor: Editor,
+    egui: egui::Context,
+    by: Caller,
     /// [`Stage::late`].
     late: f64,
     /// Tells it from the scenes of other sessions.
@@ -53,6 +123,8 @@ struct Scene {
     opened: Opened,
     /// [`Editor::clock`] when only the file of [`Opened::source`] was in it.
     untouched: u64,
+    /// [`Editor::project_since`] of the project that [`Opened::source`] is of.
+    project: u64,
     /// What came from which file, each from its revision on.
     sources: Vec<(u64, Source)>,
     /// Why the project it was started with did not open. Until another one does, that is the
@@ -101,7 +173,102 @@ impl Session {
             gpu: OnceCell::new(),
             studio: Studio::default(),
             jobs: Jobs::default(),
+            closing: None,
         }
+    }
+
+    /// The session of the window of `editor` and `egui`, whose device is `gpu`.
+    /// `overwrite`: [`Grants::overwrite`] of all who call.
+    pub(super) fn of_window(
+        editor: &mut Editor,
+        egui: &egui::Context,
+        gpu: Gpu,
+        overwrite: bool,
+    ) -> Session {
+        // Nobody calls yet, so nobody may do anything.
+        let nothing = || Access::within(std::iter::empty::<PathBuf>()).unwrap_or_default();
+        let grants = Grants {
+            read: nothing(),
+            write: nothing(),
+            overwrite,
+        };
+        let mut scene = Scene::new(Editor::empty(), Source::default(), grants);
+        scene.egui = egui.clone();
+        scene.project = editor.project_since();
+        scene.untouched = u64::MAX;
+        scene.sources = vec![(editor.revision(), Source::default())];
+        let session = Session::with(Ok(scene));
+        _ = session.gpu.set(Some(gpu));
+        session
+    }
+
+    /// Someone from outside, who reads and writes in these folders. One may replace the files of
+    /// another: the program that is called again and again is another one each time.
+    pub(super) fn guest(
+        &self,
+        read: Access,
+        write: Access,
+        conn: Conn,
+        visitor: Visitor,
+    ) -> Result<Caller, Fail> {
+        let scene = self.scene.as_ref().map_err(Clone::clone)?;
+        Ok(Caller {
+            access: read,
+            writing: scene.by.writing.within(write),
+            conn,
+            visitor: Some(visitor),
+        })
+    }
+
+    /// Runs `f` on `editor` for `caller`.
+    pub(super) fn lend<R>(
+        &mut self,
+        editor: &mut Editor,
+        caller: &mut Caller,
+        f: impl FnOnce(&mut Session) -> R,
+    ) -> R {
+        let mut swap = |session: &mut Session| {
+            if let Ok(scene) = &mut session.scene {
+                std::mem::swap(&mut scene.editor, editor);
+                std::mem::swap(&mut scene.by, caller);
+            }
+        };
+        swap(self);
+        let r = f(self);
+        swap(self);
+        r
+    }
+
+    pub(super) fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
+    /// [`Session::land`] in the `editor` of the window, whoever calls next.
+    pub(super) fn land_in(&mut self, editor: &mut Editor) {
+        if self.jobs.running().is_none() || busy(editor).is_some() {
+            return;
+        }
+        let mut swap = |session: &mut Session| {
+            if let Ok(scene) = &mut session.scene {
+                std::mem::swap(&mut scene.editor, editor);
+            }
+        };
+        swap(self);
+        self.land();
+        swap(self);
+    }
+
+    /// Nobody is there any more to ask for the job.
+    pub(super) fn give_up(&mut self) {
+        if let Some(job) = self.jobs.last() {
+            job.stop(Stop::Discard);
+        }
+    }
+
+    /// The [`Editor::clock`] that the window may close at without a question, once for each
+    /// `app.quit`.
+    pub(super) fn take_closing(&mut self) -> Option<u64> {
+        self.closing.take()
     }
 
     /// The editor, and the context that holds the display switches of a window.
@@ -131,23 +298,87 @@ impl Session {
         params: &Value,
         cancelled: &Cancelled,
     ) -> Option<Value> {
+        match self.begin(verb, params, cancelled) {
+            Begun::Done(answer) => answer,
+            Begun::Waits(wait) => Some(self.wait(wait, cancelled)),
+        }
+    }
+
+    /// [`Session::call_until`] up to where it waits.
+    pub(super) fn begin(&mut self, verb: Verb, params: &Value, cancelled: &Cancelled) -> Begun {
         self.land();
-        let answer = guarded(|| match verb {
-            Verb::Read => self.read(params).map(Some),
-            Verb::Edit => self.edit(params).map(Some),
-            Verb::Render => self.render(params).map(Some),
+        let done = |answer| Begun::Done(Some(answer));
+        let begun = guarded(|| match verb {
+            Verb::Read => self.read(params).map(done),
+            Verb::Edit => self.edit(params),
+            Verb::Render => self.render(params),
             Verb::Export => self.export(params, cancelled),
-            Verb::Help => help(params, ROOM).map(Some),
-            Verb::Job => self.job(params, cancelled).map(Some),
+            Verb::Help => help(params, ROOM).map(done),
+            Verb::Job => self.job(params),
+        });
+        let begun = begun.unwrap_or_else(|e| Err(only(e)));
+        begun.unwrap_or_else(|errors| done(errors.to_json()))
+    }
+
+    /// The answer to a call that waits.
+    fn wait(&mut self, wait: Wait, cancelled: &Cancelled) -> Value {
+        let answer = guarded(|| match wait {
+            Wait::Render { base, picture } => {
+                self.rendered(base, picture.recv().unwrap_or_else(|_| Err(render::gone())))
+            }
+            Wait::Preview { answer, picture } => Ok(previewed(
+                answer,
+                picture.recv().unwrap_or_else(|_| Err(render::gone())),
+            )),
+            Wait::Job { job, until, stops } => {
+                let left = until.saturating_duration_since(Instant::now());
+                job.wait(Some(left), || enough(stops, cancelled));
+                Ok(self.job_told(&job))
+            }
+            Wait::Export { job, answer, .. } => Ok(self.finished(&job, answer)),
         });
         let answer = answer.unwrap_or_else(|e| Err(only(e)));
-        answer.unwrap_or_else(|errors| Some(errors.to_json()))
+        answer.unwrap_or_else(|errors| errors.to_json())
+    }
+
+    /// The answer to a call that waits, if it is there. Nothing here takes long.
+    pub(super) fn poll(&mut self, wait: Wait, cancelled: &Cancelled) -> Result<Value, Wait> {
+        let answer = guarded(|| match wait {
+            Wait::Render { base, picture } => match picture.try_recv() {
+                Err(TryRecvError::Empty) => Err(Wait::Render { base, picture }),
+                drawn => Ok(self.rendered(base, drawn.unwrap_or_else(|_| Err(render::gone())))),
+            },
+            Wait::Preview { answer, picture } => match picture.try_recv() {
+                Err(TryRecvError::Empty) => Err(Wait::Preview { answer, picture }),
+                drawn => {
+                    let drawn = drawn.unwrap_or_else(|_| Err(render::gone()));
+                    Ok(Ok(previewed(answer, drawn)))
+                }
+            },
+            Wait::Job { job, until, stops }
+                if job.is_running() && Instant::now() < until && !enough(stops, cancelled) =>
+            {
+                Err(Wait::Job { job, until, stops })
+            }
+            Wait::Job { job, .. } => Ok(Ok(self.job_told(&job))),
+            Wait::Export { job, answer, until } if job.is_running() => {
+                match Instant::now() < until {
+                    true => Err(Wait::Export { job, answer, until }),
+                    false => Ok(Ok(answer)),
+                }
+            }
+            Wait::Export { job, answer, .. } => Ok(Ok(self.finished(&job, answer))),
+        });
+        let answer = answer.unwrap_or_else(|e| Ok(Err(only(e))))?;
+        Ok(answer.unwrap_or_else(|errors| errors.to_json()))
     }
 
     /// Brings what an ended job left to do into the scene.
-    fn land(&mut self) {
+    pub(super) fn land(&mut self) {
         if let (Some(job), Ok(scene)) = (self.jobs.last(), &mut self.scene) {
-            if job.land(&mut scene.editor, &mut scene.conn) {
+            // The person goes on first.
+            let now = scene.by.visitor.is_none() || busy(&scene.editor).is_none();
+            if now && job.land(&mut scene.editor) {
                 // The result is out; a pose that cannot be shown shows in the next edit.
                 let _ = scene.show();
                 scene.look();
@@ -174,13 +405,14 @@ impl Session {
             &scene.editor,
             &scene.egui,
             &scene.opened,
-            &scene.access,
+            &scene.by.access,
             &self.gpu,
-            self.jobs.last(),
+            self.jobs.last().map(Arc::as_ref),
+            scene.by.visitor.is_some(),
         );
         let mut results = Vec::new();
         let mut errors = Errors::default();
-        scene.access.enter(|| {
+        scene.by.access.enter(|| {
             for (i, (step, prepared)) in steps.iter().zip(prepared).enumerate() {
                 let Prepared::Read(read) = prepared else {
                     unreachable!("`prepare` checked the verb");
@@ -191,13 +423,16 @@ impl Session {
                 }
             }
         });
+        let seen = view.seen();
         if errors.total() > 0 {
             return Err(errors);
         }
+        scene.knows_project();
+        scene.editor.saw(&mut scene.by.conn, &seen);
         Ok(json!({ "ok": true, "base": scene.opened.base, "results": results }))
     }
 
-    fn edit(&mut self, params: &Value) -> Result<Value, Errors> {
+    fn edit(&mut self, params: &Value) -> Result<Begun, Errors> {
         let mut errors = Errors::default();
         let edit = args::read::<spec::Edit>("edit", params, &At::Root, &mut errors);
         if (edit.as_ref()).is_some_and(|edit| edit.dry_run && edit.preview.is_some()) {
@@ -237,17 +472,22 @@ impl Session {
             idle(&self.jobs)?;
         }
         scene.is_ready(Verb::Edit, &edit.ops)?;
-        let access = scene.access.clone();
+        scene.is_known(edit.base.as_deref())?;
+        let access = scene.by.access.clone();
         let done = access.enter(|| scene.edit(&edit, prepared, &self.gpu, &mut self.jobs));
         access.take_refused();
-        let (closing, results) = done?;
+        let (closing, base, results) = done?;
+        if !edit.dry_run {
+            scene.knows_project();
+        }
         let mut answer = json!({
             "ok": true,
             "applied": !edit.dry_run,
             "revision": scene.opened.revision,
-            "base": scene.opened.base,
+            "base": base,
             "results": results,
         });
+        let mut begun = None;
         if let Some(preview) = &edit.preview {
             let drawn = match closing {
                 true => Err(fail(
@@ -263,26 +503,26 @@ impl Session {
                 }
             };
             match drawn {
-                Ok((preview, images)) => {
-                    answer["preview"] = preview;
-                    answer["images"] = images;
-                }
-                Err(mut e) => {
-                    // The edit is done and stays.
-                    e.at = ["preview", &e.at].join(".").trim_end_matches('.').into();
-                    answer["preview"] = Value::Null;
-                    answer["preview_error"] = e.to_json();
-                }
+                Ok(picture) => begun = Some(picture),
+                Err(e) => answer = previewed(answer, Err(e)),
             }
         }
         if closing {
-            let message = "app.quit で終えたセッションです。新しく始めます";
-            self.scene = Err(fail(Code::SessionLost, "", message));
+            match scene.by.visitor {
+                Some(_) => self.closing = Some(scene.editor.clock()),
+                None => {
+                    let message = "app.quit で終えたセッションです。新しく始めます";
+                    self.scene = Err(fail(Code::SessionLost, "", message));
+                }
+            }
         }
-        Ok(answer)
+        Ok(match begun {
+            Some(picture) => Begun::Waits(Wait::Preview { answer, picture }),
+            None => Begun::Done(Some(answer)),
+        })
     }
 
-    fn render(&mut self, params: &Value) -> Result<Value, Errors> {
+    fn render(&mut self, params: &Value) -> Result<Begun, Errors> {
         let mut errors = Errors::default();
         let render = args::read::<spec::Render>("render", params, &At::Root, &mut errors);
         let Some(render) = render else {
@@ -299,6 +539,12 @@ impl Session {
             render::picture(&self.studio, &scene.editor, source, handles, &render, ROOM)
         });
         let base = scene.opened.base.clone();
+        let picture = picture.map_err(only)?;
+        Ok(Begun::Waits(Wait::Render { base, picture }))
+    }
+
+    /// The answer to a `render` of the scene at `base`.
+    fn rendered(&mut self, base: String, picture: Result<Picture, Fail>) -> Result<Value, Errors> {
         let whole = move |(mut answer, images): (Value, Value)| {
             answer["base"] = base.into();
             answer["images"] = images;
@@ -307,13 +553,16 @@ impl Session {
         let mut answer = match picture.map_err(only)? {
             Picture::Drawn(drawn) => whole(drawn),
             Picture::Later(total, draw) => {
+                // Someone else may have begun one meanwhile.
+                idle(&self.jobs)?;
+                let scene = self.scene.as_ref().map_err(|e| only(e.clone()))?;
                 let work = move |progress: &Progress| match draw(progress) {
                     Ok(drawn) => End::Done(whole(drawn)),
                     Err(Halt::Stopped) => End::Cancelled(None),
                     Err(Halt::Failed(e)) => End::Failed(e),
                 };
                 let id = self.jobs.next();
-                let job = scene.access.enter(|| Job::start(id, total, false, work));
+                let job = scene.by.access.enter(|| Job::start(id, total, false, work));
                 let job = job.map_err(|e| {
                     let mut fault = fail(Code::Internal, "", "仕事を始められません");
                     fault.detail = Some(e.to_string());
@@ -328,7 +577,7 @@ impl Session {
         Ok(answer)
     }
 
-    fn job(&mut self, params: &Value, caller: &Cancelled) -> Result<Value, Errors> {
+    fn job(&mut self, params: &Value) -> Result<Begun, Errors> {
         let mut errors = Errors::default();
         let asked = args::read::<spec::Job>("job", params, &At::Root, &mut errors);
         let Some(asked) = asked else {
@@ -347,7 +596,9 @@ impl Session {
                 })?
             }
             (Some(last), None) => last,
-            (None, None) => return Ok(json!({ "ok": true, "job": null })),
+            (None, None) => {
+                return Ok(Begun::Done(Some(json!({ "ok": true, "job": null }))));
+            }
         };
         let mut wait = Duration::from_secs(asked.wait_s as u64);
         let stops = asked.cancel && job.is_running();
@@ -362,22 +613,27 @@ impl Session {
             });
             wait = STOPS;
         }
-        // The requests behind one that stops the job need it stopped.
-        job.wait(Some(wait), || match stops {
-            true => caller.is_over(),
-            false => caller.hurries(),
-        });
+        let until = Instant::now() + wait;
+        let job = job.clone();
+        Ok(Begun::Waits(Wait::Job { job, until, stops }))
+    }
+
+    fn job_told(&mut self, job: &Job) -> Value {
         self.land();
-        let mut answer = self.jobs.last().expect("it was just there").report();
+        let mut answer = job.report();
         answer["ok"] = true.into();
-        Ok(answer)
+        answer
     }
 
     /// `answer` of this session, once the job that it began has ended: with what came of that.
-    pub fn finish(&mut self, mut answer: Value) -> Value {
-        let Some(job) = self.jobs.last() else {
-            return answer;
-        };
+    pub fn finish(&mut self, answer: Value) -> Value {
+        match self.jobs.last().cloned() {
+            Some(job) => self.finished(&job, answer),
+            None => answer,
+        }
+    }
+
+    fn finished(&mut self, job: &Job, mut answer: Value) -> Value {
         let began = |v: &Value| v["state"] == "running" && v["job"] == job.id.as_str();
         let results = answer["results"].as_array();
         let place = results.and_then(|results| results.iter().position(began));
@@ -386,7 +642,6 @@ impl Session {
         }
         job.wait(None, || false);
         self.land();
-        let job = self.jobs.last().expect("it was just there");
         if let (Ok(scene), Some(_)) = (&self.scene, answer.get("revision")) {
             answer["revision"] = scene.opened.revision.into();
             answer["base"] = scene.opened.base.as_str().into();
@@ -437,17 +692,16 @@ impl Session {
         };
         job.wait(None, || false);
         self.land();
-        match self.jobs.last().and_then(Job::outcome) {
+        match self.jobs.last().and_then(|job| job.outcome()) {
             Some(Err(e)) => Err(e),
             _ => Ok(()),
         }
     }
 
-    /// `None` when it was cancelled in time.
-    fn export(&mut self, params: &Value, cancelled: &Cancelled) -> Result<Option<Value>, Errors> {
+    fn export(&mut self, params: &Value, cancelled: &Cancelled) -> Result<Begun, Errors> {
         let mut errors = Errors::default();
         let export = args::read::<spec::Export>("export", params, &At::Root, &mut errors);
-        let steps = export.map(|export| export.ops).unwrap_or_default();
+        let (steps, base) = export.map_or((Vec::new(), None), |export| (export.ops, export.base));
         let prepared = prepare(Verb::Export, &steps, errors)?;
         let scene = self.scene.as_mut().map_err(|e| only(e.clone()))?;
         if let Some(fault) = &scene.fault {
@@ -456,12 +710,27 @@ impl Session {
         idle(&self.jobs)?;
         scene.is_ready(Verb::Export, &steps)?;
         scene.look();
-        let access = scene.access.clone();
+        if let Some(base) = &base {
+            scene.time_of(base).map_err(only)?;
+        }
+        scene.is_known(base.as_deref())?;
+        let access = scene.by.access.clone();
         let (gpu, studio, jobs) = (&self.gpu, &self.studio, &mut self.jobs);
         let export = || scene.export(&steps, prepared, gpu, studio, jobs, cancelled);
         let done = access.enter(export);
         access.take_refused();
-        done
+        let done = done?;
+        // A picture is there soon, and its caller would only ask for it.
+        let pictures = steps.iter().all(|step| step.op == "image.save");
+        let began = self.jobs.running().filter(|_| pictures);
+        Ok(match (done, began) {
+            (Some(answer), Some(job)) => Begun::Waits(Wait::Export {
+                job: job.clone(),
+                answer,
+                until: Instant::now() + SOON,
+            }),
+            (done, _) => Begun::Done(done),
+        })
     }
 }
 
@@ -471,11 +740,15 @@ impl Scene {
         let from = editor.revision();
         let mut scene = Scene {
             untouched: editor.clock(),
+            project: editor.project_since(),
             editor,
             egui: egui::Context::default(),
-            access: grants.read,
-            writing: Writing::new(grants.write, grants.overwrite),
-            conn,
+            by: Caller {
+                access: grants.read,
+                writing: Writing::new(grants.write, grants.overwrite),
+                conn,
+                visitor: None,
+            },
             late: 0.0,
             nonce: RandomState::new().hash_one(()),
             opened: Opened {
@@ -495,14 +768,50 @@ impl Scene {
     /// Brings what the callers are told up to what the editor holds now.
     fn look(&mut self) {
         let clock = self.editor.clock();
+        if self.editor.project_since() != self.project {
+            // The person opened it.
+            self.came_from(Source::default());
+        }
+        self.opened.base = self.base(clock);
         let opened = &mut self.opened;
         opened.handles.sync(&self.editor.doc);
         opened.revision = self.editor.revision();
-        opened.base = format!("{:016x}.{clock}", self.nonce);
         opened.stamp = match clock == self.untouched {
             true => opened.source.stamp,
             false => hash((self.nonce, clock)),
         };
+    }
+
+    fn base(&self, clock: u64) -> String {
+        format!("{:016x}.{clock}", self.nonce)
+    }
+
+    /// The project that is here now came from `source`.
+    fn came_from(&mut self, source: Source) {
+        self.project = self.editor.project_since();
+        self.sources.push((self.editor.revision(), source.clone()));
+        self.opened.source = source;
+    }
+
+    /// The caller has looked at the project that is here.
+    fn knows_project(&mut self) {
+        if let Some(visitor) = &mut self.by.visitor {
+            visitor.knows = Some(self.editor.project_since());
+        }
+    }
+
+    /// Refuses a visitor who has not looked at this project, unless `base` shows that it has.
+    fn is_known(&mut self, base: Option<&str>) -> Result<(), Errors> {
+        let time = base.and_then(|base| self.time_of(base).ok());
+        let since = self.editor.project_since();
+        let known = time.is_some_and(|time| time >= since);
+        match &self.by.visitor {
+            Some(visitor) if !known && visitor.knows != Some(since) => {
+                let message = "この画面の今のプロジェクトを、まだ読んでいません。read で確かめてから、もう一度頼みます";
+                Err(only(fail(Code::Conflict, "", message)))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Refuses the operations that do not run while the scene plays.
@@ -537,20 +846,20 @@ impl Scene {
         })
     }
 
-    /// Whether the session ends, and the results.
+    /// Whether the session ends, the time to go by next, and the results.
     fn edit(
         &mut self,
         edit: &spec::Edit,
         prepared: Vec<Prepared>,
         gpu: &OnceCell<Option<Gpu>>,
         jobs: &mut Jobs,
-    ) -> Result<(bool, Vec<Value>), Errors> {
+    ) -> Result<(bool, String, Vec<Value>), Errors> {
         let base = edit.base.as_deref().map(|base| self.time_of(base));
         let base = base.transpose().map_err(only)?;
         self.look();
         let mut conn = match base {
-            Some(time) => self.conn.as_of(time),
-            None => self.conn.clone(),
+            Some(time) => self.by.conn.as_of(time),
+            None => self.by.conn.clone(),
         };
         let mut names = BTreeSet::new();
         let ops = edit.ops.iter().filter_map(|step| find(&step.op));
@@ -568,7 +877,7 @@ impl Scene {
             egui: &self.egui,
             gpu,
             conn: &mut conn,
-            access: &self.access,
+            access: &self.by.access,
             sources: &self.sources,
             source: None,
             closing: false,
@@ -576,6 +885,7 @@ impl Scene {
             late: &mut self.late,
             jobs,
             warnings: Vec::new(),
+            visitor: self.by.visitor.as_ref(),
         };
         let mut steps = Vec::new();
         let mut alone = None;
@@ -610,11 +920,14 @@ impl Scene {
             ..
         } = stage;
         if edit.dry_run {
-            return Ok((false, results));
+            return Ok((false, self.opened.base.clone(), results));
         }
+        // What the person did meanwhile is not read, and must not count as that with the next edit.
+        let known = self.by.visitor.as_ref().map(|_| self.editor.known(&conn));
+        let known = known.filter(|known| *known < self.editor.clock());
         match base {
-            Some(time) => self.conn.join(conn, time),
-            None => self.conn = conn,
+            Some(time) => self.by.conn.join(conn, time),
+            None => self.by.conn = conn,
         }
         self.opened.handles = handles;
         self.fault = None;
@@ -627,11 +940,11 @@ impl Scene {
                 .push(warning("NOT_SHOWN", message, None));
         }
         if let Some(source) = source {
-            self.sources.push((self.editor.revision(), source.clone()));
-            self.opened.source = source;
+            self.came_from(source);
         }
         self.look();
-        Ok((closing, results))
+        let base = known.map_or_else(|| self.opened.base.clone(), |known| self.base(known));
+        Ok((closing, base, results))
     }
 
     /// The bones stand where the keys and the edit put them, as after the next pass of a window.
@@ -642,7 +955,7 @@ impl Scene {
             true => Ok(()),
             false => transact::guarded(|| e.pump(e.last_pump_ms.unwrap_or(0))),
         };
-        self.editor.look(&mut self.conn, settle)
+        self.editor.look(&mut self.by.conn, settle)
     }
 
     fn export(
@@ -662,8 +975,9 @@ impl Scene {
             source: &self.opened.source,
             gpu,
             studio,
-            writing: &self.writing,
+            writing: &self.by.writing,
             job: Cell::new(false),
+            shared: self.by.visitor.is_some(),
         };
         let mut taken = BTreeSet::new();
         let mut ready = Vec::new();
@@ -673,7 +987,7 @@ impl Scene {
             };
             let checked = op(&plan).and_then(|output| {
                 plan.path = output.project.clone().or(plan.path.take());
-                export::check(output, &self.writing, &mut taken)
+                export::check(output, &self.by.writing, &mut taken)
             });
             match checked {
                 Ok(checked) => ready.push(checked),
@@ -699,9 +1013,9 @@ impl Scene {
         }
         let (mut results, mut failed) = (Vec::new(), None);
         for (i, op) in made.into_iter().enumerate() {
-            self.conn.ops = find(&steps[i].op).map(|op| op.name).into_iter().collect();
-            let (editor, conn) = (&mut self.editor, &mut self.conn);
-            let done = guarded(|| export::write(op, editor, conn, &self.writing, jobs));
+            self.by.conn.ops = find(&steps[i].op).map(|op| op.name).into_iter().collect();
+            let (editor, conn) = (&mut self.editor, &mut self.by.conn);
+            let done = guarded(|| export::write(op, editor, conn, &self.by.writing, jobs));
             match done.and_then(|done| done) {
                 Ok(result) => results.push(result),
                 Err(e) => {
@@ -725,6 +1039,31 @@ impl Scene {
     }
 }
 
+/// Whether a caller that waits for a job waits no more. The requests behind one that stops the job
+/// need it stopped.
+fn enough(stops: bool, caller: &Cancelled) -> bool {
+    match stops {
+        true => caller.is_over(),
+        false => caller.hurries(),
+    }
+}
+
+/// `answer` of an edit with its preview. The edit is done and stays, whatever came of that.
+fn previewed(mut answer: Value, picture: render::Pictured) -> Value {
+    match picture {
+        Ok((preview, images)) => {
+            answer["preview"] = preview;
+            answer["images"] = images;
+        }
+        Err(mut e) => {
+            e.at = ["preview", &e.at].join(".").trim_end_matches('.').into();
+            answer["preview"] = Value::Null;
+            answer["preview_error"] = e.to_json();
+        }
+    }
+    answer
+}
+
 /// Refuses everything that would change the scene, or begin a second job, while one runs.
 fn idle(jobs: &Jobs) -> Result<(), Errors> {
     let Some(job) = jobs.running() else {
@@ -743,11 +1082,14 @@ fn drawn<T>(
     device: &OnceCell<Option<Gpu>>,
     draw: impl FnOnce(&Handles) -> Result<T, Fail>,
 ) -> Result<T, Fail> {
-    if let Some(why) = busy(&scene.editor) {
+    // The picture is made of a copy, so what a person holds goes on.
+    let beside = scene.by.visitor.is_some() && !scene.editor.playing();
+    let why = busy(&scene.editor).filter(|why| !beside || why.code != Code::UiBusy);
+    if let Some(why) = why {
         return Err(why);
     }
     gpu(device).ok_or_else(render::no_gpu)?;
-    guarded(|| scene.access.enter(|| draw(&scene.opened.handles)))?
+    guarded(|| scene.by.access.enter(|| draw(&scene.opened.handles)))?
 }
 
 /// The place of item `i` in the list of `verb`.
@@ -1201,7 +1543,9 @@ mod tests {
             let before = all(session);
             session.jobs.last().unwrap().wait(None, || false);
             let stop = json!({ "ops": [{ "op": "mocap.stop", "discard": discard }] });
-            let answer = session.edit(&stop).ok().unwrap();
+            let Ok(Begun::Done(Some(answer))) = session.edit(&stop) else {
+                panic!("it does not stop");
+            };
             let out = &answer["results"][0];
             assert_eq!(out["stopped"], true, "{out}");
             let kept = json!({ "model": "m1", "from": 10, "to": 14, "samples": 5, "keys": 15,
@@ -1686,9 +2030,9 @@ mod tests {
             let answer = edit(session, json!({ "ops": [op], "base": before }));
             assert_eq!(answer["ok"], true, "{answer}");
             let scene = session.scene.as_mut().unwrap();
-            scene.conn.while_playing = true;
-            scene.conn.dry_run = true;
-            let write = scene.editor.transact(&mut scene.conn, |tx| {
+            scene.by.conn.while_playing = true;
+            scene.by.conn.dry_run = true;
+            let write = scene.editor.transact(&mut scene.by.conn, |tx| {
                 tx.here(Some(mds_doc::retarget::Target::Scene))?;
                 tx.run(camera(3.0)).map_err(|e| e.to_string())
             });

@@ -81,7 +81,7 @@ fn main() {
             let patience = args.iter().skip_while(|a| *a != "--patience-ms").nth(1);
             let patience = patience.map_or(600_000, |ms| ms.parse().unwrap());
             let patience = Duration::from_millis(patience);
-            serve(Catalog { ops, examples }, patience, session);
+            serve(Catalog { ops, examples }, patience, false, session);
         }
         Some("api") => {
             if args.iter().any(|a| a == "--stuck") {

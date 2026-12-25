@@ -4,7 +4,6 @@
 use super::session::guarded;
 use super::{Answer, Fail};
 use crate::editor::Editor;
-use crate::revision::Conn;
 use mds_formats::path::Access;
 use serde_json::{json, Value};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -21,7 +20,7 @@ pub enum Stop {
 }
 
 /// What is left to do in the scene itself, which only the thread of the session has.
-pub type Landing = Box<dyn FnOnce(&mut Editor, &mut Conn) -> Answer + Send>;
+pub type Landing = Box<dyn FnOnce(&mut Editor) -> Answer + Send>;
 
 /// How it ended.
 pub enum End {
@@ -157,7 +156,7 @@ impl Job {
     }
 
     /// Does what an ended job left to do in the scene. Returns whether there was something.
-    pub fn land(&self, editor: &mut Editor, conn: &mut Conn) -> bool {
+    pub fn land(&self, editor: &mut Editor) -> bool {
         let mut state = self.shared.state();
         let landing = match state.end.take() {
             Some(End::Lands(landing)) => landing,
@@ -167,7 +166,7 @@ impl Job {
             }
         };
         drop(state);
-        let end = match guarded(|| landing(editor, conn)).and_then(|done| done) {
+        let end = match guarded(|| landing(editor)).and_then(|done| done) {
             Ok(result) => End::Done(result),
             Err(e) => End::Failed(e),
         };
@@ -229,19 +228,20 @@ impl Drop for Job {
     }
 }
 
-/// The jobs of a session, of which it keeps the last.
+/// The jobs of a session, of which it keeps the last. Those who wait for one have it, too: the
+/// next one may begin before they look again.
 #[derive(Default)]
 pub struct Jobs {
     count: u32,
-    last: Option<Job>,
+    last: Option<Arc<Job>>,
 }
 
 impl Jobs {
-    pub fn last(&self) -> Option<&Job> {
+    pub fn last(&self) -> Option<&Arc<Job>> {
         self.last.as_ref()
     }
 
-    pub fn running(&self) -> Option<&Job> {
+    pub fn running(&self) -> Option<&Arc<Job>> {
         self.last.as_ref().filter(|job| job.is_running())
     }
 
@@ -252,7 +252,7 @@ impl Jobs {
 
     pub fn begin(&mut self, job: Job) {
         self.count += 1;
-        self.last = Some(job);
+        self.last = Some(Arc::new(job));
     }
 }
 
@@ -292,7 +292,7 @@ mod tests {
             let (go, told) = channel::<()>();
             let work = move |_: &Progress| {
                 told.recv().unwrap();
-                End::Lands(Box::new(|_, _| Ok(json!({}))))
+                End::Lands(Box::new(|_| Ok(json!({}))))
             };
             let job = Job::start("j1".into(), 1, true, work).unwrap();
             job.stop(how);

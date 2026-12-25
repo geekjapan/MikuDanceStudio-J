@@ -1,5 +1,8 @@
 //! `mocap.set`, `mocap.start`, `mocap.record` and `mocap.stop`: motion from a sensor as keys.
 //!
+//! A sensor can be asked only from the thread of the window, and the recording runs on another. So
+//! [`attend`] passes on what the sensor says at every pass, and the recording looks at that.
+//!
 //! Without a window no time goes by between the calls, so an input gives its samples only while it
 //! is recorded. The same input makes the same keys every time.
 
@@ -11,17 +14,22 @@ use super::keys::{has_file, keys_fault};
 use super::{alone, refused, Alone, Fail, Op, Stage, When, LAST_FRAME};
 use crate::edit::load;
 use crate::edit::mocap::{moves, Over, Take, Tracker};
+use crate::editor::Editor;
+use crate::revision::Conn;
 use crate::ui::mocap::{self as window, State};
 use mds_agent::args;
 use mds_agent::args::{Arg, Int, Types};
 use mds_agent::error::Code;
-use mds_agent::spec::{Frame, FramesSource, MocapSource, Model, ReadPath};
+use mds_agent::spec::{Frame, FramesSource, MocapSource, Model, OniPath, ReadPath};
 use mds_doc::retarget::Target;
 use mds_doc::{Command, Document};
 use mds_kinect::capture::TRACE_CAPACITY;
+use mds_kinect::joints::{JOINT_COUNT, LOST};
+use mds_kinect::session::CAPTURE_FPS_LIMIT;
 use mds_kinect::virtual_sensor::Sample;
-use mds_kinect::{KeyRegistration, Sensor, Session, VirtualSensor};
+use mds_kinect::{KeyRegistration, Sensor, Session, Version, VirtualSensor};
 use serde_json::{json, Value};
+use std::ffi::CStr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -43,14 +51,14 @@ args! {
         /// 画面に演者を重ねて表示する。キーと絵には影響しない
         show_performer: Option<bool>,
     }
-    /// 動きの追跡を始める。続けて mocap.record で録画する。画面なしでは virtual と {frames} が使える
+    /// 動きの追跡を始める。続けて mocap.record で録画する。virtual と {frames} はどこでも使える。device と {oni} は、センサーを使える Windows 版の、--allow-device で開いた画面だけ
     pub struct MocapStart {
         /// 動きの入力元。virtual は 120 サンプルで一周する見本
         source: MocapSource,
         /// 動きを付けるモデル
         model: Option<Model>,
-        /// 1 秒あたりのサンプル数。平滑化の長さ(この 1/10 個の平均。10 未満はなし)と、秒読みの長さを決める
-        sample_fps: Int<1, 300> = 30,
+        /// 1 秒あたりのサンプル数。平滑化の長さ(この 1/10 個の平均。10 未満はなし)と、秒読みの長さを決める。省略は 30。"device" と {oni} には渡せない
+        sample_fps: Option<Int<1, 300>>,
         /// キーに登録していないモデルの値を捨てる
         discard_unregistered: bool = false,
     }
@@ -63,7 +71,7 @@ args! {
         /// 録画を終えるサンプル数。省くと、入力が終わるか mocap.stop まで。最大 12600
         max_samples: Option<Int<1, { TRACE_CAPACITY as i64 }>>,
     }
-    /// 録画と追跡を終える。録画した分はキーにする
+    /// 録画と追跡を終える。録画した分はキーにする。人が画面で始めた追跡も終える
     pub struct MocapStop {
         /// 録画した分をキーにせずに捨てる
         discard: bool = false,
@@ -88,6 +96,124 @@ struct Tracking {
 /// Beside the state of the window. The thread that records has it, too.
 #[derive(Clone, Default)]
 struct Shared(Arc<Mutex<Option<Tracking>>>);
+
+/// The sensor behind a [`Relay`].
+struct Device {
+    sensor: Box<dyn Sensor>,
+    relay: Relay,
+    /// The limit of the display before it, if it changed that one.
+    fps_limit: Option<f32>,
+}
+
+/// Only for the thread of the window.
+fn device(egui: &egui::Context) -> Arc<Mutex<Option<Device>>> {
+    let id = egui::Id::unique("mocap-agent-device");
+    egui.data_mut(|d| {
+        d.get_temp_mut_or_default::<Arc<Mutex<Option<Device>>>>(id)
+            .clone()
+    })
+}
+
+/// A sensor as it was at the last pass of the window.
+#[derive(Clone)]
+struct Relay {
+    version: Version,
+    told: Arc<Mutex<Told>>,
+}
+
+struct Told {
+    tracking: bool,
+    ended: bool,
+    joints: Sample,
+    /// Nobody listens any more.
+    stopped: bool,
+}
+
+impl Relay {
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Sensor for Relay {
+    fn version(&self) -> Version {
+        self.version
+    }
+    fn is_tracking(&mut self) -> bool {
+        self.told().tracking
+    }
+    fn ended(&self) -> bool {
+        self.told().ended
+    }
+    fn joint(&mut self, id: i32, slot: &mut [f32; 3]) {
+        let told = self.told();
+        let joint = usize::try_from(id).ok().and_then(|id| told.joints.get(id));
+        *slot = joint.copied().unwrap_or(*slot);
+    }
+    fn draw_depth_map(&mut self, _: bool) {}
+    fn stop(self: Box<Self>) {
+        self.told().stopped = true;
+    }
+}
+
+/// Lets a recording see `sensor` through what [`attend`] tells it.
+fn relay(egui: &egui::Context, sensor: Box<dyn Sensor>, fps_limit: Option<f32>) -> Relay {
+    let relay = Relay {
+        version: sensor.version(),
+        told: Arc::new(Mutex::new(Told {
+            tracking: false,
+            ended: false,
+            joints: [[0.0, LOST, 0.0]; JOINT_COUNT],
+            stopped: false,
+        })),
+    };
+    let device = device(egui);
+    *device.lock().unwrap_or_else(PoisonError::into_inner) = Some(Device {
+        sensor,
+        relay: relay.clone(),
+        fps_limit,
+    });
+    relay
+}
+
+/// Asks the sensor of an agent, or ends it. Whether there is one: it is to be asked often.
+pub(in crate::agent) fn attend(egui: &egui::Context, editor: &mut Editor) -> bool {
+    let device = device(egui);
+    let mut device = device.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(Device { sensor, relay, .. }) = device.as_mut() else {
+        return false;
+    };
+    let mut told = relay.told();
+    if !told.stopped {
+        told.tracking = sensor.is_tracking();
+        told.ended = sensor.ended();
+        for (id, joint) in (0..).zip(&mut told.joints) {
+            sensor.joint(id, joint);
+        }
+        return true;
+    }
+    drop(told);
+    if let Some(ended) = device.take() {
+        ended.sensor.stop();
+        // Unless the person has chosen another one meanwhile.
+        let limit = &mut editor.doc.pmm.view.fps_limit;
+        *limit = ended
+            .fps_limit
+            .filter(|_| *limit == CAPTURE_FPS_LIMIT)
+            .unwrap_or(*limit);
+    }
+    false
+}
+
+/// Ends the tracking of an agent.
+pub(in crate::agent) fn end(egui: &egui::Context, editor: &mut Editor) {
+    let shared = Shared::of(egui);
+    let runs = shared.get().is_some();
+    if runs {
+        shared.end(egui);
+    }
+    attend(egui, editor);
+}
 
 impl Shared {
     fn of(egui: &egui::Context) -> Shared {
@@ -225,6 +351,14 @@ impl Alone for MocapStart {
         let doc = &stage.editor.doc;
         let index = stage.handles.find_model(doc, &self.model)?;
         has_file(doc, index)?;
+        let saved = &doc.pmm.models[index];
+        let slot = saved.slot;
+        let loose = is_model_unregistered(stage.editor, saved);
+        if loose && !self.discard_unregistered {
+            let message = "モデルに、キーに登録していない値があります。登録するか、捨ててよければ discard_unregistered:true を渡します";
+            return Err(fail(Code::UnregisteredEdits, "", message));
+        }
+        let mut from_file = false;
         let (sensor, left): (Box<dyn Sensor>, _) = match &self.source {
             MocapSource::Virtual => (Box::new(VirtualSensor::demo()), None),
             MocapSource::Frames(FramesSource {
@@ -237,29 +371,30 @@ impl Alone for MocapStart {
                     Some(left),
                 )
             }
-            MocapSource::Device | MocapSource::Oni(_) => {
-                let message = "実機と .oni は、開いている画面でだけ使えます。画面なしでは virtual か {frames} を使います";
-                return Err(fail(Code::LiveOnly, "source", message));
+            MocapSource::Device => (self.open(stage, None)?, None),
+            MocapSource::Oni(file) => {
+                from_file = true;
+                (self.open(stage, Some(&file.oni))?, None)
             }
         };
-        let saved = &doc.pmm.models[index];
-        let slot = saved.slot;
-        let loose = is_model_unregistered(stage.editor, saved);
-        if loose && !self.discard_unregistered {
-            let message = "モデルに、キーに登録していない値があります。登録するか、捨ててよければ discard_unregistered:true を渡します";
-            return Err(fail(Code::UnregisteredEdits, "", message));
-        }
         let mut posed = stage.editor.physics.scene.models.iter();
         let posed = posed.find(|m| m.slot == slot);
         let version = sensor.version();
         let still = posed.is_some_and(|posed| !moves(version.code(), saved, posed));
-        let (session, _) = Session::start(version, false, doc.pmm.view.fps_limit);
+        let limit = doc.pmm.view.fps_limit;
+        let (session, shown) = Session::start(version, from_file, limit);
+        let sensor = match self.source {
+            MocapSource::Device | MocapSource::Oni(_) if !stage.is_dry() => {
+                Box::new(relay(stage.egui, sensor, from_file.then_some(limit)))
+            }
+            _ => sensor,
+        };
         let tracking = Tracking {
             tracker: Tracker::new(sensor, session, Some(slot)),
             slot,
             model: doc.edit.models[index].identity().clone(),
             source: MocapSource::json(&self.source),
-            sample_fps: self.sample_fps as u32,
+            sample_fps: self.sample_fps.map_or(SAMPLE_FPS, |fps| fps as u32),
             left,
             recording: None,
         };
@@ -271,6 +406,10 @@ impl Alone for MocapStart {
             stage.warn("NO_STANDARD_BONES", message, "model");
         }
         if !stage.is_dry() {
+            if from_file {
+                let limit = |e: &mut Editor| e.doc.pmm.view.fps_limit = shown;
+                stage.editor.look(stage.conn, limit);
+            }
             if loose {
                 stage.editor.look(stage.conn, |e| {
                     e.doc.seek_posed(index, &mut e.physics.scene.models);
@@ -281,6 +420,55 @@ impl Alone for MocapStart {
             window::update(stage.egui, |s| (s.kinect, s.tracking) = (true, false));
         }
         Ok(out)
+    }
+}
+
+/// The samples in a second of a sensor, and of the others if nobody says how many.
+const SAMPLE_FPS: u32 = 30;
+
+impl MocapStart {
+    /// The sensor of this machine, or what `oni` holds.
+    fn open(&self, stage: &Stage, oni: Option<&OniPath>) -> Result<Box<dyn Sensor>, Fail> {
+        let Some(visitor) = stage.visitor else {
+            let message = "実機と .oni は、開いている画面でだけ使えます。画面なしでは virtual か {frames} を使います";
+            return Err(fail(Code::LiveOnly, "source", message));
+        };
+        if self.sample_fps.is_some() {
+            let message = "実機と .oni のサンプルは 30 fps と決まっています。sample_fps を外します";
+            return Err(fail(Code::BadArgs, "sample_fps", message));
+        }
+        let path = oni.map(|OniPath(path)| {
+            // What the driver takes is the code page of Windows.
+            let raw = mds_doc::fixed_path(path).raw;
+            let text = CStr::from_bytes_until_nul(&raw).unwrap_or_default();
+            if mds_formats::text::decode_sjis(text.to_bytes()) != *path {
+                let message =
+                    "センサーのドライバーが読めるパスは、Shift_JIS で表せる 255 バイトまでです";
+                return Err(fail(Code::BadArgs, "source.oni", message));
+            }
+            let path = Path::new(path);
+            mds_formats::path::open(path).map_err(|e| file_fault("source.oni", path, &e))?;
+            Ok(text.to_owned())
+        });
+        let path = path.transpose()?;
+        if !visitor.device {
+            let message = "この画面では、センサーの利用が許可されていません。画面を --allow-device で起動してもらいます";
+            return Err(fail(Code::DeviceDenied, "source", message));
+        }
+        if !cfg!(all(windows, feature = "dxopenni")) {
+            let message =
+                "この版のアプリは、センサーと .oni を使えません。virtual か {frames} を使います";
+            return Err(fail(Code::LiveOnly, "source", message));
+        }
+        if stage.is_dry() {
+            // To open it is what could fail, but its lamp goes on then.
+            return Ok(Box::new(VirtualSensor::demo()));
+        }
+        window::open(stage.egui, path.as_deref()).map_err(|e| {
+            let mut fault = fail(Code::Internal, "source", "センサーを始められません");
+            fault.detail = Some(e);
+            fault
+        })
     }
 }
 
@@ -366,6 +554,7 @@ impl Alone for MocapRecord {
             model: stage.handles.model(slot).unwrap_or_default(),
             handles: stage.handles.clone(),
             start,
+            conn: stage.conn.clone(),
         };
         // At once: `mocap.stop` may come before the first sample.
         let tell = |recording| {
@@ -405,6 +594,9 @@ struct Film {
     model: String,
     handles: Handles,
     start: u32,
+    /// Its agent, with what that one knew when it began. Whatever it reads until the end, the keys
+    /// are none that go by it.
+    conn: Conn,
 }
 
 impl Film {
@@ -485,9 +677,10 @@ impl Film {
             slot,
             handles,
             start,
+            mut conn,
             ..
         } = self;
-        Box::new(move |editor, conn| {
+        Box::new(move |editor| {
             conn.ops = vec![MocapRecord::NAME];
             let mut fault = None;
             let command = Command::RegisterKinectCapture {
@@ -495,7 +688,7 @@ impl Film {
                 samples,
                 keys,
             };
-            let done = editor.transact(conn, |tx| {
+            let done = editor.transact(&mut conn, |tx| {
                 tx.at(Target::Model(slot), start)?;
                 tx.run(command).map_err(|e| {
                     let detail = e.to_string();
@@ -544,13 +737,19 @@ impl Alone for MocapStop {
             return Ok(out);
         }
         let shared = Shared::of(stage.egui);
+        if window::is_of_person(stage.egui) {
+            stage
+                .editor
+                .look(stage.conn, |e| window::stop(e, stage.egui));
+            return Ok(out);
+        }
         if let Some(job) = recording {
             job.stop(match self.discard {
                 true => Stop::Discard,
                 false => Stop::Keep,
             });
             job.wait(None, || false);
-            job.land(stage.editor, stage.conn);
+            job.land(stage.editor);
             match job.outcome().filter(|_| !self.discard) {
                 Some(Ok(result)) => out["registered"] = result,
                 Some(Err(e)) => {
@@ -562,5 +761,40 @@ impl Alone for MocapStop {
         }
         shared.end(stage.egui);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mds_kinect::Fake;
+
+    /// A driver answers only the thread that opened it, and takes the limit of the display along.
+    #[test]
+    fn a_sensor_is_asked_and_ended_by_its_own_thread() {
+        let egui = egui::Context::default();
+        let mut editor = Editor::empty();
+        editor.doc.pmm.view.fps_limit = CAPTURE_FPS_LIMIT;
+        let (sensor, handle) = Fake::start(Version::V150);
+        let mut far = relay(&egui, sensor, Some(60.0));
+        assert!(!far.is_tracking());
+        handle.state().joints[3] = [1.0, 2.0, 3.0];
+        assert!(attend(&egui, &mut editor));
+        handle.take_reads();
+        let far = std::thread::spawn(move || {
+            let mut slot = [0.0; 3];
+            far.joint(3, &mut slot);
+            assert!(far.is_tracking());
+            Box::new(far).stop();
+            slot
+        });
+        assert_eq!(far.join().unwrap(), [1.0, 2.0, 3.0]);
+        assert!(handle.take_reads().is_empty());
+        assert!(!handle.state().stopped);
+        assert!(!attend(&egui, &mut editor));
+        assert!(handle.state().stopped);
+        assert_eq!(editor.doc.pmm.view.fps_limit, 60.0);
+        // Nor is there anything left to end.
+        end(&egui, &mut editor);
     }
 }

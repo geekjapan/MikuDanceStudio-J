@@ -6,7 +6,7 @@ use super::super::handles::fail;
 use super::super::open::{Dropped, Request};
 use super::super::values;
 use super::{alone, export, Alone, Export, Fail, Op, When};
-use crate::agent::read::{shared, size, Source, ROOM};
+use crate::agent::read::{gpu, shared, size, Source, ROOM};
 use crate::editor::Editor;
 use crate::file::Pending;
 use crate::mme;
@@ -80,11 +80,25 @@ fn discard(stage: &Stage, allowed: bool) -> Result<Value, Fail> {
     if !stage.editor.modified && files.is_empty() {
         return Ok(Value::Null);
     }
-    if !allowed {
-        let message = "保存していない変更があります。project.save で保存するか、捨てるなら discard_unsaved:true を渡します";
-        return Err(fail(Code::NeedsConfirmation, "discard_unsaved", message));
-    }
-    Ok(json!({ "unsaved": stage.editor.modified, "model_files": files }))
+    let may = stage.visitor.is_none_or(|visitor| visitor.discard);
+    let (code, message) = match (allowed, may) {
+        (true, true) => {
+            return Ok(json!({ "unsaved": stage.editor.modified, "model_files": files }));
+        }
+        (true, false) => (
+            Code::DiscardDenied,
+            "人の画面で保存していない変更は捨てられません。project.save で保存するか、画面を --allow-discard で起動してもらいます",
+        ),
+        (false, true) => (
+            Code::NeedsConfirmation,
+            "保存していない変更があります。project.save で保存するか、捨てるなら discard_unsaved:true を渡します",
+        ),
+        (false, false) => (
+            Code::NeedsConfirmation,
+            "保存していない変更があります。先に project.save で保存します",
+        ),
+    };
+    Err(fail(code, "discard_unsaved", message))
 }
 
 /// The models whose files were edited and not written with `model.save` since.
@@ -136,6 +150,10 @@ impl Alone for ProjectOpen {
             fixes,
         };
         let found = request.open(stage.access)?;
+        if let Some(gpu) = gpu(stage.gpu).filter(|_| stage.visitor.is_some()) {
+            let mut meshes = found.editor.meshes();
+            meshes.try_for_each(|mesh| gpu.check(mesh, "path"))?;
+        }
         // A refusal still names the models of the scene that stays.
         let mut handles = stage.handles.clone();
         handles.sync(&found.editor.doc);

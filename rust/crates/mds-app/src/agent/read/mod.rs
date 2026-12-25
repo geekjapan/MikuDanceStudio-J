@@ -46,6 +46,7 @@ use crate::editor::Editor;
 use mds_agent::args::{self, Arg, Types};
 use mds_agent::error::{Code, OpError};
 use mds_agent::rpc::Verb;
+use mds_doc::scope::Scope;
 use mds_doc::Document;
 use mds_formats::path::{is_refusal, Access, Reason};
 use mds_formats::pmm;
@@ -137,12 +138,35 @@ pub struct View<'a> {
     warnings: RefCell<Vec<Value>>,
     /// Goes into `blocked`, besides what the operation itself was refused.
     blocked: RefCell<Vec<PathBuf>>,
+    /// The scene is that of a window.
+    pub live: bool,
+    seen: RefCell<Vec<Scope>>,
 }
 
 /// The device that would draw.
 pub struct Gpu {
     pub name: String,
     pub max_texture_size: u32,
+    pub max_buffer_size: u64,
+    /// Whether the window can smooth its picture.
+    pub antialias: bool,
+}
+
+impl Gpu {
+    /// Refuses the model file `at` whose mesh the device cannot draw.
+    pub fn check(&self, mesh: &mds_render::Mesh, at: &str) -> Result<(), Fail> {
+        let (bytes, side) = mds_render::Renderer::needs(mesh);
+        if bytes <= self.max_buffer_size && side <= self.max_texture_size {
+            return Ok(());
+        }
+        let message = "モデルが大きすぎて、この画面の GPU では描けません";
+        let mut e = fail(Code::Limit, at, message);
+        e.detail = Some(format!(
+            "buffer {bytes} of {} bytes, texture {side} of {} pixels",
+            self.max_buffer_size, self.max_texture_size
+        ));
+        Err(e)
+    }
 }
 
 pub struct Page {
@@ -167,6 +191,7 @@ impl<'a> View<'a> {
         access: &'a Access,
         gpu: &'a OnceCell<Option<Gpu>>,
         job: Option<&'a Job>,
+        live: bool,
     ) -> View<'a> {
         View {
             editor,
@@ -180,7 +205,20 @@ impl<'a> View<'a> {
             query: Cell::default(),
             warnings: RefCell::default(),
             blocked: RefCell::default(),
+            live,
+            seen: RefCell::default(),
         }
+    }
+
+    /// The caller sees all of `scopes` in this result, and an edit of them is no longer in the way
+    /// of what others did there before.
+    pub fn sees(&self, scopes: impl IntoIterator<Item = Scope>) {
+        self.seen.borrow_mut().extend(scopes);
+    }
+
+    /// All that the caller saw.
+    pub fn seen(&self) -> Vec<Scope> {
+        self.seen.take()
     }
 
     /// Runs one operation of the request and adds to its result what it warns of and what it was
@@ -307,8 +345,8 @@ impl<'a> View<'a> {
             "gpu": self.gpu().is_some(),
             "effects": self.gpu().is_some() && self.editor.mme.compiler().is_ok(),
             "audio": cfg!(feature = "audio"),
-            "kinect": cfg!(all(windows, feature = "dxopenni")),
-            "live": false,
+            "kinect": self.live && cfg!(all(windows, feature = "dxopenni")),
+            "live": self.live,
         })
     }
 
@@ -340,9 +378,12 @@ pub fn model_file(doc: &Document, dir: &Path, m: usize) -> PathBuf {
 pub fn gpu(cell: &OnceCell<Option<Gpu>>) -> Option<&Gpu> {
     let gpu = cell.get_or_init(|| {
         let gpu = mds_render::Gpu::new().ok().flatten()?;
+        let limits = gpu.device().limits();
         Some(Gpu {
             name: gpu.adapter.clone(),
-            max_texture_size: gpu.device().limits().max_texture_dimension_2d,
+            max_texture_size: limits.max_texture_dimension_2d,
+            max_buffer_size: limits.max_buffer_size,
+            antialias: true,
         })
     });
     gpu.as_ref()

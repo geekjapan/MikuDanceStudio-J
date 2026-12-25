@@ -5,7 +5,7 @@ use super::super::export::{unwritten, Later, Made, Output, Plan, Ran, Work};
 use super::super::handles::fail;
 use super::super::open::missing_files;
 use super::super::read::{gpu, has_unregistered, name_blocked, shared};
-use super::super::render::{camera_value, no_gpu, unseen_warning, Film, Missed, Physics, Take};
+use super::super::render::{camera_value, no_gpu, unseen_warning, Film, Physics, Take, Undrawn};
 use super::super::values;
 use super::{export, step, Draft, Export, Fail, Op, Step};
 use crate::editor::Editor;
@@ -210,9 +210,10 @@ impl ImageSave {
             hurry: false,
         };
         let finish = move |film| encoded(film, format, size, warnings);
-        let film = match plan.studio.draw(plan.editor, take.clone()) {
-            Err(Missed::Slow(_)) if plan.takes_job() => {
-                let later = plan.studio.later(plan.editor, take)?;
+        let film = match plan.film(take)? {
+            Err(Undrawn {
+                later: Some(later), ..
+            }) if plan.takes_job() => {
                 let run = move |mut pending: Pending, progress: &_| {
                     let (bytes, told) = finish((later.film)(progress)?)?;
                     let written =
@@ -237,7 +238,7 @@ impl ImageSave {
                     after: None,
                 });
             }
-            film => film.map_err(Missed::fault)?,
+            film => film.map_err(|e| e.why)?,
         };
         let (bytes, told) = finish(film)?;
         let told = told.as_object().into_iter().flatten();

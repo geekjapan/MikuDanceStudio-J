@@ -145,6 +145,10 @@ impl Alone for PlaybackAdvance {
     }
 
     fn run(self, stage: &mut Stage) -> Result<Value, Fail> {
+        if stage.visitor.is_some() {
+            let message = "開いている画面では、時間がひとりでに進みます。playback.set で再生し、read で確かめます";
+            return Err(fail(Code::HeadlessOnly, "", message));
+        }
         is_free(stage.editor)?;
         let from = time(stage.editor);
         let options = stage.editor.options;

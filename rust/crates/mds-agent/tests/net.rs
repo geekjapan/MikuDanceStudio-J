@@ -2,10 +2,11 @@
 //! a client to it.
 
 use mds_agent::endpoint::{running, Published};
-use mds_agent::net::{serve, Client, Token, CLIENTS, HANDSHAKE, REQUEST_LINE, STRANGERS};
+use mds_agent::net::{serve, Client, Guest, Token, CLIENTS, HANDSHAKE, REQUEST_LINE, STRANGERS};
+use mds_agent::rpc::listen;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,12 +18,19 @@ const SLACK: Duration = Duration::from_millis(1500);
 /// "At once", as against waiting for the deadline.
 const SOON: Duration = Duration::from_millis(500);
 
+/// A server that answers each line with an echo, and how many it has answered.
 fn server() -> (u16, Token, Arc<AtomicUsize>) {
     let (token, ran) = (Token::new().unwrap(), Arc::new(AtomicUsize::new(0)));
     let count = ran.clone();
-    let port = serve(token, move |r| {
-        count.fetch_add(1, Ordering::SeqCst);
-        format!("{{\"echo\":{r}}}")
+    let port = serve(token, move |guest: Guest| {
+        let (incoming, mut outgoing, _line) = guest.split().unwrap();
+        for request in BufReader::new(incoming).lines().map_while(Result::ok) {
+            count.fetch_add(1, Ordering::SeqCst);
+            let echo = format!("{{\"echo\":{request}}}\n");
+            if outgoing.write_all(echo.as_bytes()).is_err() {
+                break;
+            }
+        }
     });
     (port.unwrap(), token, ran)
 }
@@ -355,12 +363,6 @@ fn a_line_break_does_not_shift_the_replies() {
     }
     assert_eq!(c.call("2".into()).unwrap(), "{\"echo\":2}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
-
-    // Nor does one in a reply: the client gets no part of it.
-    let port = serve(token, |r| format!("{{\n\"echo\":{r}}}")).unwrap();
-    let mut c = Client::connect(port, &token).unwrap();
-    assert!(c.call("1".into()).is_err());
-    assert!(c.call("2".into()).is_err());
 }
 
 #[test]
@@ -477,4 +479,61 @@ fn only_the_user_can_read_the_files() {
     let link = scratch.0.join("link");
     symlink(&folder, &link).unwrap();
     assert!(running(&link).is_err() && Published::new(&link, 1, &token).is_err());
+}
+
+/// Both directions apart: requests of many clients at once, and a cut from outside. A client that
+/// does not read holds up neither the writer nor the others.
+#[test]
+fn a_split_connection_works_both_ways_and_can_be_cut() {
+    let token = Token::new().unwrap();
+    let (send, guests) = std::sync::mpsc::channel();
+    let send = std::sync::Mutex::new(send);
+    let port = serve(token, move |guest: Guest| {
+        let _ = send.lock().unwrap().send(guest.split().unwrap());
+    });
+    let port = port.unwrap();
+    let mut c = Client::connect(port, &token).unwrap();
+    let (incoming, outgoing, cut) = guests.recv().unwrap();
+    let mut requests = listen(incoming, outgoing, None);
+    let ask = |id| json!({ "jsonrpc": "2.0", "id": id, "method": "job" }).to_string();
+    c.stream()
+        .write_all(format!("{}\n{}\n{}", ask(1), ask(2), ask(3)).as_bytes())
+        .unwrap();
+    // The second one first.
+    let start = Instant::now();
+    let second = loop {
+        if let Some(r) = requests.pick(|all| (all.len() > 1).then_some(1)) {
+            break r;
+        }
+        assert!(start.elapsed() < SLACK);
+    };
+    second.answer(json!("second"));
+    requests.next().unwrap().answer(json!("first"));
+    let replies = [line(c.stream()), line(c.stream())].map(|l| {
+        let v: Value = serde_json::from_str(&l).unwrap();
+        (v["id"].clone(), v["result"].clone())
+    });
+    assert_eq!(
+        replies,
+        [(json!(2), json!("second")), (json!(1), json!("first"))]
+    );
+    // The third one was cut off before its line ended.
+    c.stream().shutdown(Shutdown::Write).unwrap();
+    assert!(requests.next().is_none() && requests.are_over());
+
+    let mute = Client::connect(port, &token).unwrap();
+    let (_incoming, mut outgoing, line) = guests.recv().unwrap();
+    let start = Instant::now();
+    outgoing.write_all(&vec![b'x'; 32 << 20]).unwrap();
+    assert!(start.elapsed() < SOON && !line.is_sent());
+    line.cut();
+    let start = Instant::now();
+    while !line.is_sent() {
+        assert!(start.elapsed() < SLACK);
+        thread::yield_now();
+    }
+    drain(mute.stream());
+    cut.cut();
+    drain(c.stream());
+    assert!(c.call("4".into()).is_err());
 }

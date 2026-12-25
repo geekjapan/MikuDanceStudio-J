@@ -558,6 +558,11 @@ pub fn open_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
     project::open(ctx, path, &[])
 }
 
+/// Whether a project is being opened that still has questions.
+pub(super) fn is_opening(egui: &egui::Context) -> bool {
+    project::is_pending(egui)
+}
+
 fn adopt(ctx: &mut Ctx, path: &Path, fresh: Editor) -> Result<(), String> {
     prepare_models(
         ctx.egui.as_ref(),
@@ -840,8 +845,12 @@ fn toggle_wave_muted(_: &mut Ctx) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn set_remembers(on: bool) {
+    STATE.with_borrow_mut(|s| s.remember = on);
+}
+
 fn toggle_previous_folder(_: &mut Ctx) -> Result<(), String> {
-    STATE.with_borrow_mut(|s| s.remember = !s.remember);
+    set_remembers(!remembers());
     Ok(())
 }
 

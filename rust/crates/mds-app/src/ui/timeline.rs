@@ -155,6 +155,8 @@ pub struct Panel {
     pub last_shown: u32,
     /// The scroll offset of the grid at the last draw.
     pub scroll: [f32; 2],
+    /// Where the next draw scrolls to, across and down.
+    pub scroll_to: [Option<f32>; 2],
     /// The grid's visible frame columns at the last draw.
     pub columns: u32,
     /// フレーム帯をクリックした次の描画で中央に合わせる。
@@ -184,6 +186,7 @@ impl Default for Panel {
             scroll_to_current: false,
             last_shown: 0,
             scroll: [0.0; 2],
+            scroll_to: [None; 2],
             columns: 40,
             center_frame: None,
             drag: None,
@@ -463,7 +466,7 @@ impl Row {
 
 /// Whether the model has the facial display group (`facialFrameCount != 0`), which the C++ puts
 /// at group 2 and which moves the bone groups up by one.
-fn facial(doc: &Document, i: usize) -> bool {
+pub(crate) fn facial(doc: &Document, i: usize) -> bool {
     match &doc.models[i] {
         ModelFile::Pmx(p) => p.frames.iter().any(|f| f.entries.iter().any(|e| e.0 == 1)),
         ModelFile::Pmd(p) => !p.morph_display.is_empty(),
@@ -1246,6 +1249,8 @@ pub const CELL: f32 = 13.0;
 pub const ROW: f32 = 14.0;
 pub const NAME: f32 = 100.0;
 pub const HEAD: f32 = 16.0;
+/// How many frames the grid goes on after the last one.
+pub(crate) const BEYOND: u32 = 120;
 /// The `+` square at the left of a name.
 pub const PLUS: f32 = 14.0;
 
@@ -1346,7 +1351,7 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
     let t = &doc.pmm.timeline;
     let last = (t.last_registered_frame.max(t.play_stop_frame).max(0) as u32).max(shown);
     let content = Vec2::new(
-        NAME + (last + 120) as f32 * CELL,
+        NAME + (last + BEYOND) as f32 * CELL,
         HEAD + rows.len() as f32 * ROW,
     );
     let mut area = egui::ScrollArea::both()
@@ -1380,7 +1385,13 @@ fn grid(ui: &mut egui::Ui, ctx: &Ctx, p: &mut Panel, events: &mut Vec<Event>) {
     // The shown frame scrolls into view when it changes (a step, a jump, playback) or on 429.
     let first = (p.scroll[0] / CELL) as u32;
     let outside = shown < first || shown >= first + p.columns.max(1);
-    if let Some(frame) = p.center_frame.take() {
+    let [across, down] = std::mem::take(&mut p.scroll_to);
+    if let Some(y) = down {
+        area = area.vertical_scroll_offset(y);
+    }
+    if let Some(x) = across {
+        area = area.horizontal_scroll_offset(x);
+    } else if let Some(frame) = p.center_frame.take() {
         // ui_mouse_misc.cpp:196 と ui_editor_click.cpp:886 で同じ位置に寄せる。
         let pages = ((ui.available_width() - 84.) / 26.) as u32;
         area = area.horizontal_scroll_offset(frame.saturating_sub(pages) as f32 * CELL);

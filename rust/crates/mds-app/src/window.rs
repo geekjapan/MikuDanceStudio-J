@@ -5,6 +5,7 @@
 //! it opens the sound output there (`mds_app::audio::open_device`).
 
 use eframe::{egui, egui_wgpu};
+use mds_app::agent::{Allowed, Gpu, Live};
 use mds_app::editor::Editor;
 use mds_app::file::Prompt;
 use mds_app::ui::view::window::WindowConfig;
@@ -13,7 +14,12 @@ use mds_app::viewport::WindowViewport;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub fn run(pmm: Option<PathBuf>, virtual_kinect: bool) -> Result<(), String> {
+/// `allowed`: lets agents in.
+pub fn run(
+    pmm: Option<PathBuf>,
+    virtual_kinect: bool,
+    allowed: Option<Allowed>,
+) -> Result<(), String> {
     let editor = match &pmm {
         Some(path) => Editor::startup(path)?,
         None => Editor::empty(),
@@ -49,7 +55,8 @@ pub fn run(pmm: Option<PathBuf>, virtual_kinect: bool) -> Result<(), String> {
                 eprintln!("mds-app: no sound: {e}");
             }
             let state = cc.wgpu_render_state.as_ref().ok_or("no wgpu renderer")?;
-            let max = state.device.limits().max_texture_dimension_2d as i32;
+            let limits = state.device.limits();
+            let max = limits.max_texture_dimension_2d as i32;
             let mut viewport = WindowViewport::new(state)?;
             let screenshot = Screenshot::from_env();
             let (mut editor, status) = ui::file::prepare_startup(
@@ -67,6 +74,16 @@ pub fn run(pmm: Option<PathBuf>, virtual_kinect: bool) -> Result<(), String> {
             let config = root
                 .filter(|_| screenshot.is_none())
                 .map(|dir| WindowConfig::load(&dir, &cc.egui_ctx, &editor));
+            let gpu = Gpu {
+                name: state.adapter.get_info().name,
+                max_texture_size: limits.max_texture_dimension_2d,
+                max_buffer_size: limits.max_buffer_size,
+                antialias: viewport.supports_antialias(),
+            };
+            let live = allowed.map(|allowed| {
+                let folder = mds_agent::endpoint::folder()?;
+                Live::listen(allowed, &mut editor, &cc.egui_ctx, gpu, folder)
+            });
             Ok(Box::new(App {
                 #[cfg(all(windows, feature = "dxopenni"))]
                 kinect_ctx: cc.egui_ctx.clone(),
@@ -78,6 +95,9 @@ pub fn run(pmm: Option<PathBuf>, virtual_kinect: bool) -> Result<(), String> {
                 clock: Instant::now(),
                 screenshot,
                 closing: Default::default(),
+                live: live
+                    .transpose()
+                    .map_err(|e| format!("agents cannot be let in: {e}"))?,
             }))
         }),
     )
@@ -148,6 +168,8 @@ struct App {
     status: String,
     screenshot: Option<Screenshot>,
     closing: ui::file::Closing,
+    /// The agents that work in this window, if it was opened to them.
+    live: Option<Live>,
 }
 
 /// `MDS_APP_SCREENSHOT=<png>`: play from the start; after [`Screenshot::AFTER_MS`], with
@@ -207,6 +229,9 @@ impl Screenshot {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.close(&mut self.editor);
+        }
         #[cfg(all(windows, feature = "dxopenni"))]
         ui::mocap::detach_window(&self.kinect_ctx);
         if let Some(config) = &self.config {
@@ -220,25 +245,35 @@ impl eframe::App for App {
         let wait = self
             .editor
             .display_wait_ms(self.clock.elapsed().as_millis() as u64);
-        if wait > 0 {
+        let hidden = self.live.as_ref().is_some_and(Live::is_hidden);
+        if wait > 0 && !hidden {
             std::thread::sleep(Duration::from_millis(wait));
         }
         ui::split_tab_input(ctx, raw);
     }
 
     fn logic(&mut self, egui: &egui::Context, _frame: &mut eframe::Frame) {
-        let ctx = Ctx {
+        let mut ctx = Ctx {
             editor: &mut self.editor,
             now_ms: self.clock.elapsed().as_millis() as u64,
             egui: Some(egui.clone()),
             viewport: Some(&mut self.viewport),
             status: &mut self.status,
         };
+        if let Some(live) = &mut self.live {
+            live.logic(&mut ctx);
+            if live.may_close(ctx.editor) {
+                return;
+            }
+        }
         self.closing
             .logic(&ctx, |ctx| ui::file::confirm(ctx, Prompt::Quit));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(live) = &mut self.live {
+            live.draws();
+        }
         // Set every pass: opening a scene builds a new document.
         self.editor.doc.edit.max_texture_size = Some(self.max_texture_size);
         self.editor.held = ui::button_down(ui.ctx());
@@ -284,6 +319,9 @@ impl eframe::App for App {
                 ui.horizontal(|ui| (area.show)(ui, &mut ctx));
             }
             ui.label(ctx.status.as_str());
+            if let Some(live) = &mut self.live {
+                live.show(ui, &mut ctx);
+            }
         });
         if !ctx.editor.playing()
             && ctx.editor.doc.pmm.settings.options[0] == 0

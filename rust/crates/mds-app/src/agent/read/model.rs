@@ -5,6 +5,8 @@ use crate::agent::values::{path, real};
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
 use mds_agent::spec::Model;
+use mds_doc::scope::Scope;
+use mds_doc::value::Value as Shown;
 use mds_doc::ModelFile;
 use serde_json::{json, Value};
 
@@ -67,12 +69,21 @@ impl Reading for ModelGet {
             "last_frame": model.selection.max_frame,
             "file_dirty": doc.has_unsaved_file(m),
         });
+        view.sees([Scope::Shown(Shown::Visible(model.slot))]);
         let mut listed = Vec::new();
         let usual = [ModelPart::Ik, ModelPart::OutsideParents];
         for part in parts(&self.include, &usual) {
             let (key, value) = match part {
-                ModelPart::Ik => ("ik", ik(view, m)),
-                ModelPart::OutsideParents => ("outside_parents", outside_parents(view, m)),
+                ModelPart::Ik => {
+                    let all = 0..model.ik_pose.len() as u32;
+                    view.sees(all.map(|i| Scope::Shown(Shown::Ik(model.slot, i))));
+                    ("ik", ik(view, m))
+                }
+                ModelPart::OutsideParents => {
+                    let all = 0..model.selector_pose.len() as u32;
+                    view.sees(all.map(|i| Scope::Shown(Shown::Parent(model.slot, i))));
+                    ("outside_parents", outside_parents(view, m))
+                }
                 ModelPart::English => (
                     "english",
                     english(view, m, self.cursor.is_none(), &mut listed),

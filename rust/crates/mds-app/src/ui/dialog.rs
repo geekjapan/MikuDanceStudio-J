@@ -53,8 +53,11 @@ use crate::actions::{self, Action};
 use crate::edit::bodies::{self, PI_SHORT};
 use crate::edit::bone::typed;
 pub use crate::record::{AviFormat, AviSettings};
+use crate::transact::InHand;
 use egui::{Align2, Context, Id, Key};
-use mds_doc::{Command, EnglishName, GlobalTrack, ModelFile, OutsideParent};
+use mds_doc::scope::Scope;
+use mds_doc::value::Value;
+use mds_doc::{Command, Document, EnglishName, GlobalTrack, ModelFile, OutsideParent};
 use mds_formats::pmd::{Joint, Rigid};
 
 /// How a dialog's action may be opened.
@@ -290,6 +293,8 @@ struct Spec {
     cancel: fn(&mut Ctx, &Form),
     /// Runs after every edit of a box (`EN_UPDATE`) for the dialogs that apply as they go.
     live: fn(&mut Ctx, &mut Form),
+    /// [`InHand::holds`] of a modeless one.
+    holds: fn(&Document, &Document, &[Scope]) -> bool,
     /// Whether the dialog still has what it edits: a dialog of the selected model closes when
     /// the model is deleted or camera mode is entered.
     valid: fn(&Ctx) -> bool,
@@ -311,6 +316,7 @@ const MODAL: Spec = Spec {
     ok: accept,
     cancel: nothing,
     live: |_, _| {},
+    holds: |_, _, _| false,
     valid: |_| true,
 };
 
@@ -395,6 +401,7 @@ const SPECS: &[Spec] = &[
         init: edge_init,
         body: edge_body,
         ok: ok_edge,
+        holds: super::view::holds_edge,
         ..MODAL
     },
     Spec {
@@ -423,6 +430,7 @@ const SPECS: &[Spec] = &[
         init: gravity_init,
         body: gravity_body,
         live: gravity_sync,
+        holds: |_, _, scopes| scopes.contains(&Scope::Shown(Value::Gravity)),
         cancel: |c, _| {
             if let Err(e) = c.editor.apply(Command::CloseGravityDialog) {
                 *c.status = e;
@@ -487,6 +495,20 @@ const SPECS: &[Spec] = &[
         init: op_init,
         body: op_body,
         cancel: op_close,
+        holds: |before, after, scopes| {
+            let parent = |s: &Scope| match (s, before.selected_model()) {
+                (Scope::Shown(Value::Parent(slot, _)), Some(m)) => *slot == m.slot,
+                _ => false,
+            };
+            // It lists the models as targets.
+            let slots =
+                |doc: &Document| -> Vec<u8> { doc.pmm.models.iter().map(|m| m.slot).collect() };
+            let mut there = slots(before).into_iter();
+            scopes.iter().any(parent)
+                || other_model(before, after)
+                || slots(before) != slots(after)
+                || there.any(|slot| !before.same_model(after, slot))
+        },
         valid: model_bound,
         ..MODAL
     },
@@ -499,6 +521,15 @@ const SPECS: &[Spec] = &[
         body: names_body,
         ok: ok_names,
         cancel: cancel_names,
+        holds: |before, after, _| {
+            let names = |doc: &Document| {
+                let i = model_panel::selected_index(doc)?;
+                let file = doc.models[i].english_names();
+                let file = file.map(|n| (n.comment, n.lists));
+                Some((doc.pmm.models[i].name_en.clone(), file))
+            };
+            other_model(before, after) || names(before) != names(after)
+        },
         valid: model_bound,
         ..MODAL
     },
@@ -521,6 +552,13 @@ const SPECS: &[Spec] = &[
         body: physm_body,
         ok: ok_physics_model,
         cancel: cancel_physics_model,
+        holds: |before, after, _| {
+            let records = |doc: &Document| {
+                let i = model_panel::selected_index(doc)?;
+                doc.models[i].physics_records().ok()
+            };
+            other_model(before, after) || records(before) != records(after)
+        },
         valid: model_bound,
         ..MODAL
     },
@@ -577,6 +615,33 @@ fn store(egui: &Context, name: &str, form: Form) {
 fn spec_of(egui: &Context) -> Option<&'static Spec> {
     let name = current(egui)?;
     SPECS.iter().find(|s| s.name == name)
+}
+
+/// Whether another model is selected, or none. A dialog of the selected one goes with it.
+fn other_model(before: &Document, after: &Document) -> bool {
+    let slot = |doc: &Document| doc.selected_model().map(|m| m.slot);
+    match slot(before) {
+        Some(one) => slot(after) != Some(one) || !before.same_model(after, one),
+        None => false,
+    }
+}
+
+/// The title of the dialog that lets nothing else go on.
+pub(super) fn blocking(egui: &Context) -> Option<super::edit::Text> {
+    let spec = spec_of(egui).filter(|spec| spec.keyboard != Keyboard::Modeless);
+    let title = spec.map(|spec| (spec.ja, spec.en));
+    // Between two questions of the same load, none is open.
+    title.or_else(|| super::file::is_opening(egui).then_some(("ファイルを読込", "open file data")))
+}
+
+pub(super) fn in_hand(egui: &Context) -> Vec<InHand> {
+    let modeless = SPECS.iter().filter(|s| s.keyboard == Keyboard::Modeless);
+    let open = modeless.filter(|s| is_open(egui, s.name));
+    open.map(|s| InHand {
+        name: help::pick(egui, s.ja, s.en),
+        holds: s.holds,
+    })
+    .collect()
 }
 
 pub(super) fn modal(egui: &Context) -> bool {

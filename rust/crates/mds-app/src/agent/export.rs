@@ -7,7 +7,7 @@ use super::grants::{not_written, Writing};
 use super::handles::{fail, Handles};
 use super::job::{End, Job, Jobs, Progress, Stop};
 use super::read::{Gpu, Source};
-use super::render::Studio;
+use super::render::{Film, Studio, Take, Undrawn};
 use super::{values, Fail};
 use crate::editor::Editor;
 use crate::file::{Outputs, Pending, Written};
@@ -32,12 +32,27 @@ pub struct Plan<'a> {
     pub writing: &'a Writing,
     /// Whether an operation of the request becomes a job. No other can: only one runs at a time.
     pub job: Cell<bool>,
+    /// A person at the window would wait, too, for what is drawn here.
+    pub shared: bool,
 }
 
 impl Plan<'_> {
     /// Whether the operation that asks may become the job of this request.
     pub fn takes_job(&self) -> bool {
         !self.job.replace(true)
+    }
+
+    /// Draws `take`, or leaves it to a job.
+    pub fn film(&self, take: Take) -> Result<Result<Film, Undrawn>, Fail> {
+        if !self.shared {
+            return Ok(self.studio.draw(self.editor, take));
+        }
+        let message = "画面に接続している間は、image.save は 1 回の export に 1 つです";
+        let later = self.studio.later(self.editor, take)?;
+        Ok(Err(Undrawn {
+            why: fail(Code::Limit, "", message),
+            later: Some(later),
+        }))
     }
 }
 

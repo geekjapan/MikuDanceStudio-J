@@ -10,6 +10,9 @@ pub use settings::load_settings;
 
 use super::Ctx;
 use crate::actions::Action;
+use crate::transact::InHand;
+use mds_doc::scope::Scope;
+use mds_doc::Document;
 use mds_formats::path::Access;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
@@ -77,6 +80,16 @@ pub fn answer(path: Option<PathBuf>) {
 /// Whether the log window (40002), the About box (40003) and the mapping dialog (40005) are open.
 pub fn open_windows() -> [bool; 3] {
     STATE.with_borrow(|s| [s.log, s.about, s.dialog])
+}
+
+/// The mapping dialog. Its rows go by the place of the object in the scene.
+pub(super) fn in_hand(egui: &egui::Context) -> Option<InHand> {
+    let holds = |_: &Document, _: &Document, scopes: &[Scope]| {
+        let mut scopes = scopes.iter();
+        scopes.any(|s| matches!(s, Scope::Effects | Scope::Objects))
+    };
+    let name = super::help::pick(egui, "エフェクトファイル割り当て", "Map Effect File");
+    open_windows()[2].then_some(InHand { name, holds })
 }
 
 /// Selects the rows of the mapping dialog (a click in the list, 1003).

@@ -168,10 +168,19 @@ fn state_id() -> egui::Id {
 
 /// The area's [`State`]; the default without an egui context.
 pub fn state(ctx: &Ctx) -> State {
-    ctx.egui
-        .as_ref()
-        .and_then(|e| e.data(|d| d.get_temp(state_id())))
-        .unwrap_or_default()
+    ctx.egui.as_ref().map(state_in).unwrap_or_default()
+}
+
+pub(crate) fn state_in(egui: &egui::Context) -> State {
+    egui.data(|d| d.get_temp(state_id())).unwrap_or_default()
+}
+
+pub(crate) fn set_coordinate(egui: &egui::Context, coordinate: u8) {
+    let state = State {
+        coordinate,
+        ..state_in(egui)
+    };
+    egui.data_mut(|d| d.insert_temp(state_id(), state));
 }
 
 fn put(ctx: &Ctx, s: State) {

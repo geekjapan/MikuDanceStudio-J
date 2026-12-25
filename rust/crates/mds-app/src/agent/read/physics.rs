@@ -7,6 +7,8 @@ use crate::editor::Editor;
 use mds_agent::args::{Check, Int, Rule, Types};
 use mds_agent::spec::Model;
 use mds_agent::{args, error::Code};
+use mds_doc::scope::Scope;
+use mds_doc::value::Value as Shown;
 use mds_formats::pmd::{Joint, Rigid};
 use mds_formats::pmm::Pmm;
 use mds_physics::{BodyPose, Gravity};
@@ -91,6 +93,7 @@ impl Reading for PhysicsGet {
         let mut out = json!({});
         if include.contains(&PhysicsPart::Settings) {
             out["settings"] = settings(view);
+            view.sees([Scope::Settings, Scope::Shown(Shown::Gravity)]);
         }
         if include.iter().all(|part| *part == PhysicsPart::Settings) {
             return Ok(out);

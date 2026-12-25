@@ -32,6 +32,7 @@
 use super::{help, Ctx};
 use crate::actions::{Action, Mode};
 use crate::edit::mocap::Tracker;
+use crate::editor::Editor;
 use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect};
 use mds_doc::Command;
 use mds_kinect::joints::{Joints, TrackedJoint, LOST};
@@ -155,6 +156,7 @@ pub fn actions() -> &'static [Action] {
 /// Menu 291 (`:1550`): `DisableKinect` while a session runs, else `OpenNiInit` on the sensor.
 fn kinect(ctx: &mut Ctx) -> Result<(), String> {
     let egui = ctx.egui.clone().ok_or(UNAVAILABLE)?;
+    is_mine(&egui)?;
     if state(&egui).kinect {
         stop_session(ctx);
         return Ok(());
@@ -162,9 +164,27 @@ fn kinect(ctx: &mut Ctx) -> Result<(), String> {
     let sensor: Box<dyn Sensor> = if state(&egui).virtual_kinect {
         Box::new(mds_kinect::VirtualSensor::demo())
     } else {
-        open(ctx, None)?
+        open(&egui, None)?
     };
     start_session(ctx, sensor, false)
+}
+
+/// Refuses while an agent has the session: there is one [`State`] for both.
+fn is_mine(egui: &egui::Context) -> Result<(), String> {
+    if !state(egui).kinect || is_of_person(egui) {
+        return Ok(());
+    }
+    Err(help::pick(
+        egui,
+        "AI がモーションキャプチャを使っています",
+        "An AI is using the motion capture",
+    )
+    .into())
+}
+
+/// Whether the session that runs is one of this menu.
+pub(crate) fn is_of_person(egui: &egui::Context) -> bool {
+    device(egui).with(|d| d.is_some())
 }
 
 #[cfg(all(windows, feature = "dxopenni"))]
@@ -196,8 +216,10 @@ pub fn detach_window(ctx: &egui::Context) {
 }
 
 #[cfg(all(windows, feature = "dxopenni"))]
-fn open(ctx: &Ctx, oni: Option<&std::ffi::CStr>) -> Result<Box<dyn Sensor>, String> {
-    let egui = ctx.egui.as_ref().ok_or(UNAVAILABLE)?;
+pub(crate) fn open(
+    egui: &egui::Context,
+    oni: Option<&std::ffi::CStr>,
+) -> Result<Box<dyn Sensor>, String> {
     let window = egui
         .data(|d| d.get_temp::<HostWindow>(state_id()))
         .ok_or(UNAVAILABLE)?;
@@ -214,7 +236,10 @@ fn open(ctx: &Ctx, oni: Option<&std::ffi::CStr>) -> Result<Box<dyn Sensor>, Stri
 }
 
 #[cfg(not(all(windows, feature = "dxopenni")))]
-fn open(_: &Ctx, _: Option<&std::ffi::CStr>) -> Result<Box<dyn Sensor>, String> {
+pub(crate) fn open(
+    _: &egui::Context,
+    _: Option<&std::ffi::CStr>,
+) -> Result<Box<dyn Sensor>, String> {
     Err(UNAVAILABLE.into())
 }
 
@@ -254,20 +279,23 @@ pub fn start_session(
 /// `DisableKinect` (`oni_kinect.cpp`): `OpenNIClean`, menus 291 and 292 unchecked, the stage
 /// cleared, a physics settle.
 fn stop_session(ctx: &mut Ctx) {
-    let Some(egui) = ctx.egui.clone() else {
-        return;
-    };
-    if let Some(live) = device(&egui).with(Option::take) {
-        live.tracker.sensor.stop();
-        ctx.editor
-            .doc
-            .seek_after_kinect(&mut ctx.editor.physics.scene.models);
-        ctx.editor.doc.pmm.view.fps_limit = live.tracker.session.stop();
+    if let Some(egui) = ctx.egui.clone() {
+        stop(ctx.editor, &egui);
     }
-    update(&egui, |s| {
+}
+
+pub(crate) fn stop(editor: &mut Editor, egui: &egui::Context) {
+    if let Some(live) = device(egui).with(Option::take) {
+        live.tracker.sensor.stop();
+        editor
+            .doc
+            .seek_after_kinect(&mut editor.physics.scene.models);
+        editor.doc.pmm.view.fps_limit = live.tracker.session.stop();
+    }
+    update(egui, |s| {
         (s.kinect, s.stage, s.tracking) = (false, 0, false)
     });
-    ctx.editor.reset_physics();
+    editor.reset_physics();
 }
 
 /// Menu 292 (`:1565`): stage 0 starts the countdown and gives every model the session's DxOpenNI
@@ -277,6 +305,7 @@ fn stop_session(ctx: &mut Ctx) {
 fn record(ctx: &mut Ctx) -> Result<(), String> {
     let egui = ctx.egui.clone().ok_or("no window")?;
     let now = ctx.now_ms;
+    is_mine(&egui)?;
     let st = state(&egui);
     if !st.tracking || Mode::of(ctx) != Mode::Model {
         return Err(UNAVAILABLE.into());
@@ -351,13 +380,17 @@ fn load_oni(ctx: &mut Ctx) -> Result<(), String> {
             }
             Ok(super::native(title, || picker.pick_file()))
         },
-        open,
+        open_for,
     )
 }
 
 /// ドロップ時は選択ダイアログを開かず、そのファイルを使う。
 pub(crate) fn load_oni_path(ctx: &mut Ctx, path: &std::path::Path) -> Result<(), String> {
-    load_oni_with(ctx, |_| Ok(Some(path.to_owned())), open)
+    load_oni_with(ctx, |_| Ok(Some(path.to_owned())), open_for)
+}
+
+fn open_for(ctx: &Ctx, oni: Option<&std::ffi::CStr>) -> Result<Box<dyn Sensor>, String> {
+    open(ctx.egui.as_ref().ok_or(UNAVAILABLE)?, oni)
 }
 
 fn load_oni_with(
@@ -373,6 +406,9 @@ fn load_oni_with(
             "カメラ・照明モードではoniデータは読めません"
         }
         .into());
+    }
+    if let Some(egui) = &ctx.egui {
+        is_mine(egui)?;
     }
     let Some(path) = choose(english)? else {
         return Ok(());
@@ -482,7 +518,8 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let mut preview = None;
     let (finished, depth) = dev.with(|d| {
         let Some(live) = d else {
-            update(&egui, |s| s.tracking = false);
+            // What an agent has started says itself whether it tracks someone.
+            update(&egui, |s| s.tracking &= s.kinect);
             return (None, None);
         };
         let mut st = st;
@@ -673,7 +710,6 @@ pub fn red_man(view: [f32; 4], joints: &Joints) -> Vec<[Pos2; 2]> {
 #[cfg(test)]
 mod oni_tests {
     use super::*;
-    use crate::editor::Editor;
     use mds_kinect::{Fake, Version};
 
     #[test]

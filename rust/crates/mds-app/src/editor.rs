@@ -71,6 +71,7 @@ use crate::playback::{self, Options, Pass, Playback};
 use crate::record::{self, AviSettings, Fault, Recording};
 use crate::revision::Revisions;
 use crate::scene::{self, read_model, Assets, Shot};
+use crate::transact::InHand;
 use crate::{audio, file};
 use mds_doc::{Asset, Command, Document, ModelFile};
 use mds_formats::path::Access;
@@ -162,6 +163,8 @@ pub struct Editor {
     pub held: bool,
     /// What the agents that edit this scene go by ([`crate::revision`]).
     pub(crate) revisions: Revisions,
+    /// The windows that are open beside the work, in the way of an edit of what they hold.
+    pub(crate) in_hand: Vec<InHand>,
 }
 
 /// What [`Editor::restore`] comes back to: the document with its selection, clipboards and undo
@@ -357,6 +360,7 @@ impl Editor {
             floor: true,
             held: false,
             revisions: Revisions::default(),
+            in_hand: Vec::new(),
         })
     }
 
@@ -474,6 +478,7 @@ impl Editor {
             floor: self.floor,
             held: false,
             revisions: Revisions::default(),
+            in_hand: Vec::new(),
             doc,
         }
     }

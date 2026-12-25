@@ -310,7 +310,7 @@ pub fn warned(out: &Value) -> Vec<&str> {
     warnings.map(|w| w["code"].as_str().unwrap()).collect()
 }
 
-/// The first example of the plan as far as the operations exist: a model and its motion in one
+/// The first example of the document as far as the operations exist: a model and its motion in one
 /// edit, by the name the edit gives it, and what another program finds in the file.
 #[test]
 fn a_model_and_its_motion_load_in_one_edit() {

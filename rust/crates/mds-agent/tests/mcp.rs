@@ -338,7 +338,7 @@ fn the_tools_fit_into_the_limits_of_the_clients() {
     );
     assert_eq!(hints("destructiveHint"), ["mmd_export"]);
 
-    let list = include_str!("../../../../docs/AGENT_CONTROL_OPERATIONS.md");
+    let list = include_str!("../../../../docs/AGENT_API.md");
     let ops: Vec<_> = list
         .lines()
         .filter_map(|l| l.strip_prefix("### `")?.strip_suffix('`'))

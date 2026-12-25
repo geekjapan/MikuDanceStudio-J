@@ -22,7 +22,7 @@ cargo run --manifest-path rust/Cargo.toml --locked -p mds-app -- --virtual-kinec
 
 ## 画面なしで録画する
 
-`--agent` の `mocap.start` と `mocap.record` は、窓も `--virtual-kinect` も使わずに同じキーを作る。引数の意味は[操作の一覧](AGENT_CONTROL_OPERATIONS.md#mocapstart)を参照。
+`--agent` の `mocap.start` と `mocap.record` は、窓も `--virtual-kinect` も使わずに同じキーを作る。引数の意味は[操作の一覧](AGENT_API.md#mocapstart)を参照。
 
 ```sh
 target/release/mds-app --agent run - --project scene.pmm --write-root "$PWD" <<'JSON'

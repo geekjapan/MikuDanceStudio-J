@@ -65,7 +65,7 @@ use std::path::{Path, PathBuf};
 /// One reading operation: its arguments, and what it does with them.
 trait Reading: Arg<Out = Self> + Sized + 'static {
     const NAME: &'static str;
-    /// As in `docs/AGENT_CONTROL_OPERATIONS.md`.
+    /// As in `docs/AGENT_API.md`.
     const RETURNS: &'static str;
     /// Adds the named types in `RETURNS`; [`shared!`] adds those of [`mds_agent::spec`].
     fn outputs(_: &mut Types) {}

@@ -91,7 +91,7 @@ fn is_free(editor: &Editor) -> Result<(), Fail> {
 /// what it did to the [`Draft`].
 trait Step: Arg<Out = Self> + Sized + 'static {
     const NAME: &'static str;
-    /// As in `docs/AGENT_CONTROL_OPERATIONS.md`.
+    /// As in `docs/AGENT_API.md`.
     const RETURNS: &'static str;
     const WHEN: When = When::Stopped;
     /// Adds the named types in `RETURNS`; [`shared!`](super::read::shared) adds those of

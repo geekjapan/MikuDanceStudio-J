@@ -300,6 +300,37 @@ fn the_outside_parent_dialog_applies_and_registers_the_records() {
     assert!(rig.saved() == oracle.saved());
 }
 
+/// The boxes show what 630 gives the bone, also where the root hangs on a model that comes later in
+/// the order.
+#[test]
+fn the_outside_parent_dialog_shows_the_pose_under_a_later_model() {
+    let mut rig = Rig::open("swing600.pmm");
+    rig.editor.apply(Command::SelectModel(1)).unwrap();
+    let pose = &mut rig.editor.doc.pmm.models[1].bone_pose[0];
+    pose.translation = [5.0, 3.0, 1.0];
+    rig.editor.apply(Command::RegisterBoneKeys).unwrap();
+    rig.editor.apply(Command::SelectModel(0)).unwrap();
+    let mut records = vec![OutsideParent::None; 4];
+    records[0] = OutsideParent::Bone { model: 1, bone: 0 };
+    let register = Command::RegisterOutsideParents(records);
+    rig.editor.apply(register).unwrap();
+    for i in 0..4 {
+        rig.editor.pump(i * 33).unwrap();
+    }
+    rig.run("ctl:442").unwrap();
+    rig.with(|c| dialog::op_pick(c, OpCombo::Selector, 1))
+        .unwrap();
+    rig.with(|c| dialog::op_pick(c, OpCombo::Target, 1))
+        .unwrap();
+    let shown: Vec<_> = (0..3).map(|i| rig.field(i)).collect();
+    rig.with(dialog::op_apply_pose).unwrap();
+    let model = rig.editor.doc.selected_model().unwrap();
+    let bone = model.selector_bones[1] as usize;
+    let given = model.bone_pose[bone].translation;
+    assert_eq!(given, [5.0, 3.0, 1.0]);
+    assert_eq!(shown, given.map(|v| format!("{v:.6}")));
+}
+
 #[test]
 fn the_outside_parent_dialog_cancelled_marks_the_scene_modified_as_the_c_plus_plus_does() {
     // The cancel returns IDOK (`dialog_procs.cpp:116`), so the caller always marks SceneModified.

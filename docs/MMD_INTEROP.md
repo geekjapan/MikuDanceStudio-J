@@ -4,7 +4,7 @@
 
 ## 最初の往復
 
-リポジトリのルートでビルドする。以下は Bash の例。アプリからは同じ引数を `mds-app --interop` に渡せる。AI エージェントは [`interop.convert`](AGENT_CONTROL_OPERATIONS.md#interopconvert) で同じ変換を頼める。
+リポジトリのルートでビルドする。以下は Bash の例。アプリからは同じ引数を `mds-app --interop` に渡せる。AI エージェントは [`interop.convert`](AGENT_API.md#interopconvert) で同じ変換を頼める。
 
 ```sh
 cargo build --manifest-path rust/Cargo.toml --locked --release -p mds-interop

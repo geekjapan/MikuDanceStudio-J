@@ -1,6 +1,6 @@
 ---
 name: verify-mikudancestudio
-description: Rust 版 MikuDanceStudio-J の mds-app をユーザーと同じ操作で検証する。Windows での PMM 別名保存と再読込、Linux での表示言語切替、PNG 連番や MME の GIF テクスチャの変更後に使う。
+description: Rust 版 MikuDanceStudio-J の mds-app をユーザーと同じ操作で検証する。Windows での PMM 別名保存と再読込、Linux での表示言語切替、PNG 連番、MME の GIF テクスチャ、AI エージェント向けの CLI・MCP・API の変更後に使う。
 ---
 
 # MikuDanceStudio-J の動作検証
@@ -39,6 +39,7 @@ printf '証拠の保存先 %s\n' "$MDS_EVIDENCE"
 - [表示言語の切替](features/language.md)では専用の Xvfb でアプリを起動する。既存のデスクトップにはクリックを送らない。
 - [フレームの PNG 書き出し](features/frame-export.md)では同梱の PMM と参照画像を使い、逆順入力の失敗も確認する。
 - [MME の GIF テクスチャ](features/animated-texture.md)では EMM、FX、GIF を一時ディレクトリに用意し、コマごとの画素を比較する。
+- [AI エージェントからの操作](features/agent-api.md)では `--agent` で編集と保存を行い、別のプロセスで開き直す。専用の Xvfb で開いた画面にもつなぐ。
 
 ## 結果の記録
 

@@ -1,4 +1,4 @@
-//! The argument types that operations share, as listed in `docs/AGENT_CONTROL_OPERATIONS.md`.
+//! The argument types that operations share, as listed in `docs/AGENT_API.md`.
 //!
 //! What depends on the scene or on a file is left to the operation: whether a name exists,
 //! whether a path is inside the allowed folders, Shift-JIS lengths.

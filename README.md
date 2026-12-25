@@ -56,6 +56,23 @@ vkd3d-shader library that MME needs. [Packages](docs/PACKAGING.md) include it.
 The Windows package also enables `dxopenni`. Kinect capture requires a separate
 `Data/DxOpenNI.dll`.
 
+### Use it from an AI agent
+
+Claude Code, Codex, and other agents can use every feature of the editor
+through `mds-app --agent`: a command line, an MCP server, and JSON-RPC.
+
+```sh
+claude mcp add mmd -- /opt/mds/mds-app --agent mcp --read-root /mmd --write-root /mmd/out
+codex mcp add mmd -- /opt/mds/mds-app --agent mcp --read-root /mmd --write-root /mmd/out
+```
+
+Replace `/opt/mds` with the extracted package and `/mmd` with your project
+folder. The agent reads and writes only inside the folders you name. To let it
+work in a window that you have open, start the editor with `--agent-listen`.
+[AGENT_API.md](docs/AGENT_API.md) (Japanese, also in the package) has examples
+for each system, the 93 operations, and the known limits. It has been run on
+Linux only; Windows and macOS are still to be checked.
+
 Use `--virtual-kinect` to try [synthetic motion capture](docs/VIRTUAL_KINECT.md) without a sensor or DLL.
 
 ### Acknowledgments
@@ -128,6 +145,21 @@ cargo build --release --locked -p mds-app
 vkd3d-shader 库。[软件包](docs/PACKAGING.md)已包含此库。Windows 软件包还启用了
 `dxopenni`，使用 Kinect 需另备 `Data/DxOpenNI.dll`。
 
+### 供 AI 代理使用
+
+Claude Code、Codex 等 AI 代理可以通过 `mds-app --agent` 使用编辑器的全部功能，入口有命令行、
+MCP 服务器和 JSON-RPC。
+
+```sh
+claude mcp add mmd -- /opt/mds/mds-app --agent mcp --read-root /mmd --write-root /mmd/out
+codex mcp add mmd -- /opt/mds/mds-app --agent mcp --read-root /mmd --write-root /mmd/out
+```
+
+请将 `/opt/mds` 换成软件包的解压目录，将 `/mmd` 换成作品目录。代理只能读写所指定的目录。
+要让代理操作已打开的窗口，请用 `--agent-listen` 启动编辑器。各系统的示例、93 个操作和已知限制见
+[AGENT_API.md](docs/AGENT_API.md)（日文，软件包内也有）。目前只在 Linux 上运行过，
+Windows 和 macOS 尚未验证。
+
 使用 `--virtual-kinect` 可在没有传感器和 DLL 的环境中体验[虚拟动作捕捉](docs/VIRTUAL_KINECT.md)。
 
 ### 致谢
@@ -192,6 +224,21 @@ Windows は `.\target\release\mds-app.exe`、Linux と macOS は `./target/relea
 このビルドと [CI](.github/workflows/ci.yml) の単体実行ファイルで MME を使う場合は、ネイティブ版
 vkd3d-shader が別途必要です。[配布物](docs/PACKAGING.md)には同梱します。Windows の配布物は
 `dxopenni` も有効にします。Kinect での収録には `Data/DxOpenNI.dll` を別途用意してください。
+
+### AI エージェントから使う
+
+Claude Code や Codex などの AI エージェントは、`mds-app --agent` でエディターの全機能を使えます。
+入口はコマンドライン、MCP サーバー、JSON-RPC の 3 つです。
+
+```sh
+claude mcp add mmd -- /opt/mds/mds-app --agent mcp --read-root /mmd --write-root /mmd/out
+codex mcp add mmd -- /opt/mds/mds-app --agent mcp --read-root /mmd --write-root /mmd/out
+```
+
+`/opt/mds` は配布物を展開したフォルダー、`/mmd` は作品のフォルダーに読み替えます。エージェントが
+読み書きできるのは、指定したフォルダーの中だけです。開いている画面を一緒に使うには、`--agent-listen`
+を付けて起動します。OS ごとの例、93 操作の引数、残る制限は [AGENT_API.md](docs/AGENT_API.md)（配布物にも
+同梱）にあります。実行を確かめたのは Linux だけで、Windows と macOS は未確認です。
 
 実機や DLL がない場合は `--virtual-kinect` で[仮想センサーによる録画](docs/VIRTUAL_KINECT.md)を試せます。
 

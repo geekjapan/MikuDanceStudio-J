@@ -1,7 +1,6 @@
-//! That an agent can do everything a person can: gates A to I of `docs/AGENT_CONTROL_PLAN.md`
-//! (3.9). What exists comes from the sources and from `tools/ui_inventory/inventory.tsv`, what
-//! an operation is for from `docs/AGENT_CONTROL_OPERATIONS.md`, and what works from running the
-//! cases in `agent_cases`.
+//! That an agent can do everything a person can: gates A to I of `docs/AGENT_API.md`. What
+//! exists comes from the sources and from `tools/ui_inventory/inventory.tsv`, what an operation
+//! is for from the document, and what works from running the cases in `agent_cases`.
 //!
 //! Every gate is a function of its data that returns what is wrong, so that
 //! [`every_gate_finds_a_fault`] can show it a fault.
@@ -82,8 +81,6 @@ fn dialog_fields() -> Vec<String> {
 #[derive(Clone)]
 struct Planned {
     name: String,
-    /// `AC-10`: the pull request that makes it.
-    pr: String,
     rows: Vec<String>,
 }
 
@@ -125,15 +122,11 @@ fn plan(document: &str) -> Plan {
     let sections = sections.split("\n### `").skip(1);
     let ops = sections.map(|section| {
         let (name, rest) = section.split_once('`').unwrap();
-        let about = rest.trim_start().lines().next().unwrap();
-        let number = about.split_once("AC-").unwrap().1;
-        let number: String = number.chars().take_while(char::is_ascii_digit).collect();
         let rows = rest
             .split_once("| GUI の行 |")
             .map(|(_, table)| first_column(table));
         Planned {
             name: name.into(),
-            pr: format!("AC-{number}"),
             rows: rows.unwrap_or_default().concat(),
         }
     });
@@ -278,22 +271,6 @@ fn run(case: &Case) -> Outcome {
 // ---- the gates ----------------------------------------------------------------------------------
 
 type Faults = Vec<String>;
-/// The files of `agent_cases/pending`: the operations that each later pull request makes.
-type Pending = BTreeMap<String, BTreeSet<String>>;
-
-fn pending() -> Pending {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/agent_cases/pending");
-    // The last pull request removes the folder.
-    let files = std::fs::read_dir(dir).into_iter().flatten();
-    files
-        .map(|file| {
-            let path = file.unwrap().path();
-            let name = path.file_stem().unwrap().to_str().unwrap().to_uppercase();
-            let ops = std::fs::read_to_string(&path).unwrap();
-            (name, ops.lines().map(str::to_owned).collect())
-        })
-        .collect()
-}
 
 /// A: every row of the GUI has an operation, the verb `job`, or a reason.
 fn gate_a(inventory: &[String], plan: &Plan) -> Faults {
@@ -321,43 +298,14 @@ fn gate_a(inventory: &[String], plan: &Plan) -> Faults {
     faults
 }
 
-/// A, too: an operation of the document exists, or its whole pull request is still to come.
-fn gate_pending(plan: &Plan, registered: &BTreeSet<String>, pending: &Pending) -> Faults {
-    let mut faults = Vec::new();
-    let mut by_pr = Pending::new();
-    for op in &plan.ops {
-        by_pr
-            .entry(op.pr.clone())
-            .or_default()
-            .insert(op.name.clone());
-    }
-    for (pr, ops) in &by_pr {
-        let done: Vec<_> = ops.intersection(registered).collect();
-        match pending.get(pr) {
-            None if done.len() == ops.len() => {}
-            None => {
-                let missing: Vec<_> = ops.difference(registered).collect();
-                faults.push(format!("{pr}: neither made nor pending: {missing:?}"));
-            }
-            Some(_) if !done.is_empty() => {
-                faults.push(format!("{pr}: made, but still in pending: {done:?}"));
-            }
-            Some(listed) if listed != ops => {
-                faults.push(format!(
-                    "{pr}: pending lists other operations than the document"
-                ));
-            }
-            Some(_) => {}
-        }
-    }
-    let known: BTreeSet<_> = plan.ops.iter().map(|op| op.name.clone()).collect();
-    for op in registered.difference(&known) {
-        faults.push(format!("{op}: not in the document"));
-    }
-    for pr in pending.keys().filter(|pr| !by_pr.contains_key(*pr)) {
-        faults.push(format!("{pr}: pending, but has no operation"));
-    }
-    faults
+/// A, too: the operations of the document are those that the program has.
+fn gate_listed(plan: &Plan, registered: &BTreeSet<String>) -> Faults {
+    let listed: BTreeSet<_> = plan.ops.iter().map(|op| op.name.clone()).collect();
+    let missing = listed.difference(registered);
+    let missing = missing.map(|op| format!("{op}: in the document, but not made"));
+    let extra = registered.difference(&listed);
+    let extra = extra.map(|op| format!("{op}: not in the document"));
+    missing.chain(extra).collect()
 }
 
 /// B: every operation that exists succeeded, for each of its rows.
@@ -559,7 +507,7 @@ fn registered() -> BTreeSet<String> {
 }
 
 fn document() -> String {
-    text("docs/AGENT_CONTROL_OPERATIONS.md")
+    text("docs/AGENT_API.md")
 }
 
 #[test]
@@ -579,7 +527,7 @@ fn an_agent_can_do_everything_a_person_can() {
     let commands = commands::TABLE.iter().map(|c| c.what.to_owned()).collect();
     let gates = [
         ("A", gate_a(&rows, &plan)),
-        ("A, pending", gate_pending(&plan, &registered, &pending())),
+        ("A, listed", gate_listed(&plan, &registered)),
         ("B", gate_b(&plan, &registered, &outcomes, &elsewhere)),
         ("C", gate_c(&outcomes)),
         (
@@ -646,29 +594,17 @@ fn every_gate_finds_a_fault() {
     twice.excluded.push("ctl:443".into());
     finds(gate_a(&rows, &twice), "ctl:443: both");
 
-    // Pending: an operation without its case file, a file too much, a file that grew.
-    let waiting = pending();
-    assert_eq!(gate_pending(&plan, &registered, &waiting), Faults::new());
+    // Listed: an operation that is not made, one that the document does not have.
+    assert_eq!(gate_listed(&plan, &registered), Faults::new());
     let mut gone = registered.clone();
     gone.remove("pose.get");
-    finds(gate_pending(&plan, &gone, &waiting), "AC-10: neither");
-    let mut left = waiting.clone();
-    left.insert("AC-10".into(), registered.clone());
-    finds(gate_pending(&plan, &registered, &left), "AC-10: made, but");
-    let ops = plan.ops.iter().filter(|op| op.pr == "AC-10");
-    let mut grown: BTreeSet<_> = ops.map(|op| op.name.clone()).collect();
-    let unmade = registered.difference(&grown).cloned().collect();
-    let mut late = BTreeMap::from([("AC-10".to_owned(), grown.clone())]);
-    assert_eq!(gate_pending(&plan, &unmade, &late), Faults::new());
-    grown.insert("model.load".into());
-    late.insert("AC-10".into(), grown);
-    finds(gate_pending(&plan, &unmade, &late), "pending lists other");
+    finds(
+        gate_listed(&plan, &gone),
+        "pose.get: in the document, but not made",
+    );
     let mut extra = registered.clone();
     extra.insert("test.op".into());
-    finds(
-        gate_pending(&plan, &extra, &waiting),
-        "test.op: not in the document",
-    );
+    finds(gate_listed(&plan, &extra), "test.op: not in the document");
 
     // B: no case, a case for another row, a case that fails.
     let one = BTreeSet::from(["model.get".to_owned()]);
@@ -719,7 +655,7 @@ fn every_gate_finds_a_fault() {
         .find(|(_, op)| op == "accessory.set")
         .unwrap();
     let one = BTreeSet::from([op.clone()]);
-    // Before any operation is made, only the arguments are asked for.
+    // Without an operation, only the arguments are asked for.
     let none = BTreeSet::new();
     assert_eq!(gate_d(&fields, &plan, &none, &[], &[]), Faults::new());
     finds(
@@ -828,6 +764,36 @@ fn every_operation_explains_itself() {
         let returns: String = format!("→{}", op.returns).split_whitespace().collect();
         assert!(document.contains(&returns), "{}: {}", op.name, op.returns);
     }
+}
+
+/// The codes that the sources give to `warn` and `warning`, as a word or as a constant of the same
+/// name. The conversion of formats makes its own, and the document names only some of those.
+fn warning_codes() -> BTreeSet<String> {
+    let sources = files(&root().join("rust/crates/mds-app/src/agent")).into_keys();
+    let mut codes = BTreeSet::new();
+    for source in sources.map(|path| std::fs::read_to_string(path).unwrap()) {
+        let calls = source.split("warn(").chain(source.split("warning("));
+        codes.extend(calls.filter_map(|call| {
+            let code = call.trim_start().trim_start_matches('"');
+            let end = code.find(|c: char| !c.is_ascii_uppercase() && c != '_')?;
+            (end > 1).then(|| code[..end].to_owned())
+        }));
+    }
+    codes
+}
+
+/// A caller that acts on a code finds it in the document.
+#[test]
+fn the_document_lists_the_warnings() {
+    let document = document();
+    let (_, table) = document.split_once("\n### 警告\n").unwrap();
+    let (table, _) = table.split_once("\n## ").unwrap();
+    let codes = warning_codes();
+    for code in ["NO_MATCH", "PHYSICS_WINS", "TRUNCATED", "WRONG_EXTENSION"] {
+        assert!(codes.contains(code), "{code} is not found in the sources");
+    }
+    let missing = codes.iter().filter(|c| !table.contains(&format!("`{c}`")));
+    assert_eq!(missing.collect::<Vec<_>>(), Vec::<&String>::new());
 }
 
 /// The calls that the descriptions of the tools show.

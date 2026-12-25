@@ -58,7 +58,7 @@ fn abs(path: &str) -> String {
 }
 
 /// Values of every type in `spec`, written from the table of types in
-/// `docs/AGENT_CONTROL_OPERATIONS.md` and not from the declarations. The good ones use every field
+/// `docs/AGENT_API.md` and not from the declarations. The good ones use every field
 /// and both ends of every range. The bad ones break one condition each: just outside of a range,
 /// a missing field, a rule. `null` has a test of its own.
 #[rustfmt::skip]
@@ -1074,7 +1074,7 @@ fn numbers_after_a_hash_are_indexes() {
 
 #[test]
 fn every_code_says_what_to_do_next() {
-    // The table of codes and the exit statuses in section 3.7 of docs/AGENT_CONTROL_PLAN.md.
+    // The table of codes and the exit statuses in docs/AGENT_API.md.
     let plan = [
         ("BAD_ARGS", "fix_args", 2),
         ("NOT_FOUND", "fix_args", 2),

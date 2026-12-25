@@ -1,5 +1,5 @@
-//! What an agent and a person can do to the same open window: the table of 3.4 in
-//! `docs/AGENT_CONTROL_PLAN.md`. The connection is a real one; the window is an egui context that
+//! What an agent and a person can do to the same open window: the table in
+//! `docs/AGENT_API.md`. The connection is a real one; the window is an egui context that
 //! gets the passes that eframe would make.
 
 mod effect;

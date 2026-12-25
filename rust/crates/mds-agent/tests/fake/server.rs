@@ -15,9 +15,9 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// Every operation of the plan, so that the size of the tool list is the real one.
+/// Every operation of the document, so that the size of the tool list is the real one.
 fn ops() -> Vec<(Verb, &'static str)> {
-    let list = include_str!("../../../../../docs/AGENT_CONTROL_OPERATIONS.md");
+    let list = include_str!("../../../../../docs/AGENT_API.md");
     let sections = list.split("\n### `").skip(1);
     sections
         .map(|section| {

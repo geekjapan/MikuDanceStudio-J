@@ -146,6 +146,50 @@ fn the_check_box_decides_physics_disabled_of_the_registered_key() {
     assert_eq!(disabled_at(&r, 20), 0);
 }
 
+/// A setting changed while the scene plays does not keep the bodies as the playback had them: the
+/// stop holds or frees them as the keys of its frame say, as when nothing was changed.
+#[test]
+fn a_setting_changed_while_playing_does_not_keep_the_bodies_as_they_played() {
+    // Physics is on from frame 0 and off from 30. The stop goes back to `frame`.
+    let stopped = |frame: u32, change: bool| {
+        let mut r = Rig::open("swing600.pmm");
+        r.run("menu:269").unwrap();
+        r.editor.seek(30).unwrap();
+        for cmd in [
+            Command::SelectAllBones,
+            Command::SetPhysicsCheckbox(false),
+            Command::RegisterBoneKeys,
+        ] {
+            r.editor.apply(cmd).unwrap();
+        }
+        r.editor.seek(frame).unwrap();
+        // Played to the other side of the key at 30.
+        let stop = if frame < 30 { 50 } else { 20 };
+        for i in 0..stop + 90 {
+            if i == 5 || i == stop {
+                r.editor.toggle_play(i * 33).unwrap();
+            }
+            if change && i == stop - 5 {
+                r.run("ctl:530").unwrap();
+            }
+            r.editor.pump(i * 33).unwrap();
+        }
+        assert_eq!(r.editor.doc.pmm.timeline.current_frame, frame as i32);
+        let bodies = &r.editor.physics.scene.models[0].rigids;
+        let held: Vec<_> = bodies.iter().map(|b| b.kinematic).collect();
+        (
+            held,
+            format!("{:?}", r.editor.physics.body_poses().unwrap()),
+        )
+    };
+    for frame in [0, 40] {
+        let (alone, changed) = (stopped(frame, false), stopped(frame, true));
+        assert_eq!(alone.0.contains(&false), frame == 0, "stopped at {frame}");
+        assert_eq!(changed.0, alone.0, "stopped at {frame}");
+        assert!(changed.1 == alone.1, "stopped at {frame}: other poses");
+    }
+}
+
 /// `PhysicsScene::body_poses` replaces the parse of the trace: one pose per rigid body, and the
 /// first body's matrix is the pose Bullet reports.
 #[test]

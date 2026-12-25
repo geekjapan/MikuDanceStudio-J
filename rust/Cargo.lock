@@ -1531,6 +1531,7 @@ dependencies = [
  "mds-agent",
  "mds-doc",
  "mds-formats",
+ "mds-fx",
  "mds-image",
  "mds-interop",
  "mds-kinect",

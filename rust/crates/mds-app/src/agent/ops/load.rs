@@ -172,7 +172,7 @@ fn at_rest(draft: &Draft, at: &str) -> Result<(), Fail> {
 }
 
 /// The names of `missing` files without those that this step was not allowed to read.
-fn not_there(draft: &mut Draft, mut missing: Vec<String>) -> Vec<String> {
+pub(super) fn not_there(draft: &mut Draft, mut missing: Vec<String>) -> Vec<String> {
     let blocked = draft.blocked().iter().filter_map(|path| path.file_name());
     let blocked: HashSet<_> = blocked.map(|name| name.to_string_lossy()).collect();
     missing.retain(|name| !blocked.contains(file_name(name)));

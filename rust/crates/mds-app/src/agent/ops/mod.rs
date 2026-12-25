@@ -12,6 +12,7 @@
 mod accessory;
 mod camera;
 mod display;
+mod effect;
 mod history;
 mod image;
 mod interop;
@@ -36,6 +37,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     accessory::OPS,
     camera::OPS,
     display::OPS,
+    effect::OPS,
     history::OPS,
     image::OPS,
     interop::OPS,

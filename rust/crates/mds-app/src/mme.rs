@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use mds_agent::child::this_program;
 use mds_doc::{Asset, Document, ModelFile};
 use mds_formats::path::{self, Access};
+use mds_mmert::declared::{declared, Declared, Object};
 use mds_mmert::emm::{self, Assignment, Live};
 use mds_mmert::host::{Frame, Host, OffscreenTarget, Source, Viewport};
 use mds_mmert::scene::{Offscreen, Overrides};
@@ -151,6 +152,18 @@ impl Mapping {
             self.default = then.default.clone();
         }
     }
+}
+
+/// What came of a mapping file ([`Mme::load_mapping`]).
+pub(crate) struct Applied {
+    /// 診断コマンドが止まる最初のダイアログ。
+    dialog: Option<String>,
+    /// How many objects it had rows for.
+    pub objects: usize,
+    /// The file names of the objects that it had none for.
+    pub unmatched: Vec<String>,
+    /// The effects in it whose files are not there.
+    pub missing: Vec<String>,
 }
 
 /// An offscreen target and what the dialog overrides there for one object.
@@ -393,6 +406,7 @@ impl Mme {
                 .push(format!("AutoLoading: {}\n\n", path.display()));
             let dialog = mme
                 .load_mapping(doc, &path, diagnostic)
+                .map(|applied| applied.dialog)
                 .unwrap_or_else(|e| {
                     mme.log.borrow_mut().push(e.clone());
                     Some(e)
@@ -436,6 +450,17 @@ impl Mme {
         access.enter(|| self.set_default(effect));
     }
 
+    /// The effects that were there in `before`, of the same objects, have the access of then. One
+    /// who loads a mapping may read less than the person whose effects it names again.
+    pub(crate) fn keep_access(&mut self, before: &Mapping) {
+        for (now, before) in self.assignments.iter_mut().zip(&before.assignments) {
+            now.keep_access(before);
+        }
+        if self.default == before.default.0 {
+            self.default_access = before.default.1.clone();
+        }
+    }
+
     /// `DlgResetWithDefaultFlow` for object `o`: the effect beside it, else the default.
     pub(crate) fn reset(&mut self, doc: &Document, o: usize) {
         let object = &live(doc)[o];
@@ -464,12 +489,12 @@ impl Mme {
         self.load_mapping(doc, path, None).map(|_| ())
     }
 
-    fn load_mapping(
+    pub(crate) fn load_mapping(
         &mut self,
         doc: &Document,
         path: &Path,
         diagnostic: Option<(u32, u32)>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Applied, String> {
         let bytes = path::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.to_string_lossy();
         let (parsed, log) = emm::parse_emm(&bytes, &name);
@@ -517,13 +542,37 @@ impl Mme {
             .borrow_mut()
             .extend(report.log.into_iter().map(|l| l.text));
         self.unload();
-        Ok(dialog)
+        Ok(Applied {
+            dialog,
+            objects: live.len() - report.unmatched.len(),
+            unmatched: report.unmatched,
+            missing: report.missing,
+        })
     }
 
     /// `MmeEmmSave`: the EMM bytes of the assignment.
     pub fn save_emm(&self, doc: &Document) -> Vec<u8> {
         let cwd = self.dir.to_string_lossy();
         emm::save_emm(&emm_objects(doc), &self.assignments, &self.default, &cwd)
+    }
+
+    /// The effects that do not come back from the file of [`Mme::save_emm`].
+    pub(crate) fn lost_in_emm(&self, doc: &Document) -> Vec<String> {
+        let cwd = self.dir.to_string_lossy();
+        let live = emm_objects(doc);
+        let mut back = vec![Assignment::default(); live.len()];
+        let mut default = Assignment::default();
+        if let (Some(emm), _) = emm::parse_emm(&self.save_emm(doc), "") {
+            default.effect = emm::apply_emm(&emm, "", &live, &mut back, &cwd, &|_| true).0;
+        }
+        let was = Assignment {
+            effect: self.default.clone(),
+            ..Assignment::default()
+        };
+        let mut lost = emm::lost(&was, &default, &cwd);
+        let pairs = self.assignments.iter().zip(&back);
+        lost.extend(pairs.flat_map(|(was, now)| emm::lost(was, now, &cwd)));
+        lost
     }
 
     /// The folder relative effect paths resolve against.
@@ -534,25 +583,33 @@ impl Mme {
     /// `DlgDisassembleFlow` (`mme_dlg.cpp:1459`): the effect `stored` (as an assignment stores
     /// it) in shader assembly, with `\r\n` line breaks (`DlgDisassembleNormalizeLineEnds`,
     /// `:1406`); empty when it does not load, as the C++ shows an empty window. `assigned` is the
-    /// access of the assignment. The text goes to the caller, so an agent's own access holds
-    /// for an effect of anyone.
+    /// access of the assignment.
     pub fn disassemble(&self, stored: &str, assigned: &Access) -> String {
-        let caller = Access::current();
-        let access = if caller == Access::default() {
-            assigned
-        } else {
-            &caller
-        };
-        let text = self.compiler().and_then(|vk| {
-            access.enter(|| mds_shader::disassemble_file(&vk, &effect_file(&self.dir, stored)))
-        });
-        match text {
+        let text = self.compiler();
+        match text.and_then(|vk| self.assembly(&vk, stored, assigned)) {
             Ok(t) => crlf(&t),
             Err(e) => {
                 self.log.borrow_mut().push(e);
                 String::new()
             }
         }
+    }
+
+    /// The text of [`Mme::disassemble`]. It goes to the caller, so an agent's own access holds
+    /// for an effect of anyone.
+    pub(crate) fn assembly(
+        &self,
+        vk: &Vkd3d,
+        stored: &str,
+        assigned: &Access,
+    ) -> Result<String, String> {
+        let caller = Access::current();
+        let access = if caller == Access::default() {
+            assigned
+        } else {
+            &caller
+        };
+        access.enter(|| mds_shader::disassemble_file(vk, &effect_file(&self.dir, stored)))
     }
 
     /// The offscreen targets of the loaded effects, the tabs of the mapping dialog.
@@ -575,14 +632,34 @@ impl Mme {
         })
     }
 
+    /// The offscreen targets that the effects declare as they are assigned now, loaded or not.
+    pub(crate) fn declared(&self, doc: &Document) -> Declared {
+        let live = live(doc);
+        let objects = live.iter().zip(&self.assignments);
+        let objects: Vec<_> = objects
+            .map(|(l, main)| Object {
+                name: crate::edit::effect::file_name(&l.path),
+                materials: l.materials,
+                main,
+            })
+            .collect();
+        declared(&objects, &self.offscreen, &|p| self.assigned_file(p))
+    }
+
+    /// Whether they did not start ([`Mme::unload`] tries again).
+    pub(crate) fn has_failed(&self) -> bool {
+        self.failed.get()
+    }
+
     /// Whether a frame draws through MME: effects on and an object with an effect.
     pub fn active(&self) -> bool {
-        self.switches.enabled
-            && !self.failed.get()
-            && self
-                .assignments
-                .iter()
-                .any(|a| !a.effect.is_empty() || a.subsets.values().any(|p| !p.is_empty()))
+        self.switches.enabled && !self.failed.get() && self.has_effect()
+    }
+
+    pub(crate) fn has_effect(&self) -> bool {
+        self.assignments
+            .iter()
+            .any(|a| !a.effect.is_empty() || a.subsets.values().any(|p| !p.is_empty()))
     }
 
     /// 補助出力は、割り当てられたエフェクトをファイルごとに一度だけ検証する。
@@ -686,15 +763,18 @@ impl Mme {
         }
     }
 
-    /// Puts back what [`Mme::mapping`] gave; the effects load again only when it differs.
-    pub(crate) fn set_mapping(&mut self, mapping: Mapping) {
-        if self.mapping() == mapping {
+    /// Puts back what [`Mme::mapping`] gave; the effects load again only when it differs. A frame
+    /// takes the edits of the offscreen targets as they are, so for those the effects stay.
+    pub(crate) fn set_mapping(&mut self, mut mapping: Mapping) {
+        self.offscreen = std::mem::take(&mut mapping.offscreen);
+        let mut now = self.mapping();
+        now.offscreen.clear();
+        if now == mapping {
             return;
         }
         self.assignments = mapping.assignments;
         self.objects = mapping.objects;
         self.restore_default(mapping.default);
-        self.offscreen = mapping.offscreen;
         self.unload();
     }
 
@@ -881,11 +961,17 @@ impl Mme {
                 warnings,
             );
         }
+        // A fault comes again with every frame.
+        let mut once = |line: String| {
+            if !l.iter().rev().take(2).any(|last| *last == line) {
+                l.push(line);
+            }
+        };
         if !report.skipped.is_empty() {
-            l.push(format!("skipped draws: {:?}", report.skipped));
+            once(format!("skipped draws: {:?}", report.skipped));
         }
         if !errors.is_empty() {
-            l.push(format!("wgpu errors: {errors:?}"));
+            once(format!("wgpu errors: {errors:?}"));
         }
         report.dialog
     }

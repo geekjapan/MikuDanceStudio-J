@@ -15,7 +15,7 @@
 
 use crate::audio;
 use crate::editor::{Editor, Files};
-use crate::mme::Mapping;
+use crate::mme::{Mapping, Mme};
 use crate::playback::Options;
 use crate::revision::{Conn, Past};
 use crate::scene::{self, read_model, Assets, BackgroundMovie};
@@ -60,6 +60,12 @@ pub(crate) struct InHand {
 pub struct Tx<'a> {
     bench: Bench,
     dir: &'a Path,
+    /// Those of the editor, which stay until the edit is done.
+    mme: &'a Mme,
+    /// A copy, once a step works on them.
+    effects: Option<Mme>,
+    /// What they were assigned to when the current step came to them.
+    mapped: Option<Mapping>,
     made: Vec<Made>,
     over_playback: bool,
 }
@@ -139,7 +145,25 @@ impl Tx<'_> {
 
     /// Whether the steps since the last call changed anything that stays.
     pub fn close(&mut self) -> Result<bool, String> {
-        self.bench.close().map_err(|e| e.to_string())
+        let mapped = self.mapped.take();
+        let mapped = mapped.is_some_and(|was| was != self.mapping(self.bench.doc()));
+        let changed = self.bench.close().map_err(|e| e.to_string())?;
+        Ok(changed || mapped)
+    }
+
+    /// What the effects are assigned to when the objects are those of `doc`.
+    fn mapping(&self, doc: &Document) -> Mapping {
+        self.effects.as_ref().unwrap_or(self.mme).mapping_of(doc)
+    }
+
+    /// The effects for a step to assign, and the document whose objects they are on. What it logs
+    /// goes into the log of the editor.
+    pub(crate) fn effects(&mut self) -> (&mut Mme, &Document) {
+        let mapping = self.mapping(self.bench.doc());
+        let mme = self.effects.get_or_insert_with(|| self.mme.fork());
+        mme.set_mapping(mapping.clone());
+        self.mapped.get_or_insert(mapping);
+        (mme, self.bench.doc())
     }
 
     /// Adds the model at `path`, stored as given as [`Editor::load_model`] does. Returns its slot.
@@ -291,14 +315,21 @@ impl Editor {
             let mut tx = Tx {
                 bench,
                 dir: &self.dir,
+                mme: &self.mme,
+                effects: None,
+                mapped: None,
                 made: Vec::new(),
                 over_playback: false,
             };
             let r = steps(&mut tx).inspect_err(|_| named = tx.bench.named())?;
+            let mme = tx.effects.as_ref().unwrap_or(tx.mme);
             let (doc, changes) = tx.bench.finish().map_err(|e| e.to_string())?;
-            Ok((r, doc, changes, tx.made, tx.over_playback))
+            let mapping = mme.mapping_of(&doc);
+            let log = tx.effects.map_or(Vec::new(), |mme| mme.log.take());
+            let effects = (mapping, log);
+            Ok((r, doc, changes, effects, tx.made, tx.over_playback))
         });
-        let (r, doc, mut changes, made, over_playback) = done.map_err(|e| {
+        let (r, doc, mut changes, effects, made, over_playback) = done.map_err(|e| {
             // They may have failed only because the model is another one than the agent read.
             let edit = Changes {
                 named,
@@ -309,7 +340,7 @@ impl Editor {
                 (_, e) => e,
             }
         })?;
-        let mapping = self.mme.mapping_of(&doc);
+        let (mapping, log) = effects;
         if self.mme.mapping().changed(&mapping) {
             changes.scopes.push(Scope::Effects);
         }
@@ -328,21 +359,30 @@ impl Editor {
         if !unread.is_empty() && !conn.unread_too {
             return Err(Refused::Conflict(unread));
         }
+        let log = if conn.dry_run { Vec::new() } else { log };
         if changes.scopes.is_empty() {
+            self.mme.log.borrow_mut().extend(log);
             return Ok(r);
         }
         // The other keys and the poses belong to the playback, which goes by no gravity key.
         let still = |s: &Scope| {
-            use Scope::{Gravity, KeyOptions, Media, Playback, Settings, Shown};
+            use Scope::{Effects, Gravity, KeyOptions, Media, Playback, Settings, Shown};
             matches!(
                 s,
-                Settings | Playback | Media | KeyOptions | Gravity | Shown(Value::Gravity)
+                Settings
+                    | Playback
+                    | Media
+                    | KeyOptions
+                    | Effects
+                    | Gravity
+                    | Shown(Value::Gravity)
             ) || runs(s)
         };
         if playing && !changes.scopes.iter().all(still) {
             return Err(Refused::Busy);
         }
         self.settle(conn, doc, changes, mapping, made)?;
+        self.mme.log.borrow_mut().extend(log);
         Ok(r)
     }
 

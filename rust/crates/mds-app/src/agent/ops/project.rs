@@ -5,7 +5,7 @@ use super::super::export::{Made, Output, Plan, Work};
 use super::super::handles::fail;
 use super::super::open::{Dropped, Request};
 use super::super::values;
-use super::{alone, export, Alone, Export, Fail, Op, When};
+use super::{alone, effect, export, Alone, Export, Fail, Op, When};
 use crate::agent::read::{gpu, shared, size, Source, ROOM};
 use crate::editor::Editor;
 use crate::file::Pending;
@@ -296,13 +296,20 @@ impl Export for ProjectSave {
                     after: Some(Box::new(move |editor, _| {
                         let left = unsaved_files(&editor.doc, &handles);
                         let mut out = json!({ "unsaved_model_files": left });
+                        let mut warnings = Vec::new();
                         let lost = left_behind(editor, &folder);
                         if lost > 0 {
                             let message = format!(
                                 "素材 {lost} 件は PMM からの相対パスなので、この場所の PMM からは見つかりません。素材と同じフォルダーに保存し直すと開けます"
                             );
                             let at = Some("path".into());
-                            out["warnings"] = json!([warning("NOT_BESIDE", &message, at)]);
+                            warnings.push(warning("NOT_BESIDE", &message, at));
+                        }
+                        if mapping {
+                            warnings.extend(effect::lost(editor.mme.lost_in_emm(&editor.doc)));
+                        }
+                        if !warnings.is_empty() {
+                            out["warnings"] = warnings.into();
                         }
                         Ok(out)
                     })),

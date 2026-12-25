@@ -47,6 +47,7 @@
 pub mod anime;
 pub mod bind;
 pub mod control;
+pub mod declared;
 pub mod emm;
 mod exec;
 mod gpu;

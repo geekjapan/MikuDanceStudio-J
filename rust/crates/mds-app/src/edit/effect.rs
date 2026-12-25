@@ -9,6 +9,7 @@ use mds_formats::path::{self, Access};
 use mds_mmert::emm::{self, Assignment};
 use mds_mmert::host::OffscreenTarget;
 use mds_mmert::scene::{self, Overrides, RowText, TurnObject, NO_OVERRIDES};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// By what the overrides of a target are kept: the file of its effect and its name.
@@ -90,13 +91,7 @@ pub(crate) fn tab_text(mme: &Mme, doc: &Document, t: &OffscreenTarget, o: usize,
 }
 
 /// The access of the effect [`tab_text`] shows.
-pub(crate) fn tab_access(
-    mme: &Mme,
-    doc: &Document,
-    t: &OffscreenTarget,
-    o: usize,
-    s: i32,
-) -> Access {
+fn tab_access(mme: &Mme, doc: &Document, t: &OffscreenTarget, o: usize, s: i32) -> Access {
     let live = live(doc);
     let obj = turn_object(mme, t, file_name(&live[o].path), o);
     if scene::row_text(&t.rows, &obj, s) == RowText::MainDefault {
@@ -108,6 +103,58 @@ pub(crate) fn tab_access(
         return obj.main.access.get(subset);
     }
     scene::row_access(&obj, s).unwrap_or_else(|| t.access.clone())
+}
+
+/// The effect of a row of the dialog with its access, empty for one without. On Main a material
+/// without one has that of the object, as in a frame.
+pub(crate) fn assigned(
+    mme: &Mme,
+    doc: &Document,
+    t: Option<&OffscreenTarget>,
+    o: usize,
+    s: i32,
+) -> (String, Access) {
+    let Some(t) = t else {
+        let main = &mme.assignments[o];
+        return match main.subsets.get(&s).filter(|p| !p.is_empty()) {
+            Some(own) => (own.clone(), main.access.get(s)),
+            None => (main.effect.clone(), main.access.get(-1)),
+        };
+    };
+    let text = tab_text(mme, doc, t, o, s);
+    let none = ["", "(none)", "(hide)", "none", "hide", "main_default"];
+    match none.iter().any(|n| text.eq_ignore_ascii_case(n)) {
+        true => Default::default(),
+        false => (text, tab_access(mme, doc, t, o, s)),
+    }
+}
+
+/// What a frame draws it with.
+pub(crate) fn drawn(
+    mme: &Mme,
+    doc: &Document,
+    t: Option<&OffscreenTarget>,
+    o: usize,
+    s: i32,
+) -> Option<String> {
+    let carries = t.is_some_and(|t| t.carriers.get(o) == Some(&true));
+    let hidden = carries || !shown(mme, doc, t, o, s);
+    let effect = assigned(mme, doc, t, o, s).0;
+    (!hidden && !effect.is_empty()).then_some(effect)
+}
+
+/// The materials of the object that need not be as the object.
+pub(crate) fn own_materials(mme: &Mme, t: Option<&OffscreenTarget>, o: usize) -> BTreeSet<i32> {
+    let main = &mme.assignments[o];
+    let mut own: BTreeSet<i32> = main.subsets.keys().copied().collect();
+    own.extend(main.subset_shows.keys());
+    if let Some(t) = t {
+        let there = overrides(mme, t, o);
+        own.extend(there.effects.keys());
+        own.extend(there.shown.keys());
+    }
+    own.retain(|&s| s >= 0);
+    own
 }
 
 /// `DlgWriteEffectForSelection` (`mme_dlg.cpp:780`): `effect`, `""` to unassign. On Main it also
@@ -122,6 +169,18 @@ pub(crate) fn assign(mme: &mut Mme, t: Option<&OffscreenTarget>, o: usize, s: i3
     if !effect.is_empty() {
         show(mme, None, o, s, true);
     }
+}
+
+/// Whether that is what [`assign`] would leave.
+pub(crate) fn has(mme: &Mme, t: Option<&OffscreenTarget>, o: usize, s: i32, effect: &str) -> bool {
+    let main = &mme.assignments[o];
+    let own = match t {
+        Some(t) => overrides(mme, t, o).effects.get(&s),
+        None if s < 0 => Some(&main.effect),
+        None => main.subsets.get(&s),
+    };
+    let none = if t.is_some() { "none" } else { "" };
+    own.is_some_and(|own| own == if effect.is_empty() { none } else { effect })
 }
 
 /// `DlgApplyShown` (`mme_dlg.cpp:741`).
@@ -148,13 +207,14 @@ pub(crate) fn reset(mme: &mut Mme, doc: &Document, t: Option<&OffscreenTarget>, 
     }
 }
 
-/// `MmeEmdLoad`: the EMD at `path` over the assignment of each of `objects`.
+/// `MmeEmdLoad`: the EMD at `path` over the assignment of each of `objects`. Returns the effects
+/// in it whose files are not there.
 pub(crate) fn load_emd(
     mme: &mut Mme,
     doc: &Document,
     path: &Path,
     objects: &[usize],
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let bytes = load::read(path)?;
     let name = path.to_string_lossy();
     let (emd, log) = emm::parse_emd(&bytes, &name);
@@ -162,14 +222,16 @@ pub(crate) fn load_emd(
     let emd = emd.ok_or_else(|| format!("{name}: not an EMD file"))?;
     let live = live(doc);
     let exists = |p: &str| path::is_file(Path::new(p));
+    let mut missing = BTreeSet::new();
     for &o in objects {
         let materials = live.get(o).map_or(0, |l| l.materials);
         let r = emm::apply_emd(&emd, &name, materials, &mut mme.assignments[o], &exists);
         mme.log
             .borrow_mut()
             .extend(r.log.into_iter().map(|l| l.text));
+        missing.extend(r.missing);
     }
-    Ok(())
+    Ok(missing.into_iter().collect())
 }
 
 /// `MmeEmdSave`: the EMD of object `o` for the file `path`.
@@ -177,6 +239,25 @@ pub(crate) fn emd(mme: &Mme, doc: &Document, o: usize, path: &Path) -> Vec<u8> {
     let n = live(doc).get(o).map_or(0, |l| l.materials);
     let cwd = path.parent().unwrap_or(Path::new(".")).to_string_lossy();
     emm::save_emd(&mme.assignments[o], &path.to_string_lossy(), n, 0, &cwd)
+}
+
+/// The effects of object `o` that do not come back from `bytes`, its [`emd`] for the file `path`.
+pub(crate) fn lost_in_emd(mme: &Mme, o: usize, path: &Path, bytes: &[u8]) -> Vec<String> {
+    let name = path.to_string_lossy();
+    let mut back = Assignment::default();
+    if let (Some(emd), _) = emm::parse_emd(bytes, &name) {
+        emm::apply_emd(&emd, &name, i32::MAX, &mut back, &|_| true);
+    }
+    let cwd = path.parent().unwrap_or(Path::new(".")).to_string_lossy();
+    emm::lost(&mme.assignments[o], &back, &cwd)
+}
+
+/// How many edits there are in the offscreen targets, of one object or of all.
+pub(crate) fn overridden(mme: &Mme, object: Option<usize>) -> usize {
+    let all = mme.offscreen.values().flatten();
+    let all = all.filter(|(o, _)| object.is_none_or(|object| object == **o));
+    all.map(|(_, own)| own.effects.len() + own.shown.len())
+        .sum()
 }
 
 /// `MmeUiReloadAllEffects` (`mme_ui.cpp:614`): every effect compiles again from the assignment as

@@ -5,7 +5,7 @@
 //! The switches live in the editor's [`crate::mme::Mme`]; which windows are open, and the file
 //! answers of the window-less runs, in [`STATE`].
 
-mod settings;
+pub(crate) mod settings;
 pub use settings::load_settings;
 
 use super::Ctx;
@@ -613,19 +613,9 @@ pub mod dialog {
         let Some((o, s)) = row.and_then(subset_of) else {
             return Default::default();
         };
-        let main = &ctx.editor.mme.assignments[o];
-        match current_tab(ctx) {
-            Some(t) => {
-                let (mme, doc) = (&ctx.editor.mme, &ctx.editor.doc);
-                let text = effect::tab_text(mme, doc, &t, o, s);
-                let none = ["", "(none)", "none", "hide", "main_default"];
-                match none.iter().any(|n| text.eq_ignore_ascii_case(n)) {
-                    true => Default::default(),
-                    false => (text, effect::tab_access(mme, doc, &t, o, s)),
-                }
-            }
-            None => (main.effect.clone(), main.access.get(-1)),
-        }
+        let tab = current_tab(ctx);
+        let s = if tab.is_some() { s } else { -1 };
+        effect::assigned(&ctx.editor.mme, &ctx.editor.doc, tab.as_ref(), o, s)
     }
 
     /// 40014 (`DlgDisassembleFlow`, `mme_dlg.cpp:1459`): the selected row's effect in shader

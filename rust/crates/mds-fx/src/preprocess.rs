@@ -41,6 +41,8 @@ pub struct Options {
     /// `#if`, so a dangling include in a disabled branch was an error there. D3DX does not
     /// look at disabled branches, so this is off by default and a corpus check turns it on.
     pub strict_includes: bool,
+    /// An include that the access in force refuses counts as an empty file.
+    pub skip_refused: bool,
 }
 
 impl Default for Options {
@@ -49,6 +51,7 @@ impl Default for Options {
             mip_filter: true,
             defines: Vec::new(),
             strict_includes: false,
+            skip_refused: false,
         }
     }
 }
@@ -159,6 +162,7 @@ fn run(path: &Path, bytes: &[u8], opts: &Options) -> (Result<(), FxError>, Pp) {
         read: bytes.len(),
         budget: EXPAND_BUDGET,
         strict: opts.strict_includes,
+        skip_refused: opts.skip_refused,
         stack: vec![path.to_path_buf()],
     };
     pp.define_object("_INDEX", "PSIZE15");
@@ -386,6 +390,7 @@ struct Pp {
     read: usize,
     budget: usize,
     strict: bool,
+    skip_refused: bool,
     /// Files being read right now, innermost last. Stops cycles in strict include scanning.
     stack: Vec<PathBuf>,
 }
@@ -846,9 +851,10 @@ impl Pp {
         if depth + 1 > MAX_INCLUDE_DEPTH {
             return Err(err(format!("include \"{name}\" nests too deeply")));
         }
-        let (resolved, via) = self
-            .resolve(&name, dir)
-            .map_err(|e| unread(format!("include \"{name}\" not found"), e))?;
+        let (resolved, via) = match self.resolve(&name, dir) {
+            Err(e) if self.skip_refused && path::is_refusal(&e) => return Ok(false),
+            found => found.map_err(|e| unread(format!("include \"{name}\" not found"), e))?,
+        };
         let text = self
             .load(&resolved)
             .map_err(|e| unread(format!("cannot read include \"{name}\": {e}"), e))?;

@@ -13,11 +13,13 @@
 //!
 //! `MDS_APP_MME_DIR=<dir>` keeps the staged scenes and the dumped PNGs there.
 //!
-//! [`access`] has the tests of what an agent's effects may read, [`apart`] those of the shaders that
-//! compile in a process of their own, [`menu`] has the tests of the MMEffect menu and the mapping dialog, [`editor`] those of two
+//! [`access`] has the tests of what an agent's effects may read, [`agent`] those of its operations
+//! against the mapping dialog, [`apart`] those of the shaders that compile in a process of their
+//! own, [`menu`] has the tests of the MMEffect menu and the mapping dialog, [`editor`] those of two
 //! editor calls beside them, [`window`] the frame drawn into a window's texture.
 
 mod access;
+mod agent;
 mod apart;
 mod editor;
 mod menu;

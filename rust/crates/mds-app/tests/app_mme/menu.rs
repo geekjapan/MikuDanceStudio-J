@@ -10,7 +10,7 @@ use mds_app::ui::Ctx;
 use mds_doc::script::Runner;
 use std::path::{Path, PathBuf};
 
-fn ctx<'a>(editor: &'a mut Editor, status: &'a mut String) -> Ctx<'a> {
+pub fn ctx<'a>(editor: &'a mut Editor, status: &'a mut String) -> Ctx<'a> {
     Ctx {
         editor,
         now_ms: 0,
@@ -20,7 +20,7 @@ fn ctx<'a>(editor: &'a mut Editor, status: &'a mut String) -> Ctx<'a> {
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
+pub fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("mds-app-mme-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

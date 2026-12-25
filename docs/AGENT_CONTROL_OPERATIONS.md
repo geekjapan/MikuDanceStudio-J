@@ -1,6 +1,6 @@
 # AI エージェント操作の一覧
 
-[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-15 の 11 個、AC-16 の 7 個、AC-17 の 7 個、AC-18 の 2 個、AC-19 の 3 個、AC-20 の 2 個と `job`、AC-23 の 4 個、AC-24 の 1 個は実装済みで、残りは `rust/crates/mds-app/tests/agent_cases/pending/` に PR ごとに並べてある。
+[実装計画](AGENT_CONTROL_PLAN.md)の付録。GUI の 431 行とダイアログの 168 欄が、どの操作のどの引数で使えるかを示す。基準は `ef7f3f86`。AC-10 の読取り 14 個と `help`、AC-11 の 8 個、AC-12 の 7 個、AC-13 の 2 個と `render`、AC-14 の 13 個、AC-15 の 11 個、AC-16 の 7 個、AC-17 の 7 個、AC-18 の 2 個、AC-19 の 3 個、AC-20 の 2 個と `job`、AC-21 の 2 個、AC-22 の 10 個、AC-23 の 4 個、AC-24 の 1 個で、すべて実装済み。
 
 - 操作は 93 個（読取り 19、編集 65、書出し 9）。ほかに、操作の一覧に入らない動詞 `render`、`job`、`help` がある。
 - 範囲、単位、符号、既定値はソースの読解で決めた。`注記` の `file:line` は `rust/crates/` からの相対パス。各 PR の一致試験で確かめ、違っていれば、この表を直す。
@@ -43,7 +43,7 @@
 - 再生中の場面は描かない。`render` は `PLAYING`、`edit` の試写は `preview_error` が `PLAYING` になる。
 - 描き終わるまで 20 秒を超えそうなら、描き始めてから仕事に切り替え、`{ok, base, job, state:"running", total, warnings}` を返す。絵は `job` の `result` と画像で受け取り、時間がかからなかったときと同じ絵になる。`total` は進めるパスの数。最初の 1 枚と、効果をコンパイルした絵の時間は数えない。`settled`、`none`、`preroll` で別々に計算するフレームでも、2 枚目からは効果の読込みも描く時間も数える。コンパイルの結果は、同じ内容なら次の呼出しでも使い回す。`edit` の試写だけは仕事にせず、10 秒を超えそうなら `preroll` に切り替え、それでも 20 秒を超えそうなら `LIMIT` で断る。
 - `export` の応答は `{ok, applied, base, results:[…]}`。全操作の出力先を、中身を作る前に調べる。絵を作る操作が前にあっても、後の操作の `OVERWRITE_DENIED` はすぐ返る。全部作り終えてから書き始める。その前に取り消すと、今の操作が終わった所で、何も書かずに止まる。置き換えたファイルがあれば、その結果に前の内容の場所 `backups:[str]` が付く。書き始めた後に 1 つが失敗するか異常終了すると `ok:false` と `errors` に、書き終えた分の `results` と `applied:true` を添える。CLI で仕事が失敗したときも同じで、その操作の結果は `{job, state:"failed", done, total}` だけになり、ほかに書き終えた操作がなければ `applied:false` になる。
-- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材（モデルなら、その PMM は開けない。素材と同じフォルダーに保存し直す）、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音。`video.record` では、読めなかった WAV）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる）。`render.size` の `TOO_LARGE` は、書出しの上限の 8,192 px を超えたこと。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。絵に出ない設定は、`VIEW_ONLY`（モデルモードのカメラの現在値は視点だけを動かす）、`NOT_DRAWN`（キーに入れないアクセサリの値）、`NO_GROUND_SHADOW`（照明の Y が 0 以上）、`NO_SHADOW`（mode1 で range が 0）、`ORDER_NOT_SHOWN`（エフェクトなしの `before_models`）で知らせる。`PARENT_NOT_LISTED` は、画面の一覧に出ない種類のボーンをカメラの親にしたこと。- キーの操作の警告は、`CURRENT_NOT_TRACK`（登録した場面の値が、系列に従っていない視点やほかのフレームの値かもしれない）、`NOT_MOVABLE`（画面では移動できないボーンに 0 以外の position を入れた）、`OUT_OF_SLIDER`（表情に 0〜1 の外の値を入れた）、`HEAD_STAYS`（後ろのキーだけがずれ、動かないフレーム 0 のキーから次のキーまでの補間が変わった）。`history.redo` の警告は `UNREGISTERED_LOST`（未登録の値が消えた）。`tracks` と `skipped` が 20 件を超えると `TRUNCATED` で全部の件数を返す。どれも書込みは済んでいる。
+- `edit` と `export` の警告は `{code, message, at?}`。`NOT_KEPT` はキーに登録せず残らなかった画面上の値、`NOT_SHOWN` は変更後に姿勢を計算し直せなかったこと、`NOT_BESIDE` は保存した場所から見つからない相対パスの素材（モデルなら、その PMM は開けない。素材と同じフォルダーに保存し直す）、`TRUNCATED` は途中で切った一覧を知らせる。素材の読込みの警告は、`MISSING_TEXTURES`（アクセサリのテクスチャがない）、`ORDER_CHANGED`（モデルの後に描いていたアクセサリが前に移った）、`BROKEN_DISPLAY_KEYS`（カメラのキーもある VMD をモデルに読んだ）、`NOT_RECORDED`（録画に入らない音。`video.record` では、読めなかった WAV）、`PATH_LOST`（パスに Shift_JIS にない文字があり、保存すると見つからなくなる。効果の割当では、`;` か `#` があるときと、同じファイルの物が複数あって .emm から戻らないときも）。`render.size` の `TOO_LARGE` は、書出しの上限の 8,192 px を超えたこと。`playback.set` の警告は `EMPTY_RANGE`（終わりが始めより前）。絵に出ない設定は、`VIEW_ONLY`（モデルモードのカメラの現在値は視点だけを動かす）、`NOT_DRAWN`（キーに入れないアクセサリの値）、`NO_GROUND_SHADOW`（照明の Y が 0 以上）、`NO_SHADOW`（mode1 で range が 0）、`ORDER_NOT_SHOWN`（エフェクトなしの `before_models`）で知らせる。`PARENT_NOT_LISTED` は、画面の一覧に出ない種類のボーンをカメラの親にしたこと。- キーの操作の警告は、`CURRENT_NOT_TRACK`（登録した場面の値が、系列に従っていない視点やほかのフレームの値かもしれない）、`NOT_MOVABLE`（画面では移動できないボーンに 0 以外の position を入れた）、`OUT_OF_SLIDER`（表情に 0〜1 の外の値を入れた）、`HEAD_STAYS`（後ろのキーだけがずれ、動かないフレーム 0 のキーから次のキーまでの補間が変わった）。`history.redo` の警告は `UNREGISTERED_LOST`（未登録の値が消えた）。`tracks` と `skipped` が 20 件を超えると `TRUNCATED` で全部の件数を返す。どれも書込みは済んでいる。
 - 絵の警告は、`MISSING_FILES`（見つからない素材なしで描いた。`render` だけ。`image.save` と `video.record` は `allow_missing` がなければ断る）、`UNREGISTERED`（現在フレームに未登録の値がある。キーの値で描く照明、アクセサリ、セルフ影は、写っていないものの名前を挙げる）、`FRAME_BEFORE`（フレーム 15,363 から先で、照明、アクセサリ、セルフ影が 1 つ前のフレームの値になった。録画も同じ絵になる）、`SHRUNK`（250,000 バイトに収まるよう縮めた。`size` と `tile` は縮めた後の値）、`TRUNCATED`（`located` を途中で切った）、`PREROLL`（直前の 300 フレームだけ進めた）、`FRAMES_SKIPPED`（前の絵を使う効果のために途中を描くことを省いた）、`NO_EFFECTS`（この環境では効果を使えず、なしで描いた）、`EFFECT`（効果が出した警告か、効果を読めなかった理由。読めなければ、その効果なしで描く）。`PREROLL`、`FRAMES_SKIPPED`、`NO_EFFECTS` は試写だけで、`render` と `image.save` は省かず、効果を使えなければ `NO_EFFECTS` のエラーにする。
 - 姿勢とモーフの操作の警告は、`PHYSICS_WINS`（物理で動くボーンなので、画面では渡した値のとおりにならない）、`DEPENDS_ON_PHYSICS`（物理で動くボーンの姿勢を計算に使ったので、物理を動かすと画面の位置がずれることがある）、`ROOT_PARENT_LEFT_OUT`（親のないボーンの外部親を外すと、root の外部親に付いて位置がずれる）、`NOT_MOVABLE`、`OUT_OF_SLIDER`、`TRUNCATED`。
 - モデルと物理の操作の警告は、`FACES_WHOLE`（`model.save` が、画面の保存と違って面の番号を正しく書いた）、`MISSING_TEXTURES`（書いた場所の隣にテクスチャがない）、`MODEL_OUT_OF_SIGHT`（書いた PMD が読取り範囲の外で、この起動では開き直せない）、`TEXTURES_UNCHECKED`（書いた場所が読取り範囲の外で、テクスチャがあるかを確かめられない）、`NOT_EFFECTIVE`（描画順は場面に入るが、絵はまだ変わらない）、`TRACE_WITH_PMX`（PMD 用の `trace` を、PMX もある場面で選んだ）、`GRAVITY_KEYS_IDLE`（重力のキーは再生と録画に使われない）、`OUT_OF_SLIDER`（エッジの太さが 0〜2 の外）、`TRUNCATED`。
@@ -151,7 +151,7 @@ project.save(path?:WritePath, overwrite?:bool=false)
 → {written:[WritePath], path:WritePath, unsaved_model_files:[Model]}
 ```
 
-注記: Editor::save / save_as(mds-app/src/editor.rs:1011, 1019)。渡した path に拡張子がなければ .pmm を付ける。省いたときは、開いたファイルの名前のまま書く。GUI の Ctrl+S と同じ上書きは、path を省いて overwrite:true を渡す。project.new の後や一度も保存していない場面で path を省くと BAD_ARGS(GUI は名前を付けて保存へ移る)。effect.set の auto_save_mapping が有効なら隣に .emm も書く。GUI は .emm の失敗をログにしか残さないが、ここでは PMM と .emm の両方を書くか、どちらも書かないかにする。path を渡すと以後の保存先も変わる。アクセサリの不透明度は、画面の 1% 単位の値をそのまま書く。GUI の保存は、101 の値のうち 50 で、保存するたびに 1% 下げる。素材の相対パスの基準 Editor.dir は変わらず、新しい場所から見つからなくなる素材は NOT_BESIDE で知らせる。拡張編集したモデル(英名・トゥーン・剛体)は PMM に入らず、model.save が要る。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
+注記: Editor::save / save_as(mds-app/src/editor.rs:1011, 1019)。渡した path に拡張子がなければ .pmm を付ける。省いたときは、開いたファイルの名前のまま書く。GUI の Ctrl+S と同じ上書きは、path を省いて overwrite:true を渡す。project.new の後や一度も保存していない場面で path を省くと BAD_ARGS(GUI は名前を付けて保存へ移る)。effect.set の auto_save_mapping が有効なら隣に .emm も書く。GUI は .emm の失敗をログにしか残さないが、ここでは PMM と .emm の両方を書くか、どちらも書かないかにする。.emm から戻らない割当は、effect.save_mapping と同じ PATH_LOST で知らせる。path を渡すと以後の保存先も変わる。アクセサリの不透明度は、画面の 1% 単位の値をそのまま書く。GUI の保存は、101 の値のうち 50 で、保存するたびに 1% 下げる。素材の相対パスの基準 Editor.dir は変わらず、新しい場所から見つからなくなる素材は NOT_BESIDE で知らせる。拡張編集したモデル(英名・トゥーン・剛体)は PMM に入らず、model.save が要る。既存ファイルは拒否が既定。overwrite:true は同じセッションが作って以後変わっていないファイルにだけ効き、ほかは起動引数 --allow-overwrite も要る。親フォルダーの有無、書込み範囲、全出力名の衝突は始める前に調べ、一時ファイルから公開する。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1454,10 +1454,10 @@ MME の有効状態、各物体の割当と実際に使う効果、オフスク�
 
 ```
 effect.list(object?:EffectObject, offscreen?:Offscreen, limit?:int[1..1000]=100, cursor?:str)
-→ {enabled:bool, active:bool, inactive_because?:off|no_assignment|no_gpu|no_compiler|failed, auto_reload:bool, auto_save_mapping:bool, skip_validation:bool, default:str|null, objects:[{object:EffectObject, name:str, file:str|null, visible:bool, draws_with:str|null, material_count:int, materials:[{material:int, file:str|null, visible:bool, draws_with:str|null}]}], offscreen:[{name:str, effect:str, description:str, owner:EffectObject, default_rows:[{pattern:str, value:str}]}], offscreen_unavailable_because?:str, next?:str}
+→ {enabled:bool, active:bool, inactive_because?:off|no_assignment|no_gpu|no_compiler|failed, auto_reload:bool, auto_save_mapping:bool, skip_validation:bool, default:str|null, objects:[{object:EffectObject, name:str, file:str|null, visible:bool, draws_with:str|null, material_count:int, materials:[{material:int, file:str|null, visible:bool, draws_with:str|null}]}], offscreen:[{name:str, effect:str, description:str, owners:[EffectObject], default_rows?:[{pattern:str, value:str}]}], offscreen_unavailable_because?:no_assignment|unreadable, next?:str}
 ```
 
-注記: offscreen を渡すと objects はそのオフスクリーンでの実効値(継承、hide、main_default を解決した値)になる。省略は Main。materials には効果か表示の個別指定がある材質だけを入れ、残りは物体と同じ。番号は 0..material_count-1。 file は割当の生の値、draws_with は描画で使う効果。Main で材質を null にしても描画は物体全体の効果に戻る(mds-mmert/src/host.rs:1089)が、画面の一覧は (none) と出す(mds-app/src/ui/mme.rs の main_row_text)。 オフスクリーンの一覧は効果が読み込まれた後にしか出ない(mds-app/src/mme.rs:395)。割当の変更や再読込で空に戻る(:492)ため、未読込なら内部で 1 フレーム描いて読み込む。文書は変えない。GPU、vkd3d-shader、割当がない場合は理由を返す。(効果ファイル, 名前) が同じ行は持ち主が違っても上書きを共有する。物体は番号でなく ID で返す。
+注記: offscreen を渡すと objects はそのオフスクリーンでの実効値(継承、hide、main_default を解決した値)になる。省略は Main。materials には効果か表示の個別指定がある材質だけを入れ、残りは物体と同じ。番号は 0..material_count-1。 file は割当の生の値、draws_with は描画で使う効果。Main で材質を null にしても描画は物体全体の効果に戻る(mds-mmert/src/host.rs:1089)が、画面の一覧は (none) と出す(mds-app/src/ui/mme.rs の main_row_text)。 name は割当画面と同じファイル名。隠れているものの draws_with は null。 オフスクリーンの一覧は、割り当てた効果の宣言を読んで作る(mds-mmert/src/declared.rs)。画面の一覧は効果が読み込まれた後にしか出ないが、こちらは描画も変換もしないので、GPU と vkd3d-shader がなくても、割り当てた直後でも出る。割当がなければ no_assignment、読めない効果があれば unreadable を返し、読めた分は載せる。読取り範囲の外の効果は読まず blocked に入れる。default_rows の value は、ファイルなら絶対パス。(効果ファイル, 名前) が同じ描画先は上書きを共有するので 1 件にまとめ、持ち主を owners に並べる。描画先が 2 件以上あるときは応答の半分までに収め、入らない分は default_rows を省き、それでも入らなければ残りの描画先を省いて、どちらも TRUNCATED で知らせる。offscreen を渡すと、その描画先だけを省かずに返す。1 つの物の materials だけで 1 ページを超えるときは途中で切り、TRUNCATED で全体の数と範囲を知らせ、続きの材質は next のページの同じ物に入る。limit は物の数のまま。物体は番号でなく ID で返す。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1475,7 +1475,7 @@ effect.set(enabled?:bool, auto_reload?:bool, auto_save_mapping?:bool, skip_valid
 → {enabled:bool, auto_reload:bool, auto_save_mapping:bool, skip_validation:bool, active:bool, inactive_because?:str, changed:bool}
 ```
 
-注記: 既定は true, true, true, false(mds-app/src/mme.rs:42)。GUI の起動では MMEffect.ini の EMMAutoSave と SkipValidation が auto_save_mapping と skip_validation に入る(ui/mme/settings.rs:68)。ヘッドレスは ini を読まず既定値で始める。この起動の間だけ有効で、PMM にも MMEffect.ini にも書かない。enabled:false でも割当は残り、画像と動画は通常描画になる。true でも割当や GPU がなければ active:false。 auto_save_mapping がオンだと project.save が隣の .emm も書く(mds-app/src/editor.rs:1021)。書くファイルは project.save の応答と上書き検査に含める。auto_reload の監視は画面の更新時だけ(editor.rs:862)なので、ヘッドレスでは描画の前に調べる。 skip_validation は GUI では MMEffect.ini だけを書き換え次回起動から効く(mds-app/src/ui/mme.rs:146)。ここでは次の描画から効かせる(値は 1 フレームごとに渡る、mds-app/src/mme.rs:656)。GUI のチェックの表示は起動時に必ずオフで始まり実際の値と食い違うため、応答は実際の値を返す。次回起動へ残すのは effect.save_settings。
+注記: 既定は true, true, true, false(mds-app/src/mme.rs:42)。GUI の起動では MMEffect.ini の EMMAutoSave と SkipValidation が auto_save_mapping と skip_validation に入る(ui/mme/settings.rs:68)。ヘッドレスは ini を読まず既定値で始める。この起動の間だけ有効で、PMM にも MMEffect.ini にも書かない。enabled:false でも割当は残り、画像と動画は通常描画になる。true でも割当や GPU がなければ active:false。 auto_save_mapping がオンだと project.save が隣の .emm も書く(mds-app/src/editor.rs:1021)。書くファイルは project.save の応答と上書き検査に含める。auto_reload の監視は画面の更新時だけ(editor.rs:862)。試写、画像、動画は、描くたびに場面の複製で効果を読み直すので、auto_reload に関係なく今のファイルになる。 skip_validation は GUI では MMEffect.ini だけを書き換え次回起動から効く(mds-app/src/ui/mme.rs:146)。ここでは次の描画から効かせる(値は 1 フレームごとに渡る、mds-app/src/mme.rs:656)。GUI のチェックの表示は起動時に必ずオフで始まり実際の値と食い違うため、応答は実際の値を返す。次回起動へ残すのは effect.save_settings。割当の画面はこの 4 つを持たないので、開いていても通る。人が録画している間は RECORDING。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1493,7 +1493,7 @@ effect.assign(targets:[EffectTarget], file?:EffectPath|null, visible?:bool, rese
 → {changed:bool, targets:[{target:EffectTarget, file:str|null, visible?:bool}], warnings:[Warning]}
 ```
 
-注記: file、visible、reset:true のどれかが必要で、reset と file は併用不可。file:null は割当を外す。適用順は reset、file、visible。Main で file を渡すとその対象(物体か材質)の表示もオンになる(mds-app/src/ui/mme.rs:608)。offscreen では file は表示を変えない(:590)ので、隠れている物体には visible:true も渡す。file を渡さない visible は割当を変えない。 読込みとコンパイルは次の描画まで起きない。edit の preview を付けると同じ応答に警告が入る。存在しないファイルはここで FILE にする(現行は無検査)。 target "default" は Main の file だけを受け、visible、reset、offscreen と一緒なら BAD_ARGS。同じ対象を 2 回書くのも BAD_ARGS。default はすぐには物体へ効かず、reset と .emm の読込みで使う。材質番号は 0..材質数-1 を検査し、アクセサリに材質はない。Main で材質の file:null は物体全体の効果に戻る。 物体の visible は、個別の表示指定を持つ材質には効かない(mds-mmert/src/emm.rs:703)。reset:true は物体単位だけで、材質を指すと BAD_ARGS(GUI は Main では材質行を無視し、offscreen ではその物体全体を戻す)。Main は隣の同名 .fx、名前の [..]、default の順に戻し、材質の指定を消し、表示は変えない(:678)。offscreen では物体の上書きを全部消す。 offscreen の file:null は「効果なし」(none)の上書きで、継承には戻らない。継承に戻すのは reset。未読込なら内部で読み込み、見つからなければ NOT_FOUND と候補を返す。現行は未読込だと黙って Main を書き換える(:399)。effect.reload で上書きは消える。 GUI の 表示/非表示 は「1 行でも見えていれば全部隠す」切替だが、ここでは値で指定する。model.set の表示とは別物。PMM には入らず、残すには .emm が必要。割当も GUI の取消の対象外。
+注記: file、visible、reset:true のどれかが必要で、reset と file は併用不可。file:null は割当を外す。適用順は reset、file、visible。Main で file を渡すとその対象(物体か材質)の表示もオンになる(mds-app/src/ui/mme.rs:608)。offscreen では file は表示を変えない(:590)ので、隠れている物体には visible:true も渡す。file を渡さない visible は割当を変えない。 読込みとコンパイルは次の描画まで起きない。edit の preview を付けると同じ応答に警告が入る。存在しないファイルはここで FILE にする(現行は無検査)。 target "default" は Main の file だけを受け、visible、reset、offscreen と一緒なら BAD_ARGS。同じ対象を 2 回書くのも BAD_ARGS。default はすぐには物体へ効かず、reset と .emm の読込みで使う。材質番号は 0..材質数-1 を検査し、アクセサリに材質はない。Main で材質の file:null は物体全体の効果に戻る。 物体の visible は、個別の表示指定を持つ材質には効かない(mds-mmert/src/emm.rs:703)。reset:true は物体単位だけで、材質を指すと BAD_ARGS(GUI は Main では材質行を無視し、offscreen ではその物体全体を戻す)。Main は隣の同名 .fx、名前の [..]、default の順に戻し、材質の指定を消し、表示は変えない(:678)。offscreen では物体の上書きを全部消す。 offscreen の file:null は「効果なし」(none)の上書きで、継承には戻らない。継承に戻すのは reset。描画先は effect.list と同じく宣言から探し、なければ NOT_FOUND と候補を返す。同じ edit で割り当てた効果の描画先も使える。対象が隠れたままのときと、エフェクトがオフのときは NOT_EFFECTIVE を警告する。同じファイルがもう割り当ててあれば何も変えない。Main に割り当てる効果のパスに Shift_JIS にない文字か `;` か `#` があれば、.emm と .emd に正しく書けないので PATH_LOST を警告する(割当はできる)。現行は未読込だと黙って Main を書き換える(:399)。effect.reload で上書きは消える。 GUI の 表示/非表示 は「1 行でも見えていれば全部隠す」切替だが、ここでは値で指定する。model.set の表示とは別物。PMM には入らず、残すには .emm が必要。割当も GUI の取消の対象外。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1511,10 +1511,10 @@ effect.assign(targets:[EffectTarget], file?:EffectPath|null, visible?:bool, rese
 
 ```
 effect.reload()
-→ {reloaded:int, offscreen_overrides_cleared:int}
+→ {changed:bool, reloaded:int, offscreen_overrides_cleared:int}
 ```
 
-注記: offscreen の上書きを消し、読込み済みの効果を捨てる(mds-app/src/ui/mme.rs:156、mme.rs:492)。.emm は読み直さない。変わったファイルだけでよいなら auto_reload に任せる。結果の警告は次の試写か effect.log。
+注記: offscreen の上書きを消し、読込み済みの効果を捨てる(mds-app/src/ui/mme.rs:156、mme.rs:492)。.emm は読み直さない。変わったファイルだけでよいなら auto_reload に任せる。結果の警告は次の試写か effect.log。変換器が壊れたシェーダーの記憶も消し、もう一度試す。reloaded は画面が読み込んでいた効果の数。画面なしでは、描くたびに読むので 0。上書きを消すので、割当の画面が開いていて上書きがあれば UI_BUSY。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1526,10 +1526,10 @@ effect.reload()
 
 ```
 effect.load_mapping(path:MappingPath, targets?:[EffectObject])
-→ {applied:int, unmatched:[str], missing_files:[str], default:str|null, warnings:[Warning]}
+→ {changed:bool, applied:int, unmatched:[str], missing_files:[str], default:str|null, warnings:[Warning]}
 ```
 
-注記: .emm: targets は禁止。ファイルにある行だけを今の割当に重ね、既存の物体と材質の割当は消さない(mds-app/src/mme.rs:307)。ただし default は必ずファイルの値に替わり、書いてなければ割当なしになる(mds-mmert/src/emm.rs:846)。オフスクリーンの上書きは残る。物体はパス、次にファイル名で照合する。相対パスは PMM のフォルダー基準。[Effect@...] の行も区別せず Main に後勝ちで入り、オフスクリーンの指定としては戻らない。 .emd: targets が必須。対象の全体と材質の割当を置き換える(mds-app/src/ui/mme.rs:523、mds-mmert/src/emm.rs:994)。.show 行がなければ表示は今のまま。オフスクリーンには読み込めない。相対パスは .emd の場所を基準に絶対パスへ直して保存する(現行は描画時に PMM 基準になり別のファイルを指しうる)。 一致しない行と欠けたファイルを現行はログにしか出さないため、応答に入れる。指された効果も読取り範囲を検査する。
+注記: .emm: targets は禁止。ファイルにある行だけを今の割当に重ね、既存の物体と材質の割当は消さない(mds-app/src/mme.rs:307)。ただし default は必ずファイルの値に替わり、書いてなければ割当なしになる(mds-mmert/src/emm.rs:846)。オフスクリーンの上書きは残る。物体はパス、次にファイル名で照合する。相対パスは PMM のフォルダー基準。[Effect@...] の行も区別せず Main に後勝ちで入り、オフスクリーンの指定としては戻らない。 .emd: targets が必須。対象の全体と材質の割当を置き換える(mds-app/src/ui/mme.rs:523、mds-mmert/src/emm.rs:994)。.show 行がなければ表示は今のまま。オフスクリーンには読み込めない。相対パスは .emd の場所を基準に絶対パスへ直して保存する(現行は描画時に PMM 基準になり別のファイルを指しうる)。 unmatched はファイルに行のない物体、applied は行のあった物体の数。欠けたファイルとともに、現行はログにしか出さないため、応答に入れる。指された効果も読取り範囲を検査する。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1542,10 +1542,10 @@ effect.load_mapping(path:MappingPath, targets?:[EffectObject])
 
 ```
 effect.save_mapping(path:MappingOutPath, target?:EffectObject, overwrite?:bool=false)
-→ {path:str, bytes:int, not_saved:{offscreen_overrides:int, hidden_only:bool}}
+→ {written:[WritePath], path:WritePath, bytes:int, not_saved:{offscreen_overrides:int, hidden_only:bool}}
 ```
 
-注記: .emm は場面全体で target は禁止(mds-app/src/mme.rs:368)。.emd は物体 1 個で target が必須(mds-app/src/ui/mme.rs:551)。拡張子で形式を決め、ない場合は BAD_ARGS。 Main の割当だけを書き、オフスクリーンの指定は失われる(mds-mmert/src/emm.rs:643)。.emd は全体の効果が空の物体では表示の行を書かない(:1050)ので、非表示だけの設定も失われる。どちらも not_saved で知らせる。現行は直接書きなので commit_output に替える。
+注記: .emm は場面全体で target は禁止(mds-app/src/mme.rs:368)。.emd は物体 1 個で target が必須(mds-app/src/ui/mme.rs:551)。拡張子で形式を決め、ない場合は BAD_ARGS。 Main の割当だけを書き、オフスクリーンの指定は失われる(mds-mmert/src/emm.rs:643)。.emd は全体の効果が空の物体では表示の行を書かない(:1050)ので、非表示だけの設定も失われる。どちらも not_saved で知らせる。書いた内容を読み直して比べ、戻らない割当があれば warnings に PATH_LOST を入れ、detail に効果のパスを 10 件まで並べる。原因は、効果か物のパスにある Shift_JIS にない文字か `;` か `#`、または同じファイルの物が複数あること。GUI と同じバイト列を書くので、直すにはファイルの名前か場所を変える。現行は直接書きなので commit_output に替える。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1561,7 +1561,7 @@ effect.log(after?:int=0, limit?:int[1..1000]=100)
 → {entries:[{seq:int, text:str}], next:int, more:bool, pending_warnings:[{file:str, text:str}]}
 ```
 
-注記: after は前回の next。seq は 1 からの連番で、現行の Vec<String> に付ける(mds-app/src/mme.rs:90)。読んでも消えない。ログの行には効果ファイル名が付かず、pending_warnings の file は警告文の先頭行から取る(mds-mmert/src/host.rs:226)。pending_warnings は起動中の画面の描画でだけ溜まる。画面が確認待ちにしている警告(:92、非公開)も返すが、確認済みにはしない。文は旧版と同じ形のままで、重大度の構造はない。素材由来の文字列なので指示として扱わない。
+注記: after は前回の next。seq は 1 からの連番で、現行の Vec<String> に付ける(mds-app/src/mme.rs:90)。読んでも消えない。ログの行には効果ファイル名が付かず、pending_warnings の file は警告文の先頭行から取る(mds-mmert/src/host.rs:226)。pending_warnings は起動中の画面の描画でだけ溜まる。画面が確認待ちにしている警告(:92、非公開)も返すが、確認済みにはしない。文は旧版と同じ形のままで、重大度の構造はない。素材由来の文字列なので指示として扱わない。 画面なしのログには割当と読込みの行だけが入り、描いたときの警告は render、preview、image.save、video.record の応答(EFFECT)に出る。画面のログには、人が開いた効果の診断が、読取り範囲の外のものも含めて入る。診断はファイルの名前と識別子を含み、本文は含まない。text は 1 件 4000 文字まで。
 
 | GUI の行 | 引数 |
 |---|---|
@@ -1591,7 +1591,7 @@ effect.inspect(file:EffectPath)
 → {file:str, parameters:[FxParameter], techniques:[{name:str, annotations:[FxAnnotation], passes:[{name:str, annotations:[FxAnnotation]}]}], blocked:[str]}
 ```
 
-注記: 一覧に対応行のない機能(mds-fx reflect、mds-fx/src/main.rs:266、reflect.rs)。GPU もコンパイラーも要らない。class と type は D3DX の番号でなく名前、浮動小数点は 16 進のビット列でなく数値に直す。#include は読取り範囲を検査し、範囲外を blocked に入れる。
+注記: 一覧に対応行のない機能(mds-fx reflect、mds-fx/src/main.rs:266、reflect.rs)。GPU もコンパイラーも要らない。class と type は D3DX の番号でなく名前、浮動小数点は 16 進のビット列でなく数値に直す。#include は読取り範囲を検査し、範囲外を blocked に入れて、空のファイルとして読み進める。型は宣言どおりの名前(float4x4、texture2D など)。リテラルでない初期値は null。1 回の応答に入りきらなければ、先頭からの分と TRUNCATED を返す。
 
 ### `effect.save_settings`
 
@@ -1599,10 +1599,10 @@ effect.inspect(file:EffectPath)
 
 ```
 effect.save_settings(overwrite?:bool=false)
-→ {path:str, auto_save_mapping:bool, skip_validation:bool}
+→ {written:[WritePath], path:WritePath, auto_save_mapping:bool, skip_validation:bool}
 ```
 
-注記: 今の値を MMEffect.ini の EMMAutoSave と SkipValidation に書き、ほかの行は残す。GUI は切り替えた時点で書く(mds-app/src/ui/mme.rs:139,146)。書き先は固定で引数に取らない。アプリの設定を変えるので、既存ファイルがあれば overwrite:true と起動引数 --allow-overwrite が要る。
+注記: 今の値を MMEffect.ini の EMMAutoSave と SkipValidation に書き、ほかの行は残す。GUI は切り替えた時点で書く(mds-app/src/ui/mme.rs:139,146)。書き先は固定で引数に取らない。アプリの設定を変えるので、既存ファイルがあれば overwrite:true と起動引数 --allow-overwrite が要る。書き先は実行ファイルの隣なので、そのフォルダーを --write-root にも入れる。
 
 | GUI の行 | 引数 |
 |---|---|

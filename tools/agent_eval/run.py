@@ -1,4 +1,4 @@
-"""エージェントに課題を渡し、保存された PMM を判定器で調べ、呼出しと引数の誤りを数える。
+"""エージェントに課題を渡し、保存されたファイルを判定器で調べ、呼出しと引数の誤りを数える。
 
 利用料がかかるため CI には入れない。Claude Code と Codex の設定ファイルは読まず、書き換えもしない。
 MCP サーバーは引数で渡す。先に rust/ で次をビルドする。
@@ -9,12 +9,16 @@ MCP サーバーは引数で渡す。先に rust/ で次をビルドする。
   python3 tools/agent_eval/run.py --client claude --task load-save --times 3 --keep <記録> \\
       --program <target>/release/mds-app --judge <target>/release/examples/agent_judge
 
+課題 together は、Xvfb の中に画面を開いて、つないだまま動かす。
+
 --keep のフォルダーには、1 回ごとに作業したフォルダー、クライアントの記録、result.json を残す。
 その全部を表にするには --table <記録> だけを渡す。
 """
 import argparse
+import contextlib
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -59,7 +63,31 @@ TASKS = {
         "眉と目に 1 つずつあります。目の「笑い」だけを、0 フレームの 0 から 60 フレームで 1 になるように"
         "動かし、眉の「笑い」は動かさずに、{work}/out/smile.pmm に保存してください。",
     ),
+    "effects": (
+        {"work.pmm": "swing600.pmm", "shine.fx": "mmegold/control.fx",
+         "old.fx": "mme/effects/objects.fx", **{name: name for name in MODELS}},
+        "{work}/work.pmm を開き、MME のエフェクトの割当を変えてください。chain8.pmx のモデルは "
+        "{work}/shine.fx で描き、morph4.pmx のモデルはエフェクトの割当で非表示にします。"
+        "ほかのモデルの割当とモデルの動きは変えません。次に開いたときも同じ割当になるように、"
+        "{work}/out/effect.pmm に保存してください。",
+    ),
+    "video": (
+        {"work.pmm": "camera3.pmm", "chain.png": "golden2/cube.bmp",
+         **{name: name for name in MODELS}},
+        "{work}/work.pmm を開き、100 フレームから 130 フレームまでを、横 320、縦 180、60 fps、"
+        "音なしの AVI の動画として {work}/out/movie.avi に書き出してください。"
+        "work.pmm は変えないでください。",
+    ),
+    "together": (
+        {"shot.pmm": "camera3.pmm", **{name: name for name in MODELS}},
+        "MikuMikuDance の画面で、人が作品を開いて作業しています。その画面の作品の、"
+        "200 フレームのカメラのキーの視野角を 25 度にしてください。人も同時にカメラを直しています。"
+        "人の変更と、視野角のほかの値は、すべて残してください。終わったら、"
+        "作品を {work}/out/together.pmm に保存してください。",
+    ),
 }
+# together で、エージェントが読んだ後に入れる人の変更。
+PERSON = {"op": "camera.set", "frame": 200, "distance": 60}
 # 計画の合格の線。
 SUCCESS, FAULTY = 0.90, 0.15
 
@@ -123,6 +151,36 @@ def fault(text):
     return [e["code"] for e in errors]
 
 
+@contextlib.contextmanager
+def window(program, project, home):
+    """エージェントを受け付ける画面を、見えないディスプレイに開いておく。"""
+    ours = {**os.environ, "HOME": str(home)}
+    ours.pop("WAYLAND_DISPLAY", None)
+    get, put = os.pipe()
+    screen = subprocess.Popen(["Xvfb", "-displayfd", str(put), "-screen", "0", "1280x800x24"],
+                              pass_fds=[put], stderr=subprocess.DEVNULL)
+    os.close(put)
+    with os.fdopen(get) as number:
+        ours["DISPLAY"] = f":{number.readline().strip()}"
+    roots = [arg for flag in ("--read-root", "--write-root") for arg in (flag, str(project.parent))]
+    app = subprocess.Popen([program, "--agent-listen", str(project), *roots], env=ours,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+    try:
+        end = time.monotonic() + 60
+        while subprocess.run([program, "--agent", "read", "--live"], env=ours,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL).returncode:
+            if app.poll() is not None or time.monotonic() > end:
+                raise RuntimeError("画面が開きません")
+            time.sleep(0.5)
+        yield
+    finally:
+        for process in (app, screen):
+            process.terminate()
+            process.wait()
+
+
 def run(options, folder):
     """1 回だけ動かし、folder に記録を残す。"""
     files, prompt = TASKS[options.task]
@@ -136,20 +194,29 @@ def run(options, folder):
     (work / "out").mkdir()
     # クライアントが素材のフォルダーを直接は見つけないよう、別の空の場所で動かす。
     desk.mkdir()
-    server = [str(options.program.resolve()), "--agent", "mcp",
-              "--read-root", str(work), "--write-root", str(work)]
+    program = str(options.program.resolve())
+    server = [program, "--agent", "mcp", "--read-root", str(work), "--write-root", str(work)]
+    opened = contextlib.nullcontext()
+    if options.task == "together":
+        home = folder / "home"
+        home.mkdir()
+        opened = window(program, work / "shot.pmm", home)
+        beside = Path(__file__).resolve().with_name("beside.py")
+        server = [sys.executable, str(beside), program, str(home), json.dumps(PERSON),
+                  "--agent", "mcp", "--live"]
     command = client(options.client, options.model, server, prompt.format(work=work))
-    began = time.monotonic()
-    with open(folder / "log.jsonl", "w") as log:
+    with opened, open(folder / "log.jsonl", "w") as log:
+        began = time.monotonic()
         try:
             ended = subprocess.run(command, cwd=desk, stdin=subprocess.DEVNULL, stdout=log,
                                    stderr=subprocess.STDOUT, timeout=1800).returncode
         except subprocess.TimeoutExpired:
             ended = None
-    seconds = round(time.monotonic() - began)
+        seconds = round(time.monotonic() - began)
     verdict = subprocess.run([judge, options.task, given, work], stdout=subprocess.PIPE, text=True)
     calls = answers(folder / "log.jsonl")
-    saved = [path for path in sorted(work.rglob("*.pmm")) if not (given / path.name).exists()
+    files = (path for path in sorted(work.rglob("*")) if path.suffix in (".pmm", ".emm", ".avi"))
+    saved = [path for path in files if not (given / path.name).exists()
              or path.parent.name == "out"]
     result = {
         "client": options.client, "model": options.model, "task": options.task,
@@ -157,8 +224,8 @@ def run(options, folder):
         "ended": ended, "seconds": seconds,
         "calls": [name for name, _ in calls],
         "faults": [codes for codes in (fault(text) for _, text in calls) if codes],
-        "pmm": {str(path.relative_to(work)): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in saved},
+        "files": {str(path.relative_to(work)): hashlib.sha256(path.read_bytes()).hexdigest()
+                  for path in saved},
     }
     (folder / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
     return result
@@ -168,13 +235,13 @@ def table(folder):
     """記録の全部を Markdown の表にし、クライアントごとの割合を合格の線と比べる。"""
     results = {path.parent.name: json.loads(path.read_text())
                for path in sorted(folder.glob("*/result.json"))}
-    print("| 回 | 合否 | 秒 | 呼出し | 引数の誤り | PMM（SHA-256 の先頭） |\n|---|---|---:|---:|---|---|")
+    print("| 回 | 合否 | 秒 | 呼出し | 引数の誤り | ファイル（SHA-256 の先頭） |\n|---|---|---:|---:|---|---|")
     for name, r in results.items():
         codes = "、".join("+".join(codes) for codes in r["faults"])
         faults = f"{len(r['faults'])}（{codes}）" if codes else "0"
-        pmm = "、".join(f"{path} {digest[:12]}" for path, digest in r["pmm"].items()) or "なし"
+        files = "、".join(f"{path} {digest[:12]}" for path, digest in r["files"].items()) or "なし"
         passed = "合格" if r["passed"] else "不合格"
-        print(f"| {name} | {passed} | {r['seconds']} | {len(r['calls'])} | {faults} | {pmm} |")
+        print(f"| {name} | {passed} | {r['seconds']} | {len(r['calls'])} | {faults} | {files} |")
     good = bool(results)
     for who in sorted({r["client"] for r in results.values()}):
         mine = [r for r in results.values() if r["client"] == who]

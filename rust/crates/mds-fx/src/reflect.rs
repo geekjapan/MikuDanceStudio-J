@@ -132,7 +132,7 @@ impl Json {
 }
 
 /// D3DX keeps `static` variables out of the effect's parameter list.
-fn is_parameter(g: &Global) -> bool {
+pub fn is_parameter(g: &Global) -> bool {
     !g.modifiers.iter().any(|m| m == "static")
 }
 
@@ -142,7 +142,7 @@ fn is_column_major(modifiers: &[String]) -> bool {
 
 /// D3DX reports `float2 K[6][9]` as one array of 54 elements. `None` when a dimension is not
 /// an integer constant.
-fn elements(array: &[String]) -> Option<u32> {
+pub fn elements(array: &[String]) -> Option<u32> {
     if array.is_empty() {
         return Some(0);
     }

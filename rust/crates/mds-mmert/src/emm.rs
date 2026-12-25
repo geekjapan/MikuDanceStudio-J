@@ -665,6 +665,28 @@ pub fn write_emd(entry: &Entry) -> Vec<u8> {
     wt(&s)
 }
 
+/// Whether a file with the effect `path` in a row gives it back: not with a letter that is not
+/// in Shift-JIS, nor with the start of a comment.
+pub fn keeps(path: &str) -> bool {
+    let mut entry = Entry::new("Obj");
+    entry.effect = path.to_string();
+    let (emd, _) = parse_emd(&write_emd(&entry), "");
+    emd.is_some_and(|emd| emd.entry.effect == path)
+}
+
+/// The effects of `was` that are others in `now`, both of the files as they are written: absolute
+/// against `cwd`.
+pub fn lost(was: &Assignment, now: &Assignment, cwd: &str) -> Vec<String> {
+    let own = was
+        .subsets
+        .iter()
+        .map(|(n, path)| (path, now.subsets.get(n)));
+    let all = std::iter::once((&was.effect, Some(&now.effect))).chain(own);
+    let all = all.map(|(was, now)| (abs_path(was, cwd), now));
+    let lost = all.filter(|(was, now)| !was.is_empty() && now.is_none_or(|now| now != was));
+    lost.map(|(was, _)| was).collect()
+}
+
 /// A live object as the host enumerates it (`ExpGetPmd*` and `ExpGetAcs*`).
 #[derive(Clone, Debug)]
 pub struct Live {
@@ -733,6 +755,22 @@ impl Assignment {
             _ => drop(self.subsets.insert(subset, path)),
         }
         self.access.assigned(subset);
+    }
+
+    /// The effects that were there in `before` have the access of then.
+    pub fn keep_access(&mut self, before: &Assignment) {
+        let whole = std::iter::once((-1, &self.effect));
+        for (subset, path) in whole.chain(self.subsets.iter().map(|(&s, p)| (s, p))) {
+            let old = match subset {
+                -1 => Some(&before.effect),
+                _ => before.subsets.get(&subset),
+            };
+            if old == Some(path) {
+                self.access.0.remove(&subset);
+                let access = before.access.0.get_key_value(&subset);
+                self.access.0.extend(access.map(|(&s, a)| (s, a.clone())));
+            }
+        }
     }
 
     /// `MmeEmmEffectiveSubsetShown`: the subset's record, else the object's.

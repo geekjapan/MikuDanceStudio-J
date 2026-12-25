@@ -2,12 +2,14 @@
 //! 関係のないキーとコメントのバイト列は CP932 のまま残す。
 use super::STATE;
 use crate::editor::Editor;
+use crate::mme::Switches;
 use std::{
-    fs,
+    env, fs,
     io::{ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
+const INI: &str = "MMEffect.ini";
 pub(super) const AUTO_SAVE: &[u8] = b"EMMAutoSave";
 pub(super) const SKIP: &[u8] = b"SkipValidation";
 
@@ -66,7 +68,7 @@ fn parse(bytes: &[u8]) -> Option<(bool, bool)> {
 
 /// 実行ファイルの隣から起動設定を読む。PMM のフォルダーには書かない。
 pub fn load_settings(dir: &Path, editor: &mut Editor) {
-    let path = dir.join("MMEffect.ini");
+    let path = dir.join(INI);
     let (auto, skip) = fs::read(&path)
         .ok()
         .and_then(|b| parse(&b))
@@ -80,15 +82,34 @@ pub fn load_settings(dir: &Path, editor: &mut Editor) {
     });
 }
 
+/// 画面がなければ、次に起動する画面が読むもの。
+pub(crate) fn path() -> Option<PathBuf> {
+    STATE.with_borrow(|s| s.ini.clone()).or_else(|| {
+        let program = env::current_exe().ok()?;
+        Some(program.parent()?.join(INI))
+    })
+}
+
+fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    match fs::read(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        read => read,
+    }
+}
+
+/// `path` の内容で、二つの設定だけを `switches` のものにする。
+pub(crate) fn with(path: &Path, switches: &Switches) -> std::io::Result<Vec<u8>> {
+    let mut data = read(path)?;
+    set(&mut data, AUTO_SAVE, switches.auto_save);
+    set(&mut data, SKIP, switches.skip_validation);
+    Ok(data)
+}
+
 pub(super) fn write(key: &[u8], value: bool) -> Result<(), String> {
     let Some(path) = STATE.with_borrow(|s| s.ini.clone()) else {
         return Ok(());
     };
-    let mut data = match fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
+    let mut data = read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     set(&mut data, key, value);
     crate::file::write_atomic(&path, |out| {
         out.write_all(&data)

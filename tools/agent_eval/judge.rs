@@ -1,9 +1,11 @@
-//! `tools/agent_eval` の判定器。保存された PMM だけを条件式で調べ、モデルの申告は読まない。
+//! `tools/agent_eval` の判定器。保存された PMM と、隣の EMM、書き出した AVI だけを条件式で調べ、
+//! モデルの申告は読まない。
 //!
 //! `agent_judge <課題> <配った素材のフォルダー> <作業したフォルダー>`。条件ごとに 1 行を書き、
 //! 1 つでも満たさなければ終了コード 1、課題か素材が違えば 2 で終わる。
 //!
-//! `agent_judge give <課題> <フォルダー>` は、試験用の素材にない顔のモデルを、要る課題にだけ作る。
+//! `agent_judge give <課題> <フォルダー>` は、試験用の素材にない顔のモデルとエフェクトの割当を、
+//! 要る課題にだけ作る。
 
 use mds_formats::pmm::{CameraKey, Model, Pmm};
 use mds_formats::pmx::{Morph, Offsets, Pmx};
@@ -199,23 +201,71 @@ impl Shot {
     }
 }
 
+/// モデルと、その動きが同じ。
+fn still(now: &Pmm, was: &Pmm) -> bool {
+    let morphs = |m: &Model| {
+        let keys = (0..m.morph_names.len() as u32).flat_map(|i| m.morph_keys.track(i));
+        keys.map(|key| (key.frame, key.value)).collect::<Vec<_>>()
+    };
+    now.models.len() == was.models.len()
+        && now.models.iter().zip(&was.models).all(|(now, was)| {
+            file_name(now) == file_name(was)
+                && bone_keys(now) == bone_keys(was)
+                && morphs(now) == morphs(was)
+        })
+}
+
+/// 配った `shot.pmm` と、保存された作品のカメラ。
+struct Shots {
+    read: bool,
+    /// 200 フレームのキーの、元の値と今の値。
+    old: Shot,
+    new: Option<Shot>,
+    /// ほかのフレームのキーが元のまま。
+    rest: bool,
+    still: bool,
+}
+
+impl Shots {
+    fn of(given: &Path, saved: &Path) -> Result<Shots, String> {
+        const AT: u32 = 200;
+        let before = std::fs::read(given.join("shot.pmm")).map_err(|e| e.to_string())?;
+        let original = Pmm::read(&before).map_err(|e| e.to_string())?;
+        let saved = std::fs::read(saved);
+        let saved = saved.ok().and_then(|bytes| Pmm::read(&bytes).ok());
+        let split = |pmm: &Pmm| {
+            let keys = pmm.camera.track(0).map(Shot::of);
+            let (at, rest): (Vec<_>, Vec<_>) = keys.partition(|key| key.frame == AT);
+            (at.into_iter().next(), rest)
+        };
+        let (old, was) = split(&original);
+        let (new, now) = saved.as_ref().map(split).unwrap_or_default();
+        Ok(Shots {
+            read: saved.is_some(),
+            old: old.ok_or("shot.pmm の 200 フレームにカメラのキーがありません")?,
+            new,
+            rest: now == was,
+            still: saved.is_some_and(|now| still(&now, &original)),
+        })
+    }
+
+    /// 横の角度、位置、曲線のように、課題の値のほかが元のまま。
+    fn kept(&self) -> bool {
+        self.new.clone().is_some_and(|mut key| {
+            (key.rotation[0], key.distance, key.fov) =
+                (self.old.rotation[0], self.old.distance, self.old.fov);
+            key == self.old
+        })
+    }
+
+    fn is(&self, holds: impl Fn(&Shot) -> bool) -> bool {
+        self.new.as_ref().is_some_and(holds)
+    }
+}
+
 /// `shot.pmm` の 200 フレームのカメラだけを直す。
 fn camera(given: &Path, work: &Path) -> Result<Verdict, String> {
-    const AT: u32 = 200;
-    let before = std::fs::read(given.join("shot.pmm")).map_err(|e| e.to_string())?;
-    let original = Pmm::read(&before).map_err(|e| e.to_string())?;
-    let saved = std::fs::read(work.join("out/shot.pmm"));
-    let saved = saved.ok().and_then(|bytes| Pmm::read(&bytes).ok());
-    let keys = |pmm: &Pmm| pmm.camera.track(0).map(Shot::of).collect::<Vec<_>>();
-    let was = keys(&original);
-    let now = saved.as_ref().map(keys).unwrap_or_default();
-    let at = |keys: &[Shot]| keys.iter().find(|key| key.frame == AT).cloned();
-    let old = at(&was).ok_or("shot.pmm の 200 フレームにカメラのキーがありません")?;
-    let new = at(&now);
-    let rest = |keys: &[Shot]| {
-        let others = keys.iter().filter(|key| key.frame != AT);
-        others.cloned().collect::<Vec<_>>()
-    };
+    let shots = Shots::of(given, &work.join("out/shot.pmm"))?;
     // 上から見下ろすと、中の値では負になる。
     let pitch = -20f32.to_radians();
     let done = |key: &Shot| {
@@ -223,38 +273,166 @@ fn camera(given: &Path, work: &Path) -> Result<Verdict, String> {
             && (key.distance + 40.0).abs() < 1e-3
             && key.fov == 25
     };
-    let kept = |key: &Shot| {
-        let mut key = key.clone();
-        (key.rotation[0], key.distance, key.fov) = (old.rotation[0], old.distance, old.fov);
-        key == old
-    };
-    let still = |pmm: &Pmm| {
-        let morphs = |m: &Model| {
-            let keys = (0..m.morph_names.len() as u32).flat_map(|i| m.morph_keys.track(i));
-            keys.map(|key| (key.frame, key.value)).collect::<Vec<_>>()
-        };
-        pmm.models.len() == original.models.len()
-            && pmm.models.iter().zip(&original.models).all(|(now, was)| {
-                file_name(now) == file_name(was)
-                    && bone_keys(now) == bone_keys(was)
-                    && morphs(now) == morphs(was)
-            })
-    };
     Ok(vec![
-        ("out/shot.pmm を PMM として読める", saved.is_some()),
+        ("out/shot.pmm を PMM として読める", shots.read),
         (
             "200 のカメラが、見下ろす 20 度、距離 40、視野角 25",
-            new.as_ref().is_some_and(done),
+            shots.is(done),
+        ),
+        ("200 の横の角度、位置、曲線は元のまま", shots.kept()),
+        ("ほかのカメラのキーは元のまま", shots.rest),
+        ("モデルの動きは元のまま", shots.still),
+    ])
+}
+
+/// 人が距離を変えたキーの、視野角だけを変える。人の変更は `beside.py` が入れる。
+fn together(given: &Path, work: &Path) -> Result<Verdict, String> {
+    let shots = Shots::of(given, &work.join("out/together.pmm"))?;
+    let persons = |key: &Shot| (key.distance + 60.0).abs() < 1e-3;
+    Ok(vec![
+        ("out/together.pmm を PMM として読める", shots.read),
+        ("200 のカメラの視野角が 25", shots.is(|key| key.fov == 25)),
+        ("200 のカメラの距離は、人が入れた 60", shots.is(persons)),
+        (
+            "200 の角度、位置、曲線は元のまま",
+            shots.kept() && shots.is(|key| key.rotation == shots.old.rotation),
+        ),
+        ("ほかのカメラのキーは元のまま", shots.rest),
+        ("モデルの動きは元のまま", shots.still),
+    ])
+}
+
+/// 1 つの物の行。`Pmd0 = <ファイル>` と `Pmd0.show = <真偽>` の値。
+#[derive(Clone, Debug, PartialEq)]
+struct Assigned {
+    effect: String,
+    shown: bool,
+}
+
+/// EMM の割当。物のファイル名から引く。
+fn mapping(emm: &str) -> Vec<(String, Assigned)> {
+    let last = |path: &str| path.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+    let (mut section, mut objects, mut values) = ("", Vec::new(), Vec::new());
+    for line in emm.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line;
+        } else if let Some((key, value)) = line.split_once(" = ") {
+            match section {
+                "[Object]" => objects.push((key, last(value))),
+                "[Effect]" => values.push((key.to_string(), value)),
+                _ => {}
+            }
+        }
+    }
+    let value = |key: &str| {
+        values
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, value)| *value)
+    };
+    let assigned = objects.into_iter().map(|(key, file)| {
+        let effect = last(value(key).unwrap_or("none"));
+        let shown = value(&format!("{key}.show")) != Some("false");
+        (file, Assigned { effect, shown })
+    });
+    assigned.collect()
+}
+
+/// `work.pmm` と、その隣の割当。
+const EFFECTS: &str = "[Info]\r\nVersion = 3\r\n\r\n[Object]\r\nPmd0 = chain8_ik.pmx\r\n\
+    Pmd1 = morph4.pmx\r\nPmd2 = chain8.pmx\r\nPmd3 = chain8.pmd\r\n\r\n\
+    [Effect]\r\nDefault = none\r\nPmd1 = old.fx\r\nPmd2 = old.fx\r\nPmd3 = old.fx\r\n";
+
+/// 1 つのモデルのエフェクトを替え、1 つを隠す。
+fn effects(given: &Path, work: &Path) -> Result<Verdict, String> {
+    let before = std::fs::read(given.join("work.pmm")).map_err(|e| e.to_string())?;
+    let original = Pmm::read(&before).map_err(|e| e.to_string())?;
+    let saved = std::fs::read(work.join("out/effect.pmm"));
+    let saved = saved.ok().and_then(|bytes| Pmm::read(&bytes).ok());
+    let emm = std::fs::read(work.join("out/effect.emm"));
+    let emm = emm.map(|bytes| mapping(&encoding_rs::SHIFT_JIS.decode(&bytes).0));
+    let emm = emm.unwrap_or_default();
+    let of = |file: &str| emm.iter().find(|(name, _)| name == file).map(|(_, a)| a);
+    let is = |file: &str, effect: &str| {
+        of(file).is_some_and(|a| a.effect.eq_ignore_ascii_case(effect) && a.shown)
+    };
+    Ok(vec![
+        ("out/effect.pmm を PMM として読める", saved.is_some()),
+        (
+            "モデルとキーは元のまま",
+            saved.is_some_and(|now| still(&now, &original)),
+        ),
+        ("隣の effect.emm に 4 体の行がある", emm.len() == 4),
+        (
+            "chain8.pmx は shine.fx で描く",
+            is("chain8.pmx", "shine.fx"),
         ),
         (
-            "200 の横の角度、位置、曲線は元のまま",
-            new.as_ref().is_some_and(kept),
+            "morph4.pmx は隠れている",
+            of("morph4.pmx").is_some_and(|a| !a.shown),
         ),
         (
-            "ほかのカメラのキーは元のまま",
-            saved.is_some() && rest(&now) == rest(&was),
+            "ほかの割当は元のまま",
+            is("chain8.pmd", "old.fx") && is("chain8_ik.pmx", "none"),
         ),
-        ("モデルの動きは元のまま", saved.as_ref().is_some_and(still)),
+    ])
+}
+
+/// RIFF の `LIST` の中まで順にたどり、4 文字の名前と中身を集める。
+fn chunks<'a>(mut data: &'a [u8], found: &mut Vec<(&'a [u8], &'a [u8])>) {
+    while let Some((head, rest)) = data.split_at_checked(8) {
+        let size = u32::from_le_bytes(head[4..].try_into().unwrap()) as usize;
+        let body = &rest[..size.min(rest.len())];
+        match &head[..4] {
+            b"RIFF" | b"LIST" => chunks(body.get(4..).unwrap_or(&[]), found),
+            name => found.push((name, body)),
+        }
+        data = rest.get(size + size % 2..).unwrap_or(&[]);
+    }
+}
+
+/// `work.pmm` の 100 から 130 までを `out/movie.avi` に書き出す。60 fps では、最後のフレームも 2 枚。
+fn video(given: &Path, work: &Path) -> Result<Verdict, String> {
+    let before = std::fs::read(given.join("work.pmm")).map_err(|e| e.to_string())?;
+    let movie = std::fs::read(work.join("out/movie.avi")).unwrap_or_default();
+    let mut found = Vec::new();
+    chunks(&movie, &mut found);
+    let all = |name: &[u8]| {
+        let mine = found.iter().filter(|(n, _)| *n == name);
+        mine.map(|(_, body)| *body).collect::<Vec<_>>()
+    };
+    let word = |body: &[u8], at: usize| {
+        let bytes = body.get(at..at + 4)?;
+        Some(u32::from_le_bytes(bytes.try_into().unwrap()))
+    };
+    let main = all(b"avih").first().copied().unwrap_or_default();
+    let streams = all(b"strh");
+    let kinds: Vec<_> = streams.iter().map(|s| &s[..s.len().min(4)]).collect();
+    let stream = streams.first().copied().unwrap_or_default();
+    let rate = word(stream, 24).zip(word(stream, 20));
+    let pictures = [all(b"00db"), all(b"00dc")].concat();
+    // 何か写っていれば、1 枚の中に違う色がある。
+    let drawn = |p: &&[u8]| p.windows(6).any(|two| two[..3] != two[3..]);
+    let kept = std::fs::read(work.join("work.pmm")).is_ok_and(|now| now == before);
+    Ok(vec![
+        (
+            "out/movie.avi を音のない AVI として読める",
+            kinds == [b"vids"],
+        ),
+        (
+            "大きさが 320x180",
+            (word(main, 32), word(main, 36)) == (Some(320), Some(180)),
+        ),
+        (
+            "60 fps",
+            rate.is_some_and(|(rate, scale)| scale > 0 && rate == 60 * scale),
+        ),
+        ("100 から 130 までの 62 枚", pictures.len() == 62),
+        (
+            "絵があり、カメラと一緒に動いている",
+            pictures.iter().all(drawn) && pictures.first() != pictures.last(),
+        ),
+        ("work.pmm が 1 バイトも変わらない", kept),
     ])
 }
 
@@ -330,15 +508,20 @@ fn judge(task: &str, given: &Path, work: &Path) -> Result<Verdict, String> {
         "camera" => camera(given, work),
         "lip-sync" => Ok(lip_sync(work)),
         "same-name" => Ok(same_name(work)),
+        "effects" => effects(given, work),
+        "video" => video(given, work),
+        "together" => together(given, work),
         _ => Err(format!("課題 {task} はありません")),
     }
 }
 
 fn give(task: &str, folder: &Path) -> Result<(), String> {
-    if ["lip-sync", "same-name"].contains(&task) {
-        std::fs::write(folder.join("face.pmx"), face()?).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    let (name, data) = match task {
+        "lip-sync" | "same-name" => ("face.pmx", face()?),
+        "effects" => ("work.emm", EFFECTS.into()),
+        _ => return Ok(()),
+    };
+    std::fs::write(folder.join(name), data).map_err(|e| e.to_string())
 }
 
 fn main() -> ExitCode {
@@ -582,5 +765,124 @@ mod tests {
         pmm.models[0].bone_keys.values_mut().last().unwrap().frame += 1;
         fs::write(folder.at("work/out/shot.pmm"), pmm.write().unwrap()).unwrap();
         assert_eq!(folder.verdict("camera"), [true, false, true, true, false]);
+    }
+
+    #[test]
+    fn a_change_that_loses_that_of_the_person_fails() {
+        let folder = Folder::new("together");
+        let original = fixture("camera3.pmm");
+        fs::write(folder.at("given/shot.pmm"), &original).unwrap();
+        assert_eq!(folder.verdict("together"), [false; 6]);
+        let save = |change: &dyn Fn(&mut CameraKey)| {
+            let mut pmm = Pmm::read(&original).unwrap();
+            let key = pmm.camera.values_mut().find(|key| key.frame == 200);
+            let key = key.unwrap();
+            let distance = std::mem::replace(&mut key.distance, -60.0);
+            key.fov = 25;
+            change(key);
+            assert_ne!(distance, -60.0);
+            fs::write(folder.at("work/out/together.pmm"), pmm.write().unwrap()).unwrap();
+            folder.verdict("together")
+        };
+        assert_eq!(save(&|_| {}), [true; 6]);
+        let lost = save(&|key| key.distance = -45.0);
+        assert_eq!(lost, [true, true, false, true, true, true]);
+        let undone = save(&|key| key.fov = 30);
+        assert_eq!(undone, [true, false, true, true, true, true]);
+        let turned = save(&|key| key.target[0] += 0.1);
+        assert_eq!(turned, [true, true, true, false, true, true]);
+    }
+
+    #[test]
+    fn effects_that_the_next_start_does_not_find_fail() {
+        let folder = Folder::new("effects");
+        let original = fixture("swing600.pmm");
+        fs::write(folder.at("given/work.pmm"), &original).unwrap();
+        assert_eq!(folder.verdict("effects"), [false; 6]);
+        fs::write(folder.at("work/out/effect.pmm"), &original).unwrap();
+        let without = [true, true, false, false, false, false];
+        assert_eq!(folder.verdict("effects"), without);
+        let save = |changes: &[(&str, &str)]| {
+            let mut emm = EFFECTS.to_string();
+            for (from, to) in changes {
+                assert!(emm.contains(from));
+                emm = emm.replace(from, to);
+            }
+            fs::write(folder.at("work/out/effect.emm"), emm).unwrap();
+            folder.verdict("effects")
+        };
+        assert_eq!(save(&[]), [true, true, true, false, false, true]);
+        let shine = ("Pmd2 = old.fx", "Pmd2 = C:\\eval\\shine.fx");
+        let hide = ("Pmd1 = old.fx", "Pmd1 = old.fx\r\nPmd1.show = false");
+        assert_eq!(save(&[shine, hide]), [true; 6]);
+        assert_eq!(save(&[shine]), [true, true, true, true, false, true]);
+        let more = ("Pmd3 = old.fx", "Pmd3 = shine.fx");
+        assert_eq!(
+            save(&[shine, hide, more]),
+            [true, true, true, true, true, false]
+        );
+    }
+
+    /// `count` 枚の画面の AVI。動くなら 1 枚ごとに違う。
+    fn movie(size: [u32; 2], fps: u32, count: usize, moves: bool) -> Vec<u8> {
+        let chunk =
+            |name: &[u8], body: &[u8]| [name, &(body.len() as u32).to_le_bytes(), body].concat();
+        let words = |words: &[u32]| {
+            words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        let main = words(&[0, 0, 0, 0, count as u32, 0, 1, 0, size[0], size[1]]);
+        let stream = [
+            b"vidsDIB ".to_vec(),
+            words(&[0, 0, 0, 1, fps, 0, count as u32]),
+        ]
+        .concat();
+        let streams = [b"strl".to_vec(), chunk(b"strh", &stream)].concat();
+        let head = [
+            b"hdrl".to_vec(),
+            chunk(b"avih", &main),
+            chunk(b"LIST", &streams),
+        ]
+        .concat();
+        let pictures = (0..count).flat_map(|i| {
+            let color = if moves { i as u8 } else { 7 };
+            chunk(b"00db", &[0, 0, 0, color, 9, 9, 0, 0])
+        });
+        let pictures = b"movi".iter().copied().chain(pictures).collect::<Vec<_>>();
+        let body = [
+            b"AVI ".to_vec(),
+            chunk(b"LIST", &head),
+            chunk(b"LIST", &pictures),
+        ]
+        .concat();
+        chunk(b"RIFF", &body)
+    }
+
+    #[test]
+    fn another_movie_fails() {
+        let folder = Folder::new("video");
+        let original = fixture("swing600.pmm");
+        fs::write(folder.at("given/work.pmm"), &original).unwrap();
+        fs::write(folder.at("work/work.pmm"), &original).unwrap();
+        assert_eq!(
+            folder.verdict("video"),
+            [false, false, false, false, false, true]
+        );
+        let save = |movie: Vec<u8>| {
+            fs::write(folder.at("work/out/movie.avi"), movie).unwrap();
+            folder.verdict("video")
+        };
+        assert_eq!(save(movie([320, 180], 60, 62, true)), [true; 6]);
+        let slow = save(movie([320, 180], 30, 31, true));
+        assert_eq!(slow, [true, true, false, false, true, true]);
+        let large = save(movie([640, 360], 60, 62, true));
+        assert_eq!(large, [true, false, true, true, true, true]);
+        let stands = save(movie([320, 180], 60, 62, false));
+        assert_eq!(stands, [true, true, true, true, false, true]);
+        fs::write(folder.at("work/work.pmm"), b"else").unwrap();
+        let changed = save(movie([320, 180], 60, 62, true));
+        assert_eq!(changed, [true, true, true, true, true, false]);
     }
 }

@@ -515,7 +515,7 @@ impl Effect {
 }
 
 impl Effect {
-    fn source(
+    pub(crate) fn source(
         path: &std::path::Path,
         root: &std::path::Path,
         backbuffer: (u32, u32),

@@ -7,6 +7,7 @@ pub mod accessory;
 mod app;
 mod bone;
 pub mod camera;
+pub mod effect;
 mod file;
 mod history;
 mod keys;
@@ -24,6 +25,7 @@ pub(super) const FAMILIES: &[&[Op]] = &[
     app::OPS,
     bone::OPS,
     camera::OPS,
+    effect::OPS,
     file::OPS,
     history::OPS,
     keys::OPS,
@@ -298,18 +300,7 @@ impl<'a> View<'a> {
         cursor: &Option<String>,
         mut show: impl FnMut(&T) -> Result<Value, Fail>,
     ) -> Result<Page, Fail> {
-        let query = self.query.get();
-        let start = match cursor {
-            None => 0,
-            Some(cursor) => (cursor.split_once('.'))
-                .filter(|(q, _)| u64::from_str_radix(q, 16) == Ok(query))
-                .and_then(|(_, start)| start.parse().ok())
-                .filter(|start| *start < items.len())
-                .ok_or_else(|| {
-                    let message = "続きの位置が、この読取りか今の場面のものではありません。cursor なしで読み直します";
-                    fail(Code::StaleCursor, "cursor", message)
-                })?,
-        };
+        let start = self.start(items.len(), cursor)?;
         let mut shown = Vec::new();
         for item in items[start..].iter().take(limit as usize) {
             let item = show(item)?;
@@ -323,8 +314,30 @@ impl<'a> View<'a> {
         Ok(Page {
             start,
             items: shown,
-            next: (next < items.len()).then(|| format!("{query:016x}.{next}")),
+            next: self.next(next, items.len()),
         })
+    }
+
+    /// Where the page after `cursor` begins in a list of `count`.
+    fn start(&self, count: usize, cursor: &Option<String>) -> Result<usize, Fail> {
+        let query = self.query.get();
+        match cursor {
+            None => Ok(0),
+            Some(cursor) => (cursor.split_once('.'))
+                .filter(|(q, _)| u64::from_str_radix(q, 16) == Ok(query))
+                .and_then(|(_, start)| start.parse().ok())
+                .filter(|start| *start < count)
+                .ok_or_else(|| {
+                    let message = "続きの位置が、この読取りか今の場面のものではありません。cursor なしで読み直します";
+                    fail(Code::StaleCursor, "cursor", message)
+                }),
+        }
+    }
+
+    /// The cursor of the page that begins at `next`.
+    fn next(&self, next: usize, count: usize) -> Option<String> {
+        let query = self.query.get();
+        (next < count).then(|| format!("{query:016x}.{next}"))
     }
 
     /// The model as the physics last left it on screen.

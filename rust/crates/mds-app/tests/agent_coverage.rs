@@ -187,20 +187,22 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, String> {
     found
 }
 
-/// All that an edit can change: the document, what the editor and the window keep beside it,
-/// the pictures that the models got, and the files.
+/// All that an edit can change: the document, the effects, what the editor and the window keep
+/// beside it, the pictures that the models got, and the files.
 fn state(session: &Session, dir: &Path) -> Vec<String> {
     let Some((editor, egui)) = session.scene() else {
         return vec!["no scene".into()];
     };
     let saved = Sha256::digest(editor.doc.save().unwrap());
-    let world = &editor.physics;
+    let (world, effects) = (&editor.physics, &editor.mme);
     let meshes = editor.assets.meshes.iter();
     let pictures: Vec<_> = meshes.map(|m| m.loaded_textures()).collect();
     vec![
         format!("{saved:?}"),
         format!("{:?}", editor.doc.edit),
         format!("{:?} {:?}", editor.path, editor.modified),
+        format!("{:?} {:?}", effects.switches, effects.default),
+        format!("{:?} {:?}", effects.assignments, effects.offscreen),
         format!("{:?} {:?}", editor.options, editor.playback),
         format!(
             "{} {}",
@@ -653,13 +655,14 @@ fn every_gate_finds_a_fault() {
     let mut left = waiting.clone();
     left.insert("AC-10".into(), registered.clone());
     finds(gate_pending(&plan, &registered, &left), "AC-10: made, but");
-    let (first, _) = waiting.first_key_value().unwrap();
-    let mut grown = waiting.clone();
-    grown.get_mut(first).unwrap().insert("pose.get".into());
-    finds(
-        gate_pending(&plan, &registered, &grown),
-        "pending lists other",
-    );
+    let ops = plan.ops.iter().filter(|op| op.pr == "AC-10");
+    let mut grown: BTreeSet<_> = ops.map(|op| op.name.clone()).collect();
+    let unmade = registered.difference(&grown).cloned().collect();
+    let mut late = BTreeMap::from([("AC-10".to_owned(), grown.clone())]);
+    assert_eq!(gate_pending(&plan, &unmade, &late), Faults::new());
+    grown.insert("model.load".into());
+    late.insert("AC-10".into(), grown);
+    finds(gate_pending(&plan, &unmade, &late), "pending lists other");
     let mut extra = registered.clone();
     extra.insert("test.op".into());
     finds(

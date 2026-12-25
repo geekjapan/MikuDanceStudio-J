@@ -44,6 +44,7 @@ use mds_skin::Skin;
 
 use crate::bind::{look_at_lh, mul, perspective_lh, Mat, DRAW_OBJECT};
 use crate::control::{Controls, Object};
+use crate::declared::targets_of;
 use crate::emm::Assignment;
 use crate::exec::{SceneTarget, SnapshotCache};
 use crate::scene::{turn_binding, Offscreen, TurnDraw, TurnObject, NO_OVERRIDES};
@@ -598,29 +599,12 @@ impl Host {
 
     /// The offscreen targets of the loaded effects, in the order their turns run.
     pub fn offscreen_targets(&self) -> Vec<OffscreenTarget> {
-        let mut out = Vec::new();
-        for l in &self.effects {
+        let effects = self.effects.iter();
+        let targets = effects.flat_map(|l| {
             let sas = &l.effect.sas;
-            for r in sas.resources.iter().filter(|r| r.semantic == SEM_OFFSCREEN) {
-                let description = sas
-                    .fx
-                    .params
-                    .get(r.param)
-                    .and_then(|p| p.annotation("Description"))
-                    .and_then(|a| a.get_string())
-                    .unwrap_or("");
-                out.push(OffscreenTarget {
-                    file: l.file.clone(),
-                    name: r.name.clone(),
-                    description: description.to_string(),
-                    owner: l.owner,
-                    rows: r.default_effect.clone(),
-                    access: l.binding.access.clone(),
-                    carriers: self.carriers.clone(),
-                });
-            }
-        }
-        out
+            targets_of(sas, &l.file, l.owner, &l.binding.access, &self.carriers)
+        });
+        targets.collect()
     }
 
     /// The back buffer of the last frame.

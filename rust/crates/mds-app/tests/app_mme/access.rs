@@ -38,7 +38,7 @@ fn latin(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
-fn draw(editor: &Editor) -> Result<Vec<u8>, String> {
+pub fn draw(editor: &Editor) -> Result<Vec<u8>, String> {
     let camera = editor.camera_frame();
     let view = View {
         camera,

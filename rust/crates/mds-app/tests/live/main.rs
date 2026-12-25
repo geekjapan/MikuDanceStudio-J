@@ -2,6 +2,7 @@
 //! `docs/AGENT_CONTROL_PLAN.md`. The connection is a real one; the window is an egui context that
 //! gets the passes that eframe would make.
 
+mod effect;
 mod program;
 mod states;
 mod together;

@@ -113,10 +113,10 @@ fn fine_shadow_notice(ctx: &mut Ctx) -> Result<(), String> {
         *ctx.status = NOTICE.into();
         return Ok(());
     }
-    rfd::MessageDialog::new()
+    let notice = rfd::MessageDialog::new()
         .set_title(NOTICE_CAPTION)
-        .set_description(NOTICE)
-        .show();
+        .set_description(NOTICE);
+    super::native(NOTICE_CAPTION, || notice.show());
     Ok(())
 }
 

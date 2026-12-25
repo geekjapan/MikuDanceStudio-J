@@ -158,14 +158,13 @@ fn open_dialog(ctx: &mut Ctx, dialog: &str) -> Result<(), String> {
 /// Menu 263 (`command_view_menu.cpp:989`): the save dialog for `.pmd` files, then
 /// [`save_enhanced`]. Not gated by mode or playback in the C++ (it saves `SelectedModel`).
 fn save_enhanced_model(ctx: &mut Ctx) -> Result<(), String> {
-    window(ctx)?;
-    let Some(mut path) = FileDialog::new()
-        .set_title(pick(&window(ctx)?, "拡張モデル保存", "save enhanced model"))
+    let title = pick(&window(ctx)?, "拡張モデル保存", "save enhanced model");
+    let picker = FileDialog::new()
+        .set_title(title)
         .set_directory(super::file::model_folder())
         .add_filter("Polygon Model files(*.pmd)", &["pmd"])
-        .add_filter("All Files(*.*)", &["*"])
-        .save_file()
-    else {
+        .add_filter("All Files(*.*)", &["*"]);
+    let Some(mut path) = super::native(title, || picker.save_file()) else {
         return Ok(());
     };
     // `lpstrDefExt = L"pmd"`.

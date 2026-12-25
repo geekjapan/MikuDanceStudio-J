@@ -184,11 +184,11 @@ fn delete_model(ctx: &mut Ctx) -> Result<(), String> {
         let en = super::help::english(egui);
         let name = if en { &m.name_en } else { &m.name };
         let (caption, text) = delete_question(&name.text, en);
-        let answer = MessageDialog::new()
+        let question = MessageDialog::new()
             .set_title(caption)
             .set_description(text)
-            .set_buttons(MessageButtons::OkCancel)
-            .show();
+            .set_buttons(MessageButtons::OkCancel);
+        let answer = super::native(caption, || question.show());
         if answer != MessageDialogResult::Ok {
             return Ok(());
         }
@@ -209,12 +209,11 @@ fn register_display(ctx: &mut Ctx) -> Result<(), String> {
 }
 
 fn load_dialog(ctx: &mut Ctx) -> Result<(), String> {
-    let Some(path) = FileDialog::new()
+    let picker = FileDialog::new()
         .set_directory(super::file::model_folder())
         .set_title("load model")
-        .add_filter("All Model files(*.pmd,*.pmx)", &["pmd", "pmx"])
-        .pick_file()
-    else {
+        .add_filter("All Model files(*.pmd,*.pmx)", &["pmd", "pmx"]);
+    let Some(path) = super::native("load model", || picker.pick_file()) else {
         return Ok(());
     };
     super::file::remember_model(&path);

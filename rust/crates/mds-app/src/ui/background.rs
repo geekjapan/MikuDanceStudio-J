@@ -169,10 +169,11 @@ fn pick(
         return Err("no window for the file dialog".into());
     }
     let en = ctx.egui.as_ref().is_some_and(help::english);
-    Ok(FileDialog::new()
-        .set_title(if en { title.1 } else { title.0 })
-        .add_filter(if en { filter.1 } else { filter.0 }, ext)
-        .pick_file())
+    let title = if en { title.1 } else { title.0 };
+    let picker = FileDialog::new()
+        .set_title(title)
+        .add_filter(if en { filter.1 } else { filter.0 }, ext);
+    Ok(super::native(title, || picker.pick_file()))
 }
 
 fn load_movie(ctx: &mut Ctx) -> Result<(), String> {

@@ -122,11 +122,10 @@ fn same_percent(opacity_visible: u8) -> f32 {
 fn load(ctx: &mut Ctx) -> Result<(), String> {
     // ponytail: `.x` only; the document's LoadAccessory takes the bytes of a `.x` file and does
     // not read the `.vac` wrapper, so the C++ filter `*.x;*.vac` is cut to `*.x`.
-    let Some(path) = rfd::FileDialog::new()
+    let picker = rfd::FileDialog::new()
         .set_title("open file")
-        .add_filter("accessory files(*.x)", &["x"])
-        .pick_file()
-    else {
+        .add_filter("accessory files(*.x)", &["x"]);
+    let Some(path) = super::native("open file", || picker.pick_file()) else {
         return Ok(());
     };
     load_file(ctx, &load::stored(&path), &path)
@@ -194,14 +193,14 @@ fn delete(ctx: &mut Ctx) -> Result<(), String> {
 
 /// `kMsgDelAccessoryJp` and `kCaptionDelAccessoryJp`.
 fn confirm_delete(name: &str) -> bool {
-    rfd::MessageDialog::new()
-        .set_title("アクセサリ削除")
+    let caption = "アクセサリ削除";
+    let question = rfd::MessageDialog::new()
+        .set_title(caption)
         .set_description(format!(
             "アクセサリ：{name}を削除します\nアクセサリのフレームデータも全て削除されます\n(この操作は元に戻す事はできません)\n\n削除してもよろしいですか？"
         ))
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .show()
-        == rfd::MessageDialogResult::Ok
+        .set_buttons(rfd::MessageButtons::OkCancel);
+    super::native(caption, || question.show()) == rfd::MessageDialogResult::Ok
 }
 
 /// Button 487: the selected accessory's state as a key at the current frame

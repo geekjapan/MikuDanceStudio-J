@@ -362,7 +362,8 @@ pub mod dialog {
             return state(|s| s.answers.pop_front().flatten());
         }
         let f = rfd::FileDialog::new().add_filter(filter, &[ext]);
-        let mut path = if save { f.save_file()? } else { f.pick_file()? };
+        let choose = || if save { f.save_file() } else { f.pick_file() };
+        let mut path = super::super::native(filter, choose)?;
         if save && path.extension().is_none() {
             path.set_extension(ext);
         }

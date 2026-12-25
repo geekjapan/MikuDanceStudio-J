@@ -33,6 +33,7 @@ use crate::actions::{self, Action};
 use crate::editor::Editor;
 use crate::viewport::WindowViewport;
 use egui::{Event, Id, Key};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub mod accessory_panel;
 pub mod background;
@@ -398,6 +399,24 @@ fn panel_tab(ui: &egui::Ui, shift: Option<bool>) {
             }
         }
     });
+}
+
+/// Runs `f`, which opens the window `name` of the system and holds up this thread until it closes.
+pub(crate) fn native<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    struct Closed;
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            *open_native() = None;
+        }
+    }
+    *open_native() = Some(name.into());
+    let _closed = Closed;
+    f()
+}
+
+fn open_native() -> MutexGuard<'static, Option<String>> {
+    static OPEN: Mutex<Option<String>> = Mutex::new(None);
+    OPEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether a mouse button is down in the main window or in the separate one with the picture, whose

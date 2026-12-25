@@ -364,8 +364,9 @@ fn pick(ctx: &Ctx, d: &Dialog) -> Option<PathBuf> {
     } else if ctx.egui.is_none() {
         return None;
     } else {
+        let title = if english(ctx) { d.title_en } else { d.title };
         let mut f = FileDialog::new()
-            .set_title(if english(ctx) { d.title_en } else { d.title })
+            .set_title(title)
             .add_filter(d.filter, d.ext);
         if let Some(dir) = STATE.with_borrow(|s| {
             s.remember
@@ -374,11 +375,7 @@ fn pick(ctx: &Ctx, d: &Dialog) -> Option<PathBuf> {
         }) {
             f = f.set_directory(dir);
         }
-        if d.save {
-            f.save_file()?
-        } else {
-            f.pick_file()?
-        }
+        super::native(title, || if d.save { f.save_file() } else { f.pick_file() })?
     };
     if d.save && path.extension().is_none() {
         path.set_extension(d.ext[0]);
@@ -435,13 +432,11 @@ pub fn confirm(ctx: &Ctx, prompt: Prompt) -> bool {
 }
 
 fn ask(ctx: &Ctx, caption: &str, text: &str) -> bool {
-    ctx.egui.is_none()
-        || MessageDialog::new()
-            .set_title(caption)
-            .set_description(text)
-            .set_buttons(MessageButtons::OkCancel)
-            .show()
-            == MessageDialogResult::Ok
+    let question = MessageDialog::new()
+        .set_title(caption)
+        .set_description(text)
+        .set_buttons(MessageButtons::OkCancel);
+    ctx.egui.is_none() || super::native(caption, || question.show()) == MessageDialogResult::Ok
 }
 
 /// An OK box; without a window, the status line.
@@ -451,11 +446,11 @@ fn tell(ctx: &mut Ctx, caption: &str, text: &str) {
 
 fn notice(window: bool, caption: &str, text: &str) -> String {
     if window {
-        MessageDialog::new()
+        let notice = MessageDialog::new()
             .set_title(caption)
             .set_description(text)
-            .set_buttons(MessageButtons::Ok)
-            .show();
+            .set_buttons(MessageButtons::Ok);
+        super::native(caption, || notice.show());
     }
     format!("{caption}: {text}")
 }

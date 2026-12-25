@@ -334,12 +334,13 @@ fn load_oni(ctx: &mut Ctx) -> Result<(), String> {
             if !available {
                 return Err(UNAVAILABLE.into());
             }
+            let title = if english {
+                "open file data"
+            } else {
+                "ファイルを開く"
+            };
             let mut picker = rfd::FileDialog::new()
-                .set_title(if english {
-                    "open file data"
-                } else {
-                    "ファイルを開く"
-                })
+                .set_title(title)
                 .add_filter("oni files(*.oni)", &["oni"])
                 .add_filter("All Files(*.*)", &["*"]);
             if let Some(dir) = std::env::current_exe()
@@ -348,7 +349,7 @@ fn load_oni(ctx: &mut Ctx) -> Result<(), String> {
             {
                 picker = picker.set_directory(dir);
             }
-            Ok(picker.pick_file())
+            Ok(super::native(title, || picker.pick_file()))
         },
         open,
     )

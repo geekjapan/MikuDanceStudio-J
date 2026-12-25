@@ -96,11 +96,11 @@ fn confirm(
 fn load_vsq(ctx: &mut Ctx) -> Result<(), String> {
     gated(ctx, Mode::Model, "menu:224")?;
     let egui = ctx.egui.clone().ok_or("no window")?;
-    let Some(path) = FileDialog::new()
-        .set_title(help::pick(&egui, "vsqデータ読込", "load vsq data"))
-        .add_filter("vsq files(*.vsq)", &["vsq"])
-        .pick_file()
-    else {
+    let title = help::pick(&egui, "vsqデータ読込", "load vsq data");
+    let picker = FileDialog::new()
+        .set_title(title)
+        .add_filter("vsq files(*.vsq)", &["vsq"]);
+    let Some(path) = super::native(title, || picker.pick_file()) else {
         return Ok(());
     };
     lip_sync(ctx, &path, false)

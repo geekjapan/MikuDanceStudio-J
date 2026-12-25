@@ -19,5 +19,5 @@ MikuMikuDance 9.32 の動作を目標にした Rust 製のデスクトップア�
 
 - **Serena** の MCP はリポジトリのルートで起動する。`.serena/project.yml` の言語サーバー設定は現在 `cpp`。Rust の参照を追うには `rust-analyzer` や `rg` を使う。
 - **CodeGraph** の索引は `.codegraph/` に置く。データベースはコミットしない。クローン直後に `codegraph init .`、変更後に `codegraph sync .` を実行する。
-- **Graphify** の `graphify-out/graph.json` と `GRAPH_REPORT.md` はリポジトリで管理する。更新にはローカルの AST のみを使い、LLM を呼び出さない。
-  `graphify extract . --code-only && graphify cluster-only . --no-label --no-viz`
+- **Graphify** の `graphify-out/graph.json` と `GRAPH_REPORT.md` はリポジトリで管理する。更新にはローカルの AST のみを使い、LLM を呼び出さない。前の索引に重ねると誤った辺が入るため、先に `graphify-out/` を消す。報告書の題名はフォルダー名になるので、`MikuDanceStudio-J` という名前のフォルダーで実行する。
+  `rm -rf graphify-out && graphify extract . --code-only && graphify cluster-only . --no-label --no-viz`

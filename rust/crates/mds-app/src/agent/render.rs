@@ -646,7 +646,7 @@ impl<'a> Pace<'a> {
         let parts = [&self.steps, &self.firsts, &self.draws];
         let spent: Duration = parts.iter().map(|part| part.spent).sum();
         let whole = parts.iter().map(|part| part.whole()).sum();
-        match spent > TRUST && whole > self.limit {
+        match spent > TRUST.min(self.limit) && whole > self.limit {
             true => Err(Stop::Slow(whole)),
             false => Ok(done),
         }
@@ -1239,6 +1239,24 @@ mod tests {
             let mut pace = Pace::new(TRUST, &runs, true, None);
             let drawn = compiled.iter().take_while(|one| start(&mut pace, **one));
             assert_eq!(drawn.count(), wanted, "{compiled:?}");
+        }
+    }
+
+    /// The limits of a call are longer than what the first pictures are not trusted for.
+    #[test]
+    fn the_first_pictures_end_a_call_only_with_a_shorter_limit() {
+        let take = take(&[0, 9000], Physics::FromStart);
+        let runs = runs(&take, Physics::FromStart);
+        let nap = TRUST / 25;
+        for (limit, goes_on) in [(HURRY, true), (PATIENCE, true), (nap / 2, false)] {
+            let mut pace = Pace::new(limit, &runs, true, None);
+            pace.starts = false;
+            let drawn = pace.draw(|| {
+                std::thread::sleep(nap);
+                Ok(((), false))
+            });
+            assert!(pace.draws.whole() > limit);
+            assert_eq!(drawn.is_ok(), goes_on, "{limit:?}");
         }
     }
 

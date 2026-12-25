@@ -7,3 +7,14 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
 publish = false
+
+# The tests spend their time in these.
+[profile.dev.package]
+mds-bullet-core.opt-level = 1
+mds-formats.opt-level = 1
+mds-math.opt-level = 1
+mds-physics.opt-level = 1
+mds-pose.opt-level = 1
+mds-render.opt-level = 1
+mds-shader.opt-level = 1
+naga.opt-level = 1

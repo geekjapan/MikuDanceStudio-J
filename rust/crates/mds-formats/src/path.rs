@@ -435,6 +435,9 @@ fn walk_ci(base: &Path, rel: &str) -> Option<PathBuf> {
                     continue;
                 }
                 let want = p.to_lowercase();
+                // Of two ASCII names, only one of the same length can differ in case alone.
+                let ascii = p.is_ascii();
+                let other = |s: &str| ascii && s.len() != p.len() && s.is_ascii();
                 let mut folded: Option<std::ffi::OsString> = None;
                 let mut exact = None;
                 for e in fs::read_dir(&cur).ok()? {
@@ -444,7 +447,10 @@ fn walk_ci(base: &Path, rel: &str) -> Option<PathBuf> {
                         exact = Some(name.clone());
                         break;
                     }
-                    if s.to_lowercase() == want && folded.as_ref().is_none_or(|f| name < *f) {
+                    if !other(&s)
+                        && s.to_lowercase() == want
+                        && folded.as_ref().is_none_or(|f| name < *f)
+                    {
                         folded = Some(name.clone());
                     }
                 }
@@ -809,6 +815,27 @@ mod tests {
         }
         assert_eq!(resolve_ci(&dir, "mesh.x"), Some(dir.join("mesh.x")));
         assert_eq!(resolve_ci(&dir, "MESH.X"), Some(dir.join("Mesh.X")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The Kelvin sign is three bytes long, its small letter one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn names_of_other_lengths_can_differ_in_case_alone() {
+        let dir = std::env::temp_dir().join(format!("mds-formats-length-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["\u{212a}1.x", "k2.x", "Mesh.X", "mesh.x1"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        for (asked, there) in [
+            ("k1.x", Some("\u{212a}1.x")),
+            ("\u{212a}2.x", Some("k2.x")),
+            ("mesh.x", Some("Mesh.X")),
+            ("mesh.", None),
+        ] {
+            let found = there.map(|name| dir.join(name));
+            assert_eq!(resolve_ci(&dir, asked), found, "{asked}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

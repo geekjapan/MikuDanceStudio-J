@@ -31,11 +31,10 @@ fn direct(base: &Path, stored: &str) -> Option<PathBuf> {
         // Unix で `\tmp\...` を起動ディレクトリ内の一つのファイル名として探さない。
         return resolve_path_ci(&paths[1]);
     }
-    paths
-        .iter()
-        .find(|p| is_file(p))
-        .cloned()
-        .or_else(|| paths.iter().find_map(|p| resolve_path_ci(p)))
+    // `\` のない名前では 2 つが同じになる。ないファイルを探す費用は、フォルダーの大きさで増える。
+    let paths = &paths[usize::from(paths[0] == paths[1])..];
+    let there = paths.iter().find(|p| is_file(p)).cloned();
+    there.or_else(|| paths.iter().find_map(|p| resolve_path_ci(p)))
 }
 
 /// 実行ファイルの下を探す。読取りを断られても、ファイルがなければ記録に残さない。`..` などで
@@ -207,6 +206,29 @@ mod tests {
         assert_eq!(refused(r"..\c.pmd"), beside);
         put(&dir, "home/c.pmd");
         assert_eq!(refused(r"..\c.pmd"), beside);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `\` を含む名前では、その名前そのもののファイル、フォルダーの中のファイルの順に探す。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_is_looked_for_as_it_is_and_then_as_a_path() {
+        let dir = std::env::temp_dir().join(format!("mds-direct-{}", std::process::id()));
+        let whole = put(&dir, r"Sub\a.pmd");
+        let below = put(&dir, "Sub/a.pmd");
+        let plain = put(&dir, "B.pmd");
+        assert_eq!(direct(&dir, r"Sub\a.pmd"), Some(whole.clone()));
+        fs::remove_file(whole).unwrap();
+        for (stored, there) in [
+            (r"Sub\a.pmd", Some(&below)),
+            (r"sub\A.pmd", Some(&below)),
+            ("sub/A.pmd", Some(&below)),
+            ("B.pmd", Some(&plain)),
+            ("b.PMD", Some(&plain)),
+            ("none.pmd", None),
+        ] {
+            assert_eq!(direct(&dir, stored).as_ref(), there, "{stored}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

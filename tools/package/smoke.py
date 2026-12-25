@@ -1,4 +1,4 @@
-"""展開した Rust アプリから PMM、MME、メッシュ、PNG の入出力を検査する。"""
+"""展開した Rust アプリで、PMM、MME、メッシュ、PNG の入出力と、AI エージェント向けの文書の例を検査する。"""
 import argparse
 import hashlib
 import os
@@ -12,6 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_examples
 import compare
 import release
 
@@ -135,7 +136,7 @@ def render(exe, directory, allow_no_adapter):
     err = run(exe, directory, "--frame-dump", "scene/swing600-golden.pmm", "out", *frames,
               allow_no_adapter=allow_no_adapter)
     if err is None:
-        return
+        return False
     subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("compare.py")),
                     str(directory / "out"), str(FIXTURES / "golden"), "swing600-golden", *frames],
                    timeout=120, check=True)
@@ -157,6 +158,15 @@ def render(exe, directory, allow_no_adapter):
         raise ValueError("Expected a stop after the first frame without a self-shadow map")
     compare.read_png(directory / "out/groundshadow-0.png")
     print("OK 4096 のセルフシャドウと影マップ未作成時の出力順")
+    return True
+
+
+def agent(exe, directory, adapter, window):
+    folder = directory / "agent"
+    folder.mkdir()
+    material = {"miku.pmx": FIXTURES / "chain8.pmx", "chain.png": FIXTURES / "mmegold/control-0.png",
+                "dance.vmd": FIXTURES / "script2/expected/scalerange/scaled-chain8.vmd"}
+    agent_examples.Examples(exe, folder, material).run(adapter, window)
 
 
 def editor(exe, directory):
@@ -176,7 +186,7 @@ def main():
     parser.add_argument("--tag")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--allow-no-adapter", action="store_true")
-    mode.add_argument("--gui", action="store_true", help="1280×720 のウィンドウで再生・保存と再読込を検査")
+    mode.add_argument("--gui", action="store_true", help="1280×720 のウィンドウで再生・保存と再読込、エージェントの接続を検査")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mds-package-") as tmp:
         directory = Path(tmp).resolve()
@@ -184,7 +194,8 @@ def main():
         print(f"OK {args.archive.name} SHA-256、文書、ライブラリ、CPU 種別")
         prepare(directory)
         diagnostics(exe, args.target, directory)
-        render(exe, directory, args.allow_no_adapter)
+        adapter = render(exe, directory, args.allow_no_adapter)
+        agent(exe, directory, adapter, args.gui)
         if args.gui:
             editor(exe, directory)
         script(exe, directory)

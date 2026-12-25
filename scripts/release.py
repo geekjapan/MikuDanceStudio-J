@@ -115,7 +115,7 @@ def metadata(target):
     files = {
         name: (ROOT / name).read_bytes() for name in ("LICENSE", "LICENSE-MIT", "README.md", "VERSION")
     }
-    for name in ("RELEASES.md", "PACKAGING.md"):
+    for name in ("RELEASES.md", "PACKAGING.md", "AGENT_API.md"):
         files[name] = (ROOT / "docs" / name).read_bytes()
     tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "licenses"], cwd=ROOT)
     for relative in tracked.decode("utf-8").split("\0"):
@@ -143,9 +143,12 @@ def metadata(target):
         f"{cmd} --frame-dump scene.pmm out 0 3\n"
         f"{cmd} --mds-trace scene.pmm trace.txt 2\n"
         f"{cmd} --mds-script edit.txt out\n"
-        f"{cmd} --mds-mesh-dump scene.pmm out cube.x\n\n"
+        f"{cmd} --mds-mesh-dump scene.pmm out cube.x\n"
+        f"{cmd} --agent help\n"
+        f"{cmd} --agent mcp --read-root <作品のフォルダー> --write-root <出力のフォルダー>\n\n"
         f"フォルダー全体を展開してください。出力先フォルダーは事前に作成します。\n"
         f"MME には同梱の {product.library} が必要です。\n"
+        f"Claude Code や Codex などの AI エージェントから使う手順は AGENT_API.md にあります。\n"
         f"{windows}動作環境は PACKAGING.md、使用許諾と保留部分は licenses/FORK.md を参照してください。\n"
     ).encode("utf-8")
     return files

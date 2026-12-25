@@ -1,14 +1,16 @@
 """配布物からの起動検査が、出力欠落や GPU 以外の障害を見落とさないかを調べる。"""
 import io
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_examples
 import smoke
 
 
@@ -26,7 +28,8 @@ class Distribution(unittest.TestCase):
                 patch.object(sys, "argv", ["smoke.py", "試験.zip", "--target", "windows-x64"]), \
                 patch.object(smoke.release, "unpack", return_value=self.exe), \
                 patch.object(smoke, "prepare"), patch.object(smoke, "diagnostics"), \
-                patch.object(smoke, "render"), patch.object(smoke, "script"):
+                patch.object(smoke, "render"), patch.object(smoke, "agent"), \
+                patch.object(smoke, "script"):
             smoke.main()
             self.assertIn("試験.zip SHA-256、文書", output.getvalue().decode("utf-8"))
 
@@ -93,6 +96,63 @@ class Distribution(unittest.TestCase):
 
         with patch.object(smoke, "run", side_effect=command), self.assertRaisesRegex(ValueError, "multiplied.pmm"):
             smoke.script(self.exe, self.root)
+
+    def test_windows_examples_get_the_folders_of_the_check(self):
+        examples = agent_examples.Examples.__new__(agent_examples.Examples)
+        document = (smoke.ROOT / "docs/AGENT_API.md").read_text(encoding="utf-8")
+        examples.blocks = list(agent_examples.blocks(document))
+        examples.exe = PureWindowsPath(r"D:\app\mds-app.exe")
+        examples.mmd = PureWindowsPath(r"D:\work\mmd-1")
+        script, = examples.of("powershell")
+        for text in (r"D:\app\mds-app.exe --agent run D:\work\mmd-1\make.json", '"D:/work/mmd-1/miku.pmx"'):
+            self.assertIn(text, script)
+        self.assertNotRegex(script, r"C:[\\/]")
+        with patch.object(agent_examples.os, "name", "nt"):
+            self.assertEqual(examples.registered("powershell", "mcp"), [
+                r"D:\app\mds-app.exe", "--agent", "mcp",
+                "--read-root", r"D:\work\mmd-1", "--write-root", r"D:\work\mmd-1\out"])
+        tools = [tool for language, condition, tool, _ in examples.blocks if (language, condition) == ("json", None)]
+        self.assertEqual(tools, ["mmd_edit", "mmd_read", "mmd_export", "mmd_edit"])
+
+    def examples(self, program="", folder="work"):
+        """`program` をアプリの代わりにして、文書の例を実行するもの。"""
+        self.exe.write_text(f"#!/bin/sh\n{program}\n", encoding="utf-8")
+        self.exe.chmod(0o755)
+        document = (smoke.ROOT / "docs/AGENT_API.md").read_text(encoding="utf-8")
+        (self.root / "AGENT_API.md").write_text(document, encoding="utf-8")
+        (self.root / folder).mkdir()
+        examples = agent_examples.Examples(self.exe, self.root / folder, {})
+        examples.folder()
+        return examples
+
+    def test_a_folder_that_the_shell_would_split_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "TMPDIR|TEMP"):
+            self.examples(folder="sp ace")
+        self.examples(folder="作業-1")
+
+    @unittest.skipIf(os.name == "nt", "sh")
+    def test_a_silent_mcp_server_is_stopped(self):
+        examples = self.examples("exec sleep 20")
+        start = time.monotonic()
+        with patch.object(agent_examples, "MCP_SECONDS", 0.5), \
+                self.assertRaisesRegex(RuntimeError, "No answer to initialize"):
+            examples.mcp([str(self.exe)], [])
+        self.assertLess(time.monotonic() - start, 10)
+
+    @unittest.skipIf(os.name == "nt", "sh")
+    def test_a_window_gets_the_x_key_and_its_error_is_shown(self):
+        program = """case "$*" in
+            *sessions*) echo '{"ok":true,"sessions":[]}' ;;
+            *) echo "no display, key in $XAUTHORITY" >&2; exit 1 ;;
+        esac"""
+        home = {"HOME": str(self.root / "me")}
+        for more, key in (({}, self.root / "me/.Xauthority"), ({"XAUTHORITY": "/other"}, "/other")):
+            with self.subTest(key=key), patch.dict(os.environ, {**home, **more}):
+                if not more:
+                    os.environ.pop("XAUTHORITY", None)
+                examples = self.examples(program, folder=f"work{len(more)}")
+                with self.assertRaisesRegex(RuntimeError, f"(?s)exit 1.*no display, key in {key}\n"):
+                    examples.live()
 
     def test_mesh_and_trace_require_reference_bytes(self):
         a = self.root / "trace"

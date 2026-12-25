@@ -1,4 +1,4 @@
-License texts of the 271 third-party crates mds-app is built from (crates.tsv). Each text is given once, after the crates and files it comes from.
+License texts of the 272 third-party crates mds-app is built from (crates.tsv). Each text is given once, after the crates and files it comes from.
 
 ==============================================================================
 accesskit 0.25.1 (LICENSE-APACHE)
@@ -9534,6 +9534,7 @@ SOFTWARE.
 
 ==============================================================================
 tracing 0.1.44 (LICENSE)
+tracing-attributes 0.1.32 (LICENSE)
 tracing-core 0.1.36 (LICENSE)
 ------------------------------------------------------------------------------
 Copyright (c) 2019 Tokio Contributors

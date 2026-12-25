@@ -89,6 +89,15 @@ pub(super) fn write(key: &[u8], value: bool) -> Result<(), String> {
         Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    set(&mut data, key, value);
+    crate::file::write_atomic(&path, |out| {
+        out.write_all(&data)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    })
+}
+
+/// `key` を書き換えるか、なければ [System] に足す。
+fn set(data: &mut Vec<u8>, key: &[u8], value: bool) {
     let flag: &[u8] = if value { b"true" } else { b"false" };
     let mut section = None;
     let mut offset = 0;
@@ -134,8 +143,4 @@ pub(super) fn write(key: &[u8], value: bool) -> Result<(), String> {
         extra.extend(eol);
         data.splice(pos..pos, extra);
     }
-    crate::file::write_atomic(&path, |out| {
-        out.write_all(&data)
-            .map_err(|e| format!("{}: {e}", path.display()))
-    })
 }

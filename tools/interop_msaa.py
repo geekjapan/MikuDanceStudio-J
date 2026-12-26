@@ -98,7 +98,9 @@ def check_scene(scene, foreground):
         raise ValueError("モーションブラーを解除してください")
     if scene.sequence_editor and r.use_sequencer and scene.sequence_editor.strips:
         raise ValueError("合成タイムラインから参照する 3D シーンを指定してください")
-    if scene.use_nodes and r.use_compositing and not foreground:
+    # Blender 5 では use_nodes が常に真で、合成の有無は compositing_node_group が示す。
+    composited = scene.compositing_node_group if hasattr(scene, "compositing_node_group") else scene.use_nodes
+    if composited and r.use_compositing and not foreground:
         raise ValueError("既存のコンポジットがあります。前景を直接使う場合は --foreground を指定してください")
     locked = {
         "cycles.samples", "cycles.use_sample_subset", "cycles.use_layer_samples",

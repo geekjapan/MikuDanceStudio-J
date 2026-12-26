@@ -1,5 +1,5 @@
 //! "Load motion" against what it saved when it walked each track from its head for every key. The
-//! digests were taken from that version, 1884f7a4.
+//! digests were taken from that version, 9e8384cd.
 
 use mds_doc::{Command, Document, GlobalTrack, Track};
 use mds_formats::pmx::Pmx;

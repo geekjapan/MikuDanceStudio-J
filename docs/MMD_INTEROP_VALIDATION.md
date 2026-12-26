@@ -4,7 +4,7 @@
 
 ## 素材なしで試す
 
-リポジトリのルートから実行する。動作確認には Blender 4.5.9 LTS、Linux の Python 3.12、FFmpeg 6.1.1 を使用した。カメラの描画試験は Cycles CPU と OSL を使う。
+リポジトリのルートから実行する。動作確認には Blender 4.5.9 LTS、Linux の Python 3.12、FFmpeg 6.1.1 を使用した。macOS（arm64）では Blender 4.5.9 LTS と 5.2.0 LTS、Python 3.13 で同じ試験に合格した。以下の測定値は、断りがない限り 4.5.9 のもの。カメラの描画試験は Cycles CPU と OSL を使う。
 
 ```sh
 cargo test --manifest-path rust/Cargo.toml --locked -p mds-interop

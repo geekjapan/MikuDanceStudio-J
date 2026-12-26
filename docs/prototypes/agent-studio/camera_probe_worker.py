@@ -39,7 +39,9 @@ for i, variant in enumerate(data["variants"]):
         # この値は発光用の制御信号。MME のシェーダーそのものは評価しない。
         rig["glow_factor"] = glow
         rig.keyframe_insert(data_path='["glow_factor"]', frame=frame)
-    for curve in rig.animation_data.action.fcurves:
+    # Blender 5 で Action.fcurves がなくなったので、4.4 以降のレイヤーからたどる。
+    bags = [bag for layer in rig.animation_data.action.layers for strip in layer.strips for bag in strip.channelbags]
+    for curve in (curve for bag in bags for curve in bag.fcurves):
         for point in curve.keyframe_points:
             point.interpolation = "LINEAR"
 path = str(Path("probe.blend").resolve())

@@ -1,4 +1,4 @@
-"""Blender 4.5 の変換コピーを実際に描き、4 点の寄与率を確認する。"""
+"""Blender 4.5・5.2 の変換コピーを実際に描き、4 点の寄与率を確認する。"""
 from pathlib import Path
 import sys
 import tempfile
@@ -19,7 +19,11 @@ def setup():
     scene.camera.data.sensor_fit = "VERTICAL"
     scene.camera.data.sensor_height = 36
     scene.world = bpy.data.worlds.new("White")
-    scene.world.color = (1, 1, 1)
+    # Blender 5 の World は color を見ず、必ずノードを使う。
+    if not scene.world.node_tree:
+        scene.world.use_nodes = True
+    background = next(n for n in scene.world.node_tree.nodes if n.type == "BACKGROUND")
+    background.inputs["Color"].default_value = (1, 1, 1, 1)
     return scene
 
 
@@ -84,7 +88,24 @@ def check_override(kind):
         raise AssertionError(kind)
 
 
+def check_compositor():
+    scene = setup()
+    if hasattr(scene, "compositing_node_group"):
+        scene.compositing_node_group = bpy.data.node_groups.new("Comp", "CompositorNodeTree")
+    else:
+        scene.use_nodes = True
+    try:
+        interop_msaa.install(scene)
+    except ValueError as exc:
+        assert "--foreground" in str(exc)
+    else:
+        raise AssertionError("合成ノードのあるシーンを受け付けた")
+    interop_msaa.install(scene, foreground=True)
+    assert not scene.render.use_compositing
+
+
 if __name__ == "__main__":
+    check_compositor()
     for kind in ("key", "driver", "nla"):
         check_override(kind)
     with tempfile.TemporaryDirectory() as tmp:

@@ -1546,6 +1546,7 @@ dependencies = [
  "mds-scene",
  "mds-shader",
  "mds-vsq",
+ "objc2 0.6.5",
  "png",
  "pollster 1.0.1",
  "raw-window-handle",
@@ -1786,6 +1787,7 @@ dependencies = [
 name = "mds-shader"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libloading 0.9.0",
  "mds-fx",
  "naga",

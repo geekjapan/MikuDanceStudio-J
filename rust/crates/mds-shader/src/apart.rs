@@ -181,6 +181,10 @@ pub fn serve(library: &Path) -> Result<(), String> {
 /// The library goes on for ever when it gets no more memory, so this looks whether there is some.
 fn watch() {
     loop {
+        #[cfg(target_os = "macos")]
+        if used() > MEMORY {
+            std::process::exit(TOOK_ALL);
+        }
         let mut some = Vec::<u8>::new();
         if some.try_reserve_exact(64 << 20).is_err() {
             std::process::exit(TOOK_ALL);
@@ -190,8 +194,27 @@ fn watch() {
     }
 }
 
+/// The memory of this process, compressed or not, which macOS gives no limit to: it refuses one
+/// for the addresses that is below the several hundred GB it has reserved at start.
+#[cfg(target_os = "macos")]
+fn used() -> u64 {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
+    // SAFETY: `usage` is what this flavor writes, and all of its bits may be zero.
+    unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V0,
+            usage.as_mut_ptr().cast(),
+        );
+        usage.assume_init().ri_phys_footprint
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn limit_memory() {}
+
 /// Without the limit, which not every system has, only [`PATIENCE`] ends one that takes more.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn limit_memory() {
     use rustix::process::{getrlimit, setrlimit, Resource};
     let mut limit = getrlimit(Resource::As);

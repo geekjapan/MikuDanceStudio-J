@@ -472,7 +472,12 @@ fn resetting_keeps_the_mixed_case_adjacent_effect_loaded_at_open() {
     assert!(editor.mme.default.is_empty());
     let loaded = editor.mme.assignments[0].effect.clone();
     assert!(!loaded.is_empty());
-    assert_eq!(mds_app::mme::effect_file(&dir, &loaded), effect);
+    // Where the case of a name makes no difference, the path may keep that of the model.
+    let found = mds_app::mme::effect_file(&dir, &loaded);
+    assert_eq!(
+        found.canonicalize().unwrap(),
+        effect.canonicalize().unwrap()
+    );
 
     run(&mut editor, "menu:mme-40005");
     select(&[Row::Object(0)]);

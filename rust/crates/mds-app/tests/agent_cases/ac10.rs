@@ -1005,7 +1005,8 @@ fn many_files_outside_are_counted() {
 }
 
 /// Names that are no UTF-8, as archives from Japanese Windows leave them on Unix.
-#[cfg(unix)]
+/// APFS takes no such name.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_folder_with_a_name_of_shift_jis_is_read() {
     use std::ffi::OsString;
@@ -1117,7 +1118,10 @@ fn a_scene_with_a_lost_parent_is_an_answer() {
             (&error["code"], &error["retry"]),
             (&json!("UNSUPPORTED_FILE"), &json!("fix_args"))
         );
-        assert!(error["got"].as_str().unwrap().contains("attached.pmm"));
+        // The start of the path: that of a temporary folder of macOS is too long for the whole.
+        let got = error["got"].as_str().unwrap().trim_end_matches('…');
+        assert!(got.len() > 20, "{error}");
+        assert!(json!(project).to_string().starts_with(got), "{error}");
         assert!(
             error["detail"].as_str().unwrap().contains("slot 77"),
             "{error}"

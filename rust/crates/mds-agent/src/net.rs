@@ -288,7 +288,10 @@ pub struct Line(Arc<Shared>);
 impl Line {
     /// Ends it in both directions.
     pub fn cut(&self) {
-        let _ = self.0.stream.shutdown(Shutdown::Both);
+        // One by one: once the client has closed its side, macOS answers `Both` with `ENOTCONN`
+        // and leaves ours open.
+        let _ = self.0.stream.shutdown(Shutdown::Write);
+        let _ = self.0.stream.shutdown(Shutdown::Read);
     }
 
     /// Whether everything written has left, or was lost with the client.

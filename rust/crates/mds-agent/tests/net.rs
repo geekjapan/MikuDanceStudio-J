@@ -492,7 +492,14 @@ fn a_split_connection_works_both_ways_and_can_be_cut() {
         let _ = send.lock().unwrap().send(guest.split().unwrap());
     });
     let port = port.unwrap();
-    let mut c = Client::connect(port, &token).unwrap();
+    // A connection that stays open has to fail the test, not hold it.
+    let connect = || {
+        let client = Client::connect(port, &token).unwrap();
+        let limit = Some(Duration::from_secs(30));
+        client.stream().set_read_timeout(limit).unwrap();
+        client
+    };
+    let mut c = connect();
     let (incoming, outgoing, cut) = guests.recv().unwrap();
     let mut requests = listen(incoming, outgoing, None);
     let ask = |id| json!({ "jsonrpc": "2.0", "id": id, "method": "job" }).to_string();
@@ -521,7 +528,7 @@ fn a_split_connection_works_both_ways_and_can_be_cut() {
     c.stream().shutdown(Shutdown::Write).unwrap();
     assert!(requests.next().is_none() && requests.are_over());
 
-    let mute = Client::connect(port, &token).unwrap();
+    let mute = connect();
     let (_incoming, mut outgoing, line) = guests.recv().unwrap();
     let start = Instant::now();
     outgoing.write_all(&vec![b'x'; 32 << 20]).unwrap();

@@ -10,6 +10,7 @@ Rust 编辑器的构建步骤见项目 [README](../README.md#从源码构建)。
 | [Blender 書き出しの検証と音声の仕上げ](MMD_INTEROP_VALIDATION.md) | 本家 MMD 9.32 との画素比較、編集コマの対応、60 fps 動画の音声差し替え |
 | [AI エージェントによる動画編集の設計案](MMD_AGENT_STUDIO.md) | 原本保護、Blender・Unreal Engine との連携、構図と編集点の合成試験 |
 | [AI エージェントから使う](AGENT_API.md) | CLI・MCP・API の始め方、許可とエラー、93 操作の引数と GUI との対応、残る制限、判断待ちと実機で未確認の一覧 |
+| [コミット番号の対応表](COMMIT_RENUMBERING.md) | 作者名の統一で変わった番号のうち、文書・試験・記録が引用しているものの新旧 |
 | [持续集成](CI.md) | 各平台的构建、测试与产物 |
 | [对照测试](RUST_TEST_PARITY.md) | Rust 测试覆盖的旧版行为和剩余差异 |
 | [MME 对照测试](RUST_MME_TEST_PARITY.md) | 效果测试与验证范围 |

@@ -80,7 +80,7 @@ fn a_shader_that_broke_the_library_is_not_tried_again() {
 }
 
 /// This one takes all the memory there is, faster than any patience ends it.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn a_shader_without_end_does_not_take_the_memory() {
     if !super::access::ready() {

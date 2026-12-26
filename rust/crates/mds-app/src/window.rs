@@ -40,6 +40,8 @@ pub fn run(
         options,
         Box::new(move |cc| {
             install_cjk_font(&cc.egui_ctx);
+            #[cfg(target_os = "macos")]
+            mds_app::quit::install(&cc.egui_ctx);
             ui::mocap::update(&cc.egui_ctx, |s| s.virtual_kinect = virtual_kinect);
             #[cfg(all(windows, feature = "dxopenni"))]
             ui::mocap::attach_window(cc);
@@ -268,6 +270,8 @@ impl eframe::App for App {
         }
         self.closing
             .logic(&ctx, |ctx| ui::file::confirm(ctx, Prompt::Quit));
+        #[cfg(target_os = "macos")]
+        mds_app::quit::asks(&ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -358,6 +362,8 @@ impl eframe::App for App {
                 }
             }
         });
+        #[cfg(target_os = "macos")]
+        mds_app::quit::asks(&ctx);
         // The C++ frame loop runs every pass: physics settles and plays without input.
         ui.ctx().request_repaint();
     }

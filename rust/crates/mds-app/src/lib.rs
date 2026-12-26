@@ -38,6 +38,8 @@ pub mod file;
 pub mod mme;
 pub mod navigation;
 pub mod playback;
+#[cfg(target_os = "macos")]
+pub mod quit;
 pub mod record;
 pub mod revision;
 pub mod scene;

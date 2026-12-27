@@ -563,21 +563,12 @@ pub mod dialog {
         Ok(())
     }
 
-    /// 40008 (`DlgResetWithDefaultFlow`): each selected whole object back to the effect it gets
-    /// at load (the file beside it, else the default), its subset rows and shows cleared.
+    /// 40008 (`DlgResetWithDefaultFlow`): the objects of the selection without an effect and
+    /// without anything for their materials, on an offscreen tab without its overrides.
     fn reset_default(ctx: &mut Ctx) -> Result<(), String> {
         let tab = current_tab(ctx);
-        // On Main only the rows of whole objects.
-        let objects = match tab {
-            Some(_) => {
-                let rows = selected(true).into_iter().filter_map(subset_of);
-                rows.map(|(o, _)| o).collect()
-            }
-            None => whole_objects(),
-        };
-        let editor = &mut *ctx.editor;
-        for o in objects {
-            effect::reset(&mut editor.mme, &editor.doc, tab.as_ref(), o);
+        for o in selected_objects() {
+            effect::reset(&mut ctx.editor.mme, tab.as_ref(), o);
         }
         written(ctx, tab.is_some());
         Ok(())

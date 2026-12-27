@@ -9,7 +9,7 @@ use crate::agent::read::{accessory, file_fault, file_name, shared};
 use crate::agent::values;
 use crate::edit::load::{self, Unread};
 use crate::transact::pose_model;
-use crate::{mme, scene, viewport};
+use crate::{scene, viewport};
 use mds_agent::args;
 use mds_agent::args::{Int, Types};
 use mds_agent::error::Code;
@@ -582,8 +582,9 @@ impl Step for AccessoryLoad {
         let id = draft
             .handles
             .add_accessory(doc, slot, self.r#as.as_deref())?;
-        let a = doc.pmm.accessories.iter().find(|a| a.slot == slot);
-        let a = a.ok_or_else(|| refused("no accessory in the slot".into()))?;
+        let i = doc.pmm.accessories.iter().position(|a| a.slot == slot);
+        let i = i.ok_or_else(|| refused("no accessory in the slot".into()))?;
+        let a = &doc.pmm.accessories[i];
         let mut out = json!({
             "accessory": id,
             "name": a.name.text,
@@ -592,9 +593,9 @@ impl Step for AccessoryLoad {
             // It has no parent yet.
             "value": accessory::value(&accessory::state(slot, &a.state), Value::Null),
         });
-        let effect = mme::effect_beside(&dir, &stored, None);
-        if !effect.is_empty() {
-            out["effect"] = values::path(Path::new(&effect));
+        let given = &draft.tx.mapping(doc).assignments[doc.pmm.models.len() + i];
+        if !given.effect.is_empty() {
+            out["effect"] = values::path(Path::new(&given.effect));
         }
         Ok(out)
     }

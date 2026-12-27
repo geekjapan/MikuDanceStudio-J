@@ -100,7 +100,7 @@ pub(crate) struct WindowTarget<'a> {
 /// What the effects of a document are assigned to, apart from the loaded effects themselves.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Mapping {
-    assignments: Vec<Assignment>,
+    pub(crate) assignments: Vec<Assignment>,
     objects: Vec<(bool, i32, String)>,
     default: (String, Access),
     offscreen: Offscreen,
@@ -429,10 +429,20 @@ impl Mme {
         effect_file(&self.dir, stored)
     }
 
-    /// Gives `a` the effect in the file beside its object `l`, if there is one.
-    fn assign_beside(&self, doc: &Document, l: &Live, a: &mut Assignment) {
+    /// The assignment of the object `l` when it comes into the scene
+    /// (`MmeFindEffectFileForModel`): the effect in the file beside it, else the default.
+    fn at_load(&self, doc: &Document, l: &Live) -> Assignment {
+        let mut a = Assignment::default();
         let app = self.diagnostic_dir.as_deref();
         access_of(doc, l).enter(|| a.assign(-1, effect_beside(&self.dir, &l.path, app)));
+        if a.effect.is_empty() && !self.default.is_empty() {
+            self.default_access.enter(|| {
+                if path::is_file(&self.assigned_file(&self.default)) {
+                    a.assign(-1, self.default.clone());
+                }
+            });
+        }
+        a
     }
 
     /// The default effect from now on, set just now under the access in force.
@@ -459,29 +469,6 @@ impl Mme {
         if self.default == before.default.0 {
             self.default_access = before.default.1.clone();
         }
-    }
-
-    /// `DlgResetWithDefaultFlow` for object `o`: the effect beside it, else the default.
-    pub(crate) fn reset(&mut self, doc: &Document, o: usize) {
-        let object = &live(doc)[o];
-        let a = &mut self.assignments[o];
-        let exists = |p: &str| path::is_file(&effect_file(Path::new(""), p));
-        access_of(doc, object).enter(|| {
-            let file = crate::scene::resolve(&self.dir, &object.path);
-            let beside = emm::effect_for_model(&file.to_string_lossy(), "", &exists);
-            a.assign(-1, beside);
-        });
-        if a.effect.is_empty() && !self.default.is_empty() {
-            self.default_access.enter(|| {
-                let default = effect_file(&self.dir, &self.default);
-                let default = default.to_string_lossy();
-                if exists(&default) {
-                    a.assign(-1, default.into_owned());
-                }
-            });
-        }
-        a.subsets.clear();
-        a.subset_shows.clear();
     }
 
     /// `MmeEmmLoad`: the rows of the EMM at `path` over the assignment.
@@ -712,18 +699,12 @@ impl Mme {
     /// The objects changed (a model or accessory loaded or deleted): the assignment follows
     /// the new list, the meshes load again.
     pub fn objects_changed(&mut self, doc: &Document) {
-        let mut new = self.mapping_of(doc);
-        for (a, l) in new.assignments.iter_mut().zip(&live(doc)) {
-            if a.effect.is_empty() {
-                self.assign_beside(doc, l, a);
-            }
-        }
-        self.set_mapping(new);
+        self.set_mapping(self.mapping_of(doc));
         self.unload();
     }
 
     /// The assignment that follows from this one when the objects are those of `doc`. Only one that
-    /// is new gets the effect beside it: the person may have taken it off the others.
+    /// is new gets an effect by itself: the person may have taken it off the others.
     pub(crate) fn mapping_of(&self, doc: &Document) -> Mapping {
         let mut new = self.mapping();
         let old = std::mem::take(&mut new.assignments);
@@ -736,11 +717,7 @@ impl Mme {
         new.objects = objects;
         let assigned = was.iter().zip(&live).map(|(i, l)| match i {
             Some(i) => old[*i].clone(),
-            None => {
-                let mut a = Assignment::default();
-                self.assign_beside(doc, l, &mut a);
-                a
-            }
+            None => self.at_load(doc, l),
         });
         new.assignments = assigned.collect();
         for objects in new.offscreen.values_mut() {

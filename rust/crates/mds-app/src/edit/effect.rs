@@ -201,17 +201,20 @@ pub(crate) fn show(mme: &mut Mme, t: Option<&OffscreenTarget>, o: usize, s: i32,
     shows.insert(s, on);
 }
 
-/// `DlgResetWithDefaultFlow`: the whole object back to the effect that it gets at load, without
-/// anything for its materials. In a target `DlgRemoveOffscreenRows` (`mme_dlg.cpp:363`): without
-/// any override.
-pub(crate) fn reset(mme: &mut Mme, doc: &Document, t: Option<&OffscreenTarget>, o: usize) {
+/// `DlgResetWithDefaultFlow`: the whole object without an effect, and without anything for its
+/// materials; whether it is shown stays. In a target `DlgRemoveOffscreenRows` (`mme_dlg.cpp:363`):
+/// without any override.
+pub(crate) fn reset(mme: &mut Mme, t: Option<&OffscreenTarget>, o: usize) {
     match t {
         Some(t) => {
             if let Some(m) = mme.offscreen.get_mut(&key(t)) {
                 m.remove(&o);
             }
         }
-        None => mme.reset(doc, o),
+        None => {
+            assign(mme, None, o, -1, "");
+            mme.assignments[o].subset_shows.clear();
+        }
     }
 }
 

@@ -336,13 +336,8 @@ fn the_effect_beside_an_agents_object_has_the_access_of_the_object() {
             data: data.clone(),
         };
         access.enter(|| editor.apply(load)).unwrap();
-        editor.mme.objects_changed(&editor.doc);
-        select(&[Row::Object(slot)]);
-        for _ in 0..2 {
-            let assigned = !editor.mme.assignments[slot].effect.is_empty();
-            assert_eq!(assigned, *access == Access::default());
-            run(&mut editor, "menu:mme-dialog-40008");
-        }
+        let assigned = !editor.mme.assignments[slot].effect.is_empty();
+        assert_eq!(assigned, *access == Access::default());
     }
     assert!(refused(&access).contains(&(model, Reason::Outside)));
     std::fs::remove_dir_all(dir).unwrap();
@@ -388,7 +383,12 @@ fn the_default_effect_keeps_the_access_of_who_set_it() {
     draw(&editor).unwrap();
     assert_eq!((editor.mme.loaded(), refused(&access)), (1, vec![]));
     let expected = [(file.clone(), Reason::Outside)];
-    // The person resets the row, also after Cancel or a restore put the default back.
+    // The person loads a model without an effect beside it, which gets the default.
+    let load = |editor: &mut Editor| {
+        editor.load_model(&dir.join("in/morph4.pmx")).unwrap();
+        editor.mme.assignments[2].effect.clone()
+    };
+    // Also after Cancel or a restore put the default back.
     for back in ["", "cancel", "restore"] {
         if back == "restore" {
             let before = editor.snapshot();
@@ -404,21 +404,21 @@ fn the_default_effect_keeps_the_access_of_who_set_it() {
             run(&mut editor, "menu:mme-dialog-40007");
             run(&mut editor, "ctl:mme-dialog-2");
         }
-        select(&[Row::Object(1)]);
-        run(&mut editor, "menu:mme-dialog-40008");
-        assert_eq!(editor.mme.assignments[1].effect, "");
+        assert_eq!(load(&mut editor), "");
         draw(&editor).unwrap();
         assert_eq!(
             (editor.mme.loaded(), refused(&access)),
             (1, expected.to_vec())
         );
+        let slot = editor.doc.pmm.models[2].slot;
+        let gone = mds_doc::Command::DeleteModel(slot);
+        editor.apply(gone).unwrap();
     }
     // The person sets the same default.
     select(&[Row::Default]);
     answer(Some(file.clone()));
     run(&mut editor, "menu:mme-dialog-40007");
-    select(&[Row::Object(1)]);
-    run(&mut editor, "menu:mme-dialog-40008");
+    assert_eq!(load(&mut editor), file.to_string_lossy());
     draw(&editor).unwrap();
     assert_eq!((editor.mme.loaded(), refused(&access)), (2, vec![]));
     std::fs::remove_dir_all(dir).unwrap();

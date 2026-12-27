@@ -193,8 +193,8 @@ fn the_mapping_dialog_edits_the_assignment() {
     answer(Some(saved.clone()));
     run(&mut editor, "menu:mme-dialog-40010");
     let before = editor.mme.assignments.clone();
-    // Reset with default (40008, mme_dlg.cpp:1378): the subset rows go, and with no file beside
-    // the model and no default the effect too.
+    // Reset with default (40008, mme_dlg.cpp:1378): the effects of the object and of its
+    // materials go.
     select(&[Row::Object(0)]);
     run(&mut editor, "menu:mme-dialog-40008");
     assert_eq!(editor.mme.assignments[0].effect, "");
@@ -459,7 +459,7 @@ fn the_offscreen_tab_edits_the_targets_overrides() {
 }
 
 #[test]
-fn resetting_keeps_the_mixed_case_adjacent_effect_loaded_at_open() {
+fn reset_clears_main_effect_assigned_at_registration() {
     let (mut editor, dir) = control("mixed-case-reset");
     let materials = dir.join("Materials");
     std::fs::create_dir_all(&materials).unwrap();
@@ -468,21 +468,34 @@ fn resetting_keeps_the_mixed_case_adjacent_effect_loaded_at_open() {
     let effect = materials.join("Material_2.0.fx");
     std::fs::write(&effect, b"effect").unwrap();
     editor.doc.pmm.models[0].path.text = model.to_string_lossy().into_owned();
-    editor.mme = mds_app::mme::Mme::autoload(&editor.doc, None);
+    editor.mme = mds_app::mme::Mme::autoload(&editor.doc, Some(&dir.join("new-scene.pmm")));
     assert!(editor.mme.default.is_empty());
     let loaded = editor.mme.assignments[0].effect.clone();
-    assert!(!loaded.is_empty());
-    // Where the case of a name makes no difference, the path may keep that of the model.
-    let found = mds_app::mme::effect_file(&dir, &loaded);
+    assert_eq!(Path::new(&loaded), model.with_extension("fx"));
     assert_eq!(
-        found.canonicalize().unwrap(),
-        effect.canonicalize().unwrap()
+        std::fs::read(mds_app::mme::effect_file(&dir, &loaded)).unwrap(),
+        b"effect"
     );
 
     run(&mut editor, "menu:mme-40005");
+    select(&[Row::Default]);
+    let default = PathBuf::from("MMEGOLD\\CONTROL.FX");
+    answer(Some(default.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
     select(&[Row::Object(0)]);
     run(&mut editor, "menu:mme-dialog-40008");
-    assert_eq!(editor.mme.assignments[0].effect, loaded);
+    assert!(editor.mme.assignments[0].effect.is_empty());
+    assert_eq!(Path::new(&editor.mme.default), default);
+
+    run(&mut editor, "menu:mme-40004");
+    assert!(!editor.mme.active());
+    let plain = materials.join("plain.pmx");
+    std::fs::copy(&model, &plain).unwrap();
+    editor.load_model(&plain).unwrap();
+    assert_eq!(Path::new(&editor.mme.assignments[2].effect), default);
+    editor.load_model(&model).unwrap();
+    assert_eq!(editor.mme.assignments[3].effect, loaded);
+    assert!(editor.mme.assignments[0].effect.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

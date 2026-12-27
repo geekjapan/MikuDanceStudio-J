@@ -1836,7 +1836,7 @@ accessory.load(path:AccessoryPath, as?:str)
 ```
 
 - `.x` か `.vac` を読む。255 個まで。`.vac` は、隣のメッシュを指し、倍率、位置、回転、影の初期値を持つ。`.x` の初期値は、位置と回転 0、倍率 1、不透明度 1、影なし、親なし。
-- 隣に同名の `.fx` があれば自動で割り当たるので、`effect` に返す。見つからないテクスチャは `MISSING_TEXTURES` で知らせる。
+- 隣に同名の `.fx` があればそれが、なければ `effect.assign` の `default` が自動で割り当たるので、`effect` に返す。見つからないテクスチャは `MISSING_TEXTURES` で知らせる。
 - 読み込むと `before_models` が増え、モデルの後に描いていたアクセサリが前に移ることがある。変わったら `ORDER_CHANGED` を警告するので、`accessory.order` で直す。
 - 人の選択は変えない。`history.restore` で戻る。
 
@@ -2076,7 +2076,7 @@ effect.set(enabled?:bool, auto_reload?:bool, auto_save_mapping?:bool, skip_valid
 
 ### `effect.assign`
 
-物体や材質に効果ファイルを割り当てる、外す、表示を変える、既定に戻す。編集、いつでも。「設定と構成」。
+物体や材質に効果ファイルを割り当てる、外す、表示を変える。編集、いつでも。「設定と構成」。
 
 ```text
 effect.assign(targets:[EffectTarget], file?:EffectPath|null, visible?:bool, reset?:bool=false, offscreen?:Offscreen)
@@ -2087,8 +2087,8 @@ effect.assign(targets:[EffectTarget], file?:EffectPath|null, visible?:bool, rese
 - 読込みとコンパイルは次に描くときに行う。`edit` に `preview` を付けると、警告が同じ応答に入る。ないファイルは `FILE`。
 - メインで物に `file` を渡すと、`null` でも、その材質の個別の割当は消える。
 - メインで `file` を渡すと、その対象の表示もオンになる。オフスクリーンでは変わらないので、隠れているものには `visible:true` も渡す。対象が隠れたままか、エフェクトがオフなら `NOT_EFFECTIVE` を警告する。
-- `target:"default"` はメインの `file` だけを受け、`reset` と `.emm` の読込みで使う。材質の `file:null` は、モデル全体の効果に戻る。材質の個別の表示は、モデルの `visible` より優先する。
-- `reset:true` は物の単位で、材質には使えない。メインは、隣の同名の `.fx`、名前の `[..]`、`default` の順に戻す。オフスクリーンは上書きを全部消す。オフスクリーンの `file:null` は「効果なし」の上書きで、継承には戻らない。
+- `target:"default"` はメインの `file` だけを受ける。これから読み込む物のうち、隣に効果のないものに割り当たり、今ある物は変わらない。材質の `file:null` は、モデル全体の効果に戻る。材質の個別の表示は、モデルの `visible` より優先する。
+- `reset:true` は物の単位で、材質には使えない。メインは、物の割当と、材質の個別の割当と表示を消す。物の表示は変わらず、隣の `.fx` や `default` も割り当て直さない。オフスクリーンは上書きを全部消す。オフスクリーンの `file:null` は「効果なし」の上書きで、継承には戻らない。
 - 描画先は `effect.list` と同じく宣言から探し、同じ `edit` で割り当てた効果のものも使える。`effect.reload` で上書きは消える。
 - PMM には入らず、残すには `.emm` が要る。効果のパスに Shift_JIS にない文字か `;` か `#` があれば、正しく書けないので `PATH_LOST` を警告する。
 

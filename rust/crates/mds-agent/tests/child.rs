@@ -266,7 +266,8 @@ fn a_session_that_goes_on_with_a_cancelled_call_is_ended() {
     assert_eq!((&after["pid"], &after["edits"]), (&pid, &json!(1)));
 
     c.send_call("stuck", "mmd_edit", sleep(60_000));
-    c.wait_for_print("asleep");
+    // Earlier, shorter calls have also printed "asleep".
+    c.wait_for_print("asleep 60000 ms");
     c.cancel("stuck");
     let begun = Instant::now();
     assert_eq!(code(&c.call("mmd_read", json!({}))), "SESSION_LOST");

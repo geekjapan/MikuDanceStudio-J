@@ -936,9 +936,8 @@ impl Mme {
         let Runtime { gpu, vk, host, .. } = rt;
         host.playing = physics.playing();
         host.skip_validation = self.switches.skip_validation;
-        let (report, errors) = gpu.scoped(|| {
-            host.render_in_viewport(gpu, vk.as_ref(), &f, stage, viewport)
-        });
+        let (report, errors) =
+            gpu.scoped(|| host.render_in_viewport(gpu, vk.as_ref(), &f, stage, viewport));
         let mut l = self.log.borrow_mut();
         l.extend(report.log);
         if rt.shared || self.device.is_some() {

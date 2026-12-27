@@ -410,8 +410,7 @@ impl Base {
 
     /// Whether a picture depends on the ones before it.
     fn looks_back(&self) -> bool {
-        self.editor.mme.draws_effects()
-            || matches!(self.editor.doc.pmm.view.capture_mode, 1 | 2)
+        self.editor.mme.draws_effects() || matches!(self.editor.doc.pmm.view.capture_mode, 1 | 2)
     }
 }
 

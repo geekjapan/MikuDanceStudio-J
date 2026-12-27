@@ -1103,7 +1103,9 @@ fn mapping_rows_follow_retained_models_and_drop_deleted_selections() {
     run(&mut editor, "menu:mme-dialog-40006");
     select(&[Row::Object(0), Row::Subset(1, 0)]);
 
-    editor.apply(mds_doc::Command::DeleteModel(first_slot)).unwrap();
+    editor
+        .apply(mds_doc::Command::DeleteModel(first_slot))
+        .unwrap();
     let mut status = String::new();
     assert!(dialog::rows(&ctx(&mut editor, &mut status)).contains(&Row::Subset(0, 0)));
     run(&mut editor, "menu:mme-dialog-40008");
@@ -1117,7 +1119,9 @@ fn mapping_rows_follow_retained_models_and_drop_deleted_selections() {
     );
     run(&mut editor, "menu:mme-dialog-40008");
     assert_eq!(Path::new(&editor.mme.assignments[0].effect), effect);
-    editor.apply(mds_doc::Command::DeleteModel(second_slot)).unwrap();
+    editor
+        .apply(mds_doc::Command::DeleteModel(second_slot))
+        .unwrap();
     run(&mut editor, "menu:mme-dialog-40008");
     assert_eq!(Path::new(&editor.mme.assignments[0].effect), effect);
     assert_eq!(

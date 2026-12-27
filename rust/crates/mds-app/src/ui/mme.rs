@@ -593,7 +593,10 @@ pub mod dialog {
     /// show them all.
     fn hide_show(ctx: &mut Ctx) -> Result<(), String> {
         let tab = current_tab(ctx);
-        let rows: Vec<(usize, i32)> = selected(ctx, true).into_iter().filter_map(subset_of).collect();
+        let rows: Vec<(usize, i32)> = selected(ctx, true)
+            .into_iter()
+            .filter_map(subset_of)
+            .collect();
         let editor = &mut *ctx.editor;
         let shown = |&(o, s): &_| effect::shown(&editor.mme, &editor.doc, tab.as_ref(), o, s);
         let show = !rows.iter().any(shown);

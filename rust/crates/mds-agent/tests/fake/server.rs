@@ -192,8 +192,9 @@ impl Scene {
             "keys.set" => self.edits += 1,
             "test.big" => return Ok("あ".repeat(number("bytes") as usize / 3).into()),
             "test.sleep" => {
-                eprintln!("asleep");
-                std::thread::sleep(Duration::from_millis(number("ms")));
+                let ms = number("ms");
+                eprintln!("asleep {ms} ms");
+                std::thread::sleep(Duration::from_millis(ms));
             }
             "test.heir" => {
                 // It has a copy of our stdin.

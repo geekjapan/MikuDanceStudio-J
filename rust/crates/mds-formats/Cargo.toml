@@ -9,6 +9,9 @@ publish.workspace = true
 [dependencies]
 encoding_rs = "0.8"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [[example]]
 name = "agent_judge"
 path = "../../../tools/agent_eval/judge.rs"

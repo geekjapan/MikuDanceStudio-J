@@ -395,6 +395,30 @@ fn may_list(dir: &Path) -> bool {
         .is_none_or(|scope| scope.permit(dir).is_ok())
 }
 
+// APFS also matches canonical equivalents, including the Kelvin sign for ASCII K.
+#[cfg(target_os = "macos")]
+fn case_insensitive_apfs(dir: &Path) -> bool {
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: path is NUL-terminated and statfs fills info before it is read.
+    unsafe {
+        libc::statfs(path.as_ptr(), info.as_mut_ptr()) == 0
+            && info
+                .assume_init_ref()
+                .f_fstypename
+                .map(|b| b as u8)
+                .starts_with(b"apfs\0")
+            && libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) == 0
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+thread_local! {
+    static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Resolves `rel` below `base`. Parts match without case, `\` counts as `/`. An exact-case
 /// entry wins over a case-folded one, so the result does not depend on the file system.
 pub fn resolve_ci(base: &Path, rel: &str) -> Option<PathBuf> {
@@ -434,12 +458,30 @@ fn walk_ci(base: &Path, rel: &str) -> Option<PathBuf> {
                     cur.push(p);
                     continue;
                 }
+                let ascii = p.is_ascii();
+                #[cfg(target_os = "macos")]
+                if ascii && case_insensitive_apfs(&cur) {
+                    let child = cur.join(p);
+                    match fs::symlink_metadata(&child) {
+                        Ok(meta)
+                            if !meta.is_symlink()
+                                && fs::canonicalize(&child)
+                                    .is_ok_and(|real| real.file_name() == child.file_name()) =>
+                        {
+                            cur = child;
+                            continue;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+                        _ => {}
+                    }
+                }
                 let want = p.to_lowercase();
                 // Of two ASCII names, only one of the same length can differ in case alone.
-                let ascii = p.is_ascii();
                 let other = |s: &str| ascii && s.len() != p.len() && s.is_ascii();
                 let mut folded: Option<std::ffi::OsString> = None;
                 let mut exact = None;
+                #[cfg(all(test, target_os = "macos"))]
+                LISTINGS.set(LISTINGS.get() + 1);
                 for e in fs::read_dir(&cur).ok()? {
                     let name = e.ok()?.file_name();
                     let s = name.to_string_lossy();
@@ -530,6 +572,28 @@ mod tests {
         assert_eq!(resolve_path_ci(&candidate), Some(expected));
         assert_eq!(resolve_ci(&dir, "sub"), None);
         assert_eq!(resolve_ci(&dir, "missing.x"), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn exact_and_missing_names_do_not_scan_a_case_insensitive_folder() {
+        let dir = std::env::temp_dir().join(format!("mds-formats-lookup-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Mesh.X");
+        fs::write(&file, b"mesh").unwrap();
+        let before = LISTINGS.get();
+        assert_eq!(resolve_ci(&dir, "Mesh.X"), Some(file.clone()));
+        if case_insensitive_apfs(&dir) {
+            assert_eq!(LISTINGS.get(), before);
+        }
+        assert_eq!(resolve_ci(&dir, "mesh.x"), Some(file.clone()));
+        fs::remove_file(file).unwrap();
+        let before = LISTINGS.get();
+        assert_eq!(resolve_ci(&dir, "mesh.x"), None);
+        if case_insensitive_apfs(&dir) {
+            assert_eq!(LISTINGS.get(), before);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -819,7 +883,7 @@ mod tests {
     }
 
     /// The Kelvin sign is three bytes long, its small letter one.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn names_of_other_lengths_can_differ_in_case_alone() {
         let dir = std::env::temp_dir().join(format!("mds-formats-length-{}", std::process::id()));

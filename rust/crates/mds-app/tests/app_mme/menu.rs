@@ -885,6 +885,7 @@ fn mapping_only_unhides_a_row_when_setting_a_nonempty_effect() {
     run(&mut editor, "menu:mme-40005");
     select(&[Row::Object(0)]);
     run(&mut editor, "menu:mme-dialog-40006");
+    select(&[Row::Object(0)]);
     run(&mut editor, "ctl:mme-dialog-1011");
     run(&mut editor, "ctl:mme-dialog-1008");
     assert!(!editor.mme.assignments[0].shown);
@@ -899,5 +900,72 @@ fn mapping_only_unhides_a_row_when_setting_a_nonempty_effect() {
     run(&mut editor, "menu:mme-dialog-40007");
     assert!(editor.mme.assignments[0].subset_shown(0));
     run(&mut editor, "ctl:mme-dialog-1");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn subset_extract_clears_selection_after_rebuilding_rows() {
+    let (mut editor, dir) = control("subset-extract-selection");
+    let file = dir.join("mmegold/anime.fx");
+    let object = Row::Object(0);
+    let subset = Row::Subset(0, 0);
+    let mut status = String::new();
+    run(&mut editor, "menu:mme-40005");
+    select(&[object]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    assert!(dialog::rows(&ctx(&mut editor, &mut status)).contains(&subset));
+    assert!(dialog::selected_effect(&ctx(&mut editor, &mut status)).is_empty());
+    select(&[subset]);
+    run(&mut editor, "ctl:mme-dialog-1011");
+    assert!(!editor.mme.assignments[0].subset_shown(0));
+
+    select(&[object, subset]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    assert!(!dialog::rows(&ctx(&mut editor, &mut status)).contains(&subset));
+    answer(Some(file.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
+    assert!(!editor.mme.assignments[0].subset_shown(0));
+    assert!(editor.mme.assignments[0].subsets.is_empty());
+
+    select(&[object]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    assert!(dialog::rows(&ctx(&mut editor, &mut status)).contains(&subset));
+    select(&[subset]);
+    run(&mut editor, "ctl:mme-dialog-1007");
+    let object = &editor.mme.assignments[0];
+    assert!(object.subset_shown(0));
+    assert_eq!(object.subsets[&0], file.to_string_lossy());
+    run(&mut editor, "menu:mme-dialog-40006");
+    assert!(!dialog::rows(&ctx(&mut editor, &mut status)).contains(&subset));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn subset_extract_keeps_models_expanded_in_a_mixed_selection_with_an_accessory() {
+    let (mut editor, dir) = control("subset-extract-accessory");
+    let mut status = String::new();
+    mds_app::ui::file::load_accessory_path(
+        &mut ctx(&mut editor, &mut status),
+        &fixtures().join("accessory/cube.x"),
+    )
+    .unwrap();
+    let model = Row::Object(0);
+    let subset = Row::Subset(0, 0);
+    let accessory = Row::Object(editor.doc.pmm.models.len());
+    run(&mut editor, "menu:mme-40005");
+    select(&[model]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    run(&mut editor, "ctl:mme-dialog-1005");
+    let rows = dialog::rows(&ctx(&mut editor, &mut status));
+    assert!(rows.contains(&model) && rows.contains(&subset) && rows.contains(&accessory));
+
+    select(&[model, accessory]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    assert_eq!(dialog::rows(&ctx(&mut editor, &mut status)), rows);
+    assert!(!dirty());
+    assert_eq!(
+        dialog::selected_effect(&ctx(&mut editor, &mut status)),
+        editor.mme.assignments[0].effect
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

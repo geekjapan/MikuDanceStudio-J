@@ -326,6 +326,7 @@ pub mod dialog {
     use crate::ui::Ctx;
     use mds_formats::path::Access;
     use mds_mmert::host::OffscreenTarget;
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
 
     const ACTIONS: &[Action] = &[
@@ -582,18 +583,30 @@ pub mod dialog {
         Ok(())
     }
 
-    /// 40006 (`DlgSubsetExtractFlow`): the selected whole-object rows expand into a row per
-    /// material, or collapse when every one is expanded already.
+    /// The objects of the selected rows; the row of a material counts for its object
+    /// (`DlgCollectSelected(true, false)`).
+    fn selected_objects() -> BTreeSet<usize> {
+        let rows = selected(true).into_iter().filter_map(subset_of);
+        rows.map(|(o, _)| o).collect()
+    }
+
+    /// 40006 (`DlgSubsetExtractFlow`): the objects of the selection expand into a row per
+    /// material, or collapse when every one is expanded already. The new list has no selection.
     fn subset_extract(ctx: &mut Ctx) -> Result<(), String> {
-        let objects = whole_objects();
+        let objects = selected_objects();
         let models = ctx.editor.doc.pmm.models.len();
         state(|s| {
             let collapse = objects.iter().all(|o| s.expanded.contains(o));
+            let mut changed = false;
             for o in objects.into_iter().filter(|&o| o < models) {
-                match collapse {
+                changed |= match collapse {
                     true => s.expanded.remove(&o),
                     false => s.expanded.insert(o),
                 };
+            }
+            if changed {
+                s.selected.clear();
+                s.dirty = true;
             }
         });
         Ok(())

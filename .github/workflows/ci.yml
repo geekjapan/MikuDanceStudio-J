@@ -48,6 +48,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: 別の Mac で AppKit の遮蔽と復帰の通知を照合
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers -productVersion
+          swift tools/verify_macos_occlusion.swift
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |

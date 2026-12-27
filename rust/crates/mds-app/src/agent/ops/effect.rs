@@ -222,9 +222,7 @@ impl Step for EffectAssign {
             if let Some(file) = file {
                 // One that is there already may read more than the caller.
                 match effect::has(mme, tab, o, s, file) {
-                    true if tab.is_none() && !file.is_empty() => {
-                        effect::show(mme, None, o, s, true)
-                    }
+                    true if tab.is_none() => effect::settle(mme, o, s, file),
                     true => {}
                     false => effect::assign(mme, tab, o, s, file),
                 }

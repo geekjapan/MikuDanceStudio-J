@@ -157,21 +157,29 @@ pub(crate) fn own_materials(mme: &Mme, t: Option<&OffscreenTarget>, o: usize) ->
     own
 }
 
-/// `DlgWriteEffectForSelection` (`mme_dlg.cpp:780`): `effect`, `""` to unassign. On Main it also
-/// shows what it is given to; in a target it is an override, `none` to unassign.
+/// `DlgWriteEffectForSelection` (`mme_dlg.cpp:780`): `effect`, `""` to unassign. In a target it is
+/// an override, `none` to unassign.
 pub(crate) fn assign(mme: &mut Mme, t: Option<&OffscreenTarget>, o: usize, s: i32, effect: &str) {
     if let Some(t) = t {
         let value = if effect.is_empty() { "none" } else { effect };
         return overrides_mut(mme, t, o).assign(s, value.to_string());
     }
-    let a = &mut mme.assignments[o];
-    a.assign(s, effect.to_string());
+    mme.assignments[o].assign(s, effect.to_string());
+    settle(mme, o, s, effect);
+}
+
+/// What else an assignment on Main does (`MmeAssignEffect`, `emm_manager.cpp`): that of the whole
+/// object takes the place of those of its materials, and what is given an effect is shown.
+pub(crate) fn settle(mme: &mut Mme, o: usize, s: i32, effect: &str) {
+    if s < 0 {
+        mme.assignments[o].clear_subsets();
+    }
     if !effect.is_empty() {
         show(mme, None, o, s, true);
     }
 }
 
-/// Whether that is what [`assign`] would leave.
+/// Whether [`assign`] would leave the effect of the row as it is.
 pub(crate) fn has(mme: &Mme, t: Option<&OffscreenTarget>, o: usize, s: i32, effect: &str) -> bool {
     let main = &mme.assignments[o];
     let own = match t {

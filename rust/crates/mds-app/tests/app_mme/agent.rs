@@ -136,6 +136,10 @@ fn an_operation_leaves_what_the_dialog_leaves() {
     };
     let shown: Before = &[(set, &[Row::Subset(0, 0)], Some(fx.clone()))];
     let removed: Before = &[("ctl:mme-dialog-1008", &[O], None)];
+    let everywhere: Before = &[
+        (set, &[O], Some(fx.clone())),
+        (set, &[Row::Subset(0, 0)], Some(fx.clone())),
+    ];
     let hidden: Before = &[("ctl:mme-dialog-1011", &[O, P], None)];
     let file = json!({ "file": fx });
     let there = json!({ "file": fx, "offscreen": "MirrorRT" });
@@ -238,6 +242,27 @@ fn an_operation_leaves_what_the_dialog_leaves() {
                 &[O],
                 none(),
                 assign(&whole(0), json!({ "file": null })),
+            ),
+        ),
+        // That of the object takes the place of those of its materials, also where it has it.
+        (
+            shown,
+            same(
+                "menu:mme-dialog-40012",
+                None,
+                &[O],
+                none(),
+                assign(&whole(0), json!({ "file": null })),
+            ),
+        ),
+        (
+            everywhere,
+            same(
+                set,
+                None,
+                &[O],
+                Some(fx.clone()),
+                assign(&whole(0), file.clone()),
             ),
         ),
         (

@@ -969,3 +969,104 @@ fn subset_extract_keeps_models_expanded_in_a_mixed_selection_with_an_accessory()
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn main_set_replaces_whole_effects_and_shows_only_selected_rows() {
+    let (mut editor, dir) = control("main-set");
+    editor
+        .load_model(&fixtures().join("skin/skin.pmx"))
+        .unwrap();
+    let object_row = Row::Object(2);
+    let selected_material = Row::Subset(2, 0);
+    let sibling_material = Row::Subset(2, 1);
+    let file = dir.join("mmegold/anime.fx");
+    let effect = file.to_string_lossy().into_owned();
+    let whole = editor.mme.assignments[0].effect.clone();
+    let object = &mut editor.mme.assignments[2];
+    object.effect.clone_from(&whole);
+    object.shown = false;
+    object.subsets.insert(1, whole.clone());
+    object.subset_shows = [(0, false), (1, false)].into();
+    let other = editor.mme.assignments[..2].to_vec();
+    editor.mme.default = whole.clone();
+
+    run(&mut editor, "menu:mme-40005");
+    select(&[object_row]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    let mut status = String::new();
+    let rows = dialog::rows(&ctx(&mut editor, &mut status));
+    assert!(rows.contains(&selected_material) && rows.contains(&sibling_material));
+    select(&[selected_material]);
+    answer(Some(file.clone()));
+    run(&mut editor, "ctl:mme-dialog-1007");
+    let object = &editor.mme.assignments[2];
+    assert_eq!(object.effect, whole);
+    assert_eq!(
+        object.subsets,
+        [(0, effect.clone()), (1, whole.clone())].into()
+    );
+    assert_eq!(object.subset_shows, [(0, true), (1, false)].into());
+    assert!(!object.shown);
+
+    select(&[object_row]);
+    answer(Some(file.clone()));
+    run(&mut editor, "menu:mme-dialog-40007");
+    let object = &editor.mme.assignments[2];
+    assert_eq!(object.effect, effect);
+    assert!(object.subsets.is_empty());
+    assert!(object.shown);
+    assert_eq!(object.subset_shows, [(0, true), (1, false)].into());
+
+    select(&[object_row, sibling_material]);
+    dialog::drop_files(&mut ctx(&mut editor, &mut status), &[file]).unwrap();
+    let object = &editor.mme.assignments[2];
+    assert_eq!(object.subsets, [(1, effect)].into());
+    assert!(object.subset_shown(1));
+    assert_eq!(editor.mme.assignments[..2], other);
+    assert_eq!(editor.mme.default, whole);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn main_remove_clears_selected_effects_and_preserves_visibility() {
+    let (mut editor, dir) = control("main-remove");
+    let effect = dir.join("mmegold/anime.fx").to_string_lossy().into_owned();
+    let default = effect.clone();
+    editor.mme.default = default.clone();
+    let object = &mut editor.mme.assignments[0];
+    let whole = object.effect.clone();
+    assert!(!whole.is_empty());
+    object.shown = false;
+    object.subsets = [(0, effect.clone()), (1, effect.clone())].into();
+    let subset_shows = [(0, true), (1, false)].into();
+    object.subset_shows = subset_shows;
+    let other = editor.mme.assignments[1].clone();
+
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40006");
+    select(&[Row::Subset(0, 0)]);
+    run(&mut editor, "ctl:mme-dialog-1008");
+    let object = &editor.mme.assignments[0];
+    assert_eq!(object.effect, whole);
+    assert_eq!(object.subsets, [(0, String::new()), (1, effect)].into());
+    assert_eq!(object.subset_shows, [(0, true), (1, false)].into());
+    assert!(!object.shown);
+    assert_eq!(editor.mme.default, default);
+
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40012");
+    let object = &editor.mme.assignments[0];
+    assert!(object.effect.is_empty());
+    assert!(object.subsets.is_empty());
+    assert_eq!(object.subset_shows, [(0, true), (1, false)].into());
+    assert!(!object.shown);
+    assert_eq!(editor.mme.assignments[1], other);
+    assert_eq!(editor.mme.default, default);
+
+    select(&[Row::Default]);
+    run(&mut editor, "menu:mme-dialog-40012");
+    assert!(editor.mme.default.is_empty());
+    assert_eq!(editor.mme.assignments[1], other);
+    std::fs::remove_dir_all(dir).unwrap();
+}

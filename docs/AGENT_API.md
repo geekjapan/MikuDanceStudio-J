@@ -2085,6 +2085,7 @@ effect.assign(targets:[EffectTarget], file?:EffectPath|null, visible?:bool, rese
 
 - `file`、`visible`、`reset:true` のどれかが必要で、`reset` と `file` は一緒に渡せない。`file:null` は割当を外す。適用は `reset`、`file`、`visible` の順。
 - 読込みとコンパイルは次に描くときに行う。`edit` に `preview` を付けると、警告が同じ応答に入る。ないファイルは `FILE`。
+- メインで物に `file` を渡すと、`null` でも、その材質の個別の割当は消える。
 - メインで `file` を渡すと、その対象の表示もオンになる。オフスクリーンでは変わらないので、隠れているものには `visible:true` も渡す。対象が隠れたままか、エフェクトがオフなら `NOT_EFFECTIVE` を警告する。
 - `target:"default"` はメインの `file` だけを受け、`reset` と `.emm` の読込みで使う。材質の `file:null` は、モデル全体の効果に戻る。材質の個別の表示は、モデルの `visible` より優先する。
 - `reset:true` は物の単位で、材質には使えない。メインは、隣の同名の `.fx`、名前の `[..]`、`default` の順に戻す。オフスクリーンは上書きを全部消す。オフスクリーンの `file:null` は「効果なし」の上書きで、継承には戻らない。

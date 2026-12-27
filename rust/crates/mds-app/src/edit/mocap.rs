@@ -8,59 +8,82 @@ use mds_kinect::register::register;
 use mds_kinect::session::STAGE_RECORDING;
 use mds_kinect::{Bone, Capture, IkChain, KeyRegistration, Pump, PumpInput, Sensor, Session};
 use mds_pose::model::Model;
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// A running session: what `OpenNiInit` leaves behind.
 pub(crate) struct Tracker {
     pub sensor: Box<dyn Sensor>,
     pub session: Session,
-    /// The Kinect fields of each model, by slot (`currentJoints`, `skeletonHistory`, the trace).
-    captures: BTreeMap<u8, Capture>,
+    /// The Kinect fields of each model (`currentJoints`, `skeletonHistory`, the trace), by its
+    /// [`identity`](mds_doc::ModelEdit::identity): another model in the slot has none of them.
+    captures: Vec<(Arc<()>, Capture)>,
 }
 
 impl Tracker {
-    /// `model`: the slot whose Kinect history starts anew (`ModelInitMorphSlots`).
-    pub fn new(sensor: Box<dyn Sensor>, session: Session, model: Option<u8>) -> Tracker {
+    /// `model`: the one whose Kinect history starts anew (`ModelInitMorphSlots`).
+    pub fn new(sensor: Box<dyn Sensor>, session: Session, model: Option<&Arc<()>>) -> Tracker {
         let mut tracker = Tracker {
             sensor,
             session,
-            captures: BTreeMap::new(),
+            captures: Vec::new(),
         };
-        if let Some(slot) = model {
-            tracker.capture(slot);
+        if let Some(model) = model {
+            tracker.start(model);
         }
         tracker
     }
 
-    fn capture(&mut self, slot: u8) -> &mut Capture {
-        let version = self.session.version.code();
-        let capture = self.captures.entry(slot);
-        capture.or_insert_with(|| Capture::new(version))
+    /// The place of the capture of `model`, which starts now if it has none.
+    fn start(&mut self, model: &Arc<()>) -> usize {
+        let known = self.captures.iter();
+        let known = known.enumerate().find(|(_, (m, _))| Arc::ptr_eq(m, model));
+        known.map(|(i, _)| i).unwrap_or_else(|| {
+            let capture = Capture::new(self.session.version.code());
+            self.captures.push((model.clone(), capture));
+            self.captures.len() - 1
+        })
+    }
+
+    fn capture(&self, model: &Arc<()>) -> Option<&Capture> {
+        let mut captures = self.captures.iter();
+        let found = captures.find(|(m, _)| Arc::ptr_eq(m, model));
+        found.map(|(_, capture)| capture)
+    }
+
+    /// Another project is there: nothing recorded goes on.
+    pub fn forget(&mut self) {
+        self.captures.clear();
     }
 
     /// Menu 292 gives every model the version of the session.
     pub fn set_versions(&mut self) {
         let version = self.session.version.code();
-        self.captures.values_mut().for_each(|c| c.version = version);
-    }
-
-    /// How many samples of the model in `slot` are recorded.
-    pub fn samples(&self, slot: u8) -> u32 {
         self.captures
-            .get(&slot)
-            .map_or(0, |c| c.trace().len() as u32)
+            .iter_mut()
+            .for_each(|(_, c)| c.version = version);
     }
 
-    pub fn joints(&self, slot: u8) -> Option<&Joints> {
-        self.captures.get(&slot).map(|c| &c.joints)
+    /// How many samples of `model` are recorded.
+    pub fn samples(&self, model: &Arc<()>) -> u32 {
+        self.capture(model).map_or(0, |c| c.trace().len() as u32)
     }
 
-    /// `PumpKinectSkeleton` for a model in both its forms: only what the capture writes of the pose
+    pub fn joints(&self, model: &Arc<()>) -> Option<&Joints> {
+        self.capture(model).map(|c| &c.joints)
+    }
+
+    /// `PumpKinectSkeleton` for `model` in both its forms: only what the capture writes of the pose
     /// changes, and no key, no mark and no step to undo.
-    pub fn pump(&mut self, saved: &mut pmm::Model, live: &mut Model, input: PumpInput) -> Pump {
+    pub fn pump(
+        &mut self,
+        model: &Arc<()>,
+        saved: &mut pmm::Model,
+        live: &mut Model,
+        input: PumpInput,
+    ) -> Pump {
         let (mut bones, ik) = standard_bones(saved, live);
-        self.capture(saved.slot);
-        let capture = self.captures.get_mut(&saved.slot).expect("just made");
+        let i = self.start(model);
+        let capture = &mut self.captures[i].1;
         let sensor = &mut self.sensor;
         capture.pump_with_pose(
             input,
@@ -127,6 +150,7 @@ pub(crate) enum Over {
 
 /// One recording. The scene goes on without it: the capture poses a copy of the model.
 pub(crate) struct Take {
+    model: Arc<()>,
     saved: pmm::Model,
     live: Model,
     /// Samples in a second.
@@ -140,9 +164,17 @@ pub(crate) struct Take {
 }
 
 impl Take {
-    /// Of the model `saved`, which `live` poses, at the first frame to record.
-    pub fn new(saved: pmm::Model, live: Model, fps: u32, wait: u32, longest: u32) -> Take {
+    /// Of `model`, as `saved` and as `live` poses it at the first frame to record.
+    pub fn new(
+        model: Arc<()>,
+        saved: pmm::Model,
+        live: Model,
+        fps: u32,
+        wait: u32,
+        longest: u32,
+    ) -> Take {
         Take {
+            model,
             saved,
             live,
             fps,
@@ -190,13 +222,13 @@ impl Take {
             mirror,
             lost_bone,
         };
-        tracker.pump(&mut self.saved, &mut self.live, input);
-        (tracker.samples(self.saved.slot) >= self.longest).then_some(Over::Limit)
+        tracker.pump(&self.model, &mut self.saved, &mut self.live, input);
+        (tracker.samples(&self.model) >= self.longest).then_some(Over::Limit)
     }
 
     /// The keys of what is recorded, from `frame` on.
     pub fn keys(&self, tracker: &Tracker, frame: u32) -> Vec<KeyRegistration> {
-        let capture = tracker.captures.get(&self.saved.slot);
+        let capture = tracker.capture(&self.model);
         let trace = capture.map_or(&[][..], |c| c.trace());
         let version = tracker.session.version.code();
         keys(trace, version, frame, &self.saved, &self.live)

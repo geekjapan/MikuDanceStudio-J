@@ -121,6 +121,8 @@ pub fn update<R>(egui: &egui::Context, f: impl FnOnce(&mut State) -> R) -> R {
 
 struct Live {
     tracker: Tracker,
+    /// The project it records into ([`Editor::project_since`]).
+    project: u64,
     texture: Option<egui::TextureHandle>,
 }
 
@@ -253,9 +255,8 @@ pub fn start_session(
     from_file: bool,
 ) -> Result<(), String> {
     let egui = ctx.egui.clone().ok_or(UNAVAILABLE)?;
-    let selected = (Mode::of(ctx) == Mode::Model)
-        .then(|| ctx.editor.doc.selected_model().map(|m| m.slot))
-        .flatten();
+    let selected = selected_models(ctx).map(|(model, ..)| model);
+    let selected = selected.filter(|_| Mode::of(ctx) == Mode::Model);
     if state(&egui).kinect {
         stop_session(ctx);
     }
@@ -266,7 +267,8 @@ pub fn start_session(
     );
     ctx.editor.doc.pmm.view.fps_limit = fps_limit;
     let live = Live {
-        tracker: Tracker::new(sensor, session, selected),
+        tracker: Tracker::new(sensor, session, selected.as_ref()),
+        project: ctx.editor.project_since(),
         texture: None,
     };
     device(&egui).with(|d| *d = Some(live));
@@ -460,21 +462,19 @@ pub fn show(ui: &mut egui::Ui, ctx: &mut Ctx) {
     }
 }
 
-/// PMM と描画用のモデルは選択スロットで対応付ける。
+/// 選択中のモデルの `identity` と、PMM と描画用のモデル。選択スロットで対応付ける。
 fn selected_models<'a>(
     ctx: &'a mut Ctx<'_>,
 ) -> Option<(
+    Arc<()>,
     &'a mut mds_formats::pmm::Model,
     &'a mut mds_pose::model::Model,
 )> {
     let slot = ctx.editor.doc.selected_model()?.slot;
-    let m = ctx
-        .editor
-        .doc
-        .pmm
-        .models
-        .iter_mut()
-        .find(|m| m.slot == slot)?;
+    let doc = &mut ctx.editor.doc;
+    let index = doc.pmm.models.iter().position(|m| m.slot == slot)?;
+    let model = doc.edit.models[index].identity().clone();
+    let m = &mut doc.pmm.models[index];
     let live = ctx
         .editor
         .physics
@@ -482,7 +482,7 @@ fn selected_models<'a>(
         .models
         .iter_mut()
         .find(|p| p.slot == slot)?;
-    Some((m, live))
+    Some((model, m, live))
 }
 
 /// One window pass of the Kinect: the frame-rate counter, `WM_TIMER` 101, the tracking probe
@@ -515,6 +515,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
     let dev = device(&egui);
     let st = state(&egui);
     let frame = ctx.editor.current_frame();
+    let project = ctx.editor.project_since();
     let mut preview = None;
     let (finished, depth) = dev.with(|d| {
         let Some(live) = d else {
@@ -523,6 +524,11 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             return (None, None);
         };
         let mut st = st;
+        // The C++ would record on into the project that was opened.
+        if std::mem::replace(&mut live.project, project) != project {
+            live.tracker.forget();
+            st.stage = 0;
+        }
         st.tracking = false;
         if !frame_step {
             st.tracking = live.tracker.sensor.is_tracking();
@@ -533,9 +539,10 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             }
         }
         let mut finished = None;
-        if let Some((saved, scene)) = selected_models(ctx) {
-            let samples = live.tracker.samples(saved.slot);
+        if let Some((id, saved, scene)) = selected_models(ctx) {
+            let samples = live.tracker.samples(&id);
             let pump = live.tracker.pump(
+                &id,
                 saved,
                 scene,
                 PumpInput {
@@ -551,7 +558,7 @@ pub fn pass(ui: &mut egui::Ui, ctx: &mut Ctx) {
             );
             let shown = !live.tracker.session.from_file && st.tracking && st.red_man && model;
             if st.virtual_kinect && shown {
-                preview = live.tracker.joints(saved.slot).cloned();
+                preview = live.tracker.joints(&id).cloned();
             }
             st.stage = pump.stage;
             finished = pump.finished.map(|keys| (samples, keys));

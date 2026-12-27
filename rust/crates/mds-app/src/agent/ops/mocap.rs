@@ -389,10 +389,11 @@ impl Alone for MocapStart {
             }
             _ => sensor,
         };
+        let model = doc.edit.models[index].identity().clone();
         let tracking = Tracking {
-            tracker: Tracker::new(sensor, session, Some(slot)),
+            tracker: Tracker::new(sensor, session, Some(&model)),
             slot,
-            model: doc.edit.models[index].identity().clone(),
+            model,
             source: MocapSource::json(&self.source),
             sample_fps: self.sample_fps.map_or(SAMPLE_FPS, |fps| fps as u32),
             left,
@@ -541,6 +542,7 @@ impl Alone for MocapRecord {
         let posed = posed.ok_or_else(|| refused("no pose of the model".into()))?;
         let film = Film {
             take: Take::new(
+                copy.edit.models[index].identity().clone(),
                 copy.pmm.models.swap_remove(index),
                 posed,
                 fps,
@@ -615,7 +617,7 @@ impl Film {
                 return End::Cancelled(None);
             };
             t.recording = None;
-            let samples = t.tracker.samples(self.slot);
+            let samples = t.tracker.samples(&t.model);
             (samples, self.take.keys(&t.tracker, self.start))
         };
         // As in the window, who is lost in the countdown can come back for the next one.
@@ -655,7 +657,7 @@ impl Film {
                 .take
                 .sample(&mut t.tracker, options.mirror, options.lost_bone);
             t.left = t.left.map(|left| left.saturating_sub(1));
-            let samples = t.tracker.samples(self.slot);
+            let samples = t.tracker.samples(&t.model);
             t.recording = Some((self.take.state(), samples));
             drop(tracking);
             let seen = self.take.tracking;

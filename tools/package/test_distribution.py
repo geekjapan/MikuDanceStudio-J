@@ -72,11 +72,20 @@ class Distribution(unittest.TestCase):
             self.assertEqual(env["MDS_APP_SCREENSHOT"], "out/window.png")
             self.assertEqual(env["MDS_APP_SAVE_AS"], "scene/saved.pmm")
             (self.root / "out/saved.trace").write_bytes(b"incomplete")
-            with patch.object(smoke.compare, "read_png") as image, self.assertRaisesRegex(ValueError, "differs"):
-                smoke.editor(self.exe, self.root)
-            image.assert_called_once_with(self.root / "out/window.png", size=(1280, 720))
+            for scale, size in ((1, (1280, 720)), (2, (2560, 1440))):
+                response.stderr = f"mds-app: saved\nmds-app: screenshot scale {scale}\n"
+                with self.subTest(scale=scale), patch.object(smoke.compare, "read_png") as image, \
+                        self.assertRaisesRegex(ValueError, "differs"):
+                    smoke.editor(self.exe, self.root)
+                image.assert_called_once_with(self.root / "out/window.png", size=size)
             self.assertEqual(run.call_args.args[0], [self.exe, "--mds-trace", "scene/saved.pmm",
                                                      "out/saved.trace", "600"])
+
+    def test_editor_requires_one_valid_screenshot_scale(self):
+        for log in ("", "mds-app: screenshot scale 0", "mds-app: screenshot scale 1\n" * 2):
+            with self.subTest(log=log), patch.object(smoke, "run", return_value=log), \
+                    self.assertRaisesRegex(ValueError, "scale"):
+                smoke.editor(self.exe, self.root)
 
     def test_script_syntax_errors_cannot_leave_early_saves(self):
         def command(exe, cwd, flag, script, out, expected):

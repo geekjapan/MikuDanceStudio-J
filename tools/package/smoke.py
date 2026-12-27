@@ -1,6 +1,7 @@
 """展開した Rust アプリで、PMM、MME、メッシュ、PNG の入出力と、AI エージェント向けの文書の例を検査する。"""
 import argparse
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -170,11 +171,16 @@ def agent(exe, directory, adapter, window):
 
 
 def editor(exe, directory):
-    run(exe, directory, "scene/swing600.pmm", gui=True)
-    compare.read_png(directory / "out/window.png", size=(1280, 720))
+    log = run(exe, directory, "scene/swing600.pmm", gui=True)
+    scales = re.findall(r"^mds-app: screenshot scale (.*)$", log, re.MULTILINE)
+    scale = float(scales[0]) if len(scales) == 1 else 0
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError(f"Invalid screenshot scale: {scales}")
+    size = (round(1280 * scale), round(720 * scale))
+    compare.read_png(directory / "out/window.png", size=size)
     run(exe, directory, "--mds-trace", "scene/saved.pmm", "out/saved.trace", "600")
     require_equal(directory / "out/saved.trace", FIXTURES / "l2/swing600-600.trace")
-    print("OK GUI で再生と保存、再読込後の 600 フレーム")
+    print(f"OK GUI で再生と保存（倍率 {scale:g}、{size[0]}×{size[1]}）、再読込後の 600 フレーム")
 
 
 def main():

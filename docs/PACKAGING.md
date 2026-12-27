@@ -63,7 +63,7 @@ python3 -I tools/package/smoke.py "$MDS_PACKAGE_OUT"/*-linux-amd64.tar.gz --targ
 8. 同梱の [AGENT_API.md](AGENT_API.md) から例を取り出し、文書が使う 2 つのフォルダー名だけを置き換えて、そのまま実行します（`tools/package/agent_examples.py`）。素材は `chain8.pmx` とそのモーションの複製です。Linux と macOS では `--agent run`、`read`、`export`、`api` の例、Windows では Windows PowerShell と PowerShell 7 の例を使います。登録の例の引数で MCP サーバーを起動し、文書の JSON で開く、編集、保存を行います。どちらも、保存した PMM を別のプロセスの `--agent read` で開き直し、モデル、ボーンのキー、カメラのキーの値を照合します。macOS では先に全ファイルへ隔離属性を付け、文書のコマンドで外してから起動します。`--gui` では `--agent-listen` の画面を開き、`--live` の例も実行します。例のパスは引用符で囲んでいないので、一時フォルダー（`TMPDIR`、Windows は `TEMP`）のパスに空白やシェルの記号があると、理由を表示して止まります。
 9. `--mds-script` で構文エラー時にファイルを保存しないことを確認します。続いて `script2/multiply-camera.txt` のカメラ編集を実行し、PMM、VMD、自動生成の EMM、保存ステップと SHA-256 を記録した `manifest.tsv` を Windows 版の記録と照合します。EMM は実行ファイルのあるディレクトリの絶対パスだけを置換します。スクリプト内の相対入力は実行ファイルがある場所を基準にします。出力先ディレクトリは事前に作成します。
 
-Linux CI は Vulkan のソフトウェア描画を使える状態にし、PNG 検査と GUI での保存・再読込を必須とします。以下の手順で仮想画面にエディターを開き、再生後の画面を 1280×720 の PNG に、シーンを別の PMM に保存します。保存した PMM を読み直し、600 フレームのトレースを改めて照合します。Xvfb と xauth が必要です。
+Linux CI は Vulkan のソフトウェア描画を使える状態にし、PNG 検査と GUI での保存・再読込を必須とします。以下の手順で仮想画面にエディターを開き、再生後の画面を PNG に、シーンを別の PMM に保存します。窓の内寸は 1280×720 ポイントです。撮影時の表示倍率に応じて PNG の寸法を照合します（1 倍で 1280×720 画素、2 倍で 2560×1440 画素）。保存した PMM を読み直し、600 フレームのトレースを改めて照合します。Xvfb と xauth が必要です。
 
 ```sh
 xvfb-run -a -s '-screen 0 1280x960x24' python3 -I tools/package/smoke.py \

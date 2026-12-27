@@ -212,6 +212,7 @@ impl Screenshot {
             eprintln!("mds-app: {}", ctx.status);
         }
         let png = self.png.clone();
+        eprintln!("mds-app: screenshot scale {}", ui.ctx().pixels_per_point());
         ui.ctx().request_screenshot(move |image| {
             let [w, h] = image.size.map(|n| n as u32);
             let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();

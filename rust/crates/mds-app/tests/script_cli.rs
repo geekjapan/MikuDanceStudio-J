@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 #[path = "script_cli/commands.rs"]
 mod commands;
@@ -93,6 +93,18 @@ fn launch(exe: &Path, script: &Path, out: &Path, cwd: &Path) -> std::process::Ou
 fn invoke(exe: &Path, script: &Path, out: &Path) -> std::process::Output {
     // スクリプト内の相対入力はプロセスの作業ディレクトリに依存しない。
     launch(exe, script, out, out)
+}
+
+fn assert_refused(status: ExitStatus, commands: &str, stderr: &str) {
+    assert_eq!(status.code(), Some(1), "{commands}: {status}: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "signal: 15")]
+fn refused_script_reports_the_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    assert_refused(ExitStatus::from_raw(15), "stop", "");
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -421,7 +433,7 @@ fn disabled_controls_and_oversized_dialog_inputs_stop_before_saving() {
         fs::write(&script, format!("{commands}\nsave pmm got.pmm\n")).unwrap();
         let result = invoke(&exe, &script, &out);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(result.status.code(), Some(1), "{commands}: {stderr}");
+        assert_refused(result.status, commands, &stderr);
         assert!(stderr.contains(message), "{commands}: {stderr}");
         assert!(entries(&out).is_empty(), "{commands}");
     }
@@ -441,7 +453,7 @@ fn script_reports_missing_project_media_and_unreadable_wave_files() {
         fs::write(&script, format!("{command}\nsave pmm got.pmm\n")).unwrap();
         let result = invoke(&exe, &script, &out);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(result.status.code(), Some(1), "{command}: {stderr}");
+        assert_refused(result.status, command, &stderr);
         assert!(stderr.contains(message), "{command}: {stderr}");
         assert!(entries(&out).is_empty(), "{command}");
     };
@@ -731,7 +743,7 @@ fn frame_state_disabled_script_controls_stop_before_the_next_save() {
         fs::write(&script, format!("{setup}\n{action}\nsave pmm after.pmm\n")).unwrap();
         let result = invoke(&exe, &script, &out);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(result.status.code(), Some(1), "{action}: {stderr}");
+        assert_refused(result.status, action, &stderr);
         assert!(
             stderr.contains(&format!("control {id} is disabled")),
             "{action}: {stderr}"

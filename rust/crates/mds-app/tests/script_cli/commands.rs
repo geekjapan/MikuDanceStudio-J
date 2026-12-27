@@ -1,5 +1,5 @@
 //! 旧 x64 版と製品の --mds-script で、入力可否と確定した記録を照合する。
-use super::{entries, hash, invoke, stage};
+use super::{assert_refused, entries, hash, invoke, stage};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -17,7 +17,7 @@ fn check_refused_steps(id: &str, cases: &[(&str, &str)]) {
         fs::write(&script, format!("{commands}\nsave pmm after.pmm\n")).unwrap();
         let result = invoke(&exe, &script, &out);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(result.status.code(), Some(1), "{commands}: {stderr}");
+        assert_refused(result.status, commands, &stderr);
         let last = commands.lines().count();
         assert!(
             stderr.lines().any(
@@ -754,7 +754,7 @@ fn malformed_inputs_show_the_handler_error_in_the_selected_language() {
             ).unwrap();
             let result = invoke(&exe, &script, &out);
             let stderr = String::from_utf8_lossy(&result.stderr).replace("\r\n", "\n");
-            assert_eq!(result.status.code(), Some(1), "{name}: {stderr}");
+            assert_refused(result.status, name, &stderr);
             let expected = format!("mds-script: line 1 (load {load}): message box: {message}");
             assert!(stderr.trim_end().ends_with(&expected), "{name}: {stderr}");
             assert_eq!(fs::read(&saved).unwrap(), b"unchanged");
@@ -783,7 +783,7 @@ fn missing_input_keeps_the_script_spelling_below_the_exe_or_output_directory() {
         fs::write(&script, format!("{op} {name}\nsave pmm after.pmm\n")).unwrap();
         let result = invoke(&exe, &script, &out);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(result.status.code(), Some(1), "{name}: {stderr}");
+        assert_refused(result.status, name, &stderr);
         let path = stderr
             .trim_end()
             .split_once("input file not found: ")

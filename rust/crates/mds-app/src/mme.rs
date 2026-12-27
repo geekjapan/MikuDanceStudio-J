@@ -101,7 +101,7 @@ pub(crate) struct WindowTarget<'a> {
 #[derive(Clone, PartialEq)]
 pub(crate) struct Mapping {
     pub(crate) assignments: Vec<Assignment>,
-    objects: Vec<(bool, i32, String)>,
+    objects: Vec<ObjectKey>,
     default: (String, Access),
     offscreen: Offscreen,
 }
@@ -175,7 +175,7 @@ pub struct Mme {
     /// One per object: the PMM models in order, then the accessories.
     pub assignments: Vec<Assignment>,
     /// The objects the assignments are of: model or accessory, slot, and stored path.
-    objects: Vec<(bool, i32, String)>,
+    objects: Vec<ObjectKey>,
     /// `Default` of the EMM's `[Effect]` section, `""` for `none`.
     pub default: String,
     /// The access the default was set under ([`Mme::set_default`]).
@@ -731,6 +731,11 @@ impl Mme {
         new
     }
 
+    /// What tells the objects of the assignments apart, in their order.
+    pub(crate) fn objects(&self) -> &[ObjectKey] {
+        &self.objects
+    }
+
     pub(crate) fn mapping(&self) -> Mapping {
         Mapping {
             assignments: self.assignments.clone(),
@@ -1045,7 +1050,10 @@ fn access_of<'a>(doc: &'a Document, object: &Live) -> &'a Access {
     })
 }
 
-fn key(l: &Live) -> (bool, i32, String) {
+/// Whether it is a model, its slot and its path.
+pub(crate) type ObjectKey = (bool, i32, String);
+
+fn key(l: &Live) -> ObjectKey {
     (l.model, l.slot, l.path.clone())
 }
 

@@ -11,6 +11,7 @@ pub use settings::load_settings;
 use super::Ctx;
 use crate::actions::Action;
 use crate::edit::effect;
+use crate::mme::ObjectKey;
 use crate::transact::InHand;
 use mds_doc::scope::Scope;
 use mds_doc::Document;
@@ -53,6 +54,9 @@ struct State {
     dialog: bool,
     ini: Option<PathBuf>,
     skip_checked: bool,
+    /// The project and the objects that the rows below are of ([`dialog::follow`]).
+    project: u64,
+    objects: Vec<ObjectKey>,
     selected: BTreeSet<Row>,
     /// The objects Subset-Extract expanded.
     expanded: BTreeSet<usize>,
@@ -67,6 +71,19 @@ struct State {
     /// The offscreen tab (1002): the file of the effect declaring the target and its name;
     /// `None` is Main.
     tab: Option<(PathBuf, String)>,
+}
+
+impl State {
+    /// The mapping dialog as it opens on the scene of `ctx`.
+    fn start_mapping(&mut self, ctx: &Ctx) {
+        self.project = ctx.editor.project_since();
+        self.objects = ctx.editor.mme.objects().to_vec();
+        self.dirty = false;
+        self.default_snapshot = ctx.editor.mme.default_effect();
+        self.expanded.clear();
+        self.selected.clear();
+        self.tab = None;
+    }
 }
 
 thread_local! {
@@ -122,11 +139,7 @@ fn open_mapping(ctx: &mut Ctx) -> Result<(), String> {
     STATE.with_borrow_mut(|s| {
         if !s.dialog {
             s.dialog = true;
-            s.dirty = false;
-            s.default_snapshot = ctx.editor.mme.default_effect();
-            s.expanded.clear();
-            s.selected.clear();
-            s.tab = None;
+            s.start_mapping(ctx);
         }
     });
     if let Some(egui) = &ctx.egui {
@@ -394,9 +407,34 @@ pub mod dialog {
         }
     }
 
+    /// The rows go by the place of their object in the scene, which changes under the open dialog:
+    /// they stay with the objects that are still there, as `g_expanded` and the rows of the C++
+    /// hold the models themselves. Another project starts the dialog anew.
+    fn follow(ctx: &Ctx) {
+        let now = ctx.editor.mme.objects();
+        state(|s| {
+            if s.dialog && s.project != ctx.editor.project_since() {
+                s.start_mapping(ctx);
+            }
+            if !s.dialog || s.objects == now {
+                return;
+            }
+            let was = std::mem::replace(&mut s.objects, now.to_vec());
+            let place = |o: usize| now.iter().position(|object| was.get(o) == Some(object));
+            let row = |row: &Row| match *row {
+                Row::Default => Some(Row::Default),
+                Row::Object(o) => place(o).map(Row::Object),
+                Row::Subset(o, material) => place(o).map(|o| Row::Subset(o, material)),
+            };
+            s.selected = s.selected.iter().filter_map(row).collect();
+            s.expanded = s.expanded.iter().filter_map(|&o| place(o)).collect();
+        });
+    }
+
     /// The selected rows, without the `(default)` row when `objects` or on an offscreen tab
     /// (`DlgCollectSelected`, `mme_dlg.cpp:603`).
-    fn selected(objects: bool) -> Vec<Row> {
+    fn selected(ctx: &Ctx, objects: bool) -> Vec<Row> {
+        follow(ctx);
         state(|s| {
             let objects = objects || s.tab.is_some();
             s.selected
@@ -419,6 +457,7 @@ pub mod dialog {
     /// The offscreen target of the selected tab (`DlgCurrentOffscreen`, `mme_dlg.cpp:326`):
     /// `None` on Main, and when the tab's target is not loaded.
     pub fn current_tab(ctx: &Ctx) -> Option<OffscreenTarget> {
+        follow(ctx);
         let tab = state(|s| s.tab.clone())?;
         let targets = ctx.editor.mme.offscreen_targets();
         targets.into_iter().find(|t| key(t) == tab)
@@ -435,8 +474,8 @@ pub mod dialog {
     }
 
     /// The selected whole-object rows (`DlgCollectSelected(true, true)`).
-    fn whole_objects() -> Vec<usize> {
-        selected(true)
+    fn whole_objects(ctx: &Ctx) -> Vec<usize> {
+        selected(ctx, true)
             .into_iter()
             .filter_map(|r| match r {
                 Row::Object(o) => Some(o),
@@ -467,7 +506,7 @@ pub mod dialog {
 
     /// 40016: `MmeEmdLoad` over every selected whole-object row (none selected: nothing).
     fn open_emd(ctx: &mut Ctx) -> Result<(), String> {
-        let rows = whole_objects();
+        let rows = whole_objects(ctx);
         if rows.is_empty() {
             return Ok(());
         }
@@ -482,7 +521,7 @@ pub mod dialog {
 
     /// 40017: `MmeEmdSave` of the one selected whole-object row (else nothing).
     fn save_emd(ctx: &mut Ctx) -> Result<(), String> {
-        let [o] = whole_objects()[..] else {
+        let [o] = whole_objects(ctx)[..] else {
             return Ok(());
         };
         let Some(path) = pick(ctx, "emd files(*.emd)", "emd", true) else {
@@ -500,6 +539,7 @@ pub mod dialog {
 
     /// Cancel (2): the default effect of the snapshot again (`MmeEmmSetDefaultEffect`), then close.
     fn cancel(ctx: &mut Ctx) -> Result<(), String> {
+        follow(ctx);
         let default = state(|s| s.default_snapshot.clone());
         ctx.editor.mme.restore_default(default);
         close(ctx)
@@ -519,8 +559,9 @@ pub mod dialog {
     /// selected row, on an offscreen tab as the target's override.
     fn write_selection(ctx: &mut Ctx, effect: &str) {
         let tab = current_tab(ctx);
+        let rows = selected(ctx, false);
         let mme = &mut ctx.editor.mme;
-        for row in selected(false) {
+        for row in rows {
             match subset_of(row) {
                 None => mme.set_default(effect.to_string()),
                 Some((o, s)) => effect::assign(mme, tab.as_ref(), o, s, effect),
@@ -531,7 +572,7 @@ pub mod dialog {
 
     /// 40007 and 1007: an `.fx` for the selection.
     fn set_effect(ctx: &mut Ctx) -> Result<(), String> {
-        if selected(false).is_empty() {
+        if selected(ctx, false).is_empty() {
             return Ok(());
         }
         if let Some(path) = pick(ctx, "effect files(*.fx)", "fx", false) {
@@ -542,7 +583,7 @@ pub mod dialog {
 
     /// 40012 and 1008: the selection unassigned.
     fn remove_effect(ctx: &mut Ctx) -> Result<(), String> {
-        if !selected(false).is_empty() {
+        if !selected(ctx, false).is_empty() {
             write_selection(ctx, "");
         }
         Ok(())
@@ -552,7 +593,7 @@ pub mod dialog {
     /// show them all.
     fn hide_show(ctx: &mut Ctx) -> Result<(), String> {
         let tab = current_tab(ctx);
-        let rows: Vec<(usize, i32)> = selected(true).into_iter().filter_map(subset_of).collect();
+        let rows: Vec<(usize, i32)> = selected(ctx, true).into_iter().filter_map(subset_of).collect();
         let editor = &mut *ctx.editor;
         let shown = |&(o, s): &_| effect::shown(&editor.mme, &editor.doc, tab.as_ref(), o, s);
         let show = !rows.iter().any(shown);
@@ -567,7 +608,11 @@ pub mod dialog {
     /// without anything for their materials, on an offscreen tab without its overrides.
     fn reset_default(ctx: &mut Ctx) -> Result<(), String> {
         let tab = current_tab(ctx);
-        for o in selected_objects() {
+        let objects = selected_objects(ctx);
+        if objects.is_empty() {
+            return Ok(());
+        }
+        for o in objects {
             effect::reset(&mut ctx.editor.mme, tab.as_ref(), o);
         }
         written(ctx, tab.is_some());
@@ -576,15 +621,15 @@ pub mod dialog {
 
     /// The objects of the selected rows; the row of a material counts for its object
     /// (`DlgCollectSelected(true, false)`).
-    fn selected_objects() -> BTreeSet<usize> {
-        let rows = selected(true).into_iter().filter_map(subset_of);
+    fn selected_objects(ctx: &Ctx) -> BTreeSet<usize> {
+        let rows = selected(ctx, true).into_iter().filter_map(subset_of);
         rows.map(|(o, _)| o).collect()
     }
 
     /// 40006 (`DlgSubsetExtractFlow`): the objects of the selection expand into a row per
     /// material, or collapse when every one is expanded already. The new list has no selection.
     fn subset_extract(ctx: &mut Ctx) -> Result<(), String> {
-        let objects = selected_objects();
+        let objects = selected_objects(ctx);
         let models = ctx.editor.doc.pmm.models.len();
         state(|s| {
             let collapse = objects.iter().all(|o| s.expanded.contains(o));
@@ -612,8 +657,8 @@ pub mod dialog {
 
     /// [`selected_effect`] and the access it was assigned under.
     fn selected_assignment(ctx: &Ctx) -> (String, Access) {
-        let selected = state(|s| s.selected.clone());
-        let row = rows(ctx).into_iter().find(|r| selected.contains(r));
+        let mut rows = rows(ctx).into_iter();
+        let row = state(|s| rows.find(|r| s.selected.contains(r)));
         let Some((o, s)) = row.and_then(subset_of) else {
             return Default::default();
         };
@@ -665,6 +710,7 @@ pub mod dialog {
 
     /// The list rows: `(default)`, then each object, with its subsets when expanded.
     pub fn rows(ctx: &Ctx) -> Vec<Row> {
+        follow(ctx);
         let live = live(&ctx.editor.doc);
         let expanded = state(|s| s.expanded.clone());
         let mut rows = vec![Row::Default];
@@ -738,16 +784,9 @@ pub mod dialog {
         }
         let en = english(ctx);
         let t = |ja: &'static str, e: &'static str| if en { e } else { ja };
-        // モデルレス画面の表示中でも主画面からモデルを削除できる。
-        let count = ctx.editor.mme.assignments.len();
-        state(|s| {
-            s.selected
-                .retain(|&r| subset_of(r).is_none_or(|(o, _)| o < count));
-            s.expanded.retain(|&o| o < count);
-        });
         // DlgSyncSelectionState は選択行と、モデル単位の操作が可能な行を区別する。
-        let enabled = !selected(false).is_empty();
-        let whole = whole_objects().len();
+        let enabled = !selected(ctx, false).is_empty();
+        let whole = whole_objects(ctx).len();
         let expanded = state(|s| {
             let mut ids = s
                 .selected

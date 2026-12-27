@@ -1,4 +1,4 @@
-# MikuDanceStudio
+# MikuDanceStudio-J
 
 > **MikuDanceStudio-J** is a fork of [jstzwj/MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio).
 > 本仓库 MikuDanceStudio-J 是 jstzwj/MikuDanceStudio 的分支（fork）。

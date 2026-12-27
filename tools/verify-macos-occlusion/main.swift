@@ -1,4 +1,4 @@
-// swift tools/verify_macos_occlusion.swift
+// swift run verify-macos-occlusion
 // 編集画面と独立に、窓の重なり方と AppKit の遮蔽通知を照合する。
 import AppKit
 

@@ -248,6 +248,28 @@ fn a_conversation_outlives_the_window() {
     assert_eq!(code(&answer), "ok", "{answer}");
 }
 
+/// The port and the token are new then.
+#[test]
+fn a_conversation_goes_on_when_the_person_lets_agents_in_again() {
+    let mut rig = Rig::new("again");
+    rig.pass(&[]);
+    let mut talk = Talk::new(&rig, &["mcp", "--live"]);
+    let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": { "name": "test", "version": "1" } });
+    talk.ask(None, "initialize", hello);
+    let answer = talk.tool(Some(&mut rig), "mmd_read", json!({}));
+    assert_eq!(code(&answer), "ok", "{answer}");
+    rig.with(|live, ctx| live.disconnect(ctx));
+    let said = [0, 1].map(|_| talk.tool(None, "mmd_read", json!({})));
+    assert_eq!(said.each_ref().map(code), ["SESSION_LOST", "NOT_FOUND"]);
+    // The button waits for the end of a double click.
+    std::thread::sleep(Duration::from_secs(1));
+    let at = rig.find("接続を受け付ける").unwrap();
+    rig.click(at, 1);
+    let answer = talk.tool(Some(&mut rig), "mmd_read", json!({}));
+    assert_eq!(code(&answer), "ok", "{answer}");
+}
+
 #[test]
 fn a_project_is_known_by_its_whole_path() {
     let listening = |file: &str| mds_app::agent::cli::listening(&[file.into()]).unwrap().0;

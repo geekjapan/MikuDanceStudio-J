@@ -193,6 +193,7 @@ impl Drop for Place {
 }
 
 /// An open port. Closed on drop; the clients that are in stay.
+#[must_use]
 pub struct Listening {
     pub port: u16,
     closed: Arc<AtomicBool>,

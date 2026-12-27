@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{self, Error, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// From the accept to the client's proof, in total.
@@ -191,18 +192,41 @@ impl Drop for Place {
     }
 }
 
-/// Listens on a free loopback port, returns it, and calls `each` with every client that proved
-/// itself, on a thread of its own. The connection ends with its [`Guest`]. The threads live as long
-/// as the process.
-pub fn serve(token: Token, each: impl Fn(Guest) + Send + Sync + 'static) -> io::Result<u16> {
+/// An open port. Closed on drop; the clients that are in stay.
+pub struct Listening {
+    pub port: u16,
+    closed: Arc<AtomicBool>,
+    accepts: Option<JoinHandle<()>>,
+}
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        // Only a connection ends the wait in `accept`. Without one, the port is closed already or
+        // the thread is not waiting.
+        let own = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        if TcpStream::connect_timeout(&own, Duration::from_secs(1)).is_ok() {
+            let _ = self.accepts.take().map(JoinHandle::join);
+        }
+    }
+}
+
+/// Listens on a free loopback port, and calls `each` with every client that proved itself, on a
+/// thread of its own. The connection ends with its [`Guest`].
+pub fn serve(token: Token, each: impl Fn(Guest) + Send + Sync + 'static) -> io::Result<Listening> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     let each = Arc::new(each);
     let (strangers, clients) = (Arc::default(), Arc::<AtomicUsize>::default());
-    std::thread::Builder::new()
+    let closed = Arc::new(AtomicBool::new(false));
+    let over = closed.clone();
+    let accepts = std::thread::Builder::new()
         .name("agent-accept".into())
         .spawn(move || loop {
-            let Ok((stream, _)) = listener.accept() else {
+            let accepted = listener.accept();
+            if over.load(Ordering::Acquire) {
+                return;
+            }
+            let Ok((stream, _)) = accepted else {
                 // Out of descriptors, for example: wait instead of spinning.
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -225,7 +249,11 @@ pub fn serve(token: Token, each: impl Fn(Guest) + Send + Sync + 'static) -> io::
                     Ok(())
                 });
         })?;
-    Ok(port)
+    Ok(Listening {
+        port,
+        closed,
+        accepts: Some(accepts),
+    })
 }
 
 /// A client that proved itself. One of [`CLIENTS`] until all of it is dropped.

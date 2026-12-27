@@ -17,7 +17,7 @@ use crate::editor::Editor;
 use crate::ui::{self, help, Ctx};
 use mds_agent::endpoint::Published;
 use mds_agent::error::{At, Code, Errors};
-use mds_agent::net::{self, Line, Token};
+use mds_agent::net::{self, Line, Listening, Token};
 use mds_agent::rpc::{self, Request, Requests, Verb};
 use mds_formats::path::Access;
 use serde_json::{json, Value};
@@ -74,8 +74,8 @@ struct Door {
     egui: egui::Context,
     beat: Mutex<Beat>,
     guests: Mutex<Vec<Arc<Requests>>>,
-    /// Whether the person lets agents in. Nobody finds the window without it.
-    open: Mutex<Option<Published>>,
+    /// While the person lets agents in: where they find the window, and its port.
+    open: Mutex<Option<(Published, Listening)>>,
 }
 
 struct Beat {
@@ -102,12 +102,14 @@ pub struct Live {
     allowed: Allowed,
     door: Arc<Door>,
     arrivals: Receiver<Arrival>,
+    /// The other end of `arrivals`, for each port that is opened.
+    entrance: Sender<Arrival>,
     guests: Vec<Guest>,
     /// The [`Conn::id`] of all those who make one call each. To the editor they are one agent that
     /// calls the program again and again.
     once: u32,
-    /// Where the window can be found, for when the person lets agents in again.
-    address: (PathBuf, u16, Token),
+    /// Where agents look for windows.
+    folder: PathBuf,
     /// Set by each pass that draws.
     drew: bool,
     hidden: bool,
@@ -139,7 +141,6 @@ impl Live {
         folder: PathBuf,
     ) -> std::io::Result<Live> {
         crate::mme::compile_apart();
-        let token = Token::new()?;
         let door = Arc::new(Door {
             egui: egui.clone(),
             beat: Mutex::new(Beat {
@@ -149,18 +150,7 @@ impl Live {
             guests: Mutex::default(),
             open: Mutex::default(),
         });
-        let (send, arrivals) = channel();
-        let (roots, at_door) = (
-            (allowed.grants.read.clone(), allowed.grants.write.clone()),
-            Arc::downgrade(&door),
-        );
-        let port = net::serve(token, move |guest| {
-            if let Some(door) = at_door.upgrade() {
-                // Nobody is there to tell of a connection that broke.
-                let _ = admit(guest, &roots, &door, &send);
-            }
-        })?;
-        *lock(&door.open) = Some(Published::new(&folder, port, &token)?);
+        let (entrance, arrivals) = channel();
         let watch = Arc::downgrade(&door);
         std::thread::Builder::new()
             .name("agent-watch".into())
@@ -171,21 +161,41 @@ impl Live {
                     std::thread::sleep(Duration::from_millis(100));
                 }
             })?;
-        Ok(Live {
+        let live = Live {
             session: Session::of_window(editor, egui, gpu, allowed.grants.overwrite),
             allowed,
             door,
             arrivals,
+            entrance,
             guests: Vec::new(),
             once: editor.connect().id(),
-            address: (folder, port, token),
+            folder,
             drew: true,
             hidden: false,
             stale: false,
             told: String::new(),
             leaves: None,
             switched: None,
-        })
+        };
+        live.open()?;
+        Ok(live)
+    }
+
+    /// Lets agents in from now on, by a port and a token that no one knows yet.
+    fn open(&self) -> std::io::Result<()> {
+        let token = Token::new()?;
+        let grants = &self.allowed.grants;
+        let roots = (grants.read.clone(), grants.write.clone());
+        let (send, door) = (self.entrance.clone(), Arc::downgrade(&self.door));
+        let listening = net::serve(token, move |guest| {
+            if let Some(door) = door.upgrade() {
+                // Nobody is there to tell of a connection that broke.
+                let _ = admit(guest, &roots, &door, &send);
+            }
+        })?;
+        let published = Published::new(&self.folder, listening.port, &token)?;
+        *lock(&self.door.open) = Some((published, listening));
+        Ok(())
     }
 
     /// Before every pass of the window, and alone while it is hidden.
@@ -415,12 +425,8 @@ impl Live {
                     .button(tr("接続を受け付ける", "accept connections"))
                     .clicked()
                 {
-                    let (folder, port, token) = &self.address;
-                    match Published::new(folder, *port, token) {
-                        Ok(open) => {
-                            *lock(&self.door.open) = Some(open);
-                            self.switched = Some(Instant::now());
-                        }
+                    match self.open() {
+                        Ok(()) => self.switched = Some(Instant::now()),
                         Err(e) => *ctx.status = e.to_string(),
                     }
                 }

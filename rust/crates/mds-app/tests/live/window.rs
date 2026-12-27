@@ -255,6 +255,8 @@ fn a_double_click_presses_one_button() {
         rig.click(at, 2);
         assert_eq!(endpoint::running(&doors).unwrap().len(), 1);
         assert_eq!(rig.light(), light);
+        let mut agent = rig.agent();
+        rig.read(&mut agent);
         std::thread::sleep(Duration::from_secs(1));
         let at = rig.find("切断").unwrap();
         rig.click(at, 1);

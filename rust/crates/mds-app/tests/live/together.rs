@@ -486,8 +486,15 @@ fn a_window_that_did_not_close_still_can() {
         person_lights(&mut rig, 0.5 + round as f32 / 8.0);
         rig.editor.modified = true;
         rig.read(&mut agent);
-        assert_eq!(code(&rig.edit(&mut agent, quit.clone())), "ok");
+        // The reply can arrive after the next pass has already handled Close.
+        agent.send("edit", json!({ "ops": [quit] }));
+        let end = Instant::now() + SOON;
+        while !rig.closes {
+            rig.pass(&[]);
+            assert!(Instant::now() < end, "no close command");
+        }
         person_lights(&mut rig, 0.1);
+        assert_eq!(code(&rig.answer(&agent)), "ok");
         for _ in 0..3 {
             rig.pass(&[]);
         }

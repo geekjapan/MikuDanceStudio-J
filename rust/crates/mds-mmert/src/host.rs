@@ -673,7 +673,7 @@ impl Host {
     fn effect_for(
         &mut self,
         gpu: &Gpu,
-        vk: &Vkd3d,
+        vk: Option<&Vkd3d>,
         file: &Path,
         owner: usize,
         binding: Binding,
@@ -707,6 +707,11 @@ impl Host {
             }
             ancestor = parent.binding.turn;
         }
+        let Some(vk) = vk else {
+            let optional = binding.turn.is_none() && binding.subset >= 0;
+            report.load_failure(file, "vkd3d-shader is not loaded", optional);
+            return None;
+        };
         // The effect's includes and textures may sit anywhere above it (`..\ray.conf`), so the
         // root it resolves below is the file system's.
         let root = file.ancestors().last().unwrap_or(Path::new("/"));
@@ -914,14 +919,14 @@ impl Host {
         f: &Frame,
         stage: Stage<'_>,
     ) -> FrameReport {
-        self.render_in_viewport(gpu, vk, f, stage, None)
+        self.render_in_viewport(gpu, Some(vk), f, stage, None)
     }
 
-    /// 読み込み時に録画ウィンドウと異なる投影と描画領域を使う。
+    /// 読み込み時に録画ウィンドウと異なる投影と描画領域を使う。`vk` は効果の読込みにだけ使う。
     pub fn render_in_viewport(
         &mut self,
         gpu: &Gpu,
-        vk: &Vkd3d,
+        vk: Option<&Vkd3d>,
         f: &Frame,
         stage: Stage<'_>,
         viewport: Option<Viewport>,
@@ -1351,7 +1356,7 @@ impl Host {
     /// for a null binding or technique, `callbacks.cpp:236-281`).
     fn plan(
         &mut self,
-        (gpu, vk): (&Gpu, &Vkd3d),
+        (gpu, vk): (&Gpu, Option<&Vkd3d>),
         drawn: &Drawn,
         o: usize,
         turn: Option<(usize, usize)>,

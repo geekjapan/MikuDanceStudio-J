@@ -100,8 +100,8 @@ pub(crate) struct WindowTarget<'a> {
 /// What the effects of a document are assigned to, apart from the loaded effects themselves.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Mapping {
-    assignments: Vec<Assignment>,
-    objects: Vec<(bool, i32, String)>,
+    pub(crate) assignments: Vec<Assignment>,
+    objects: Vec<ObjectKey>,
     default: (String, Access),
     offscreen: Offscreen,
 }
@@ -175,7 +175,7 @@ pub struct Mme {
     /// One per object: the PMM models in order, then the accessories.
     pub assignments: Vec<Assignment>,
     /// The objects the assignments are of: model or accessory, slot, and stored path.
-    objects: Vec<(bool, i32, String)>,
+    objects: Vec<ObjectKey>,
     /// `Default` of the EMM's `[Effect]` section, `""` for `none`.
     pub default: String,
     /// The access the default was set under ([`Mme::set_default`]).
@@ -211,7 +211,8 @@ pub struct Mme {
 
 struct Runtime {
     gpu: Gpu,
-    vk: Vkd3d,
+    /// `None` when it does not load and no object has an effect to compile.
+    vk: Option<Vkd3d>,
     host: Host,
     /// Built on a caller's device ([`Mme::render_into`]), not on one of its own.
     shared: bool,
@@ -429,10 +430,20 @@ impl Mme {
         effect_file(&self.dir, stored)
     }
 
-    /// Gives `a` the effect in the file beside its object `l`, if there is one.
-    fn assign_beside(&self, doc: &Document, l: &Live, a: &mut Assignment) {
+    /// The assignment of the object `l` when it comes into the scene
+    /// (`MmeFindEffectFileForModel`): the effect in the file beside it, else the default.
+    fn at_load(&self, doc: &Document, l: &Live) -> Assignment {
+        let mut a = Assignment::default();
         let app = self.diagnostic_dir.as_deref();
         access_of(doc, l).enter(|| a.assign(-1, effect_beside(&self.dir, &l.path, app)));
+        if a.effect.is_empty() && !self.default.is_empty() {
+            self.default_access.enter(|| {
+                if path::is_file(&self.assigned_file(&self.default)) {
+                    a.assign(-1, self.default.clone());
+                }
+            });
+        }
+        a
     }
 
     /// The default effect from now on, set just now under the access in force.
@@ -459,29 +470,6 @@ impl Mme {
         if self.default == before.default.0 {
             self.default_access = before.default.1.clone();
         }
-    }
-
-    /// `DlgResetWithDefaultFlow` for object `o`: the effect beside it, else the default.
-    pub(crate) fn reset(&mut self, doc: &Document, o: usize) {
-        let object = &live(doc)[o];
-        let a = &mut self.assignments[o];
-        let exists = |p: &str| path::is_file(&effect_file(Path::new(""), p));
-        access_of(doc, object).enter(|| {
-            let file = crate::scene::resolve(&self.dir, &object.path);
-            let beside = emm::effect_for_model(&file.to_string_lossy(), "", &exists);
-            a.assign(-1, beside);
-        });
-        if a.effect.is_empty() && !self.default.is_empty() {
-            self.default_access.enter(|| {
-                let default = effect_file(&self.dir, &self.default);
-                let default = default.to_string_lossy();
-                if exists(&default) {
-                    a.assign(-1, default.into_owned());
-                }
-            });
-        }
-        a.subsets.clear();
-        a.subset_shows.clear();
     }
 
     /// `MmeEmmLoad`: the rows of the EMM at `path` over the assignment.
@@ -651,9 +639,18 @@ impl Mme {
         self.failed.get()
     }
 
-    /// Whether a frame draws through MME: effects on and an object with an effect.
+    /// Whether a frame draws through MME: effects on, and an object with an effect or one that is
+    /// hidden, whole or in part (`MmeEmmEffectiveSubsetShown` asks for no effect).
     pub fn active(&self) -> bool {
-        self.switches.enabled && !self.failed.get() && self.has_effect()
+        let hides = |a: &Assignment| !a.shown || a.subset_shows.values().any(|shown| !shown);
+        self.switches.enabled
+            && !self.failed.get()
+            && (self.has_effect() || self.assignments.iter().any(hides))
+    }
+
+    /// Whether a frame draws with effects, which take the compiler and the frames before.
+    pub(crate) fn draws_effects(&self) -> bool {
+        self.active() && self.has_effect()
     }
 
     pub(crate) fn has_effect(&self) -> bool {
@@ -664,7 +661,7 @@ impl Mme {
 
     /// 補助出力は、割り当てられたエフェクトをファイルごとに一度だけ検証する。
     pub(crate) fn validate_effects(&self, backbuffer: (u32, u32)) -> Result<(), String> {
-        if !self.active() {
+        if !self.draws_effects() {
             return Ok(());
         }
         let vk = self.compiler()?;
@@ -712,18 +709,12 @@ impl Mme {
     /// The objects changed (a model or accessory loaded or deleted): the assignment follows
     /// the new list, the meshes load again.
     pub fn objects_changed(&mut self, doc: &Document) {
-        let mut new = self.mapping_of(doc);
-        for (a, l) in new.assignments.iter_mut().zip(&live(doc)) {
-            if a.effect.is_empty() {
-                self.assign_beside(doc, l, a);
-            }
-        }
-        self.set_mapping(new);
+        self.set_mapping(self.mapping_of(doc));
         self.unload();
     }
 
     /// The assignment that follows from this one when the objects are those of `doc`. Only one that
-    /// is new gets the effect beside it: the person may have taken it off the others.
+    /// is new gets an effect by itself: the person may have taken it off the others.
     pub(crate) fn mapping_of(&self, doc: &Document) -> Mapping {
         let mut new = self.mapping();
         let old = std::mem::take(&mut new.assignments);
@@ -736,11 +727,7 @@ impl Mme {
         new.objects = objects;
         let assigned = was.iter().zip(&live).map(|(i, l)| match i {
             Some(i) => old[*i].clone(),
-            None => {
-                let mut a = Assignment::default();
-                self.assign_beside(doc, l, &mut a);
-                a
-            }
+            None => self.at_load(doc, l),
         });
         new.assignments = assigned.collect();
         for objects in new.offscreen.values_mut() {
@@ -752,6 +739,11 @@ impl Mme {
             }
         }
         new
+    }
+
+    /// What tells the objects of the assignments apart, in their order.
+    pub(crate) fn objects(&self) -> &[ObjectKey] {
+        &self.objects
     }
 
     pub(crate) fn mapping(&self) -> Mapping {
@@ -944,7 +936,8 @@ impl Mme {
         let Runtime { gpu, vk, host, .. } = rt;
         host.playing = physics.playing();
         host.skip_validation = self.switches.skip_validation;
-        let (report, errors) = gpu.scoped(|| host.render_in_viewport(gpu, vk, &f, stage, viewport));
+        let (report, errors) =
+            gpu.scoped(|| host.render_in_viewport(gpu, vk.as_ref(), &f, stage, viewport));
         let mut l = self.log.borrow_mut();
         l.extend(report.log);
         if rt.shared || self.device.is_some() {
@@ -989,7 +982,10 @@ impl Mme {
                 None => Gpu::new()?.ok_or("MME: no wgpu adapter")?,
             },
         };
-        let vk = self.compiler()?;
+        let vk = match self.compiler() {
+            Err(_) if !self.has_effect() => None,
+            vk => Some(vk?),
+        };
         let mut host = Host::new(self.backbuffer.unwrap_or((size[0], size[1])));
         host.shaders = self.device.as_ref().map(|(_, known)| known.clone());
         host.animes_from_start = self.device.is_some();
@@ -1068,7 +1064,10 @@ fn access_of<'a>(doc: &'a Document, object: &Live) -> &'a Access {
     })
 }
 
-fn key(l: &Live) -> (bool, i32, String) {
+/// Whether it is a model, its slot and its path.
+pub(crate) type ObjectKey = (bool, i32, String);
+
+fn key(l: &Live) -> ObjectKey {
     (l.model, l.slot, l.path.clone())
 }
 

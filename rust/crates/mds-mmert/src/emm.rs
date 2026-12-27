@@ -757,6 +757,12 @@ impl Assignment {
         self.access.assigned(subset);
     }
 
+    /// `clearSubsetEffects`: every material is drawn with the effect of the object.
+    pub fn clear_subsets(&mut self) {
+        self.subsets.clear();
+        self.access.0.retain(|&subset, _| subset < 0);
+    }
+
     /// The effects that were there in `before` have the access of then.
     pub fn keep_access(&mut self, before: &Assignment) {
         let whole = std::iter::once((-1, &self.effect));

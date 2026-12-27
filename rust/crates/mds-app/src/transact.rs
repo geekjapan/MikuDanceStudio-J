@@ -152,7 +152,7 @@ impl Tx<'_> {
     }
 
     /// What the effects are assigned to when the objects are those of `doc`.
-    fn mapping(&self, doc: &Document) -> Mapping {
+    pub(crate) fn mapping(&self, doc: &Document) -> Mapping {
         self.effects.as_ref().unwrap_or(self.mme).mapping_of(doc)
     }
 

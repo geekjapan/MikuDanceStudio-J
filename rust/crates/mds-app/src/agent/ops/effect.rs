@@ -64,15 +64,15 @@ args! {
         /// テクニックの検証を省く。次の描画から
         skip_validation: Option<bool>,
     }
-    /// 物か材質にエフェクトを割り当てる、外す、隠す、既定に戻す。PMM には入らず、.emm に入る
+    /// 物か材質にエフェクトを割り当てる、外す、隠す。PMM には入らず、.emm に入る
     pub struct EffectAssign where [ONE_CHANGE, RESET_OR_FILE] {
-        /// 対象。default は、reset と .emm の読込みが使う既定で、file だけを受ける
+        /// 対象。default は、これから読み込む物が受け取る既定で、file だけを受ける
         targets: Vec<EffectTarget>,
         /// エフェクトのファイル。null で外す。Main では対象が表示にもなる
         file: Option<Nullable<EffectPath>>,
         /// 表示
         visible: Option<bool>,
-        /// 既定に戻す。物の単位で、材質の指定も消える。visible はその後に効く
+        /// 指定を消す。物の単位で、材質の割当と表示も消える。visible はその後に効く
         reset: bool = false,
         /// この描画先での割当。省くと Main
         offscreen: Option<Offscreen>,
@@ -217,14 +217,12 @@ impl Step for EffectAssign {
                 continue;
             };
             if self.reset {
-                effect::reset(mme, doc, tab, o);
+                effect::reset(mme, tab, o);
             }
             if let Some(file) = file {
                 // One that is there already may read more than the caller.
                 match effect::has(mme, tab, o, s, file) {
-                    true if tab.is_none() && !file.is_empty() => {
-                        effect::show(mme, None, o, s, true)
-                    }
+                    true if tab.is_none() => effect::settle(mme, o, s, file),
                     true => {}
                     false => effect::assign(mme, tab, o, s, file),
                 }

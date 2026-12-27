@@ -889,3 +889,74 @@ fn replay_loses_and_recovers_tracking_without_registering_the_countdown() {
     rig.run("menu:291").unwrap();
     assert_eq!(keys(&rig), before);
 }
+
+#[test]
+fn replacing_the_scene_cancels_an_armed_capture() {
+    let mut rig = Rig::model_mode();
+    let fake = rig.start(Version::V140);
+    fake.state().joints[0] = [900.0, 1800.0, 2700.0];
+    rig.pass(0);
+    rig.run("menu:292").unwrap();
+    for now in [1500, 3000, 4500] {
+        rig.pass(now);
+    }
+    assert_eq!(rig.state().stage, STAGE_RECORDING);
+    assert_eq!(rig.editor.doc.selected_model().unwrap().slot, 0);
+
+    rig.editor.adopt(Rig::model_mode().editor).unwrap();
+    assert_eq!(rig.editor.doc.selected_model().unwrap().slot, 0);
+    let saved = keys(&rig);
+    fake.state().joints[0] = [-900.0, 1800.0, 2700.0];
+    rig.pass(4501);
+    assert!(rig.state().kinect && rig.state().tracking && !fake.state().stopped);
+    assert_eq!(rig.state().stage, 0);
+    assert_eq!(fake.state().depth_map, Some(false));
+    assert_eq!(
+        rig.editor.physics.scene.models[0].bones[1].trans,
+        [-10.0, 20.0, 30.0]
+    );
+    rig.pass(6100);
+
+    assert_eq!(rig.state().stage, 0);
+    // The sensor goes on moving the model, but no key comes of it.
+    assert_eq!(keys(&rig), saved);
+    let history = &rig.editor.doc.edit.models[0].history;
+    assert!(!history.undo_dirty && !history.redo_dirty);
+    assert!(!rig.editor.modified);
+}
+
+/// The trace is a field of the model (`ModelRecord`): it stays while others come and go, and
+/// another model in its slot starts anew.
+#[test]
+fn a_recording_stays_with_its_model() {
+    for replaced in [false, true] {
+        let mut rig = Rig::model_mode();
+        let fake = rig.start(Version::V140);
+        fake.state().joints[0] = [900.0, 1800.0, 2700.0];
+        rig.pass(0);
+        rig.run("menu:292").unwrap();
+        for now in [1500, 3000, 4500, 4501, 4502] {
+            rig.pass(now);
+        }
+        let slot = rig.editor.doc.selected_model().unwrap().slot;
+        if replaced {
+            rig.editor.apply(Command::DeleteModel(slot)).unwrap();
+        }
+        let load = Command::LoadModel {
+            path: "chain8.pmx".into(),
+            data: std::fs::read(fixtures().join("chain8.pmx")).unwrap(),
+        };
+        rig.editor.apply(load).unwrap();
+        rig.editor.apply(Command::SelectModel(slot)).unwrap();
+        rig.pass(4503);
+        assert_eq!(rig.state().stage, STAGE_RECORDING);
+        rig.run("menu:292").unwrap();
+        rig.pass(4504);
+        assert!(!rig.state().kinect);
+        let center = &keys(&rig)[1];
+        let recorded = center.iter().filter(|k| k.1 == [10.0, 20.0, 30.0]);
+        let recorded: Vec<u32> = recorded.map(|k| k.0).collect();
+        let expected: &[u32] = if replaced { &[0] } else { &[0, 1, 2, 3] };
+        assert_eq!(recorded, expected, "replaced: {replaced}");
+    }
+}

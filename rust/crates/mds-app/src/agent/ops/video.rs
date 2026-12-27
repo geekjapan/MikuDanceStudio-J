@@ -141,7 +141,7 @@ impl Export for VideoRecord {
             let message = format!("この GPU で描ける大きさは 1 辺 {limit} 画素までです");
             return refuse(Code::Limit, "size", &message, json!(size));
         }
-        if editor.mme.active() && editor.mme.compiler().is_err() {
+        if editor.mme.draws_effects() && editor.mme.compiler().is_err() {
             let message = "この環境ではエフェクトを使えません";
             return Err(fail(Code::NoEffects, "", message));
         }

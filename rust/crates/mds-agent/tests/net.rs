@@ -22,7 +22,7 @@ const SOON: Duration = Duration::from_millis(500);
 fn server() -> (u16, Token, Arc<AtomicUsize>) {
     let (token, ran) = (Token::new().unwrap(), Arc::new(AtomicUsize::new(0)));
     let count = ran.clone();
-    let port = serve(token, move |guest: Guest| {
+    let listening = serve(token, move |guest: Guest| {
         let (incoming, mut outgoing, _line) = guest.split().unwrap();
         for request in BufReader::new(incoming).lines().map_while(Result::ok) {
             count.fetch_add(1, Ordering::SeqCst);
@@ -32,7 +32,11 @@ fn server() -> (u16, Token, Arc<AtomicUsize>) {
             }
         }
     });
-    (port.unwrap(), token, ran)
+    let listening = listening.unwrap();
+    let port = listening.port;
+    // For as long as the tests run.
+    std::mem::forget(listening);
+    (port, token, ran)
 }
 
 fn dial(port: u16) -> TcpStream {
@@ -488,10 +492,11 @@ fn a_split_connection_works_both_ways_and_can_be_cut() {
     let token = Token::new().unwrap();
     let (send, guests) = std::sync::mpsc::channel();
     let send = std::sync::Mutex::new(send);
-    let port = serve(token, move |guest: Guest| {
+    let listening = serve(token, move |guest: Guest| {
         let _ = send.lock().unwrap().send(guest.split().unwrap());
     });
-    let port = port.unwrap();
+    let listening = listening.unwrap();
+    let port = listening.port;
     // A connection that stays open has to fail the test, not hold it.
     let connect = || {
         let client = Client::connect(port, &token).unwrap();
@@ -543,4 +548,29 @@ fn a_split_connection_works_both_ways_and_can_be_cut() {
     cut.cut();
     drain(c.stream());
     assert!(c.call("4".into()).is_err());
+}
+
+/// Nobody gets in any more, not even one who knows the token, and those who are in stay.
+#[test]
+fn a_port_closes_with_its_handle() {
+    let token = Token::new().unwrap();
+    let echo = |guest: Guest| {
+        let (incoming, mut outgoing, _line) = guest.split().unwrap();
+        for line in BufReader::new(incoming).lines().map_while(Result::ok) {
+            let _ = writeln!(outgoing, "{line}");
+        }
+    };
+    for round in 0..50 {
+        let listening = serve(token, echo).unwrap();
+        let port = listening.port;
+        let mut inside = Client::connect(port, &token).unwrap();
+        let start = Instant::now();
+        drop(listening);
+        assert!(start.elapsed() < SOON);
+        // Windows takes its time to refuse.
+        if round < 3 {
+            assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        }
+        assert_eq!(inside.call("1".into()).unwrap(), "1");
+    }
 }

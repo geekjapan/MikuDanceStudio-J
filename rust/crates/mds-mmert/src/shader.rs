@@ -544,7 +544,9 @@ fn test_alpha(module: &mut naga::Module, epi: usize, test: crate::state::AlphaTe
             continue;
         };
         let Some(op) = op else {
+            // Metal の discard は関数を終わらせないので、return も要る。
             out.push(S::Kill, span);
+            out.push(st, span);
             continue;
         };
         let mut add = |expr| f.expressions.append(expr, span);

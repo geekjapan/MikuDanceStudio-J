@@ -613,12 +613,16 @@ fn the_person_has_the_last_word() {
     assert_eq!(rig.light()[LIGHT], 0.75);
     assert_ne!(rig.status, status);
 
+    let doors = rig.scratch.doors();
+    let port = endpoint::running(&doors).unwrap()[0].port;
+    let reaches = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(reaches());
     agent.send("edit", json!({ "ops": [red(0.25)] }));
     rig.with(|live, ctx| live.disconnect(ctx));
+    assert!(!reaches(), "the port is still open");
     rig.pass(&[]);
     assert!(agent.answers.recv_timeout(SOON).is_err());
     assert_eq!(rig.light()[LIGHT], 0.75);
-    let doors = rig.scratch.doors();
     assert!(endpoint::running(&doors).unwrap().is_empty());
 }
 

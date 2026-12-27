@@ -69,7 +69,13 @@ fn omitted_and_explicitly_cleared_stages_draw_the_selected_pass() {
             );
             let image = target.read(&gpu).unwrap();
             let offset = (y * size.0 as usize + x) * 4;
-            assert_eq!(image[offset..offset + 4], expected, "{name}, ({x},{y})");
+            // 76.5 is 76 on one GPU and 77 on another.
+            let near = |(a, b): (&u8, u8)| a.abs_diff(b) <= 1;
+            let pixel = &image[offset..offset + 4];
+            assert!(
+                pixel.iter().zip(expected).all(near),
+                "{name}, ({x},{y}): {pixel:?}, not {expected:?}"
+            );
         };
         for (name, rgba) in [
             ("Omitted", [115, 94, 74, 255]),

@@ -339,7 +339,7 @@ CLI、MCP（`mmd_read` など）、API で、同じ JSON を使う。
 - 許可は起動引数だけで決まり、エージェントが送る引数では増やせない。`PATH_DENIED`、`OVERWRITE_DENIED`、`DISCARD_DENIED`、`DEVICE_DENIED` は、人が起動引数を変えて直す。
 - 画面に接続するときの上限は、`--agent-listen` で起動した側の許可で決まる。`--live` 側に付けられるのは `--read-root` と `--write-root` だけで、その許可を狭める。人の操作は制限しない。
 - 画面だけの許可が 2 つある。`--allow-discard` は、保存していない作品を捨てること（`discard_unsaved:true`）を許す。`--allow-device` は、Kinect などのセンサーを使うことを許す。
-- 接続は `127.0.0.1` の空きポートだけで待つ。起動ごとの鍵を、利用者専用のファイルに置いて互いに確かめる。場所は、Linux が `~/.local/state`、macOS が `~/Library/Application Support`、Windows が `%LOCALAPPDATA%` の下の `MikuDanceStudio-J/sessions`。
+- 接続は `127.0.0.1` の空きポートだけで待つ。受け付けを始めるごとに新しい鍵を作り、利用者専用のファイルに置いて互いに確かめる。場所は、Linux が `~/.local/state`、macOS が `~/Library/Application Support`、Windows が `%LOCALAPPDATA%` の下の `MikuDanceStudio-J/sessions`。
 
 **これはサンドボックスではない。** 素材の異常と誤操作への備えで、同じ利用者のシェルを持つエージェントは迂回できる。
 
@@ -401,7 +401,7 @@ CLI の終了コードは次のとおり。
 | 画面の「AI の変更を戻す」 | 最後のエージェントの `edit` 1 回。戻した所は、エージェントが読み直すまで `CONFLICT` になる |
 | 人の Ctrl+Z | ボーンの姿勢とキーだけ。エージェントの姿勢の編集も、人の操作と同じ列に入る |
 
-状態欄の「切断」は、全部の接続と仕事を止め、待ち受けを閉じる。「接続を受け付ける」で戻る。未保存の作品をエージェントが捨てることは、`--allow-discard` を付けて起動した画面だけで許す。
+状態欄の「切断」は、全部の接続と仕事を止め、待ち受けを閉じる。「接続を受け付ける」を押すと、新しいポートと鍵で受け付け直す。未保存の作品をエージェントが捨てることは、`--allow-discard` を付けて起動した画面だけで許す。
 
 ## GUI とわざと変える動作
 

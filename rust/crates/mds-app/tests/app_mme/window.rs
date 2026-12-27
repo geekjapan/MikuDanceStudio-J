@@ -3,11 +3,15 @@
 
 use super::menu::{control, run};
 use super::{stage, vkd3d_lib};
+use mds_agent::rpc::Verb;
+use mds_app::agent::{Grants, Session};
 use mds_app::editor::Editor;
 use mds_app::record::png_path;
 use mds_app::ui::dialog::{AviFormat, AviSettings};
 use mds_app::ui::mme::{select, Row};
 use mds_app::viewport::Viewport;
+use mds_formats::path::Access;
+use serde_json::{json, Value};
 
 const SIZE: [u32; 2] = [160, 90];
 
@@ -329,6 +333,13 @@ fn record(editor: &mut Editor, dir: &std::path::Path) -> Vec<u8> {
     super::read_png(&png_path(&path, 0))
 }
 
+/// How many pixels are drawn on in `picture` where `clear`, on a clear background, has nothing.
+fn stray(picture: &[u8], clear: &[u8]) -> usize {
+    let pixels = picture.chunks(4).zip(clear.chunks(4));
+    let stray = pixels.filter(|(px, clear)| clear[3] == 0 && px[..3] != [255; 3]);
+    stray.count()
+}
+
 #[test]
 fn hiding_still_applies_in_the_viewport_and_recording_after_remove() {
     let Some(gpu) = mds_render::Gpu::new().expect("device") else {
@@ -375,17 +386,12 @@ fn hiding_still_applies_in_the_viewport_and_recording_after_remove() {
     assert!(draw(&editor) == hidden);
     // Without effects the background is clear, and the lines of the grid have softer edges.
     let clear = record(&mut empty, &empty_dir);
-    let stray = |recorded: &[u8]| {
-        let pixels = recorded.chunks(4).zip(clear.chunks(4));
-        let stray = pixels.filter(|(px, clear)| clear[3] == 0 && px[..3] != [255; 3]);
-        stray.count()
-    };
     let hides = record(&mut editor, &dir);
     let all_hidden = editor.mme.assignments.clone();
     editor.mme.assignments[0].subset_shows.clear();
     let shows = record(&mut editor, &dir);
     editor.mme.assignments = all_hidden;
-    let strays = [stray(&hides), stray(&shows)];
+    let strays = [&hides, &shows].map(|px| stray(px, &clear));
     assert!(strays[0] < 100 && strays[1] > 1000, "{strays:?}");
     std::fs::remove_dir_all(empty_dir).unwrap();
 
@@ -437,5 +443,50 @@ fn hiding_needs_no_effect_and_no_compiler() {
     assert!(both != hidden);
     let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
     assert_eq!(apart(&hidden, &alone), Some(0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The pictures and the videos of an agent leave out what it hid, in a scene without any effect
+/// and without the compiler.
+#[test]
+fn what_an_agent_hides_is_not_in_its_pictures() {
+    if mds_render::Gpu::new().expect("device").is_none() {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    }
+    let (mut editor, dir) = control("agent-hides");
+    editor.mme.vkd3d = Some(dir.join("no-such-library"));
+    editor.mme.assignments[0].assign(-1, String::new());
+    let mut session = Session::over(editor, Grants::from(Access::default()));
+    let mut call = |verb: Verb, ops: Value| {
+        let answer = session.call(verb, &json!({ "ops": ops }));
+        let answer = session.finish(answer);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(!answer.to_string().contains("NOT_EFFECTIVE"), "{answer}");
+    };
+    let picture = |name: &str, effects: bool| {
+        json!([{ "op": "image.save", "path": dir.join(name), "size": [super::W, super::H],
+            "effects": effects, "allow_missing": true }])
+    };
+    let both = json!([{ "model": "m1" }, { "model": "m2" }]);
+    let hide = json!([{ "op": "effect.assign", "targets": both, "visible": false }]);
+    call(Verb::Edit, hide);
+    call(Verb::Export, picture("hidden.png", true));
+    call(Verb::Export, picture("shown.png", false));
+    let video = json!([{ "op": "video.record", "path": dir.join("video.png"), "to": 0,
+        "size": [super::W, super::H], "allow_missing": true }]);
+    call(Verb::Export, video);
+    let delete = ["m1", "m2"].map(|m| json!({ "op": "model.delete", "model": m }));
+    call(Verb::Edit, json!(delete));
+    call(Verb::Export, picture("clear.png", true));
+
+    let names = ["hidden.png", "video_00000.png", "shown.png", "clear.png"];
+    let [hidden, video, shown, clear] = names.map(|name| super::read_png(&dir.join(name)));
+    let strays = [&hidden, &video, &shown].map(|px| stray(px, &clear));
+    assert!(
+        strays[0] < 100 && strays[1] < 100 && strays[2] > 1000,
+        "{strays:?}"
+    );
+    assert!(hidden.chunks(4).all(|px| px[3] == 255));
     std::fs::remove_dir_all(dir).unwrap();
 }

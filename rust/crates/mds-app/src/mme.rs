@@ -211,7 +211,8 @@ pub struct Mme {
 
 struct Runtime {
     gpu: Gpu,
-    vk: Vkd3d,
+    /// `None` when it does not load and no object has an effect to compile.
+    vk: Option<Vkd3d>,
     host: Host,
     /// Built on a caller's device ([`Mme::render_into`]), not on one of its own.
     shared: bool,
@@ -638,9 +639,18 @@ impl Mme {
         self.failed.get()
     }
 
-    /// Whether a frame draws through MME: effects on and an object with an effect.
+    /// Whether a frame draws through MME: effects on, and an object with an effect or one that is
+    /// hidden, whole or in part (`MmeEmmEffectiveSubsetShown` asks for no effect).
     pub fn active(&self) -> bool {
-        self.switches.enabled && !self.failed.get() && self.has_effect()
+        let hides = |a: &Assignment| !a.shown || a.subset_shows.values().any(|shown| !shown);
+        self.switches.enabled
+            && !self.failed.get()
+            && (self.has_effect() || self.assignments.iter().any(hides))
+    }
+
+    /// Whether a frame draws with effects, which take the compiler and the frames before.
+    pub(crate) fn draws_effects(&self) -> bool {
+        self.active() && self.has_effect()
     }
 
     pub(crate) fn has_effect(&self) -> bool {
@@ -651,7 +661,7 @@ impl Mme {
 
     /// 補助出力は、割り当てられたエフェクトをファイルごとに一度だけ検証する。
     pub(crate) fn validate_effects(&self, backbuffer: (u32, u32)) -> Result<(), String> {
-        if !self.active() {
+        if !self.draws_effects() {
             return Ok(());
         }
         let vk = self.compiler()?;
@@ -926,7 +936,9 @@ impl Mme {
         let Runtime { gpu, vk, host, .. } = rt;
         host.playing = physics.playing();
         host.skip_validation = self.switches.skip_validation;
-        let (report, errors) = gpu.scoped(|| host.render_in_viewport(gpu, vk, &f, stage, viewport));
+        let (report, errors) = gpu.scoped(|| {
+            host.render_in_viewport(gpu, vk.as_ref(), &f, stage, viewport)
+        });
         let mut l = self.log.borrow_mut();
         l.extend(report.log);
         if rt.shared || self.device.is_some() {
@@ -971,7 +983,10 @@ impl Mme {
                 None => Gpu::new()?.ok_or("MME: no wgpu adapter")?,
             },
         };
-        let vk = self.compiler()?;
+        let vk = match self.compiler() {
+            Err(_) if !self.has_effect() => None,
+            vk => Some(vk?),
+        };
         let mut host = Host::new(self.backbuffer.unwrap_or((size[0], size[1])));
         host.shaders = self.device.as_ref().map(|(_, known)| known.clone());
         host.animes_from_start = self.device.is_some();

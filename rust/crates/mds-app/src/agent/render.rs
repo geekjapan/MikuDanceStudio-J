@@ -410,7 +410,8 @@ impl Base {
 
     /// Whether a picture depends on the ones before it.
     fn looks_back(&self) -> bool {
-        self.editor.mme.active() || matches!(self.editor.doc.pmm.view.capture_mode, 1 | 2)
+        self.editor.mme.draws_effects()
+            || matches!(self.editor.doc.pmm.view.capture_mode, 1 | 2)
     }
 }
 
@@ -720,7 +721,7 @@ impl Device {
         }
         let mut warnings = Vec::new();
         let mut effects = base.editor.mme.active();
-        if effects && base.editor.mme.compiler().is_err() {
+        if base.editor.mme.draws_effects() && base.editor.mme.compiler().is_err() {
             let message = "この環境ではエフェクトを使えません";
             if !take.hurry {
                 let message = format!("{message}。effects:false なら描けます");
@@ -749,7 +750,8 @@ impl Device {
                 blocked: Vec::new(),
                 behind: Vec::new(),
             };
-            let looks_back = effects || matches!(base.editor.doc.pmm.view.capture_mode, 1 | 2);
+            let looks_back = effects && base.editor.mme.has_effect()
+                || matches!(base.editor.doc.pmm.view.capture_mode, 1 | 2);
             let every = looks_back && !take.hurry;
             let mut pace = Pace::new(limit, &runs, every, job);
             let mut skipped = 0;

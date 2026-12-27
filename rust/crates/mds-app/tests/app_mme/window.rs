@@ -1,8 +1,13 @@
 //! `Mme::render_into`, the window's path: the MME frame drawn on the caller's device into the
 //! caller's texture is the picture `Mme::render` reads back from a device of its own.
 
+use super::menu::{control, run};
 use super::{stage, vkd3d_lib};
 use mds_app::editor::Editor;
+use mds_app::record::png_path;
+use mds_app::ui::dialog::{AviFormat, AviSettings};
+use mds_app::ui::mme::{select, Row};
+use mds_app::viewport::Viewport;
 
 const SIZE: [u32; 2] = [160, 90];
 
@@ -302,5 +307,135 @@ fn window_samples_survive_post_and_offscreen_passes() {
             );
         }
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The RGBA pixels of the first frame as a PNG sequence in `dir`.
+fn record(editor: &mut Editor, dir: &std::path::Path) -> Vec<u8> {
+    let path = dir.join("frames.avi");
+    let settings = AviSettings {
+        start_frame: 0,
+        end_frame: 0,
+        fps: 30.0,
+        width: super::W as i32,
+        height: super::H as i32,
+        include_wave: false,
+        format: AviFormat::PngSequence,
+    };
+    editor.start_recording(&settings, &path).unwrap();
+    editor.pump(0).unwrap();
+    editor.pump(33).unwrap();
+    assert!(editor.recording.is_none());
+    super::read_png(&png_path(&path, 0))
+}
+
+#[test]
+fn hiding_still_applies_in_the_viewport_and_recording_after_remove() {
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    };
+    let lib = vkd3d_lib();
+    if let Err(e) = mds_shader::vkd3d::Vkd3d::open(&lib) {
+        eprintln!("SKIP: vkd3d-shader not loaded: {e} (not a pass)");
+        return;
+    }
+    let (mut editor, dir) = control("remove-render-visibility");
+    editor.mme.vkd3d = Some(lib);
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0), Row::Object(1)]);
+    run(&mut editor, "menu:mme-dialog-40013");
+    run(&mut editor, "menu:mme-dialog-40012");
+
+    let mut viewport = Viewport::new(gpu.device(), gpu.queue()).unwrap();
+    let mut draw = |editor: &Editor| {
+        let (texture, ..) = viewport.draw(editor, SIZE, 1).unwrap();
+        read(gpu.device(), gpu.queue(), texture)
+    };
+    assert!(editor.mme.active());
+    let hidden = draw(&editor);
+    let (mut empty, empty_dir) = control("remove-render-empty");
+    for slot in [0, 1].map(|i| empty.doc.pmm.models[i].slot) {
+        let gone = mds_doc::Command::DeleteModel(slot);
+        empty.apply(gone).unwrap();
+    }
+    assert!(!empty.mme.active());
+    assert!(hidden == draw(&empty), "a hidden model shows");
+    assert_eq!(editor.mme.loaded(), 0);
+
+    let objects = mds_app::mme::live(&editor.doc);
+    for (object, assignment) in objects.iter().zip(&mut editor.mme.assignments) {
+        assert!(object.materials > 0);
+        assignment.shown = true;
+        assignment.subset_shows = (0..object.materials)
+            .map(|material| (material, false))
+            .collect();
+    }
+    assert!(editor.mme.active());
+    assert!(draw(&editor) == hidden);
+    // Without effects the background is clear, and the lines of the grid have softer edges.
+    let clear = record(&mut empty, &empty_dir);
+    let stray = |recorded: &[u8]| {
+        let pixels = recorded.chunks(4).zip(clear.chunks(4));
+        let stray = pixels.filter(|(px, clear)| clear[3] == 0 && px[..3] != [255; 3]);
+        stray.count()
+    };
+    let hides = record(&mut editor, &dir);
+    let all_hidden = editor.mme.assignments.clone();
+    editor.mme.assignments[0].subset_shows.clear();
+    let shows = record(&mut editor, &dir);
+    editor.mme.assignments = all_hidden;
+    let strays = [stray(&hides), stray(&shows)];
+    assert!(strays[0] < 100 && strays[1] > 1000, "{strays:?}");
+    std::fs::remove_dir_all(empty_dir).unwrap();
+
+    run(&mut editor, "menu:mme-40006");
+    assert!(!editor.mme.active());
+    let shown = draw(&editor);
+    assert!(shown != hidden);
+    for assignment in &mut editor.mme.assignments {
+        assignment
+            .subset_shows
+            .values_mut()
+            .for_each(|value| *value = true);
+    }
+    run(&mut editor, "menu:mme-40006");
+    assert!(!editor.mme.active());
+    assert!(draw(&editor) == shown);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What is hidden is so without the shader compiler, and the rest of the picture is the one
+/// without effects.
+#[test]
+fn hiding_needs_no_effect_and_no_compiler() {
+    let Some(gpu) = mds_render::Gpu::new().expect("device") else {
+        eprintln!("SKIP: no wgpu adapter on this host (not a pass)");
+        return;
+    };
+    let mut viewport = Viewport::new(gpu.device(), gpu.queue()).unwrap();
+    let mut draw = |editor: &Editor| {
+        let (texture, ..) = viewport.draw(editor, SIZE, 1).unwrap();
+        read(gpu.device(), gpu.queue(), texture)
+    };
+    let (mut editor, dir) = control("hide-without-compiler");
+    editor.mme.vkd3d = Some(dir.join("no-such-library"));
+    run(&mut editor, "menu:mme-40005");
+    select(&[Row::Object(0), Row::Object(1)]);
+    run(&mut editor, "menu:mme-dialog-40012");
+    assert!(!editor.mme.active());
+    let both = draw(&editor);
+    select(&[Row::Object(0)]);
+    run(&mut editor, "menu:mme-dialog-40013");
+    assert!(editor.mme.active());
+    let hidden = draw(&editor);
+    assert!(editor.mme.active(), "{:?}", editor.mme.log.borrow());
+    let slot = editor.doc.pmm.models[0].slot;
+    editor.apply(mds_doc::Command::DeleteModel(slot)).unwrap();
+    assert!(!editor.mme.active());
+    let alone = draw(&editor);
+    assert!(both != hidden);
+    let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+    assert_eq!(apart(&hidden, &alone), Some(0));
     std::fs::remove_dir_all(dir).unwrap();
 }

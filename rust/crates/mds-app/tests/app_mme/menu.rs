@@ -28,7 +28,7 @@ pub fn scratch(name: &str) -> PathBuf {
 }
 
 /// The `control` scene of mmegold, staged and opened as `mds-app <pmm>` opens it.
-fn control(name: &str) -> (Editor, PathBuf) {
+pub fn control(name: &str) -> (Editor, PathBuf) {
     let dir = scratch(name);
     stage("control", &dir, Path::new(""));
     (Editor::open(&dir.join("control.pmm")).unwrap(), dir)
@@ -1076,6 +1076,10 @@ fn main_remove_clears_selected_effects_and_preserves_visibility() {
     assert!(!object.shown);
     assert_eq!(editor.mme.assignments[1], other);
     assert_eq!(editor.mme.default, default);
+    assert!(
+        editor.mme.active(),
+        "the remaining visibility rules still apply"
+    );
 
     select(&[Row::Default]);
     run(&mut editor, "menu:mme-dialog-40012");

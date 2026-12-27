@@ -2087,6 +2087,7 @@ effect.assign(targets:[EffectTarget], file?:EffectPath|null, visible?:bool, rese
 - 読込みとコンパイルは次に描くときに行う。`edit` に `preview` を付けると、警告が同じ応答に入る。ないファイルは `FILE`。
 - メインで物に `file` を渡すと、`null` でも、その材質の個別の割当は消える。
 - メインで `file` を渡すと、その対象の表示もオンになる。オフスクリーンでは変わらないので、隠れているものには `visible:true` も渡す。対象が隠れたままか、エフェクトがオフなら `NOT_EFFECTIVE` を警告する。
+- `visible:false` は、どの物にも効果がなくても絵に効く。`effect.set` の `enabled:false` では効かない。
 - `target:"default"` はメインの `file` だけを受ける。これから読み込む物のうち、隣に効果のないものに割り当たり、今ある物は変わらない。材質の `file:null` は、モデル全体の効果に戻る。材質の個別の表示は、モデルの `visible` より優先する。
 - `reset:true` は物の単位で、材質には使えない。メインは、物の割当と、材質の個別の割当と表示を消す。物の表示は変わらず、隣の `.fx` や `default` も割り当て直さない。オフスクリーンは上書きを全部消す。オフスクリーンの `file:null` は「効果なし」の上書きで、継承には戻らない。
 - 描画先は `effect.list` と同じく宣言から探し、同じ `edit` で割り当てた効果のものも使える。`effect.reload` で上書きは消える。
@@ -2299,7 +2300,7 @@ image.save(path:WritePath, frame?:Frame, size?:Size, camera?:ShotCamera=track, e
 - 形式は最後の拡張子で決まる。bmp、jpg、png、dds、dib、pfm、hdr。`jpeg` は使えない。`size` を省くと `render.size`。描画は 8 倍の標本、JPEG の品質は 95。
 - `frame` を省くと、今の姿勢と揺れをそのまま描く（未登録の変更も写る）。このとき `physics` と `from` は渡せない。`frame` を渡すと、`render` と同じ絵になる。画面は動かない。
 - `camera` の既定は `"track"`（カメラと照明のキー）。GUI のように編集中の視点で写すなら `"live"`。
-- エフェクトを描く。GUI の画像の保存は描かないので、同じ絵にするなら `effects:false`。`display.set` の画面だけの項目は写らない。PNG の背景は透明で、エフェクトのある場面では不透明。
+- エフェクトを描く。GUI の画像の保存は描かないので、同じ絵にするなら `effects:false`。`display.set` の画面だけの項目は写らない。PNG の背景は透明で、エフェクトか、`effect.assign` で隠したものがある場面では不透明。
 - 見つからない素材があれば `FILE` で断る。`allow_missing:true` でそのまま描き、`missing_files` に返す。GPU がなければ `NO_GPU`。
 - 20 秒を超えそうなら仕事になり、`job`、`state`、`total` を足して返す。ファイルは仕事が終わってから現れる。
 

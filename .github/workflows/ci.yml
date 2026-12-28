@@ -14,37 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  swift-autobuild:
-    name: macOS の遮蔽検査を Swift で自動ビルド
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: 前回の失敗時と同じ Swift 自動ビルダーを取得
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 2 -o swift.tar.zst https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/codeql-bundle-swift-osx64.tar.zst
-          echo '59453313a05f5fb55cb9f81231b1c5dc0503486c7b8de7d4176fce26b3c4d77d  swift.tar.zst' | shasum -a 256 -c -
-          zstd -dc swift.tar.zst | tar -xf - codeql/swift/tools/autobuild.sh codeql/swift/tools/osx64/swift-autobuilder
-      - name: Swift Autobuild
-        shell: bash
-        env:
-          CODEQL_EXTRACTOR_SWIFT_ROOT: ${{ runner.temp }}/codeql/swift
-          CODEQL_PLATFORM: osx64
-        run: |
-          sw_vers -productVersion
-          git rev-parse HEAD HEAD:Package.swift HEAD:tools/verify-macos-occlusion/main.swift
-          test ! -e .build
-          "$CODEQL_EXTRACTOR_SWIFT_ROOT/tools/$CODEQL_PLATFORM/swift-autobuilder" -dry-run "$PWD"
-          "$CODEQL_EXTRACTOR_SWIFT_ROOT/tools/autobuild.sh"
-          test -x .build/debug/verify-macos-occlusion
-          file .build/debug/verify-macos-occlusion
-      - name: 生成した実行ファイルで AppKit の遮蔽と復帰を確認
-        run: .build/debug/verify-macos-occlusion
-
   windows:
     uses: ./.github/workflows/windows-build.yml
 

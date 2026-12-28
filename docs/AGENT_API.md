@@ -2802,6 +2802,8 @@ macOS 27.2.1（arm64、2026 年 12 月 27 日）で、`mds-app --agent-listen` �
 
 遮蔽の通知を切り分けるには、ソースのルートで `swift run verify-macos-occlusion` を実行する。検査用の窓が二つ開く。AppKit の状態と通知が、表示・部分遮蔽・完全遮蔽・復帰の順に `true`、`true`、`false`、`true` なら成功。画面がないか、窓の重なりを確認できないときは終了コード 2 で、合格に数えない。
 
+[GitHub Actions での検証（2026 年 12 月 28 日）](https://github.com/geekjapan/MikuDanceStudio-J/issues/392#issuecomment-8145088134) では、GitHub の Swift 自動ビルダーがリポジトリ直下の `Package.swift` を検出した。macOS 26.7.3 で生成した実行ファイルでも、上の 4 段階すべてで可視状態と通知が一致した。
+
 ## 所有者の判断が要る点
 
 どれも今の動作のままで使える。変えるときは、別の PR にする。

@@ -1,5 +1,6 @@
 """golden2 の全呼び出しを計測用コピーで再生する。"""
 
+from pathlib import PurePath
 import re
 import shutil
 import struct
@@ -8,7 +9,10 @@ import sys
 from common import (FIXTURES, HERE, ORACLE, ROOT, SAMPLES, VERSION, built, command, compile_test,
                     patch, receipt, require, sample, source_copy)
 
-FAILURES = {"skin_0", "skin_30"}
+# Fixed-size capture excludes the separate variable-size outline controls, which
+# still run in the regular golden2 suite.
+FLAGS = [*sample.FLAGS, "--skip", "outline_coverage_controls"]
+FILTERED = 1
 GATES = ["selfshadow-0", "selfshadow-30", "selfshadow4096-0", "selfshadow4096-30",
          "groundshadow-0", "groundshadow-30", "accessory-0", "accessory-30",
          "skin-0", "skin-30", "background-0", "perspective-0", "perspective-30"]
@@ -92,7 +96,19 @@ def observer(root, observed):
     pipeline = text[text.index('label: Some("vs_shadow")'):text.index("format: SHADOW_FORMAT,", text.index('label: Some("vs_shadow")'))]
     require("primitive: Default::default()," in pipeline, "カリング設定を再確認してください")
     draw = scope.index("                        pass.draw_indexed(")
-    additions = list(sample.RENDERER_CHANGES)
+    additions = [
+        (anchor, code + (
+            "        assert!(linear, \"renderer replay expects linear-light accumulation\");\n"
+            "        capture.enable_accumulation()?;\n" if "Capture::begin" in code else ""
+        ))
+        for anchor, code in sample.RENDERER_CHANGES
+    ]
+    additions.extend([
+        ("                let mut body_sample = Vec::new();\n",
+         "                if outline.is_none() { capture.accumulation(None)?; }\n"),
+        ("            for sample in body_samples {\n",
+         "                capture.accumulation(Some(&sample))?;\n"),
+    ])
     additions.extend([
         ("use std::collections::HashMap;\n", "mod draws;\n"),
         ("            p.alpha = skin.materials.iter().map(|m| diffuse(m)[3]).collect();\n",
@@ -126,28 +142,28 @@ def acquire(out, tmp, env):
                        WGPU_BACKEND="vulkan")
         run_env.pop("MDS_REPLAY_VARIANT", None)
         binary = compile_test(work, directory, run_env, "mds-render", "golden2", ["--test", "golden2", "--release"])
-        command(directory, "golden2", [binary, *sample.FLAGS], run_env, expected=(101,))
+        command(directory, "golden2", [binary, *FLAGS], run_env)
     for variant in ("scale", "winding"):
         directory = out / variant
         for folder in ("frames", "png", "samples"):
             (directory / folder).mkdir(parents=True)
         variant_env = dict(run_env, MDS_REPLAY_VARIANT=variant, MDS_RENDER_PNG_DIR=str(directory / "png"),
                            MDS_REPLAY_FRAMES=str(directory / "frames"), MDS_SAMPLE_READBACK_DIR=str(directory / "samples"))
-        command(directory, "golden2", [binary, *sample.FLAGS, "--exact", "selfshadow_30"], variant_env,
+        command(directory, "golden2", [binary, *FLAGS, "--exact", "selfshadow_30"], variant_env,
                 expected=(0, 101))
     binary = tmp / "replay"
     command(out, "compile-replay", ["rustc", VERSION, "--edition=2021", "-O", SAMPLES / "replay.rs", "-o", binary], env)
     command(out, "self-check", [binary, "--self-check"], env)
     for variant in ("scale", "winding"):
         directory = out / variant
-        command(directory, "replay", [binary, directory / "samples/selfshadow_30-0", directory / "replay.rgba"], env)
+        command(directory, "replay", [binary, "--accumulation", directory / "samples/selfshadow_30-0", directory / "replay.rgba"], env)
     replay = out / "replay"
     replay.mkdir()
     for case, count in CONTRACT["calls"].items():
         for i in range(count):
             name = f"{case}-{i}"
             dest = CONTRACT["gates"].get(case, name) + ".rgba"
-            command(replay, name, [binary, out / "samples" / name, replay / dest], env)
+            command(replay, name, [binary, "--accumulation", out / "samples" / name, replay / dest], env)
 
 
 def read_trace(log):
@@ -240,18 +256,24 @@ def draw_report(log, variant="canonical"):
             "upload_differences": differences, "uninitialized": "UV"}
 
 
-def golden_log(directory):
-    binary = built(directory, "golden2", 3)
-    require(receipt(directory, "golden2", 101) == [binary, *sample.FLAGS], "golden2 の実行条件が違う")
-    stdout = (directory / "golden2.stdout").read_text(encoding="utf-8")
-    stderr = (directory / "golden2.stderr").read_text(encoding="utf-8")
+def golden_results(stdout, stderr):
     require(not re.search("SKIP|validation error|wgpu error", stderr + stdout, re.I), "GPU が実行されていない")
     outcomes = re.findall(r"^test (\w+) \.\.\. (ok|FAILED)$", stdout, re.M)
-    expected = {k: "FAILED" if k in FAILURES else "ok" for k in CONTRACT["calls"]}
+    expected = dict.fromkeys(CONTRACT["calls"], "ok")
     require(len(outcomes) == len(expected) and dict(outcomes) == expected, "golden2 の結果が変化した")
     summary = re.findall(r"^test result: (.+)$", stdout, re.M)
-    require(len(summary) == 1 and re.fullmatch(rf"FAILED\. {len(expected) - len(FAILURES)} passed; {len(FAILURES)} failed; 0 ignored; 0 measured; "
-            r"0 filtered out; finished in [0-9]+\.[0-9]{2}s", summary[0]), "golden2 が未完了")
+    require(len(summary) == 1 and re.fullmatch(
+        rf"ok\. {len(expected)} passed; 0 failed; 0 ignored; 0 measured; "
+        rf"{FILTERED} filtered out; finished in [0-9]+\.[0-9]{{2}}s", summary[0]), "golden2 が未完了")
+    return expected
+
+
+def golden_log(directory):
+    binary = built(directory, "golden2", 3)
+    require(receipt(directory, "golden2") == [binary, *FLAGS], "golden2 の実行条件が違う")
+    stdout = (directory / "golden2.stdout").read_text(encoding="utf-8")
+    stderr = (directory / "golden2.stderr").read_text(encoding="utf-8")
+    expected = golden_results(stdout, stderr)
     adapters = re.findall(r"^SAMPLE_ADAPTER (.+)\|(\w+)$", stderr, re.M)
     require(len(adapters) == len(expected) and {test for _, test in adapters} == expected.keys(),
             "実行に使った GPU が不明")
@@ -266,14 +288,15 @@ def variant_report(directory, device):
     require(re.findall(r"^SAMPLE_ADAPTER (.+)\|selfshadow_30$", stderr, re.M) == [device],
             "床の変形時の GPU が違う")
     require(len(re.findall(r"^test selfshadow_30 \.\.\. (ok|FAILED)$", stdout, re.M)) == 1 and
-            re.findall(r"(\d+) filtered out;", stdout) == [str(len(CONTRACT["calls"]) - 1)] and
+            re.findall(r"(\d+) filtered out;", stdout) == [str(len(CONTRACT["calls"]) - 1 + FILTERED)] and
             "SKIP" not in stdout + stderr, "床の変形が未実行")
     expected = 101 if "... FAILED" in stdout else 0
     args = receipt(directory, "golden2", expected)
-    binary = receipt(directory.parent / "observed", "golden2", 101)[0]
-    require(args == [binary, *sample.FLAGS, "--exact", "selfshadow_30"], "床の検査対象が違う")
-    receipt(directory, "replay")
-    row = sample.capture_call(directory / "samples/selfshadow_30-0", CONTRACT)
+    binary = receipt(directory.parent / "observed", "golden2")[0]
+    require(args == [binary, *FLAGS, "--exact", "selfshadow_30"], "床の検査対象が違う")
+    call = directory / "samples/selfshadow_30-0"
+    check_replay_receipt(directory, "replay", call, directory / "replay.rgba")
+    row = sample.capture_call(call, CONTRACT, accumulation=True)
     result = (directory / "replay.stdout").read_text(encoding="ascii").strip()
     require(result == f'REPLAY_OK selfshadow_30 0 640 360 {len(row["points"])}', "床の再計算が未完了")
     frame = (directory / "frames/selfshadow_30-0.rgba").read_bytes()
@@ -283,6 +306,15 @@ def variant_report(directory, device):
             len(frame) == 640 * 360 * 4 and frame == (directory / "replay.rgba").read_bytes(),
             f"床の変形の再計算が違う {directory.name}")
     return draw_report(stderr, directory.name)
+
+
+def check_replay_receipt(directory, name, call, output):
+    args = receipt(directory, name)
+    # Paths name the original capture directory even when evidence is moved.
+    require(len(args) == 4 and args[1] == "--accumulation" and
+            PurePath(args[2]).parts[-3:] == call.parts[-3:] and
+            PurePath(args[3]).parts[-2:] == output.parts[-2:],
+            "積算入力の再生条件が違う")
 
 
 def verify(out):
@@ -301,8 +333,10 @@ def verify(out):
     require((out / "self-check.stdout").read_text().strip() == "REPLAY_SELF_CHECK_OK", "再計算器の自己検査")
     rows = {}
     for name in sorted(expected):
-        receipt(out / "replay", name)
-        row = sample.capture_call(out / "samples" / name, CONTRACT)
+        call = out / "samples" / name
+        row = sample.capture_call(call, CONTRACT, accumulation=True)
+        suffix = CONTRACT["gates"].get(row["test"], name) + ".rgba"
+        check_replay_receipt(out / "replay", name, call, out / "replay" / suffix)
         rows[name] = row
         test, ordinal = row["test"], row["ordinal"]
         result = (out / "replay" / (name + ".stdout")).read_text(encoding="ascii").strip()
@@ -313,6 +347,6 @@ def verify(out):
     require(len({tuple(row["lut"]) for row in rows.values()}) == 1, "色変換テーブルが呼び出しごとに変化した")
     variants = {v: variant_report(out / v, device) for v in ("scale", "winding")}
     images = sample.image_analysis(control / "png", observed / "png", FIXTURES / "golden2", CONTRACT,
-                                   [before, after], out / "samples", rows, out / "replay", failures=FAILURES)
+                                   [before, after], out / "samples", rows, out / "replay", failures=set())
     return {"device": device, "calls": len(rows), "samples": sum(len(r["samples"]) for r in rows.values()),
             "images": images, "shadow": draw_report(after), "variants": variants}

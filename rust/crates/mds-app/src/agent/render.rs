@@ -97,6 +97,8 @@ pub struct Take {
     pub size: [u32; 2],
     /// Without the background, where the format can leave it out.
     pub clear: bool,
+    /// Keep the effect target's alpha for a still PNG.
+    pub preserve_effect_alpha: bool,
     pub display: Option<RenderDisplay>,
     /// Slots of models and their bones.
     pub locate: Vec<(u8, usize)>,
@@ -878,6 +880,11 @@ impl Device {
             }
             if e.mme.active() {
                 let (doc, physics) = (&e.doc, &e.physics);
+                if take.preserve_effect_alpha {
+                    return e
+                        .mme
+                        .render_in_viewport(doc, physics, view, stage, false, None);
+                }
                 return e.mme.render_with_stage(doc, physics, view, stage, false);
             }
             renderer.render_frame_with(&output_frame(f, take.clear), &stage)
@@ -1013,6 +1020,7 @@ fn asked(
             effects: render.effects,
             size: fitted(editor, long),
             clear: false,
+            preserve_effect_alpha: false,
             display: render.display.clone(),
             locate,
             hurry,
@@ -1190,6 +1198,7 @@ mod tests {
             effects: true,
             size: [64, 36],
             clear: false,
+            preserve_effect_alpha: false,
             display: None,
             locate: Vec::new(),
             hurry: false,

@@ -169,6 +169,75 @@ fn model_header_selects_the_format_even_after_renaming() {
 }
 
 #[test]
+fn inconsistent_vertex_weights_preserve_models_across_a_project_round_trip() {
+    let mut source = Pmx::read(&fixture("chain8.pmx")).unwrap();
+    source.bones[0].flags = 0;
+    source.bones[0].parent = -1;
+    let cases = [
+        (0, 0, [0, 0, 0, 0], [0.0; 4]),
+        (0, 0, [1, 0, 0, 0], [0.0; 4]),
+        (1, 0, [1, 0, 0, 0], [0.0; 4]),
+        (1, 0, [-2, 0, 0, 0], [0.0; 4]),
+        (1, 1, [0, 1, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        (1, 2, [0, 1, 1, 1], [1.0, 0.0, 0.0, 0.0]),
+        (1, 3, [0, 1, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        (1, 1, [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        (1, 0, [0, 0, 0, 0], [0.0; 4]),
+        (0, 0, [-1, 0, 0, 0], [0.0; 4]),
+    ];
+    for (bone_count, weight_kind, bones, weights) in cases {
+        let mut model = Pmx::read(&empty_model(true)).unwrap();
+        model.bones.extend_from_slice(&source.bones[..bone_count]);
+        model.vertices.push(mds_formats::pmx::Vertex {
+            bones,
+            weights,
+            weight_kind,
+            ..Default::default()
+        });
+        let data = model.write().unwrap();
+        let path = "model.pmx";
+        let mut editor = Editor::empty();
+        editor.apply(load(path, data.clone())).unwrap();
+        let saved = editor.doc.save().unwrap();
+        let doc = mds_doc::Document::load(&saved, |_| Some(data.clone())).unwrap();
+        let mut reopened = Editor::new(doc, None).unwrap();
+        assert!(
+            reopened.doc.save().unwrap() == saved,
+            "{bone_count} bones, weight kind {weight_kind}, indices {bones:?}"
+        );
+        reopened.seek(10).unwrap();
+        assert_eq!(reopened.doc.pmm.models.len(), 1);
+        assert_eq!(reopened.doc.pmm.models[0].path.text, path);
+        assert_eq!(reopened.physics.scene.models[0].bones.len(), bone_count);
+        assert_eq!(Pmx::read(&data).unwrap().vertices[0].bones, bones);
+    }
+}
+
+#[test]
+fn an_invalid_pmx_bone_parent_leaves_the_live_project_intact() {
+    let mut editor = Editor::empty();
+    editor
+        .apply(load("live.pmx", fixture("chain8.pmx")))
+        .unwrap();
+    editor.modified = false;
+    let before = editor.doc.save().unwrap();
+    let poses = trace(&editor);
+    let opens = editor.physics_opens;
+    let mut source = Pmx::read(&fixture("chain8.pmx")).unwrap();
+    source.bones[0].flags = 0;
+    source.bones[0].parent = 1;
+    let mut invalid = Pmx::read(&empty_model(true)).unwrap();
+    invalid.bones.push(source.bones.remove(0));
+    assert!(editor
+        .apply(load("bad-parent.pmx", invalid.write().unwrap()))
+        .is_err());
+    assert!(!editor.modified);
+    assert_eq!(editor.physics_opens, opens);
+    assert_eq!(trace(&editor), poses);
+    assert_eq!(editor.doc.save().unwrap(), before);
+}
+
+#[test]
 fn unsupported_pmx_headers_leave_the_live_model_untouched() {
     let mut editor = Editor::empty();
     editor

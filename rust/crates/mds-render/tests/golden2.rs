@@ -113,6 +113,26 @@ fn render_with_display(
     shadow_map: ShadowMapSize,
     shadow_map_display: Option<[f32; 4]>,
 ) -> (Vec<u8>, View) {
+    render_sized(
+        gpu,
+        pmm,
+        frame,
+        shadow_map,
+        shadow_map_display,
+        [W as u32, H as u32],
+        0.0,
+    )
+}
+
+fn render_sized(
+    gpu: &Gpu,
+    pmm: &Pmm,
+    frame: u32,
+    shadow_map: ShadowMapSize,
+    shadow_map_display: Option<[f32; 4]>,
+    [width, height]: [u32; 2],
+    camera_shift: f32,
+) -> (Vec<u8>, View) {
     let meshes: Vec<Mesh> = pmm
         .models
         .iter()
@@ -160,14 +180,14 @@ fn render_with_display(
         .zip(&posed)
         .map(|(m, p)| (m, Some(p)))
         .collect();
-    let view = scene::camera_at(pmm, frame)
-        .unwrap()
-        .view(W as u32, H as u32);
+    let mut camera = scene::camera_at(pmm, frame).unwrap();
+    camera.target[0] += camera_shift;
+    let view = camera.view(width, height);
     let px = render_frame_with(
         gpu,
         &Frame {
-            width: W as u32,
-            height: H as u32,
+            width,
+            height,
             view,
             light: scene::light_at(pmm, frame).unwrap(),
             background: [255; 4],
@@ -498,13 +518,11 @@ fn accessory_30() {
 }
 
 #[test]
-#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 130 画素（許容 20）、最大 47"]
 fn skin_0() {
     gate("skin", 0);
 }
 
 #[test]
-#[ignore = "半透明面と輪郭の差。llvmpipe で誤差 4 超が 211 画素（許容 20）、最大 47"]
 fn skin_30() {
     gate("skin", 30);
 }
@@ -543,4 +561,33 @@ fn the_cube_adds_to_the_background_only_while_enabled() {
     assert!(changed > 100, "{changed}");
     assert_eq!(draw(2), normal);
     assert_eq!(draw(0), normal);
+}
+
+#[test]
+fn outline_coverage_controls() {
+    let gpu = gpu_or_skip().expect("explicit outline probe needs GPU");
+    let original = pmm("skin");
+    let output = std::env::var_os("MDS_OUTLINE_CONTROL_DIR").map(PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (label, frame, size, camera_shift) in [
+        ("cropped", 0, [384, 288], 0.0),
+        ("moved", 0, [640, 360], 1.25),
+        ("moved-large", 30, [768, 432], 1.25),
+    ] {
+        let (image, _) = render_sized(
+            &gpu,
+            &original,
+            frame,
+            ShadowMapSize::default(),
+            None,
+            size,
+            camera_shift,
+        );
+        assert_eq!(image.len(), (size[0] * size[1] * 4) as usize);
+        if let Some(dir) = &output {
+            std::fs::write(dir.join(format!("{label}.rgba")), &image).unwrap();
+        }
+    }
 }

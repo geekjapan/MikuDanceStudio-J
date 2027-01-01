@@ -17,15 +17,17 @@ struct Key {
     format: TextureFormat,
     d3d_format: u32,
     exact: Option<(u32, u32)>,
+    samples: u32,
 }
 
 impl Key {
-    fn new(slot: Slot, source: &Surface, exact: Option<(u32, u32)>) -> Self {
+    fn new(slot: Slot, source: &Surface, exact: Option<(u32, u32)>, samples: u32) -> Self {
         Self {
             slot,
             format: source.format,
             d3d_format: source.d3d_format,
             exact,
+            samples,
         }
     }
 }
@@ -56,7 +58,11 @@ impl SnapshotCache {
         size: (u32, u32),
         persistent: Option<&Surface>,
     ) -> Result<(Texture, bool), String> {
-        let fits = |t: &Texture| (t.width(), t.height()) == size && t.format() == key.format;
+        let fits = |t: &Texture| {
+            (t.width(), t.height()) == size
+                && t.format() == key.format
+                && t.sample_count() == key.samples
+        };
         if let Some(cached) = self.entries.get_mut(&key) {
             if fits(&cached.texture) {
                 cached.active = true;
@@ -78,11 +84,12 @@ impl SnapshotCache {
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: key.samples,
             dimension: wgpu::TextureDimension::D2,
             format: key.format,
             usage: match key.slot {
-                Slot::Color(_) => COLOR_USAGE,
+                Slot::Color(_) if key.samples == 1 => COLOR_USAGE,
+                Slot::Color(_) => wgpu::TextureUsages::RENDER_ATTACHMENT,
                 Slot::Depth => wgpu::TextureUsages::RENDER_ATTACHMENT,
             },
             view_formats: &[],
@@ -120,8 +127,14 @@ impl Device {
     }
 
     fn copy_color(&mut self, src: usize, dst: usize) {
+        let multisampled = self.surfaces[src].texture.sample_count() > 1;
+        self.surfaces[dst].resolved_snapshot = multisampled;
         let (src, dst) = (&self.surfaces[src], &self.surfaces[dst]);
         if src.texture == dst.texture && src.layer == dst.layer {
+            return;
+        }
+        if multisampled {
+            crate::resource::resolve(&mut self.encoder, &src.texture, &dst.texture);
             return;
         }
         let mut from = src.texture.as_image_copy();
@@ -157,6 +170,7 @@ impl Device {
             draw(SceneTarget {
                 base: &target,
                 external: Some(self),
+                shared_geometry: false,
             });
         });
         if let Ok(Some(s)) = &saved {
@@ -194,23 +208,53 @@ impl Device {
             .filter(|_| mask & 1 != 0)
             .and_then(|i| self.surfaces[i].staged_depth)
             .unwrap_or(1.0);
+        let viewport = (self.vp.width, self.vp.height);
+        let main = &self.surfaces[MAIN];
+        let samples = if staged.is_some()
+            && (self.vp.x, self.vp.y) == (0, 0)
+            && viewport == (main.width, main.height)
+            && self.rt[0] != Some(MAIN)
+            && self.rt.iter().flatten().all(|&index| {
+                let surface = &self.surfaces[index];
+                let flags = gpu.format_features(surface.texture.format()).flags;
+                (surface.width, surface.height) == viewport
+                    && surface.layer == 0
+                    && surface.texture.depth_or_array_layers() == 1
+                    && surface.texture.sample_count() == 1
+                    && flags.sample_count_supported(4)
+                    && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+            })
+            && self.ds.is_none_or(|index| {
+                gpu.format_features(self.surfaces[index].texture.format())
+                    .flags
+                    .sample_count_supported(4)
+            }) {
+            4
+        } else {
+            1
+        };
         let persistent = special
+            && samples == 1
             && self.surfaces[MAIN].texture.sample_count() == 1
             && self.surfaces[MAIN].staged_color.is_some()
             && self.surfaces[MAIN_DEPTH_SURFACE].staged_depth.is_some();
-        let viewport = (self.vp.width, self.vp.height);
         let exact = (!special).then_some(viewport);
         cache
             .entries
             .retain(|k, _| k.exact.is_some() == exact.is_some());
-        let key = Key::new(Slot::Color(0), &self.surfaces[first], exact);
+        let key = Key::new(Slot::Color(0), &self.surfaces[first], exact, samples);
         // wgpu では同じパスの全添付先の寸法をそろえる。大きい面では左上だけを使う。
-        let main = &self.surfaces[MAIN];
         let size = cache
             .entries
             .get(&key)
             .map(|c| &c.texture)
-            .filter(|t| t.width() >= viewport.0 && t.height() >= viewport.1)
+            .filter(|t| {
+                if samples > 1 {
+                    (t.width(), t.height()) == viewport
+                } else {
+                    t.width() >= viewport.0 && t.height() >= viewport.1
+                }
+            })
             .or_else(|| {
                 (persistent
                     && main.d3d_format == key.d3d_format
@@ -223,7 +267,7 @@ impl Device {
         let mut colors = [None; 4];
         for (slot, index) in self.rt.into_iter().enumerate() {
             let Some(index) = index else { continue };
-            let key = Key::new(Slot::Color(slot), &self.surfaces[index], exact);
+            let key = Key::new(Slot::Color(slot), &self.surfaces[index], exact, samples);
             let main = (persistent && slot == 0).then_some(&self.surfaces[MAIN]);
             let (texture, borrowed) = cache.acquire(gpu, key, size, main)?;
             saved.borrowed |= borrowed;
@@ -238,7 +282,7 @@ impl Device {
             ));
         }
         let ds = if let Some(index) = self.ds {
-            let key = Key::new(Slot::Depth, &self.surfaces[index], exact);
+            let key = Key::new(Slot::Depth, &self.surfaces[index], exact, samples);
             let main = persistent.then_some(&self.surfaces[MAIN_DEPTH_SURFACE]);
             let (texture, borrowed) = cache.acquire(gpu, key, size, main)?;
             saved.borrowed |= borrowed;

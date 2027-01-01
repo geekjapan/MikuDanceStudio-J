@@ -9,6 +9,7 @@ struct Scene {
     // Direction the light travels, world space; w is the toon: 0 none, 1 the toon texture looked
     // up by the angle to the light, 2 the self-shadow blend toward the toon's shadow color.
     light_dir: vec4<f32>,
+    // w selects effect lighting for accessories independently of the depth map.
     light_color: vec4<f32>,
     // Render target width and height in pixels, then a clip-space shift (x right, y up).
     screen: vec4<f32>,
@@ -35,7 +36,7 @@ struct Material {
     // x 1 when the texture slot has an image, y sphere mode (0 none, 1 multiply, 2 add), z 1 when
     // the material receives the self-shadow; w selects wireframe for models and shadow ambient for accessories.
     params: vec4<f32>,
-    // Accessories only.
+    // Accessory emissive color. For models, w selects the built-in shared toon01.
     emissive: vec4<f32>,
 }
 
@@ -47,6 +48,7 @@ struct Material {
 @group(1) @binding(3) var toon: texture_2d<f32>;
 @group(1) @binding(4) var samp: sampler;
 @group(1) @binding(5) var clamped: sampler;
+@group(1) @binding(6) var toon01: texture_2d<f32>;
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -156,15 +158,21 @@ fn lit_fraction(c: vec4<f32>) -> f32 {
     }
     let t = uv * scene.self_shadow.w - 0.5;
     let i = vec2<i32>(floor(t));
-    // 境界で遠い側の深度が混ざると明暗が反転する。旧画像に合わせて
-    // 補間係数と積を 1/256 に丸め、4 項の和と縦横の重みを保つ。
-    let f = floor(fract(t) * 256.0 + 0.5) / 256.0;
-    let xy = floor(f.x * f.y * 256.0 + 0.5) / 256.0;
-    let weights = vec4<f32>(1.0 - f.x - f.y + xy, f.x - xy, f.y - xy, xy);
-    let depth = dot(weights, vec4<f32>(
+    let taps = vec4<f32>(
         map_depth(i), map_depth(i + vec2<i32>(1, 0)),
         map_depth(i + vec2<i32>(0, 1)), map_depth(i + vec2<i32>(1, 1)),
-    ));
+    );
+    let frac = fract(t);
+    var depth = mix(mix(taps.x, taps.y, frac.x), mix(taps.z, taps.w, frac.x), frac.y);
+    let clear = select(vec4<f32>(0.0), vec4<f32>(1.0), taps == vec4<f32>(1.0));
+    let clear_weight = mix(mix(clear.x, clear.y, frac.x), mix(clear.z, clear.w, frac.x), frac.y);
+    // Mode 2 rounds the filter weights for a substep contribution from unwritten depth.
+    if scene.self_shadow.z == 1.0 && clear_weight > 0.0 && clear_weight < 1.0 / 256.0 {
+        let f = floor(frac * 256.0 + 0.5) / 256.0;
+        let xy = floor(f.x * f.y * 256.0 + 0.5) / 256.0;
+        let weights = vec4<f32>(1.0 - f.x - f.y + xy, f.x - xy, f.y - xy, xy);
+        depth = dot(weights, taps);
+    }
     var k = scene.self_shadow.y;
     if scene.self_shadow.z == 1.0 {
         k = k * uv.y;
@@ -183,15 +191,32 @@ fn center_light(c: vec4<f32>) -> vec4<f32> {
     return c - dpdx(c) * o.x - dpdy(c) * o.y;
 }
 
+// Perspective interpolation is the quotient of two screen-linear planes.
+// Move the numerator and reciprocal clip W to the pixel center before division.
+fn perspective_center(v: vec4<f32>, reciprocal: f32, center_w: f32) -> vec4<f32> {
+    let offset = scene.ground_shadow_plane.yz;
+    let numerator = v * reciprocal;
+    let center = numerator - dpdx(numerator) * offset.x - dpdy(numerator) * offset.y;
+    let valid = any(offset != vec2<f32>(0.0)) && center_w > 0.0;
+    return select(v, center / select(1.0, center_w, valid), valid);
+}
+
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
-    let lit = lit_fraction(center_light(i.shadow));
+    let offset = scene.ground_shadow_plane.yz;
+    let reciprocal = i.clip.w;
+    let center_w = reciprocal - dpdx(reciprocal) * offset.x - dpdy(reciprocal) * offset.y;
+    let normal = select(i.normal, perspective_center(vec4<f32>(i.normal, 0.0), reciprocal, center_w).xyz, scene.eye.w != 0.0);
+    let world = select(i.world, perspective_center(vec4<f32>(i.world, 0.0), reciprocal, center_w).xyz, scene.eye.w != 0.0);
+    let uv = select(center_uv(i.uv), perspective_center(vec4<f32>(i.uv, 0.0, 0.0), reciprocal, center_w).xy, scene.eye.w != 0.0);
+    let shadow = select(center_light(i.shadow), perspective_center(i.shadow, reciprocal, center_w), scene.eye.w != 0.0);
+    let highlight = select(center_value(i.specular), perspective_center(vec4<f32>(i.specular, 0.0), reciprocal, center_w).xyz, scene.eye.w != 0.0);
+    let lit = lit_fraction(shadow);
     // Without self-shadow (toon 1) the normal is used as interpolated, not renormalized.
-    var n = i.normal;
+    var n = normal;
     if scene.light_dir.w != 1.0 {
         n = normalize(n);
     }
-    let uv = center_uv(i.uv);
     let to_light = -normalize(scene.light_dir.xyz);
     let lc = scene.light_color.rgb;
     var color = clamp(mat.ambient.rgb + mat.diffuse.rgb * lc, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -218,9 +243,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     // Self-shadow off draws the fixed-function highlight, lit per vertex; self-shadow on lights it
     // per pixel.
     if scene.light_dir.w == 1.0 {
-        specular = center_value(i.specular);
+        specular = highlight;
     } else if power > 0.0 {
-        let to_eye = normalize(scene.eye.xyz - i.world);
+        let to_eye = normalize(scene.eye.xyz - world);
         let h = normalize(to_light + to_eye);
         specular = mat.specular.rgb * lc * pow(max(dot(n, h), 0.0), power);
     }
@@ -232,11 +257,16 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let ndl = dot(n, to_light);
     if scene.light_dir.w == 2.0 {
         let shade = textureSampleLevel(toon, clamped, vec2<f32>(0.5, 1.0), 0.0).rgb;
-        let toon_lit = clamp(3.0 * dot(i.normal, to_light), 0.0, 1.0);
+        let toon_lit = clamp(3.0 * dot(normal, to_light), 0.0, 1.0);
         color = mix(color * shade, color + specular, min(toon_lit, lit));
     } else {
         if scene.light_dir.w == 1.0 {
-            color = color * textureSampleLevel(toon, clamped, vec2<f32>(0.5, 0.5 - 0.5 * ndl), 0.0).rgb;
+            let lookup = vec2<f32>(0.5, 0.5 - 0.5 * ndl);
+            if mat.emissive.w != 0.0 {
+                color *= textureSampleLevel(toon01, clamped, lookup, 0.0).rgb;
+            } else {
+                color *= textureSampleLevel(toon, clamped, lookup, 0.0).rgb;
+            }
         }
         color = color + specular;
     }
@@ -276,7 +306,7 @@ fn fs_accessory(i: VsOut) -> @location(0) vec4<f32> {
     let lc = scene.light_color.rgb;
     let ndl = max(dot(n, to_light), 0.0);
     var color = mat.emissive.rgb + mat.ambient.rgb * 0.52 * lc + mat.diffuse.rgb * 16.0 * lc * ndl;
-    if mat.params.z == 1.0 && scene.self_shadow.x == 1.0 {
+    if mat.params.z == 1.0 && scene.light_color.w == 1.0 {
         color = mat.emissive.rgb * mat.params.w + (mat.ambient.rgb + mat.diffuse.rgb * ndl * lit)
             * 0.52 * lc;
     }

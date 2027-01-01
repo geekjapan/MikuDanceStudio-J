@@ -138,6 +138,7 @@ pub struct Scene {
     /// RenderSnapshot.effect_file_used は全体の描画経路に従う。
     pub effect_shading: bool,
     pub additive_blend: bool,
+    pub mipmap: bool,
     /// The direction the light travels.
     pub light_direction: [f32; 3],
     pub light_diffuse: [f32; 3],
@@ -192,6 +193,7 @@ impl Scene {
             ground_shadow: None,
             effect_shading: true,
             additive_blend: false,
+            mipmap: true,
             light_direction,
             light_diffuse: [154.0 / 255.0; 3],
             light_ambient: [154.0 / 255.0; 3],

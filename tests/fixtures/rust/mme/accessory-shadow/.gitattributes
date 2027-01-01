@@ -1,0 +1,3 @@
+*.emm -text -diff
+*.fx -text -diff
+*.x -text -diff

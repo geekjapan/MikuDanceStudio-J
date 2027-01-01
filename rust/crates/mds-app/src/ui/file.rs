@@ -790,14 +790,23 @@ fn render_picture(ctx: &mut Ctx) -> Result<(), String> {
 /// `render_height`) with the frame dump's 8x pattern. The C++ opens a recording window
 /// at that size and writes the back buffer through D3DX.
 pub fn render_picture_path(ctx: &mut Ctx, path: &Path) -> Result<(), String> {
-    let size = ctx.editor.output_size();
-    let gpu = mds_render::Gpu::new()?.ok_or("no wgpu adapter")?;
-    let px = ctx
-        .editor
-        .with_stage(size, &mds_render::SAMPLES_8X, |f, st| {
+    let editor = &ctx.editor;
+    let size = editor.output_size();
+    let px = if editor.mme.active() {
+        let output = editor.mme.for_output()?;
+        let view = editor.view(editor.shown_frame(), size, 0.0)?;
+        let drawn = editor.with_stage(size, &mds_render::SAMPLES_8X, |_, stage| {
+            output.render_in_viewport(&editor.doc, &editor.physics, &view, *stage, false, None)
+        });
+        editor.mme.take_output_notices(&output);
+        drawn??
+    } else {
+        let gpu = mds_render::Gpu::new()?.ok_or("no wgpu adapter")?;
+        editor.with_stage(size, &mds_render::SAMPLES_8X, |frame, stage| {
             let png = mds_render::still::format_from_path(path) == Some("png");
-            mds_render::render_frame_with(&gpu, &crate::scene::output_frame(f, png), st)
-        })??;
+            mds_render::render_frame_with(&gpu, &crate::scene::output_frame(frame, png), stage)
+        })??
+    };
     write(
         path,
         &mds_render::still::encode(path, size[0], size[1], &px)?,

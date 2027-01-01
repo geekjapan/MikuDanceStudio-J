@@ -256,7 +256,7 @@ class Reader:
         require(self.at == len(self.raw), 'capture trailing data')
 
 
-def capture_call(directory, c, retained=True):
+def capture_call(directory, c, retained=True, *, accumulation=False):
     r = Reader((directory/'call.bin').read_bytes())
     require(r.take(8) == b'MDSSMP01', 'capture schema')
     name = r.take(r.words(1)[0]).decode('ascii')
@@ -295,9 +295,25 @@ def capture_call(directory, c, retained=True):
     names = {'call.bin','finish.bin'} | {f'sample-{i}.bin' for i in range(count)}
     if retained:
         names |= {f'sample-{i}.rgba' for i in range(count)}
+    result = {'test':name,'ordinal':ordinal,'width':width,'height':height,'row':row,'padded':padded,
+              'pixel':pixel,'offsets':offsets,'lut':lut,'samples':samples,'points':points}
+    if accumulation:
+        require(retained, 'accumulation requires mapped samples')
+        stages = (directory/'accumulation.bin').read_bytes()
+        require(len(stages) == count and set(stages) <= {0, 1}, 'accumulation sample order/sources')
+        names.add('accumulation.bin')
+        inputs = []
+        for i, stage in enumerate(stages):
+            if stage == 1:
+                path = directory/f'accumulation-{i}.rgba'
+                require(path.is_file() and path.stat().st_size == row*height, 'accumulation sample size')
+                names.add(path.name)
+                inputs.append({'source':'composited', 'sha256':digest(path.read_bytes())})
+            else:
+                inputs.append({'source':'mapped', 'sha256':samples[i]['sha256']})
+        result['accumulation'] = inputs
     require({p.name for p in directory.iterdir()} == names, 'unexpected/missing capture files')
-    return {'test':name,'ordinal':ordinal,'width':width,'height':height,'row':row,'padded':padded,
-            'pixel':pixel,'offsets':offsets,'lut':lut,'samples':samples,'points':points}
+    return result
 
 
 def validate_capture_records(records, c):
@@ -502,6 +518,10 @@ def image_analysis(control,observed,gold_dir,c,logs,capture_dir,capture_rows,rep
         require(len(replay) == width*height*4 and replay == bytes(v for p in b for v in p), 'independent full-image replay mismatch')
         row = capture_rows[call_name]
         samples = [(capture_dir/call_name/f'sample-{i}.rgba').read_bytes() for i in range(8)]
+        if 'accumulation' in row and row['points']:
+            inputs = [(capture_dir/call_name/f'accumulation-{j}.rgba').read_bytes()
+                      if entry['source'] == 'composited' else samples[j]
+                      for j, entry in enumerate(row['accumulation'])]
         points = []
         for p in row['points']:
             x,y = p['x'],p['y']
@@ -510,6 +530,8 @@ def image_analysis(control,observed,gold_dir,c,logs,capture_dir,capture_rows,rep
             minimum = [min(color[k] for color in colors) for k in range(4)]
             maximum = [max(color[k] for color in colors) for k in range(4)]
             excluded = [k for k in range(4) if gold[i][k] < minimum[k] or gold[i][k] > maximum[k]]
+            if 'accumulation' in row:
+                p = p | {'accumulation_samples': [list(raw[4*i:4*i+4]) for raw in inputs]}
             points.append(p | {'masked':mask[i],'samples':colors,'golden':gold[i],'control':a[i],'observer':b[i],
                               'replay':list(replay[4*i:4*i+4]),'min':minimum,'max':maximum,'excluded_channels':excluded,
                               'classification':'excluded_by_channel_bound' if excluded else 'not_excluded'})

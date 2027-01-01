@@ -2,6 +2,7 @@
 //! on a device the caller owns.
 
 mod capture;
+mod outline_resolve;
 use crate::mesh::{
     EdgeView, FLAG_DOUBLE_SIDED, FLAG_EDGE, FLAG_GROUND_SHADOW, FLAG_SHADOW_CAST,
     FLAG_SHADOW_RECEIVE,
@@ -159,6 +160,7 @@ pub struct Renderer {
     shadow_map_size: crate::ShadowMapSize,
     white: wgpu::TextureView,
     toon: wgpu::TextureView,
+    toon01: wgpu::TextureView,
     /// Bilinear; the texture slot repeats (Direct3D's default wrap address mode) and blends its
     /// mip levels, the sphere and toon slots clamp and read level 0. The mip blend is chosen by
     /// golden2 `accessory-30.png`, whose cube shows one face edge on: 37 pixels beyond the
@@ -171,7 +173,7 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     /// The segments of the ground grid and the axes ([`grid_vertices`]).
     grid: wgpu::Buffer,
-    pipelines: HashMap<u32, Pipelines>,
+    pipelines: HashMap<(u32, wgpu::TextureFormat), Pipelines>,
     pipelines_created: usize,
     models: HashMap<Key, Prepared>,
     /// The last background picture: the image it was made from, its uniform and bind group.
@@ -237,6 +239,7 @@ impl Renderer {
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     wgpu::ShaderStages::FRAGMENT,
                 ),
+                texture_entry(6),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -269,6 +272,13 @@ impl Renderer {
         let renderer = Renderer {
             white: texture(device, queue, &[Image::new(1, 1, vec![255; 4])]),
             toon: texture(device, queue, &[Image::new(1, 32, toon_ramp())]),
+            toon01: texture(
+                device,
+                queue,
+                &[Image::decode(include_bytes!(
+                    "../../../../res/assets/toon01.png"
+                ))?],
+            ),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
@@ -366,7 +376,14 @@ impl Renderer {
         self.upload(frame, stage).map_err(|e| e.to_string())?;
         let intermediate = self.capture_target(target, stage.capture_mode);
         let output = intermediate.as_ref().unwrap_or(target);
-        let mut encoder = self.encode(output, frame, stage, (None, sample_count), draw, None);
+        let mut encoder = self.encode(
+            (output, None),
+            frame,
+            stage,
+            (None, sample_count, false),
+            draw,
+            None,
+        );
         if matches!(stage.capture_mode, 1 | 2) {
             self.capture(stage.capture_mode, output, &mut encoder);
             if intermediate.is_some() {
@@ -382,6 +399,33 @@ impl Renderer {
         finish(error_scope)
     }
 
+    /// Draws the standard layer with the existing color and depth attachments.
+    pub fn render_selected_loaded(
+        &mut self,
+        color: &wgpu::Texture,
+        depth: &wgpu::Texture,
+        frame: &Frame,
+        stage: &Stage,
+        draw: StandardDraw<'_>,
+    ) -> Result<(), String> {
+        check(frame)?;
+        self.upload(frame, stage)
+            .map_err(|error| error.to_string())?;
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let color_view = color.create_view(&Default::default());
+        let depth_view = depth.create_view(&Default::default());
+        let encoder = self.encode(
+            (&color_view, Some((&depth_view, color.format()))),
+            frame,
+            stage,
+            (None, color.sample_count(), false),
+            draw,
+            None,
+        );
+        self.queue.submit([encoder.finish()]);
+        finish(scope)
+    }
+
     /// Draws `frame` and returns `width * height * 4` RGBA8 bytes, top row first: one render per
     /// entry of `frame.samples` (no multisampling), averaged in linear light.
     pub fn render_frame(&mut self, frame: &Frame) -> Result<Vec<u8>, String> {
@@ -390,6 +434,20 @@ impl Renderer {
 
     /// [`render_frame`](Renderer::render_frame) with the passes of `stage`.
     pub fn render_frame_with(&mut self, frame: &Frame, stage: &Stage) -> Result<Vec<u8>, String> {
+        self.render_samples(frame, stage, true)
+    }
+
+    /// Resolve a grid layer in render target values, including coverage alpha.
+    pub fn render_grid_layer(&mut self, frame: &Frame, stage: &Stage) -> Result<Vec<u8>, String> {
+        self.render_samples(frame, stage, false)
+    }
+
+    fn render_samples(
+        &mut self,
+        frame: &Frame,
+        stage: &Stage,
+        linear: bool,
+    ) -> Result<Vec<u8>, String> {
         check(frame)?;
         if frame.samples.is_empty() {
             return Err("empty frame".into());
@@ -424,16 +482,29 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let target_view = target.create_view(&Default::default());
+        let outline = linear
+            .then(|| outline_resolve::OutlineResolve::new(frame, stage))
+            .flatten();
+        let mut body_samples = Vec::new();
+        let body_stage = Stage {
+            suppress_outlines: true,
+            ..*stage
+        };
+        let draw_stage = if outline.is_some() {
+            &body_stage
+        } else {
+            stage
+        };
 
         let to_linear = srgb_to_linear_table();
         let mut sum = vec![0f32; (width * height * 4) as usize];
         for sample in frame.samples {
             let shift = sample_shift(frame.pixel_offset, *sample);
             let mut encoder = self.encode(
-                &target_view,
+                (&target_view, None),
                 frame,
-                stage,
-                (Some(shift), 1),
+                draw_stage,
+                (Some(shift), 1, outline.is_some()),
                 StandardDraw::default(),
                 None,
             );
@@ -466,23 +537,49 @@ impl Renderer {
                 let mapped = slice
                     .get_mapped_range()
                     .map_err(|e| format!("read readback buffer: {e}"))?;
+                let mut body_sample = Vec::new();
                 for (y, row) in mapped
                     .chunks(padded_row as usize)
                     .take(height as usize)
                     .enumerate()
                 {
+                    if outline.is_some() {
+                        body_sample.extend(
+                            row[..row_bytes as usize]
+                                .chunks_exact(4)
+                                .map(|rgba| <[u8; 4]>::try_from(rgba).unwrap()),
+                        );
+                        continue;
+                    }
                     let out = &mut sum[y * row_bytes as usize..][..row_bytes as usize];
                     for (k, (s, &p)) in out.iter_mut().zip(row).enumerate() {
                         // Alpha is averaged as it is; the colors in linear light.
-                        *s += if k % 4 == 3 {
+                        *s += if !linear || k % 4 == 3 {
                             f32::from(p) / 255.0
                         } else {
                             to_linear[usize::from(p)]
                         };
                     }
                 }
+                if outline.is_some() {
+                    body_samples.push(body_sample);
+                }
             }
             read_buf.unmap();
+        }
+        if let Some(outline) = outline {
+            outline.composite(frame, &mut body_samples);
+            for sample in body_samples {
+                for (k, (total, value)) in
+                    sum.iter_mut().zip(sample.into_iter().flatten()).enumerate()
+                {
+                    *total += if k % 4 == 3 {
+                        f32::from(value) / 255.0
+                    } else {
+                        to_linear[usize::from(value)]
+                    };
+                }
+            }
         }
         let n = frame.samples.len() as f32;
         let pixels: Vec<u8> = sum
@@ -490,7 +587,11 @@ impl Renderer {
             .enumerate()
             .map(|(k, &s)| {
                 let v = s / n;
-                let v = if k % 4 == 3 { v } else { linear_to_srgb(v) };
+                let v = if !linear || k % 4 == 3 {
+                    v
+                } else {
+                    linear_to_srgb(v)
+                };
                 (v * 255.0).round().clamp(0.0, 255.0) as u8
             })
             .collect();
@@ -536,10 +637,10 @@ impl Renderer {
         let view = target.create_view(&Default::default());
         let mut draws = Vec::new();
         let encoder = self.encode(
-            &view,
+            (&view, None),
             frame,
             stage,
-            (None, 1),
+            (None, 1, false),
             StandardDraw::default(),
             Some(&mut draws),
         );
@@ -638,7 +739,14 @@ impl Renderer {
             self.queue.write_buffer(&p.vertices, 0, &bytes(&body));
             self.queue.write_buffer(&p.edge_vertices, 0, &edge_data);
             for (k, (m, (buf, _))) in skin.materials.iter().zip(&p.materials).enumerate() {
-                let t = &mesh.materials[k].textures;
+                let material = &mesh.materials[k];
+                let t = &material.textures;
+                let shared_toon01 = t.toon.is_none()
+                    && material
+                        .names
+                        .toon
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("toon01.bmp"));
                 let params = [
                     f32::from(u8::from(t.texture.is_some())),
                     t.sphere
@@ -657,7 +765,7 @@ impl Renderer {
                         m.specular_power,
                     ],
                     &params,
-                    &[0.0; 4],
+                    &[0.0, 0.0, 0.0, f32::from(shared_toon01)],
                 ]
                 .concat();
                 self.queue.write_buffer(buf, 0, &bytes(&u));
@@ -725,6 +833,7 @@ impl Renderer {
                 self.models.insert(*key, prepared);
             }
             let w = a.world;
+            let shadow_normal = a.state.shadow_enabled && accessory_effect_lighting(stage);
             let body: Vec<f32> = a
                 .mesh
                 .accessory
@@ -736,7 +845,13 @@ impl Renderer {
                         std::array::from_fn(|c| x * w[c] + y * w[4 + c] + z * w[8 + c] + w[12 + c]);
                     let [x, y, z] = v.normal;
                     let n = view::normalize(std::array::from_fn(|c| {
-                        x * w[c] + y * w[4 + c] + z * w[8 + c]
+                        let linear = x * w[c] + y * w[4 + c] + z * w[8 + c];
+                        // The legacy shadow shader reads a FLOAT3 normal as float4 (w = 1).
+                        if shadow_normal {
+                            linear + w[12 + c]
+                        } else {
+                            linear
+                        }
                     }));
                     [
                         p[0],
@@ -972,6 +1087,7 @@ impl Renderer {
                             bind_entry(3, wgpu::BindingResource::TextureView(toon)),
                             bind_entry(4, wgpu::BindingResource::Sampler(texture_sampler)),
                             bind_entry(5, wgpu::BindingResource::Sampler(&self.sampler)),
+                            bind_entry(6, wgpu::BindingResource::TextureView(&self.toon01)),
                         ],
                     })
                 });
@@ -1095,10 +1211,11 @@ impl Renderer {
 
     /// The pipelines for `samples` and the depth and multisample targets for `size`, built if the
     /// last call did not have them.
-    fn ensure(&mut self, size: (u32, u32), samples: u32) {
-        if !self.pipelines.contains_key(&samples) {
-            let pipelines = self.build_pipelines(samples);
-            self.pipelines.insert(samples, pipelines);
+    fn ensure(&mut self, size: (u32, u32), samples: u32, format: wgpu::TextureFormat) {
+        let key = (samples, format);
+        if !self.pipelines.contains_key(&key) {
+            let pipelines = self.build_pipelines(samples, format);
+            self.pipelines.insert(key, pipelines);
             self.pipelines_created += PIPELINES_PER_SET;
         }
         if self
@@ -1143,7 +1260,7 @@ impl Renderer {
         }
     }
 
-    fn build_pipelines(&self, samples: u32) -> Pipelines {
+    fn build_pipelines(&self, samples: u32, format: wgpu::TextureFormat) -> Pipelines {
         let body_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let edge_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4Bgra];
         let pipeline_in = |layout: &wgpu::PipelineLayout,
@@ -1184,7 +1301,7 @@ impl Renderer {
                         entry_point: Some(fs),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
-                            format: COLOR_FORMAT,
+                            format,
                             blend,
                             write_mask: wgpu::ColorWrites::ALL,
                         })],
@@ -1338,10 +1455,13 @@ impl Renderer {
     /// 指定しなければ、ハードウェアのサンプル配置とフレームのオフセットを使う。
     fn encode(
         &mut self,
-        target: &wgpu::TextureView,
+        (target, shared): (
+            &wgpu::TextureView,
+            Option<(&wgpu::TextureView, wgpu::TextureFormat)>,
+        ),
         frame: &Frame,
         stage: &Stage,
-        (sample_shift, samples): (Option<[f32; 2]>, u32),
+        (sample_shift, samples, outline_compat): (Option<[f32; 2]>, u32, bool),
         draw: StandardDraw<'_>,
         mut observer: Option<&mut Vec<Draw>>,
     ) -> wgpu::CommandEncoder {
@@ -1358,7 +1478,8 @@ impl Renderer {
             }
         };
         let (width, height) = (frame.width, frame.height);
-        self.ensure((width, height), samples);
+        let format = shared.map_or(COLOR_FORMAT, |(_, format)| format);
+        self.ensure((width, height), samples, format);
         if stage.shadow_map != self.shadow_map_size {
             (self.shadow_map, self.scene_group) = shadow_map(
                 &self.device,
@@ -1373,14 +1494,14 @@ impl Renderer {
         self.queue.write_buffer(
             &self.scene_buf,
             0,
-            &scene_data(frame, stage, shift, separate_samples),
+            &scene_data(frame, stage, shift, separate_samples, outline_compat),
         );
-        let pipelines = &self.pipelines[&samples];
+        let pipelines = &self.pipelines[&(samples, format)];
         let targets = self.targets.as_ref().expect("ensured above");
         let [r, g, b, a] = frame.background.map(|c| f64::from(c) / 255.0);
-        let (view, resolve_target, store) = match &targets.color {
-            Some(color) => (color, Some(target), wgpu::StoreOp::Discard),
-            None => (target, None, wgpu::StoreOp::Store),
+        let (view, resolve_target, store) = match (&targets.color, shared) {
+            (Some(color), None) => (color, Some(target), wgpu::StoreOp::Discard),
+            _ => (target, None, wgpu::StoreOp::Store),
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let projected = draw
@@ -1427,19 +1548,22 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                        load: shared
+                            .map_or(wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), |_| {
+                                wgpu::LoadOp::Load
+                            }),
                         store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &targets.depth,
+                    view: shared.map_or(&targets.depth, |(depth, _)| depth),
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
+                        load: shared.map_or(wgpu::LoadOp::Clear(1.0), |_| wgpu::LoadOp::Load),
+                        store: shared.map_or(wgpu::StoreOp::Discard, |_| wgpu::StoreOp::Store),
                     }),
                     stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0),
-                        store: wgpu::StoreOp::Discard,
+                        load: shared.map_or(wgpu::LoadOp::Clear(0), |_| wgpu::LoadOp::Load),
+                        store: shared.map_or(wgpu::StoreOp::Discard, |_| wgpu::StoreOp::Store),
                     }),
                 }),
                 timestamp_writes: None,
@@ -1706,16 +1830,20 @@ fn grid_vertices() -> Vec<f32> {
         .collect()
 }
 
+fn accessory_effect_lighting(stage: &Stage) -> bool {
+    stage.self_shadow.is_some_and(|shadow| shadow.mode > 0)
+}
+
 /// The self-shadow that draws a map: mode 1 or 2 with the shading on and a distance above 0
 /// ([`Stage::legacy`] has distance 0 and draws none).
 fn self_shadow_map(stage: &Stage) -> Option<crate::SelfShadow> {
-    stage.self_shadow.filter(|s| s.shades() && s.distance > 0.0)
+    stage.self_shadow.filter(|s| s.draws_map())
 }
 
 /// The depth difference factor of the self-shadow comparison (`SKII1` and `SKII2` of the golden2
 /// README) and whether mode 2 scales it by the map's v (`parthf`).
 fn shadow_factor(mode: u8) -> (f32, bool) {
-    if mode == 2 {
+    if mode > 1 {
         (8000.0, true)
     } else {
         (1500.0, false)
@@ -1737,13 +1865,24 @@ const SHADOW_LIGHT: f32 = 0.2118;
 const GROUND_SHADOW_HEIGHT: f32 = 0.1;
 const SHADOW_ALPHA: f32 = 0.5;
 
-fn scene_data(frame: &Frame, stage: &Stage, shift: [f32; 2], separate_samples: bool) -> Vec<u8> {
+fn scene_data(
+    frame: &Frame,
+    stage: &Stage,
+    shift: [f32; 2],
+    separate_samples: bool,
+    outline_compat: bool,
+) -> Vec<u8> {
     let view = &frame.view;
     let light = view::normalize(frame.light.direction);
     let mut scene = Vec::new();
     scene.extend(view.view_proj.iter().flatten());
     scene.extend(view.view.iter().flatten());
-    scene.extend([view.eye[0], view.eye[1], view.eye[2], 1.0]);
+    scene.extend([
+        view.eye[0],
+        view.eye[1],
+        view.eye[2],
+        f32::from(outline_compat),
+    ]);
     scene.extend([
         light[0],
         light[1],
@@ -1759,7 +1898,8 @@ fn scene_data(frame: &Frame, stage: &Stage, shift: [f32; 2], separate_samples: b
         frame.light.color[0],
         frame.light.color[1],
         frame.light.color[2],
-        1.0,
+        // Positive self-shadow modes select the effect lighting even without a usable depth map.
+        f32::from(accessory_effect_lighting(stage)),
     ]);
     // The shift in clip space: x right, y up.
     scene.extend([

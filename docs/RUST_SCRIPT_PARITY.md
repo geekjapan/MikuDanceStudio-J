@@ -1,5 +1,7 @@
 # `--mds-script` の操作と照合手順
 
+Wineで差があった19本の採用基準と再測定条件をまとめた。 [移植後の固定比較と回帰](RUST_RECOVERY_COMPARISONS.md#365のwine再測定と採用基準)
+
 旧 [script_parse.hpp](https://github.com/geekjapan/MikuDanceStudio-J/blob/71cb2391e22196c7fa140c9230370c2a2ccca512/src/tools/script_parse.hpp) の全 116 コマンドを、[Rust の構文定義](../rust/crates/mds-doc/src/script/parse.rs) と突き合わせた。固定語、引数の個数と型が一致する。下の表は旧 [script_mode.cpp](https://github.com/geekjapan/MikuDanceStudio-J/blob/71cb2391e22196c7fa140c9230370c2a2ccca512/src/tools/script_mode.cpp) の `Runner::Run` と、製品の `mds-app --mds-script <script> <out-dir>` の対応を示す。
 
 ## 読み方

@@ -127,6 +127,7 @@ def metadata(target):
         files[relative] = path.read_bytes()
     for name in ("LICENSE", "LICENSE-MIT", "FORK.md", "README.md", "crates.tsv",
                  "THIRD-PARTY.txt", "bullet-2.75/LICENSE.txt", "mds-crtmath/AOCL-LibM.txt",
+                 "sfu-sim/LICENSE.txt",
                  "rust/COPYRIGHT-library.html", "vkd3d/LICENSE", "vkd3d/COPYING",
                  "vkd3d/SOURCE.md", "mingw-runtime/dlls.tsv"):
         if not files.get("licenses/" + name):

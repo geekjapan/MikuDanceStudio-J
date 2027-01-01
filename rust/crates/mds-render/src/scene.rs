@@ -56,7 +56,7 @@ pub fn pose_of(model: &mds_pose::model::Model) -> Pose {
 /// Whether the self-shadow track is in mode 2 at `frame`. Superseded: draw with `Frame::toon` set
 /// and the self-shadow of [`stage_at`], which picks the toon as the golden images show it.
 pub fn self_shadow_mode_2_at(pmm: &Pmm, frame: u32) -> bool {
-    evaluate_self_shadow(&pmm.self_shadow, f64::from(frame)).is_some_and(|(mode, _)| mode == 2)
+    evaluate_self_shadow(&pmm.self_shadow, f64::from(frame)).is_some_and(|(mode, _)| mode > 1)
 }
 
 /// RGBA of the clear before BeginScene (frame_scene.cpp, blackBackgroundEnabled).

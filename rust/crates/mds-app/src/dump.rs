@@ -446,14 +446,19 @@ fn run_mme(
             movie_time(mode, initial_frame as i32, frame),
             stage,
             |stage| {
-                mme.render_in_viewport(
+                let pixels = mme.render_in_viewport(
                     doc,
                     physics,
                     &view,
                     stage,
                     !matches!(mode, Mode::Continuous),
                     viewport,
-                )
+                )?;
+                Ok::<_, String>(if matches!(mode, Mode::Continuous) {
+                    crate::mme::opaque_readback(pixels)
+                } else {
+                    pixels
+                })
             },
         )?
     };

@@ -429,7 +429,7 @@ CLI の終了コードは次のとおり。
 | カメラの親を外した後も、ずれの分だけ絵がずれて見える | `camera.set` の `parent:null` はずれを残さない |
 | 見つからない WAV のパスを忘れ、保存すると PMM からも消える | パスを残し、`missing_files` か `blocked` で知らせる |
 | 録画の最初の 1 枚は、`ANIMATEDTEXTURE` の絵が空で欠ける | 最初の 1 枚から絵を入れる |
-| 画像の保存は、エフェクトを描かない | `image.save` は描く。`effects:false` で GUI と同じ |
+| 画像の保存は現在のMME表示設定に従う。PNGは描画先のアルファを保存する | `image.save` も既定で現在のMME設定を使う。`effects:false` で標準描画に切り替えられる |
 | 数でない値のある VMD、後のフレームの外部親が、ないモデルかボーンを指す PMM、キーのつながりが壊れた PMM、IK が動かすボーンに親がないモデルも開く。後で壊れるか、止まるか、そのボーンが IK で動かない | `UNSUPPORTED_FILE` で断る |
 | 読めない背景と音声を選ぶと、前のものが消える | 前のものを残す |
 | 床、表示の切替、再生範囲などを変えても、未保存の印が付かない。再生範囲は PMM に入らないことがある | 変えたら未保存にし、PMM に入れる |
@@ -2298,15 +2298,15 @@ image.save(path:WritePath, frame?:Frame, size?:Size, camera?:ShotCamera=track, e
 ```
 
 - 形式は最後の拡張子で決まる。bmp、jpg、png、dds、dib、pfm、hdr。`jpeg` は使えない。`size` を省くと `render.size`。描画は 8 倍の標本、JPEG の品質は 95。
-- `frame` を省くと、今の姿勢と揺れをそのまま描く（未登録の変更も写る）。このとき `physics` と `from` は渡せない。`frame` を渡すと、`render` と同じ絵になる。画面は動かない。
+- `frame` を省くと、今の姿勢と揺れをそのまま描く（未登録の変更も写る）。このとき `physics` と `from` は渡せない。指定フレームの姿勢を評価して描く。画面は動かない。
 - `camera` の既定は `"track"`（カメラと照明のキー）。GUI のように編集中の視点で写すなら `"live"`。
-- エフェクトを描く。GUI の画像の保存は描かないので、同じ絵にするなら `effects:false`。`display.set` の画面だけの項目は写らない。PNG の背景は透明で、エフェクトか、`effect.assign` で隠したものがある場面では不透明。
+- `effects:true` では現在のMME設定に従って描き、GUIの画像保存もその設定を使う。`effects:false` は標準描画を使う。`display.set` の画面だけの項目は写らない。標準描画のPNGは背景を透明にし、MME描画のPNGは各パスが描画先に書いたアルファを保持する。通常の `render` と動画・連番には各経路の従来のアルファ処理を使う。
 - 見つからない素材があれば `FILE` で断る。`allow_missing:true` でそのまま描き、`missing_files` に返す。GPU がなければ `NO_GPU`。
 - 20 秒を超えそうなら仕事になり、`job`、`state`、`total` を足して返す。ファイルは仕事が終わってから現れる。
 
 | GUI の行 | 引数 |
 |---|---|
-| `menu:276` | path, camera="live", effects=false(frame と physics は省略。GUI と同じ絵) |
+| `menu:276` | `path`、`camera:"live"`、`effects:true`。現在の姿勢から保存するときは `frame` と `physics` を省略 |
 
 ### `video.record`
 

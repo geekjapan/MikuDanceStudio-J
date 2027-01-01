@@ -62,6 +62,18 @@ impl Document {
             .and_then(|&b| usize::try_from(b).ok())
             .filter(|&b| b < m.bone_pose.len())
             .ok_or(not("no such selector bone"))?;
+        let registration_models;
+        let models = if mode == 0
+            && matches!(parent, OutsideParent::Bone { .. })
+            && models
+                .iter()
+                .any(|model| model.iks.iter().any(|ik| ik.enabled != 0))
+        {
+            registration_models = mds_pose::outside_parent_registration_models(models);
+            &registration_models
+        } else {
+            models
+        };
         let (translation, rotation) = self.pose_under(i, b, parent, models)?;
         let frame = self.frame();
         let m = &mut self.pmm.models[i];

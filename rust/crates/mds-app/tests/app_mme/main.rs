@@ -55,6 +55,7 @@ const PIXEL_GATED: &[&str] = &[
     "main",
     "control",
     "anime",
+    "ray",
 ];
 
 pub fn fixtures() -> PathBuf {

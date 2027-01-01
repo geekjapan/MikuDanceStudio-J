@@ -1,0 +1,11 @@
+[Info]
+Version = 3
+
+[Object]
+Pmd0 = chain8.pmx
+Pmd1 = chain8.pmd
+Acs0 = shadow_floor.x
+
+[Effect]
+Default = none
+Pmd0 = signals.fx

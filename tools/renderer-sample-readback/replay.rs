@@ -39,8 +39,12 @@ fn main() {
     self_check();
     let args: Vec<_> = std::env::args().collect();
     if args.len() == 2 && args[1] == "--self-check" { println!("REPLAY_SELF_CHECK_OK"); return; }
-    assert_eq!(args.len(), 3, "usage: replay CALL_DIRECTORY OUTPUT_RGBA");
-    let dir = Path::new(&args[1]);
+    let (dir, output, with_accumulation) = match args.as_slice() {
+        [_, dir, output] => (dir, output, false),
+        [_, flag, dir, output] if flag == "--accumulation" => (dir, output, true),
+        _ => panic!("usage: replay [--accumulation] CALL_DIRECTORY OUTPUT_RGBA"),
+    };
+    let dir = Path::new(dir);
     let mut header = Reader::new(&dir.join("call.bin"));
     assert_eq!(header.take(8), b"MDSSMP01");
     let len = header.word() as usize;
@@ -61,6 +65,13 @@ fn main() {
     }
     let offsets: Vec<_> = (0..count).map(|_| [header.word(), header.word()]).collect();
     header.end();
+    let accumulation = if with_accumulation {
+        let stages = fs::read(dir.join("accumulation.bin")).expect("read accumulation order");
+        assert_eq!(stages.len(), count, "accumulation sample count");
+        stages
+    } else {
+        vec![0; count]
+    };
     let mut sum = vec![0.0f32; width * height * 4];
     for (index, offset) in offsets.iter().enumerate() {
         let mut meta = Reader::new(&dir.join(format!("sample-{index}.bin")));
@@ -69,9 +80,16 @@ fn main() {
         let shift = [meta.word(), meta.word()];
         for c in 0..2 { assert_eq!(shift[c], (pixel_offset[c] - f32::from_bits(offset[c])).to_bits()); }
         meta.end();
-        let raw = fs::read(dir.join(format!("sample-{index}.rgba"))).expect("read sample");
-        assert_eq!(raw.len(), sum.len());
-        for (i, value) in raw.into_iter().enumerate() {
+        let raw_path = dir.join(format!("sample-{index}.rgba"));
+        assert_eq!(raw_path.metadata().expect("mapped sample").len(), sum.len() as u64);
+        let input = match accumulation[index] {
+            0 => raw_path,
+            1 => dir.join(format!("accumulation-{index}.rgba")),
+            _ => panic!("invalid accumulation source"),
+        };
+        let rgba = fs::read(input).expect("read accumulation input");
+        assert_eq!(rgba.len(), sum.len(), "accumulation dimensions");
+        for (i, value) in rgba.into_iter().enumerate() {
             sum[i] += if i % 4 == 3 { f32::from(value) / 255.0 } else { lut[value as usize] };
         }
     }
@@ -86,7 +104,7 @@ fn main() {
     assert_eq!(finish.take(8), b"COMPLETE");
     finish.end();
     let rgba: Vec<_> = sum.iter().enumerate().map(|(i, s)| encode(s / count as f32, i % 4 == 3)).collect();
-    fs::OpenOptions::new().write(true).create_new(true).open(&args[2])
+    fs::OpenOptions::new().write(true).create_new(true).open(output)
         .and_then(|mut f| std::io::Write::write_all(&mut f, &rgba)).expect("exclusive replay output");
     println!("REPLAY_OK {name} {ordinal} {width} {height} {points}");
 }

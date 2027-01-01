@@ -598,7 +598,7 @@ fn test_alpha(module: &mut naga::Module, epi: usize, test: crate::state::AlphaTe
 
 /// Compiles `entry` of `fx` for `stage` and rewrites it as the module doc says.
 pub fn compile(vk: &Vkd3d, fx: &Effect, entry: &Entry, stage: Stage) -> Result<Shader, String> {
-    compile_for_effect(vk, fx, entry, stage, false, None, &mut None)
+    compile_for_effect(vk, fx, entry, stage, (false, false), None, &mut None)
 }
 
 // HLSL のコンパイル失敗はエフェクト読み込み時のダイアログになる。
@@ -608,13 +608,22 @@ pub(crate) fn compile_for_effect(
     fx: &Effect,
     entry: &Entry,
     stage: Stage,
-    buffer: bool,
+    (buffer, legacy_buffer_dot): (bool, bool),
     alpha: Option<crate::state::AlphaTest>,
     hlsl_error: &mut Option<String>,
 ) -> Result<Shader, String> {
     let name = format!("{}_{}", entry.profile, entry.function);
     // vkd3d writes D3D clip space, which wgpu shares; the default options flip Y like naga-cli.
-    let compiled = mds_shader::compile_with(vk, fx, entry, &name, &Options { flip_y: false });
+    let compiled = mds_shader::compile_with(
+        vk,
+        fx,
+        entry,
+        &name,
+        &Options {
+            flip_y: false,
+            legacy_buffer_dot,
+        },
+    );
     if compiled.status != mds_shader::Status::Ok {
         let error = compiled.error.unwrap_or_else(|| "no WGSL".into());
         if compiled.status == mds_shader::Status::Fail {

@@ -189,6 +189,7 @@ impl Effect {
             self.start_animes(gpu, input.scene.time);
         }
         let mut dev = Device::new(gpu, self, target.base);
+        dev.shared_geometry = target.shared_geometry;
         if let Some(parent) = target.external {
             dev.inherit(parent);
         }

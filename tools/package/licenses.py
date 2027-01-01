@@ -280,6 +280,7 @@ def write(out, rows, texts):
         "| `mingw-runtime/` | Windows package: the MinGW-w64 runtime DLLs beside the vkd3d-shader "
         "DLL (`mingw-copyright.sh`). |\n"
         "| `mds-crtmath/` | The AOCL-LibM notice of rust/crates/mds-crtmath. |\n"
+        "| `sfu-sim/` | The MIT notice of the published model used to derive the legacy sine coefficients. |\n"
         "| `rust/` | The Rust standard library of the pinned toolchain, linked into mds-app. |\n"
         f"| `crates.tsv`, `THIRD-PARTY.txt` | The {len(rows)} third-party crates and their "
         "license texts. |\n"

@@ -169,7 +169,7 @@ impl PassStates {
         Some(blend)
     }
 
-    pub fn read(states: &[StateAssignment], fixed: bool) -> PassStates {
+    pub fn read(states: &[StateAssignment]) -> PassStates {
         let mut s = PassStates {
             z_enable: true,
             z_write: true,
@@ -178,7 +178,7 @@ impl PassStates {
             blend: None,
             blend_explicit: false,
             dest_explicit: false,
-            separate_alpha: fixed,
+            separate_alpha: true,
             write_mask: [wgpu::ColorWrites::ALL; 4],
         };
         let mut blend_on = true;
@@ -188,14 +188,10 @@ impl PassStates {
             operation: wgpu::BlendOperation::Add,
         };
         // 旧ホストの初期状態では A は背景と描画色の最大値を残す。
-        let mut alpha = if fixed {
-            wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Max,
-            }
-        } else {
-            color
+        let mut alpha = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Max,
         };
         for st in states {
             let v = &st.value;
@@ -227,8 +223,7 @@ impl PassStates {
                 "srcblendalpha" => alpha.src_factor = blend_factor(v).unwrap_or(alpha.src_factor),
                 "destblendalpha" => alpha.dst_factor = blend_factor(v).unwrap_or(alpha.dst_factor),
                 // 純正 D3DX9_43 では BlendOpAlpha と BlendOp が RGB の演算を後勝ちで上書きする。
-                "blendopalpha" if fixed => color.operation = blend_op(v).unwrap_or(color.operation),
-                "blendopalpha" => alpha.operation = blend_op(v).unwrap_or(alpha.operation),
+                "blendopalpha" => color.operation = blend_op(v).unwrap_or(color.operation),
                 name if name.starts_with("colorwriteenable") => {
                     let slot = name["colorwriteenable".len()..]
                         .parse::<usize>()
@@ -361,4 +356,28 @@ pub fn sampler(
             .then_some(wgpu::SamplerBorderColor::TransparentBlack),
     };
     (texture, desc)
+}
+
+/// The host's initial samplers retain the mip footprint of a resolved scene.
+pub(crate) fn inherit_snapshot_sampler(
+    states: &[StateAssignment],
+    sampler: &mut wgpu::SamplerDescriptor<'_>,
+) {
+    let mip = states
+        .iter()
+        .rfind(|state| state.name.eq_ignore_ascii_case("MipFilter"))
+        .and_then(|state| filter(&state.value));
+    let anisotropy = states
+        .iter()
+        .rfind(|state| state.name.eq_ignore_ascii_case("MaxAnisotropy"))
+        .and_then(|state| number(&state.value))
+        .map_or(16, |value| value.clamp(1, 16) as u16);
+    if matches!(mip, Some(0 | 1)) || anisotropy == 1 {
+        return;
+    }
+    sampler.min_filter = wgpu::FilterMode::Linear;
+    sampler.mag_filter = wgpu::FilterMode::Linear;
+    sampler.mipmap_filter = wgpu::MipmapFilterMode::Linear;
+    sampler.lod_max_clamp = 32.0;
+    sampler.anisotropy_clamp = anisotropy;
 }

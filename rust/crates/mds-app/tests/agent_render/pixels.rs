@@ -892,6 +892,61 @@ fn a_png_is_clear_where_no_effect_draws() {
     }
 }
 
+#[test]
+fn image_save_preserves_effect_target_alpha_in_still_png() {
+    let dir = Scratch::new(&["chain8.pmx"]);
+    project(&dir.0, &DANCER);
+    effect(&dir, 1.0);
+    let shader = dir.at("post.fx");
+    let source = std::fs::read_to_string(&shader).unwrap();
+    let original = "tex2D(KeptSamp, i.Tex).rgb * Tint + tex2D(StampSamp, i.Tex).rgb * 0.25, 1.0";
+    assert!(source.contains(original));
+    std::fs::write(shader, source.replace(original, "0.25, 0.5, 0.75, 0.5")).unwrap();
+
+    let session = &mut dir.session("dancer.pmm");
+    for (name, mut op, active, disabled) in [
+        ("default", json!({}), true, false),
+        ("frame", json!({ "frame": 0, "effects": true }), true, false),
+        (
+            "without",
+            json!({ "frame": 0, "effects": false }),
+            false,
+            false,
+        ),
+        ("disabled", json!({}), false, true),
+    ] {
+        if disabled {
+            ok(
+                session,
+                Verb::Edit,
+                json!({
+                    "ops": [{ "op": "effect.set", "enabled": false }]
+                }),
+            );
+        }
+        let path = dir.at(&format!("{name}.png"));
+        op["op"] = json!("image.save");
+        op["path"] = json!(path);
+        op["size"] = json!([64, 36]);
+        op["allow_missing"] = json!(true);
+        let answer = ok(session, Verb::Export, json!({ "ops": [op] }));
+        let answer = session.finish(answer);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["results"][0]["effects"], active, "{answer}");
+        let pixels = decode(&std::fs::read(&path).unwrap()).rgba;
+        assert_eq!(pixels.len(), 64 * 36 * 4);
+        if active {
+            assert!(
+                pixels.chunks_exact(4).all(|px| px == [64, 128, 191, 128]),
+                "{name}: {:?}",
+                &pixels[..4]
+            );
+        } else {
+            assert!(pixels.chunks_exact(4).any(|px| px[3] == 0), "{name}");
+        }
+    }
+}
+
 /// A picture is drawn without the files that are not there, and says so.
 #[test]
 fn a_missing_texture_is_told() {

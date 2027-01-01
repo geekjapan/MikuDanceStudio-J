@@ -1,4 +1,5 @@
 """Blender 4.5・5.2 の変換コピーを実際に描き、4 点の寄与率を確認する。"""
+from math import pi
 from pathlib import Path
 import sys
 import tempfile
@@ -67,6 +68,68 @@ def check_render(folder):
         bpy.data.images.remove(image)
 
 
+def render_materials(folder, cull):
+    scene = setup()
+    scene.render.film_transparent = True
+    scene.camera.data.lens = 36
+    for x, backface, one_sided, textured in [
+        (-1.5, True, True, False),
+        (-0.5, True, False, False),
+        (0.5, False, True, False),
+        (1.5, False, True, True),
+    ]:
+        bpy.ops.mesh.primitive_plane_add(size=0.8, location=(x, 0, -3))
+        plane = bpy.context.object
+        if backface:
+            plane.rotation_euler.x = pi
+        material = bpy.data.materials.new("Plane")
+        material.use_nodes = True
+        material.use_backface_culling = cull and one_sided
+        plane.data.materials.append(material)
+        tree = material.node_tree
+        output = tree.get_output_node("CYCLES")
+        emission = tree.nodes.new("ShaderNodeEmission")
+        if textured:
+            image = bpy.data.images.new("Semi-transparent", 1, 1, alpha=True, float_buffer=True)
+            image.pixels[:] = (1, 1, 1, 0.5)
+            image.pack()
+            texture = tree.nodes.new("ShaderNodeTexImage")
+            texture.image = image
+            transparent = tree.nodes.new("ShaderNodeBsdfTransparent")
+            mix = tree.nodes.new("ShaderNodeMixShader")
+            tree.links.new(texture.outputs["Alpha"], mix.inputs[0])
+            tree.links.new(transparent.outputs[0], mix.inputs[1])
+            tree.links.new(emission.outputs[0], mix.inputs[2])
+            tree.links.new(mix.outputs[0], output.inputs["Surface"])
+        else:
+            tree.links.new(emission.outputs[0], output.inputs["Surface"])
+    transparent_limit = scene.cycles.transparent_max_bounces
+    interop_msaa.install(scene, size=(64, 36))
+    assert scene.cycles.transparent_max_bounces == transparent_limit
+    blend = str(folder / f"material-{cull}.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=blend)
+    bpy.ops.wm.open_mainfile(filepath=blend, use_scripts=False)
+    scene = bpy.context.scene
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.image_settings.color_depth = "32"
+    scene.render.filepath = str(folder / f"material-{cull}.exr")
+    bpy.ops.render.render(write_still=True)
+    image = bpy.data.images.load(scene.render.filepath)
+    return np.asarray(image.pixels[:]).reshape(36, 64, 4)
+
+
+def check_backfaces(folder):
+    original = render_materials(folder, cull=False)
+    culled = render_materials(folder, cull=True)
+    assert original[18, 14, 3] == 1
+    assert culled[18, 14, 3] == 0
+    assert original[18, 26, 3] == original[18, 38, 3] == 1
+    assert 0 < original[18, 50, 3] < 1
+    np.testing.assert_array_equal(culled[:, 20:], original[:, 20:])
+    np.testing.assert_array_equal(culled[:, :20], 0)
+
+
 def check_override(kind):
     scene = setup()
     camera = scene.camera
@@ -110,4 +173,5 @@ if __name__ == "__main__":
         check_override(kind)
     with tempfile.TemporaryDirectory() as tmp:
         check_render(Path(tmp))
+        check_backfaces(Path(tmp))
     print("4 点の寄与率と既存設定の検査に合格しました")

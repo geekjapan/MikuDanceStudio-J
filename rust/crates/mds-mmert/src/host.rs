@@ -32,7 +32,7 @@ use mds_formats::path::{modified, Access};
 use mds_formats::pmd::Pmd;
 use mds_formats::pmm::Pmm;
 use mds_formats::pmx::Pmx;
-use mds_math::Mat4;
+use mds_math::{d3dx9, Mat4};
 use mds_mme::sas::SEM_OFFSCREEN;
 use mds_pose::model::Model as Posed;
 use mds_render::{
@@ -208,6 +208,7 @@ struct Item {
 struct Standard {
     renderer: Renderer,
     scratch: Option<wgpu::Texture>,
+    blend_samples: Option<Target>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -217,6 +218,10 @@ enum StandardPass {
     Foreground { offscreen: bool },
     Offscreen,
     ShadowMap,
+    LateAccessories,
+    SharedBackground,
+    SharedBody,
+    SharedEdge,
 }
 
 /// 読み込み時のダイアログと、描画を継続できる診断を区別する。
@@ -960,7 +965,7 @@ impl Host {
             direction: [x, y, z],
         };
         // MmhComputeLightViewProjMatrix は影の描画と同じ行列を分解して VIEW と PROJECTION に渡す。
-        let probe = view.shadow_probe(
+        let probe = view.mme_shadow_probe(
             &light,
             stage.self_shadow.unwrap_or(mds_render::SelfShadow {
                 mode: 0,
@@ -968,18 +973,19 @@ impl Host {
             }),
         );
         scene.effect_shading = stage.self_shadow.is_some_and(|s| s.mode != 0);
+        scene.mipmap = !stage.disable_mipmaps;
         let lvp = if scene.effect_shading {
             probe.projection.as_flattened().try_into().unwrap()
         } else {
             self.last_light_view_projection
         };
-        scene.light_view = mul(
-            &frame_world,
-            probe.light_view.as_flattened().first_chunk().unwrap(),
-        );
-        scene.light_projection = Mat4(scene.light_view)
-            .inverse()
-            .map_or([0.0; 16], |(inv, _)| mul(&inv.0, &lvp));
+        scene.light_view = d3dx9::multiply(
+            &Mat4(frame_world),
+            &Mat4(*probe.light_view.as_flattened().first_chunk().unwrap()),
+        )
+        .0;
+        scene.light_projection = d3dx9::inverse(&Mat4(scene.light_view))
+            .map_or([0.0; 16], |inverse| d3dx9::multiply(&inverse, &Mat4(lvp)).0);
         scene.light_view_projection = Some(lvp);
         let samples = self.window_samples.unwrap_or(1);
         if self.target.as_ref().is_none_or(|t| {
@@ -1252,7 +1258,7 @@ impl Host {
             && drawn
                 .stage
                 .self_shadow
-                .is_some_and(|shadow| shadow.shades() && shadow.distance > 0.0)
+                .is_some_and(|shadow| shadow.draws_map())
         {
             if let Err(e) =
                 self.draw_standard(gpu, (&target).into(), &[], &drawn, StandardPass::ShadowMap)
@@ -1440,6 +1446,182 @@ impl Host {
         }
     }
 
+    fn ordered_accessory_effect(&self, plans: &[Plan], drawn: &Drawn, model_count: usize) -> bool {
+        let standard_model = plans.iter().any(|plan| {
+            plan.o < model_count
+                && drawn.visible(plan.o)
+                && self.objects[plan.o].model.as_ref().is_some_and(|model| {
+                    model
+                        .materials
+                        .iter()
+                        .zip(&plan.host)
+                        .any(|(m, pass)| m.count != 0 && pass.body && m.diffuse[3] > 0.0)
+                })
+        });
+        standard_model
+            && plans.iter().any(|plan| {
+                let Some(i) = plan.o.checked_sub(model_count) else {
+                    return false;
+                };
+                let (Some((state, _)), Some(model)) =
+                    (&drawn.accessories[i], &self.objects[plan.o].model)
+                else {
+                    return false;
+                };
+                if !state.visible || !drawn.order[plan.o].foreground || state.opacity <= 0.0 {
+                    return false;
+                }
+                plan.subsets
+                    .iter()
+                    .zip(&model.materials)
+                    .enumerate()
+                    .any(|(s, (binding, mat))| {
+                        let Subset::Effect(index) = *binding else {
+                            return false;
+                        };
+                        if mat.count == 0 || mat.diffuse[3] <= 0.0 {
+                            return false;
+                        }
+                        let effect = &self.effects[index].effect;
+                        select_technique(effect, plan.object_pass, s, mat, self.skip_validation)
+                            .and_then(|handle| {
+                                effect.sas.techniques.iter().find(|tech| tech.fx == handle)
+                            })
+                            .is_some_and(|tech| ordinary_geometry_technique(&effect.sas, tech))
+                    })
+            })
+    }
+
+    fn standard_body_intersects_view(&mut self, gpu: &Gpu, object: usize, drawn: &Drawn) -> bool {
+        self.skin(gpu, object, drawn);
+        let Kind::Model(shape) = &self.objects[object].kind else {
+            return false;
+        };
+        let (width, height) = drawn.resolution;
+        let view = drawn.f.camera.view(width, height);
+        // Reject only when all skinned vertices are outside the same plane.
+        // A pixel of XY margin covers the clip-space pixel-center adjustment.
+        let mut outside = 0b11_1111u8;
+        for vertex in shape.skin.main.chunks_exact(shape.skin.stride()) {
+            let [x, y, z, w] = view.clip([vertex[0], vertex[1], vertex[2]]);
+            let horizontal = w.abs() * 2.0 / width as f32;
+            let vertical = w.abs() * 2.0 / height as f32;
+            let planes = [
+                x < -w - horizontal,
+                x > w + horizontal,
+                y < -w - vertical,
+                y > w + vertical,
+                z < 0.0,
+                z > w,
+            ];
+            let mask = planes
+                .into_iter()
+                .enumerate()
+                .fold(0, |mask, (plane, outside)| {
+                    mask | (u8::from(outside) << plane)
+                });
+            outside &= mask;
+            if outside == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ordered_model_effects(
+        &mut self,
+        gpu: &Gpu,
+        plans: &[Plan],
+        drawn: &Drawn,
+        model_count: usize,
+    ) -> bool {
+        if drawn.stage.hide_models || drawn.stage.transparent_models {
+            return false;
+        }
+        let mut standards = Vec::new();
+        let mut effects = Vec::new();
+        for plan in plans.iter().filter(|plan| drawn.order[plan.o].foreground) {
+            let is_model = plan.o < model_count;
+            if !is_model
+                && drawn.accessories[plan.o - model_count]
+                    .as_ref()
+                    .is_none_or(|(state, _)| !state.visible || state.opacity <= 0.0)
+            {
+                continue;
+            }
+            let standard_visible = is_model
+                && plan.host.iter().any(|pass| pass.body)
+                && self.standard_body_intersects_view(gpu, plan.o, drawn);
+            let Some(model) = self.objects[plan.o].model.as_ref() else {
+                continue;
+            };
+            for (subset, ((material, binding), standard)) in model
+                .materials
+                .iter()
+                .zip(&plan.subsets)
+                .zip(&plan.host)
+                .enumerate()
+            {
+                if material.count == 0 || material.diffuse[3] <= 0.0 {
+                    continue;
+                }
+                if !is_model {
+                    // Visible accessory routes keep their existing order and eligibility.
+                    if standard.body || matches!(binding, Subset::Effect(_)) {
+                        return false;
+                    }
+                    continue;
+                }
+                if standard.body && standard_visible {
+                    standards.push(plan.o);
+                }
+                let Subset::Effect(e) = *binding else {
+                    continue;
+                };
+                let effect = &self.effects[e].effect;
+                let passes = [
+                    (plan.object_pass, true),
+                    (PASS_EDGE, drawn.outlines(plan.o)),
+                    (PASS_GROUND, drawn.projected()),
+                ];
+                for (mode, enabled) in passes {
+                    if !enabled {
+                        continue;
+                    }
+                    let Some(handle) =
+                        select_technique(effect, mode, subset, material, self.skip_validation)
+                    else {
+                        continue;
+                    };
+                    let Some((index, technique)) = effect
+                        .sas
+                        .techniques
+                        .iter()
+                        .enumerate()
+                        .find(|(_, tech)| tech.fx == handle)
+                    else {
+                        return false;
+                    };
+                    if !ordinary_geometry_technique(&effect.sas, technique)
+                        || !effect.programs[index].iter().all(|program| {
+                            program
+                                .as_ref()
+                                .is_ok_and(crate::exec::Program::coverage_independent_color)
+                        })
+                    {
+                        return false;
+                    }
+                    if mode == plan.object_pass {
+                        effects.push(plan.o);
+                    }
+                }
+            }
+        }
+        effects
+            .iter()
+            .any(|owner| standards.iter().any(|standard| standard != owner))
+    }
+
     fn draw_plans(
         &mut self,
         gpu: &Gpu,
@@ -1458,6 +1640,83 @@ impl Host {
             && plans
                 .iter()
                 .any(|p| p.subsets.iter().any(|s| *s != Subset::Hide));
+        let pmm = drawn.f.pmm;
+        let model_count = pmm.models.len();
+        let main = turn.is_none()
+            && target.external.is_none()
+            && target.base.depth.format() == mds_render::DEPTH_FORMAT
+            && target.base.color.format() == crate::exec::MAIN_COLOR;
+        // Match the standard accessory draw: an absent or fully transparent subset does
+        // not enter the color/depth pass and must not change the scene sample layout.
+        let mut visible_standard = vec![false; drawn.accessories.len()];
+        if main {
+            for plan in plans {
+                let Some(i) = plan.o.checked_sub(model_count) else {
+                    continue;
+                };
+                let (Some((state, _)), Some(model)) =
+                    (&drawn.accessories[i], &self.objects[plan.o].model)
+                else {
+                    continue;
+                };
+                visible_standard[i] = state.visible
+                    && model
+                        .materials
+                        .iter()
+                        .zip(&plan.host)
+                        .any(|(material, pass)| {
+                            pass.body
+                                && material.count > 0
+                                && material.diffuse[3] * state.opacity > 0.0
+                        });
+            }
+        }
+        let ordered_accessories = main
+            && plans.iter().any(Plan::has_effect)
+            && (visible_standard.iter().any(|&visible| visible)
+                || self.ordered_accessory_effect(plans, drawn, model_count));
+        let ordered_models = main
+            && !ordered_accessories
+            && self.ordered_model_effects(gpu, plans, drawn, model_count);
+        if ordered_accessories || ordered_models {
+            return self.draw_ordered_main(gpu, target, plans, drawn, &input);
+        }
+        let split_accessories = main
+            && plans.iter().any(|plan| {
+                plan.has_effect()
+                    && pmm
+                        .models
+                        .get(plan.o)
+                        .is_some_and(|model| model.post_load == 1)
+            });
+        let late_standard = |plan: &Plan| {
+            split_accessories
+                && plan.o.checked_sub(model_count).is_some_and(|i| {
+                    visible_standard[i]
+                        && i32::from(pmm.accessories[i].order) >= pmm.physics.accessory_render_order
+                })
+        };
+        // Only the standalone main turn owns both attachments and its initial state.
+        // Explicit window samples and ScriptExternal targets remain in the caller's control.
+        let output = target;
+        let multisampled = if self.window_samples.is_none()
+            && output.base.color.sample_count() == 1
+            && plans.iter().any(|p| late_standard(p) && drawn.visible(p.o))
+            && gpu
+                .format_features(output.base.depth.format())
+                .flags
+                .sample_count_supported(STANDARD_SAMPLES)
+        {
+            Target::multisampled(gpu, &output.base.color)
+        } else {
+            None
+        };
+        let target = if let Some(shared) = &multisampled {
+            shared.clear_turn(gpu, Some(base.scene.background), 1.0, true);
+            shared.into()
+        } else {
+            output
+        };
         let before_shadow = |o: usize| {
             projected
                 && o.checked_sub(drawn.f.pmm.models.len()).is_some_and(|i| {
@@ -1503,7 +1762,7 @@ impl Host {
         if projected || plans.iter().any(Plan::has_effect) {
             for p in plans
                 .iter()
-                .filter(|p| p.has_standard() && drawn.visible(p.o))
+                .filter(|p| p.has_standard() && drawn.visible(p.o) && !late_standard(p))
             {
                 self.skin(gpu, p.o, drawn);
                 let model = self.objects[p.o].model.as_ref().unwrap();
@@ -1534,7 +1793,11 @@ impl Host {
                 );
             }
         }
-        if let Err(e) = self.draw_standard(gpu, target, plans, drawn, pass) {
+        let standard = plans
+            .iter()
+            .filter(|plan| !late_standard(plan))
+            .collect::<Vec<_>>();
+        if let Err(e) = self.draw_standard(gpu, target, &standard, drawn, pass) {
             skipped.push(e);
         }
         for edge in [false, true] {
@@ -1545,6 +1808,116 @@ impl Host {
                 let mode = if edge { PASS_EDGE } else { p.object_pass };
                 skipped.extend(self.draw_pass(gpu, target, p, drawn, &input, mode));
             }
+        }
+        if split_accessories {
+            let mut late = plans
+                .iter()
+                .filter(|plan| late_standard(plan))
+                .collect::<Vec<_>>();
+            late.sort_by_key(|plan| pmm.accessories[plan.o - model_count].order);
+            if let Err(error) =
+                self.draw_standard(gpu, target, &late, drawn, StandardPass::LateAccessories)
+            {
+                skipped.push(error);
+            }
+        }
+        if let Some(shared) = multisampled {
+            // Resolve after the trailing accessories have used the same per-sample depths.
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            crate::resource::resolve(&mut encoder, &shared.color, &output.base.color);
+            gpu.queue.submit([encoder.finish()]);
+        }
+        skipped
+    }
+
+    /// Keep the fixed and effect passes on the same color, depth and stencil samples.
+    fn draw_ordered_main(
+        &mut self,
+        gpu: &Gpu,
+        output: SceneTarget<'_>,
+        plans: &[Plan],
+        drawn: &Drawn,
+        base: &DrawInput,
+    ) -> Vec<String> {
+        let shared = if self.window_samples.is_none()
+            && output.base.color.sample_count() == 1
+            && gpu
+                .format_features(output.base.depth.format())
+                .flags
+                .sample_count_supported(STANDARD_SAMPLES)
+        {
+            Target::multisampled(gpu, &output.base.color)
+        } else {
+            None
+        };
+        let target = shared.as_ref().map_or(output, |target| {
+            target.clear_turn(gpu, Some(base.scene.background), 1.0, true);
+            target.into()
+        });
+        let target = SceneTarget {
+            shared_geometry: true,
+            ..target
+        };
+        let pmm = drawn.f.pmm;
+        let model_count = pmm.models.len();
+        let mut accessories = plans
+            .iter()
+            .filter(|plan| plan.o >= model_count)
+            .collect::<Vec<_>>();
+        accessories.sort_by_key(|plan| pmm.accessories[plan.o - model_count].order);
+        let split = accessories.partition_point(|plan| {
+            i32::from(pmm.accessories[plan.o - model_count].order)
+                < pmm.physics.accessory_render_order
+        });
+        let mut skipped = Vec::new();
+        skipped.extend(
+            self.draw_standard(gpu, target, &[], drawn, StandardPass::SharedBackground)
+                .err(),
+        );
+        for &plan in &accessories[..split] {
+            skipped.extend(
+                self.draw_standard(gpu, target, &[plan], drawn, StandardPass::LateAccessories)
+                    .err(),
+            );
+            if plan.has_effect() {
+                skipped.extend(self.draw_pass(gpu, target, plan, drawn, base, plan.object_pass));
+            }
+        }
+        if drawn.projected() {
+            for &plan in &accessories {
+                if drawn.shadow_enabled(plan.o) {
+                    skipped.extend(self.draw_pass(gpu, target, plan, drawn, base, PASS_GROUND));
+                }
+            }
+            for plan in plans.iter().filter(|plan| plan.o < model_count) {
+                skipped.extend(self.draw_pass(gpu, target, plan, drawn, base, PASS_GROUND));
+            }
+        }
+        for (pass, edge) in [
+            (StandardPass::SharedBody, false),
+            (StandardPass::SharedEdge, true),
+        ] {
+            for plan in plans.iter().filter(|plan| plan.o < model_count) {
+                skipped.extend(self.draw_standard(gpu, target, &[plan], drawn, pass).err());
+                if plan.has_effect() {
+                    let mode = if edge { PASS_EDGE } else { plan.object_pass };
+                    skipped.extend(self.draw_pass(gpu, target, plan, drawn, base, mode));
+                }
+            }
+        }
+        for &plan in &accessories[split..] {
+            skipped.extend(
+                self.draw_standard(gpu, target, &[plan], drawn, StandardPass::LateAccessories)
+                    .err(),
+            );
+            if plan.has_effect() {
+                skipped.extend(self.draw_pass(gpu, target, plan, drawn, base, plan.object_pass));
+            }
+        }
+        if let Some(shared) = shared {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            crate::resource::resolve(&mut encoder, &shared.color, &output.base.color);
+            gpu.queue.submit([encoder.finish()]);
         }
         skipped
     }
@@ -1660,16 +2033,19 @@ impl Host {
         &mut self,
         gpu: &Gpu,
         target: SceneTarget<'_>,
-        plans: &[Plan],
+        plans: &[&Plan],
         drawn: &Drawn,
         pass: StandardPass,
     ) -> Result<(), String> {
         let display = pass == StandardPass::ShadowMap;
         // DrawPreModelQuads は MME が全材質を描く場合も、シーン冒頭に一度実行する。
-        let main = matches!(pass, StandardPass::Scene | StandardPass::Background);
+        let main = matches!(
+            pass,
+            StandardPass::Scene | StandardPass::Background | StandardPass::SharedBackground
+        );
         let background = main && (drawn.stage.picture.is_some() || drawn.stage.movie.is_some());
         let grid = main && drawn.stage.grid;
-        if !plans.iter().any(Plan::has_standard) && !display && !grid && !background {
+        if !plans.iter().any(|plan| plan.has_standard()) && !display && !grid && !background {
             return Ok(());
         }
         let f = drawn.f;
@@ -1742,8 +2118,84 @@ impl Host {
             None => self.standard.insert(Standard {
                 renderer: Renderer::new(&gpu.device, &gpu.queue)?,
                 scratch: None,
+                blend_samples: None,
             }),
         };
+        let shadow = self
+            .zplot
+            .as_ref()
+            .map(|m| m.depth.create_view(&Default::default()));
+        let body_or_edge: Vec<Vec<MaterialPasses>>;
+        if matches!(pass, StandardPass::SharedBody | StandardPass::SharedEdge) {
+            body_or_edge = model_masks
+                .iter()
+                .map(|materials| {
+                    materials
+                        .iter()
+                        .map(|material| MaterialPasses {
+                            body: material.body && pass == StandardPass::SharedBody,
+                            edge: material.edge && pass == StandardPass::SharedEdge,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            model_masks = body_or_edge.iter().map(Vec::as_slice).collect();
+        }
+        let draw = StandardDraw {
+            models: &model_masks,
+            accessories: &accessory_masks,
+            shadow_map: shadow.as_ref(),
+        };
+        if matches!(
+            pass,
+            StandardPass::LateAccessories
+                | StandardPass::SharedBackground
+                | StandardPass::SharedBody
+                | StandardPass::SharedEdge
+        ) {
+            return standard.renderer.render_selected_loaded(
+                &target.base.color,
+                &target.base.depth,
+                &frame,
+                &stage,
+                draw,
+            );
+        }
+        let blend_before_resolve = matches!(pass, StandardPass::Scene)
+            && target.external.is_none()
+            && target.base.color.sample_count() == 1
+            && stage.capture_mode == 0
+            && self.window_samples.unwrap_or(STANDARD_SAMPLES) == STANDARD_SAMPLES
+            && (additive_models.iter().any(|&additive| additive)
+                || accessories
+                    .iter()
+                    .any(|a| a.state.visible && a.state.additive_blend));
+        if blend_before_resolve {
+            if standard.blend_samples.as_ref().is_none_or(|samples| {
+                (samples.color.width(), samples.color.height()) != (w, h)
+                    || samples.color.format() != target.base.color.format()
+            }) {
+                standard.blend_samples = Target::multisampled(gpu, &target.base.color);
+            }
+            if let Some(samples) = &standard.blend_samples {
+                // Saturation is evaluated against the background at each covered sample.
+                samples.clear_turn(gpu, None, 1.0, true);
+                let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
+                let background = target.base.color.create_view(&Default::default());
+                blit.run(gpu, &background, &samples.color, BlitMode::Copy, None);
+                standard.renderer.render_selected_loaded(
+                    &samples.color,
+                    &samples.depth,
+                    &frame,
+                    &stage,
+                    draw,
+                )?;
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                crate::resource::resolve(&mut encoder, &samples.color, &target.base.color);
+                gpu.queue.submit([encoder.finish()]);
+                return Ok(());
+            }
+        }
         if standard
             .scratch
             .as_ref()
@@ -1761,37 +2213,61 @@ impl Host {
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             }));
         }
-        let view = standard
-            .scratch
-            .as_ref()
-            .expect("scratch created above")
-            .create_view(&Default::default());
-        let shadow = self
-            .zplot
-            .as_ref()
-            .map(|m| m.depth.create_view(&Default::default()));
-        standard.renderer.render_selected(
-            &view,
-            &frame,
-            &stage,
-            if matches!(
-                pass,
-                StandardPass::Offscreen | StandardPass::Foreground { offscreen: true }
-            ) {
-                target.base.color.sample_count()
-            } else {
-                self.window_samples.unwrap_or(STANDARD_SAMPLES)
-            },
-            StandardDraw {
-                models: &model_masks,
-                accessories: &accessory_masks,
-                shadow_map: shadow.as_ref(),
-            },
-        )?;
+        let scratch = standard.scratch.as_ref().expect("scratch created above");
+        let view = scratch.create_view(&Default::default());
+        // Full-resolution FP16 captures use eight samples for the detached
+        // grid. Compare against the sizing base for effect resources, since
+        // the displayed viewport can be smaller than a reduced capture.
+        if target.external.is_some()
+            && target.base.color.format() == wgpu::TextureFormat::Rgba16Float
+            && target.base.color.width() >= self.backbuffer.0
+            && target.base.color.height() >= self.backbuffer.1
+            && grid
+            && models.is_empty()
+            && accessories.is_empty()
+            && !background
+            && self.window_samples.is_none()
+        {
+            let sampled = mds_render::Frame {
+                samples: &mds_render::SAMPLES_8X,
+                ..frame
+            };
+            let pixels = standard.renderer.render_grid_layer(&sampled, &stage)?;
+            gpu.queue.write_texture(
+                scratch.as_image_copy(),
+                &pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        } else {
+            standard.renderer.render_selected(
+                &view,
+                &frame,
+                &stage,
+                if matches!(
+                    pass,
+                    StandardPass::Offscreen | StandardPass::Foreground { offscreen: true }
+                ) {
+                    target.base.color.sample_count()
+                } else {
+                    self.window_samples.unwrap_or(STANDARD_SAMPLES)
+                },
+                draw,
+            )?;
+        }
         let blit = self.blit.get_or_insert_with(|| Blit::new(&gpu.device));
         let stencil = (matches!(pass, StandardPass::Foreground { .. })
             && target.base.depth.format().has_stencil_aspect())
@@ -1852,6 +2328,38 @@ fn load(
     Ok((Some(model), Kind::Model(Box::new(shape))))
 }
 
+// These techniques draw into the current main attachments without changing targets.
+fn ordinary_geometry_technique(sas: &mds_mme::sas::Sas, tech: &mds_mme::sas::TechRec) -> bool {
+    use mds_mme::sas::{
+        CMD_DRAW_GEOMETRY, CMD_LOOP_BY_COUNT, CMD_LOOP_END, CMD_LOOP_GET_INDEX, CMD_PASS,
+    };
+
+    !sas.post_effect
+        && !tech.passes.is_empty()
+        && (tech.script.is_none() || tech.cmds.iter().any(|cmd| cmd.id == CMD_PASS))
+        && tech.cmds.iter().all(|cmd| match cmd.id {
+            CMD_PASS | CMD_LOOP_GET_INDEX | CMD_LOOP_END => true,
+            CMD_LOOP_BY_COUNT => cmd.param.is_some_and(|index| {
+                let value = &sas.fx.params[index];
+                value.semantic.is_empty()
+                    && !value.shared
+                    && value.get_int().is_some_and(|count| count > 0)
+                    && !sas.controls.iter().any(|control| control.param == index)
+                    && !sas.techniques.iter().any(|tech| {
+                        tech.cmds
+                            .iter()
+                            .any(|op| op.id == CMD_LOOP_GET_INDEX && op.param == Some(index))
+                    })
+            }),
+            _ => false,
+        })
+        && tech.passes.iter().all(|pass| {
+            pass.script.is_none()
+                || (!pass.cmds.is_empty()
+                    && pass.cmds.iter().all(|cmd| cmd.id == CMD_DRAW_GEOMETRY))
+        })
+}
+
 // material_bind.cpp の選択表は object と object_ss だけに 8 通りの Use* 値を持つ。
 fn select_technique(
     effect: &Effect,
@@ -1876,6 +2384,7 @@ fn select_technique(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum BlitMode {
     Over,
+    Copy,
     Opaque,
     Depth,
 }
@@ -1903,7 +2412,8 @@ const BLIT: &str = "
 }
 @fragment fn over(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let c = textureLoad(src, vec2<i32>(p.xy), 0);
-    if c.a == 0.0 { discard; }
+    // Additive draws can contribute color while leaving alpha at zero.
+    if all(c == vec4<f32>(0.0)) { discard; }
     return c;
 }
 @fragment fn depth(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
@@ -1911,6 +2421,9 @@ const BLIT: &str = "
 }
 @fragment fn opaque(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(textureLoad(src, vec2<i32>(p.xy), 0).rgb, 1.0);
+}
+@fragment fn copy(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(src, vec2<i32>(p.xy), 0);
 }
 ";
 
@@ -2021,6 +2534,7 @@ impl Blit {
                             module: shader,
                             entry_point: Some(match mode {
                                 BlitMode::Over => "over",
+                                BlitMode::Copy => "copy",
                                 BlitMode::Opaque => "opaque",
                                 BlitMode::Depth => "depth",
                             }),

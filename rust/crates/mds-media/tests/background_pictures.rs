@@ -2,6 +2,24 @@
 //! ファイル名や拡張子を渡さず、入力データの判別も合わせて確認する。
 use mds_media::picture::{decode, PictureError};
 
+#[test]
+fn jpeg_decode_stays_within_six_levels_of_d3dx9() {
+    let picture = decode(include_bytes!("fixtures/bgmovie/picture.jpg")).unwrap();
+    let legacy = include_bytes!("fixtures/bgmovie/picture.jpg.d3dx9.rgba");
+    assert_eq!((picture.width, picture.height), (32, 24));
+    assert_eq!(picture.rgba.len(), legacy.len());
+
+    let mut max_rgb = 0;
+    for (actual, expected) in picture.rgba.chunks_exact(4).zip(legacy.chunks_exact(4)) {
+        assert_eq!(actual[3], 255);
+        assert_eq!(actual[3], expected[3]);
+        for channel in 0..3 {
+            max_rgb = max_rgb.max(actual[channel].abs_diff(expected[channel]));
+        }
+    }
+    assert!(max_rgb <= 6, "maximum RGB difference: {max_rgb}");
+}
+
 fn dds(size: u32, format: [u32; 7], pixels: &[u8]) -> Vec<u8> {
     let mut words = [0u32; 32];
     words[0..5].copy_from_slice(&[u32::from_le_bytes(*b"DDS "), 124, 0x1007, size, size]);

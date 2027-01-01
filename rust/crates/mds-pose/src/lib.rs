@@ -29,6 +29,42 @@ use pose::Others;
 /// `kModelSlotCount` of the x64 build.
 const SLOT_COUNT: usize = 255;
 
+/// Re-evaluates the child and parent poses for a physics-off registration using
+/// Win64 direction normalization on a copy of the displayed scene.
+pub fn outside_parent_registration_models(models: &[Model]) -> Vec<Model> {
+    let mut models = models.to_vec();
+    let mut order: Vec<_> = (0..models.len()).collect();
+    order.sort_by_key(|&index| models[index].order);
+    for _ in 0..=models.len() {
+        let previous: Vec<_> = models
+            .iter()
+            .flat_map(|model| &model.bones)
+            .map(|bone| bone.mat_extra)
+            .collect();
+        for after in [0, 1] {
+            for &index in &order {
+                let (before, rest) = models.split_at_mut(index);
+                let (model, after_models) = rest.split_first_mut().unwrap();
+                pose::registration_pose(
+                    model,
+                    after,
+                    &Others {
+                        models: [before, after_models],
+                    },
+                );
+            }
+        }
+        let current = models
+            .iter()
+            .flat_map(|model| &model.bones)
+            .map(|bone| bone.mat_extra);
+        if current.eq(previous) {
+            break;
+        }
+    }
+    models
+}
+
 #[derive(Clone)]
 pub struct Scene {
     /// Loaded models in slot order.

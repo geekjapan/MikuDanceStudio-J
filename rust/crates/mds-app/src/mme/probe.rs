@@ -74,10 +74,7 @@ impl Mme {
                 (name, &e.effect.sas, Some(&e.effect.values))
             }))
             .collect();
-        effects.sort_by_cached_key(|(file, _, _)| {
-            let path = file.replace('/', "\\");
-            encoding_rs::SHIFT_JIS.encode(&path).0.to_ascii_lowercase()
-        });
+        effects.sort_by_cached_key(|(file, _, _)| effect_order_key(file));
         for (file, sas, current) in effects {
             writeln!(
                 out,
@@ -130,5 +127,22 @@ impl Mme {
             }
         }
         Ok(())
+    }
+}
+
+fn effect_order_key(file: &str) -> Vec<u8> {
+    let path = file.replace('/', "\\");
+    encoding_rs::SHIFT_JIS.encode(&path).0.to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::effect_order_key;
+
+    #[test]
+    fn probe_effect_order_is_stable_ascii_folded_and_shift_jis_encoded() {
+        let mut effects = ["z.fx", "a/あ.fx", "a\\B.FX", "A/b.fx", "a/Ａ.fx"];
+        effects.sort_by_cached_key(|file| effect_order_key(file));
+        assert_eq!(effects, ["a\\B.FX", "A/b.fx", "a/Ａ.fx", "a/あ.fx", "z.fx"]);
     }
 }

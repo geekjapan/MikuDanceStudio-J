@@ -5,7 +5,7 @@ pub use msaa::sample_masks;
 
 use crate::view::{d3dx_multiply, Mat, IDENTITY};
 use crate::{Light, SelfShadow, View};
-use mds_math::Vec3;
+use mds_math::{d3dx9, Mat4, Vec3};
 
 /// Camera-space shadow parameters and the matrices consumed by the shader.
 pub struct ShadowProbe {
@@ -21,11 +21,9 @@ pub struct ShadowProbe {
     pub projection: Mat,
 }
 
-fn light_view(eye: [f32; 3], target: [f32; 3]) -> Mat {
-    let z = Vec3(std::array::from_fn(|i| target[i] - eye[i]))
-        .normalize()
-        .0;
-    let x = Vec3(crate::view::cross([0.0, 0.0, 1.0], z)).normalize().0;
+fn light_view(eye: [f32; 3], target: [f32; 3], normalize: impl Fn([f32; 3]) -> [f32; 3]) -> Mat {
+    let z = normalize(std::array::from_fn(|i| target[i] - eye[i]));
+    let x = normalize(crate::view::cross([0.0, 0.0, 1.0], z));
     let y = crate::view::cross(z, x);
     let shift = |v| -crate::view::dot(v, eye);
     [
@@ -34,6 +32,14 @@ fn light_view(eye: [f32; 3], target: [f32; 3]) -> Mat {
         [x[2], y[2], z[2], 0.0],
         [shift(x), shift(y), shift(z), 1.0],
     ]
+}
+
+fn win64_multiply(a: &Mat, b: &Mat) -> Mat {
+    let matrix = d3dx9::multiply(
+        &Mat4(*a.as_flattened().first_chunk().unwrap()),
+        &Mat4(*b.as_flattened().first_chunk().unwrap()),
+    );
+    *matrix.0.as_chunks::<4>().0.first_chunk().unwrap()
 }
 
 /// The transition to a light parallel to the viewing axis. The two modes
@@ -67,9 +73,27 @@ impl ShadowProbe {
         direction: [f32; 3],
         shadow: SelfShadow,
     ) -> Self {
+        Self::with_math(
+            world,
+            target,
+            direction,
+            shadow,
+            |v| Vec3(v).normalize().0,
+            d3dx_multiply,
+        )
+    }
+
+    fn with_math(
+        world: &Mat,
+        target: [f32; 3],
+        direction: [f32; 3],
+        shadow: SelfShadow,
+        normalize: impl Fn([f32; 3]) -> [f32; 3],
+        multiply: impl Fn(&Mat, &Mat) -> Mat,
+    ) -> Self {
         let eye = std::array::from_fn(|i| target[i] - 50.0 * direction[i]);
-        let light_view = light_view(eye, target);
-        let slope = -Vec3(direction).normalize().0[2];
+        let light_view = light_view(eye, target, &normalize);
+        let slope = -normalize(direction)[2];
         let (scale, positive, negative) = projection_terms(slope, shadow.mode, shadow.distance);
         let depth_scale = shadow.distance * 0.15;
         let mut scale_matrix = IDENTITY;
@@ -82,7 +106,7 @@ impl ShadowProbe {
 
         // Retain each single-precision multiply, including conversion to and
         // from the [-1,1] depth range around the projective orientation.
-        let mut projection = d3dx_multiply(&d3dx_multiply(world, &light_view), &scale_matrix);
+        let mut projection = multiply(&multiply(world, &light_view), &scale_matrix);
         let depth = |scale, shift| {
             let mut m = IDENTITY;
             m[2][2] = scale;
@@ -96,7 +120,7 @@ impl ShadowProbe {
             depth(1.0, 1.0),
             depth(0.5, 0.0),
         ] {
-            projection = d3dx_multiply(&projection, &m);
+            projection = multiply(&projection, &m);
         }
         Self {
             direction,
@@ -115,15 +139,30 @@ impl ShadowProbe {
 
 impl View {
     pub fn shadow_probe(&self, light: &Light, shadow: SelfShadow) -> ShadowProbe {
-        let w = &self.edge_world;
-        let [x, y, z] = light.direction;
-        let rotated = std::array::from_fn(|c| x * w[0][c] + y * w[1][c] + z * w[2][c]);
         ShadowProbe::new(
-            w,
+            &self.edge_world,
             [self.offset[0], self.offset[1], self.distance],
-            rotated,
+            self.shadow_direction(light),
             shadow,
         )
+    }
+
+    /// The Win64 MME host uses the D3DX9 evaluation order for its shadow matrix.
+    pub fn mme_shadow_probe(&self, light: &Light, shadow: SelfShadow) -> ShadowProbe {
+        ShadowProbe::with_math(
+            &self.edge_world,
+            [self.offset[0], self.offset[1], self.distance],
+            self.shadow_direction(light),
+            shadow,
+            d3dx9::normalize,
+            win64_multiply,
+        )
+    }
+
+    fn shadow_direction(&self, light: &Light) -> [f32; 3] {
+        let w = &self.edge_world;
+        let [x, y, z] = light.direction;
+        std::array::from_fn(|c| x * w[0][c] + y * w[1][c] + z * w[2][c])
     }
 
     /// In model mode the view may follow a bone, but PmdEdgeDistance reads

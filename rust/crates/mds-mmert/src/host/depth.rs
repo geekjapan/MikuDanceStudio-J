@@ -119,7 +119,8 @@ impl Depth {
                     .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
                 wgpu::ColorTargetState {
                     format,
-                    blend: (ground && blendable).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: (ground && key.translucent && blendable)
+                        .then_some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 }
             })];
@@ -197,10 +198,7 @@ impl Depth {
         } else {
             mul(&scene.world, &mul(&scene.view, &scene.projection))
         };
-        let mut color = scene.ground_color(model.edge_vertices.is_none());
-        if scene.ground_shadow.is_some_and(|g| !g.translucent) {
-            color[3] = 1.0;
-        }
+        let color = scene.ground_color(model.edge_vertices.is_none());
         let bytes: Vec<_> = wvp
             .into_iter()
             .chain(color)

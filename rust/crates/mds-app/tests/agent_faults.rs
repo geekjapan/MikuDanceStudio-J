@@ -351,7 +351,8 @@ fn help_tells_what_agents_stumbled_over() {
     told("project.open", "これだけの edit にする");
     told("model.load", "このセッションの間だけ");
     told("accessory.load", "このセッションの間だけ");
-    told("image.save", "エフェクトを使うと不透明");
+    told("image.save", "標準描画の PNG は背景が透明");
+    told("image.save", "MME の PNG は描画先のアルファを保持する");
     told("video.record", "エフェクトのある場面では不透明");
 }
 

@@ -28,7 +28,7 @@ fn is_id(op: Option<&Operand>, id: u32) -> bool {
 ///
 /// Returns the module and whether it held a `PointSize` output.
 pub fn strip_point_size(words: &[u32]) -> Result<(Vec<u32>, bool), String> {
-    prepare(words, false)
+    prepare(words, false, false)
 }
 
 // D3D9 の rsq は入力の絶対値を使う。sqrt も rsq と rcp に展開される。
@@ -70,9 +70,107 @@ fn legacy_sqrt(m: &mut dr::Module) -> Result<bool, String> {
     Ok(*bound != first)
 }
 
-pub(crate) fn prepare(words: &[u32], legacy: bool) -> Result<(Vec<u32>, bool), String> {
+// The two-component dot of the legacy profile rounds the first product
+// before accumulating the second. Other vector widths keep their lowering.
+fn legacy_dot2(module: &mut dr::Module) -> Result<bool, String> {
+    use std::collections::{HashMap, HashSet};
+    let Some(set) = module
+        .ext_inst_imports
+        .iter()
+        .find_map(|inst| match inst.operands.first() {
+            Some(Operand::LiteralString(name)) if name == "GLSL.std.450" => inst.result_id,
+            _ => None,
+        })
+    else {
+        return Ok(false);
+    };
+    let pairs: HashSet<_> = module
+        .types_global_values
+        .iter()
+        .filter_map(|inst| {
+            let [Operand::IdRef(scalar), Operand::LiteralBit32(2)] = inst.operands.as_slice()
+            else {
+                return None;
+            };
+            (inst.class.opcode == Op::TypeVector).then_some((inst.result_id?, *scalar))
+        })
+        .collect();
+    let types: HashMap<_, _> = module
+        .all_inst_iter()
+        .filter_map(|inst| Some((inst.result_id?, inst.result_type?)))
+        .collect();
+    let bound = &mut module.header.as_mut().ok_or("missing SPIR-V header")?.bound;
+    let first = *bound;
+    for block in module.functions.iter_mut().flat_map(|f| &mut f.blocks) {
+        let mut out = Vec::with_capacity(block.instructions.len());
+        for mut inst in block.instructions.drain(..) {
+            let (scalar, a, b) = match (
+                inst.class.opcode,
+                inst.result_type,
+                inst.operands.as_slice(),
+            ) {
+                (Op::Dot, Some(scalar), [Operand::IdRef(a), Operand::IdRef(b)])
+                    if types
+                        .get(a)
+                        .is_some_and(|&ty| pairs.contains(&(ty, scalar)))
+                        && types
+                            .get(b)
+                            .is_some_and(|&ty| pairs.contains(&(ty, scalar))) =>
+                {
+                    (scalar, *a, *b)
+                }
+                _ => {
+                    out.push(inst);
+                    continue;
+                }
+            };
+            let start = *bound;
+            *bound = bound.checked_add(5).ok_or("SPIR-V id overflow")?;
+            for (index, (operand, component)) in
+                [(a, 0), (b, 0), (a, 1), (b, 1)].into_iter().enumerate()
+            {
+                out.push(dr::Instruction::new(
+                    Op::CompositeExtract,
+                    Some(scalar),
+                    Some(start + index as u32),
+                    vec![Operand::IdRef(operand), Operand::LiteralBit32(component)],
+                ));
+            }
+            out.push(dr::Instruction::new(
+                Op::FMul,
+                Some(scalar),
+                Some(start + 4),
+                vec![Operand::IdRef(start), Operand::IdRef(start + 1)],
+            ));
+            inst = dr::Instruction::new(
+                Op::ExtInst,
+                Some(scalar),
+                inst.result_id,
+                vec![
+                    Operand::IdRef(set),
+                    Operand::LiteralExtInstInteger(Glsl::Fma as u32),
+                    Operand::IdRef(start + 2),
+                    Operand::IdRef(start + 3),
+                    Operand::IdRef(start + 4),
+                ],
+            );
+            out.push(inst);
+        }
+        block.instructions = out;
+    }
+    Ok(*bound != first)
+}
+
+pub(crate) fn prepare(
+    words: &[u32],
+    legacy: bool,
+    legacy_dot: bool,
+) -> Result<(Vec<u32>, bool), String> {
     let mut m = dr::load_words(words).map_err(|e| format!("cannot read SPIR-V: {e}"))?;
     let adjusted = legacy && legacy_sqrt(&mut m)?;
+    if legacy_dot {
+        legacy_dot2(&mut m)?;
+    }
     let ids: Vec<u32> = m
         .annotations
         .iter()

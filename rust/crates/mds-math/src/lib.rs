@@ -23,6 +23,7 @@ pub struct Mat4(pub [f32; 16]);
 // `tests/fixtures/rust/math/rcp/` and the rules measured by `tools/oracle/rcp_table.rs`.
 // ---------------------------------------------------------------------------
 
+pub mod d3dx9;
 mod estimate_table;
 use estimate_table::{RCP, RSQRT};
 

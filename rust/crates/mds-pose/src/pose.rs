@@ -425,6 +425,7 @@ fn ccd_ik(
     layer: i32,
     physics_mode: i32,
     pmx: bool,
+    normalize_direction: fn([f32; 3]) -> [f32; 3],
 ) {
     for ik in iks {
         let target = &bones[ik.bone_index as usize];
@@ -458,12 +459,12 @@ fn ccd_ik(
                 let link_i = usize::from(link_i);
                 let root_pos = world_pos(&bones[root_i]);
                 let link_pos = world_pos(&bones[link_i]);
-                let d1 = norm3([
+                let d1 = normalize_direction([
                     link_pos[0] - root_pos[0],
                     link_pos[1] - root_pos[1],
                     link_pos[2] - root_pos[2],
                 ]);
-                let d2 = norm3([
+                let d2 = normalize_direction([
                     link_pos[0] - eff[0],
                     link_pos[1] - eff[1],
                     link_pos[2] - eff[2],
@@ -590,6 +591,7 @@ fn bone_frame_transform(
     layer: i32,
     others: &Others,
     physics_mode: i32,
+    normalize_direction: fn([f32; 3]) -> [f32; 3],
 ) {
     let bones = &mut model.bones;
     physics_swept_locals(bones, after, layer);
@@ -603,13 +605,35 @@ fn bone_frame_transform(
         layer,
         physics_mode,
     );
-    ccd_ik(bones, &model.iks, after, layer, physics_mode, model.pmx);
+    ccd_ik(
+        bones,
+        &model.iks,
+        after,
+        layer,
+        physics_mode,
+        model.pmx,
+        normalize_direction,
+    );
     post_ik(bones, after, layer, physics_mode);
 }
 
 /// `SetPhysicsMode`: picks each bone's pose source, adds the bone morph
 /// offsets (PMX), then runs every transform layer.
 pub fn set_physics_mode(model: &mut Model, after: u8, others: &Others, physics_mode: i32) {
+    transform_pose(model, after, others, physics_mode, norm3);
+}
+
+pub(crate) fn registration_pose(model: &mut Model, after: u8, others: &Others) {
+    transform_pose(model, after, others, 0, mds_math::d3dx9::normalize);
+}
+
+fn transform_pose(
+    model: &mut Model,
+    after: u8,
+    others: &Others,
+    physics_mode: i32,
+    normalize_direction: fn([f32; 3]) -> [f32; 3],
+) {
     for bone in &mut model.bones {
         let physics = (physics_mode == 1 || (physics_mode >= 2 && bone.physics_disabled == 0))
             && bone.has_rigid_body != 0;
@@ -631,7 +655,14 @@ pub fn set_physics_mode(model: &mut Model, after: u8, others: &Others, physics_m
         }
     }
     for i in 0..model.layers.len() {
-        bone_frame_transform(model, after, model.layers[i], others, physics_mode);
+        bone_frame_transform(
+            model,
+            after,
+            model.layers[i],
+            others,
+            physics_mode,
+            normalize_direction,
+        );
     }
 }
 

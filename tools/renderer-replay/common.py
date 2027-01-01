@@ -55,7 +55,8 @@ def records(directory):
 
 def sources():
     paths = [ROOT / "rust", ROOT / "tools/oracle/fx", HERE, SAMPLES, FIXTURES]
-    result = {}
+    toon = ROOT / "res/assets/toon01.png"
+    result = {toon.relative_to(ROOT).as_posix(): sha(toon)}
     for root in paths:
         for file in sorted(root.rglob("*")):
             if "target" in file.parts or "__pycache__" in file.parts or not file.is_file():
@@ -73,6 +74,9 @@ def sources():
 
 def source_copy(root):
     shutil.copytree(ROOT / "rust", root / "rust", ignore=shutil.ignore_patterns("target"))
+    toon = Path("res/assets/toon01.png")
+    (root / toon.parent).mkdir(parents=True)
+    shutil.copyfile(ROOT / toon, root / toon)
 
 
 def patch(root, path, edits):

@@ -171,6 +171,8 @@ pub struct Recording {
     pub(crate) bytes: u64,
     /// `recordPlaybackStartPending`: the frame steps start after the next pass.
     pub pending: bool,
+    /// The MME runtime for the recording's resolution, shared across frames.
+    pub(crate) mme: Option<crate::mme::Mme>,
     sink: Sink,
     gpu: Gpu,
 }
@@ -261,6 +263,7 @@ impl Recording {
             cursor: crate::playback::frame_to_seconds(settings.start_frame),
             bytes: 0,
             pending: true,
+            mme: None,
             sink,
             gpu,
         })

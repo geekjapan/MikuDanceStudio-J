@@ -80,6 +80,8 @@ impl Status {
 /// Choices of [`compile_with`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
+    /// Preserve the accumulation order of legacy two-component dot operations.
+    pub legacy_buffer_dot: bool,
     /// Flip the Y of the vertex `Position` output, as naga-cli does by default
     /// (`adjust_coordinate_space` of naga's SPIR-V reader). vkd3d writes D3D clip space, which
     /// wgpu shares, so a wgpu runtime turns this off.
@@ -88,7 +90,10 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { flip_y: true }
+        Options {
+            flip_y: true,
+            legacy_buffer_dot: false,
+        }
     }
 }
 
@@ -285,7 +290,8 @@ pub fn compile_with(
         entry.profile.as_bytes(),
         [b'v' | b'p', b's', b'_', b'1'..=b'3', b'_', ..]
     );
-    let fixed = spirv_fix::words(&bytes).and_then(|w| spirv_fix::prepare(&w, legacy));
+    let fixed = spirv_fix::words(&bytes)
+        .and_then(|w| spirv_fix::prepare(&w, legacy, legacy && opts.legacy_buffer_dot));
     let (words, removed) = match fixed {
         Ok(x) => x,
         Err(e) => {

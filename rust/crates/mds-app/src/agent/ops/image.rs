@@ -43,7 +43,7 @@ args! {
     }
     /// 幅と高さ、画素
     pub type Size = [Int<1, 8192>; 2];
-    /// 1 フレームを画像ファイルに書く。元の場面は変えない。png の背景は透明で、エフェクトを使うと不透明
+    /// 1 フレームを画像ファイルに書く。元の場面は変えない。標準描画の PNG は背景が透明、MME の PNG は描画先のアルファを保持する
     pub struct ImageSave where [PHYSICS_NEEDS_FRAME] {
         /// 書くファイル。拡張子は bmp、jpg、png、dds、dib、pfm、hdr
         path: WritePath,
@@ -205,6 +205,7 @@ impl ImageSave {
             effects: self.effects,
             size,
             clear: format == "png",
+            preserve_effect_alpha: format == "png",
             display: None,
             locate: Vec::new(),
             hurry: false,

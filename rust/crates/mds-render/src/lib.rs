@@ -263,7 +263,7 @@ impl Stage<'_> {
 /// The self-shadow track of a PMM at one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelfShadow {
-    /// 1 or 2.
+    /// Raw PMM mode. Mode 1 is near; other nonzero modes use the wide projection.
     pub mode: u8,
     /// The key's distance value (the app's default is 0.01125).
     pub distance: f32,
@@ -277,7 +277,16 @@ impl SelfShadow {
     /// at 0.01125) has the self-shadow shading. Mode 2 at 5000 (golden frames 300 and 599) has it
     /// too, so the range gates mode 1 only.
     pub fn shades(&self) -> bool {
-        self.mode == 2 || (self.mode == 1 && self.distance < 0.1)
+        self.is_wide() || (self.mode == 1 && (0.0..0.1).contains(&self.distance))
+    }
+
+    fn is_wide(&self) -> bool {
+        self.mode > 1
+    }
+
+    /// A zero distance can retain toon shading, but cannot project a depth map.
+    pub fn draws_map(&self) -> bool {
+        self.shades() && self.distance > 0.0
     }
 }
 
@@ -364,6 +373,25 @@ fn linear_to_srgb(l: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::SelfShadow;
+
+    #[test]
+    fn self_shadow_separates_toon_and_map_from_invalid_near_distance() {
+        for (mode, distance, shades, draws_map) in [
+            (0, 0.01125, false, false),
+            (1, -0.1, false, false),
+            (1, 0.0, true, false),
+            (1, 0.01125, true, true),
+            (1, 8875.0, false, false),
+            (2, 0.01125, true, true),
+            (3, 0.01125, true, true),
+        ] {
+            let shadow = SelfShadow { mode, distance };
+            assert_eq!(shadow.shades(), shades, "{shadow:?}");
+            assert_eq!(shadow.draws_map(), draws_map, "{shadow:?}");
+        }
+    }
+
     #[test]
     fn shader_validates() {
         let module = naga::front::wgsl::parse_str(include_str!("shader.wgsl")).unwrap();

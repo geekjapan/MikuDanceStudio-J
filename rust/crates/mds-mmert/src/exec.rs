@@ -15,6 +15,7 @@
 //!   placeholder (D3D9 reads undefined texels).
 //! - Blending is turned off on formats wgpu cannot blend (32-bit float).
 
+mod affine_buffer;
 mod fixed;
 mod snapshot;
 pub(crate) use snapshot::SnapshotCache;
@@ -51,6 +52,7 @@ pub struct Target {
 pub(crate) struct SceneTarget<'a> {
     pub base: &'a Target,
     pub external: Option<&'a Device>,
+    pub shared_geometry: bool,
 }
 
 impl<'a> From<&'a Target> for SceneTarget<'a> {
@@ -58,6 +60,7 @@ impl<'a> From<&'a Target> for SceneTarget<'a> {
         Self {
             base,
             external: None,
+            shared_geometry: false,
         }
     }
 }
@@ -218,6 +221,8 @@ fn d3d_color(color: u32) -> wgpu::Color {
 
 /// The two shaders of a pass and what the pipeline needs from them.
 pub struct Program {
+    affine_buffer: bool,
+    half_store: Option<wgpu::ShaderModule>,
     vs: std::sync::Arc<Shader>,
     ps: std::sync::Arc<Shader>,
     vs_module: wgpu::ShaderModule,
@@ -227,6 +232,44 @@ pub struct Program {
     attributes: Vec<wgpu::VertexAttribute>,
     states: PassStates,
     fixed: Option<Box<fixed::Pass>>,
+}
+
+fn half_store_fragment(wgsl: &str) -> Option<String> {
+    let (prefix, entry) = wgsl.split_once("@fragment")?;
+    let (signature, _) = entry.split_once('{')?;
+    if !signature.trim_end().ends_with("-> @location(0) vec4<f32>") {
+        return None;
+    }
+    // Naga and the affine wrapper put only the function's closing brace at
+    // column zero. The Q37 helper functions may follow that brace.
+    let (entry, suffix) = entry.split_once("\n}")?;
+    let (body, result) = entry.rsplit_once("\n    return ")?;
+    let value = result.trim_end().strip_suffix(';')?;
+    let quantize = if wgsl.contains("fn mds_quantize_binary16(") {
+        ""
+    } else {
+        include_str!("shader/float16_quantize.wgsl")
+    };
+    let store = include_str!("shader/half_store.wgsl");
+    Some(format!(
+        "{prefix}\n{quantize}\n{store}\n@fragment{body}\n    return mds_round_half_output({value});\n}}{suffix}"
+    ))
+}
+
+impl Program {
+    /// Shifting raster coverage does not move any interpolated material input
+    /// when the pixel shader uses only uniforms and owns no depth output.
+    pub(crate) fn coverage_independent_color(&self) -> bool {
+        self.fixed.is_none()
+            && self.ps.inputs.is_empty()
+            && !self.ps.writes_depth
+            && self
+                .ps
+                .slots
+                .iter()
+                .all(|slot| matches!(slot, Slot::Uniform { .. }))
+            && !self.ps.wgsl.contains("@builtin(position)")
+    }
 }
 
 struct PassSources {
@@ -291,7 +334,7 @@ pub struct Effect {
     pub(crate) animes_from_start: bool,
     pub(crate) snapshots: SnapshotCache,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
-    samplers: HashMap<(usize, bool), wgpu::Sampler>,
+    samplers: HashMap<(usize, bool, bool), wgpu::Sampler>,
     placeholders: HashMap<wgpu::TextureViewDimension, wgpu::TextureView>,
 }
 
@@ -301,6 +344,7 @@ struct PipelineKey {
     pass: usize,
     buffer: bool,
     hull: bool,
+    clip_geometry: bool,
     projected: bool,
     blend: Option<wgpu::BlendState>,
     cull: u32,
@@ -335,7 +379,7 @@ impl std::fmt::Display for LoadError {
 }
 
 type ShaderCache = HashMap<
-    (mds_fx::Entry, Stage, bool, Option<state::AlphaTest>),
+    (mds_fx::Entry, Stage, bool, bool, Option<state::AlphaTest>),
     Result<std::sync::Arc<Shader>, String>,
 >;
 
@@ -612,7 +656,10 @@ impl Effect {
                 &fx,
                 &entry,
                 &name,
-                &mds_shader::Options { flip_y: false },
+                &mds_shader::Options {
+                    flip_y: false,
+                    ..Default::default()
+                },
             );
             if compiled.status == mds_shader::Status::Fail {
                 return Err(LoadError::Rejected(compiled.error.unwrap_or(name)));
@@ -722,14 +769,28 @@ impl Effect {
         } = PassSources::read(&self.sas.fx, ast_pass).inspect_err(|err| {
             hlsl_error.get_or_insert_with(|| err.clone());
         })?;
+        let pass_rec = &t.passes[pass];
+        let buffer_only = pass_rec.script.is_some()
+            && pass_rec.cmds.iter().any(|cmd| cmd.id == CMD_DRAW_BUFFER)
+            && pass_rec.cmds.iter().all(|cmd| cmd.id != CMD_DRAW_GEOMETRY);
+        let sm3_pixel = pixel
+            .as_ref()
+            .is_some_and(|entry| entry.profile.eq_ignore_ascii_case("ps_3_0"));
+        let legacy_buffer = buffer_only && sm3_pixel && fixed.is_none();
         let mut get = |entry: mds_fx::Entry, stage: Stage, alpha: Option<state::AlphaTest>| {
-            let buffer = stage == Stage::Vertex
-                && t.passes[pass].cmds.iter().any(|c| c.id == CMD_DRAW_BUFFER);
+            let buffer = stage == Stage::Vertex;
+            let legacy_dot = legacy_buffer && stage == Stage::Fragment;
             cache
-                .entry((entry.clone(), stage, buffer, alpha))
+                .entry((entry.clone(), stage, buffer, legacy_dot, alpha))
                 .or_insert_with(|| {
                     shader::compile_for_effect(
-                        vk, &self.fx, &entry, stage, buffer, alpha, hlsl_error,
+                        vk,
+                        &self.fx,
+                        &entry,
+                        stage,
+                        (buffer, legacy_dot),
+                        alpha,
+                        hlsl_error,
                     )
                     .map(std::sync::Arc::new)
                     .map_err(|e| format!("{} {}: {e}", entry.profile, entry.function))
@@ -755,16 +816,50 @@ impl Effect {
                 l.location
             ));
         }
-        let ((vs_module, ps_module), errors) = gpu.scoped(|| {
-            let m = |s: &Shader| {
-                gpu.device
-                    .create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some(&s.entry),
-                        source: wgpu::ShaderSource::Wgsl(s.wgsl.clone().into()),
-                    })
-            };
-            (m(&vs), m(&ps))
+        let fragment = if buffer_only {
+            self.half_filter(&ps)
+        } else {
+            ps.wgsl.clone()
+        };
+        let shader_module = |label: &str, source: &str| {
+            gpu.device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                })
+        };
+        let pair = (legacy_buffer && affine_buffer::compound_fragment(&ps.wgsl))
+            .then(|| affine_buffer::pair(&vs, &ps, &fragment))
+            .flatten();
+        // For varying signatures outside the proven rectangle shape the
+        // original interpolation remains available.
+        let affine = pair.and_then(|(vertex, fragment)| {
+            let ((v, p), errors) = gpu.scoped(|| {
+                (
+                    shader_module(&vs.entry, &vertex),
+                    shader_module(&ps.entry, &fragment),
+                )
+            });
+            errors.is_empty().then_some((v, p, fragment))
         });
+        let affine_buffer = affine.is_some();
+        let ((vs_module, ps_module, fragment), errors) = match affine {
+            Some(modules) => (modules, Vec::new()),
+            None => gpu.scoped(|| {
+                (
+                    shader_module(&vs.entry, &vs.wgsl),
+                    shader_module(&ps.entry, &fragment),
+                    fragment,
+                )
+            }),
+        };
+        let half_store = legacy_buffer
+            .then(|| half_store_fragment(&fragment))
+            .flatten()
+            .and_then(|source| {
+                let (module, errors) = gpu.scoped(|| shader_module(&ps.entry, &source));
+                errors.is_empty().then_some(module)
+            });
         if let Some(e) = errors.first() {
             return Err(format!("shader module: {e}"));
         }
@@ -837,7 +932,9 @@ impl Effect {
             })
             .collect();
         Ok(Program {
-            states: PassStates::read(&ast_pass.states, fixed.is_some()),
+            affine_buffer,
+            half_store,
+            states: PassStates::read(&ast_pass.states),
             fixed,
             vs,
             ps,
@@ -951,7 +1048,16 @@ impl Effect {
                         ..Default::default()
                     },
                     fragment: Some(wgpu::FragmentState {
-                        module: &p.ps_module,
+                        module: if key.colors[0] == Some(wgpu::TextureFormat::Rgba16Float)
+                            && key.colors[1..].iter().all(Option::is_none)
+                            && key
+                                .blend
+                                .is_none_or(|blend| blend == wgpu::BlendState::REPLACE)
+                        {
+                            p.half_store.as_ref().unwrap_or(&p.ps_module)
+                        } else {
+                            &p.ps_module
+                        },
                         entry_point: None,
                         compilation_options: Default::default(),
                         targets: &targets[..n],
@@ -1032,6 +1138,68 @@ impl Effect {
         }
     }
 
+    // Preserve fixed-point FP16 linear sampling on single-level, clamped
+    // 2D targets, using the effect's declared texture and sampler states.
+    fn half_filter(&self, shader: &Shader) -> String {
+        let mut wgsl = shader.wgsl.clone();
+        if shader.stage != Stage::Fragment {
+            return wgsl;
+        }
+        let mut changed = false;
+        for slot in &shader.slots {
+            let Slot::Texture {
+                reg,
+                dim: wgpu::TextureViewDimension::D2,
+                ..
+            } = slot
+            else {
+                continue;
+            };
+            let Some(global) = self.sampler_param(shader, *reg) else {
+                continue;
+            };
+            let (texture, desc) = state::sampler(self.sampler_state(global), true, false);
+            let Some(texture) = texture else { continue };
+            let Some(p) = self.sas.fx.param_by_name(&texture) else {
+                continue;
+            };
+            let Some(resource) = self.sas.bound[p].map(|r| &self.sas.resources[r]) else {
+                continue;
+            };
+            let Some(t) = resource.texture else { continue };
+            if resource::wgpu_format(t.format, wgpu::Features::empty())
+                != Some(wgpu::TextureFormat::Rgba16Float)
+                || t.levels != 1
+                || !t.is_render_target()
+                || desc.min_filter != wgpu::FilterMode::Linear
+                || desc.mag_filter != wgpu::FilterMode::Linear
+                || desc.anisotropy_clamp != 1
+                || desc.address_mode_u != wgpu::AddressMode::ClampToEdge
+                || desc.address_mode_v != wgpu::AddressMode::ClampToEdge
+            {
+                continue;
+            }
+            for (original, adjusted) in [
+                ("textureSampleLevel", "mds_half_sample_level"),
+                ("textureSample", "mds_half_sample"),
+            ] {
+                let old = format!("{original}(t{reg}_, s{reg}_,");
+                if wgsl.contains(&old) {
+                    let new = format!("{adjusted}(t{reg}_, s{reg}_,");
+                    wgsl = wgsl.replace(&old, &new);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            wgsl.push_str(concat!(
+                include_str!("shader/float16_quantize.wgsl"),
+                include_str!("shader/half_filter.wgsl")
+            ));
+        }
+        wgsl
+    }
+
     /// The bind group of one stage for a draw.
     fn bind_group(
         &mut self,
@@ -1059,7 +1227,16 @@ impl Effect {
         for slot in &slots {
             let res = match slot {
                 Slot::ClipOffset => {
-                    let offset = if key.buffer {
+                    let snapshot = dev.scene_snapshot && dev.rt[0] == Some(MAIN);
+                    let pass = self.programs[program.0][program.1].as_ref().unwrap();
+                    let offset = if pass.affine_buffer {
+                        [
+                            1. / dev.vp.width as f32,
+                            -1. / dev.vp.height as f32,
+                            dev.vp.x as f32,
+                            dev.vp.y as f32,
+                        ]
+                    } else if key.buffer || key.clip_geometry || snapshot {
                         [1. / dev.vp.width as f32, -1. / dev.vp.height as f32, 0., 0.]
                     } else {
                         [0.; 4]
@@ -1133,17 +1310,34 @@ impl Effect {
                     let p = self.programs[program.0][program.1].as_ref().unwrap();
                     let s = if stage == Stage::Vertex { &p.vs } else { &p.ps };
                     let global = self.sampler_param(s, *reg);
-                    let key = (global.unwrap_or(usize::MAX), *comparison);
-                    if !self.samplers.contains_key(&key) {
-                        let states = global.map_or(&[][..], |g| self.sampler_state(g));
-                        let border = gpu
-                            .features
-                            .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
-                        let (_, desc) = state::sampler(states, border, *comparison);
-                        let sampler = gpu.device.create_sampler(&desc);
-                        self.samplers.insert(key, sampler);
+                    let states = global.map_or(&[][..], |g| self.sampler_state(g));
+                    let border = gpu
+                        .features
+                        .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
+                    let (texture, mut desc) = state::sampler(states, border, *comparison);
+                    let inherited = *reg < 3
+                        && draw.scene.mipmap
+                        && !comparison
+                        && stage == Stage::Fragment
+                        && texture
+                            .as_deref()
+                            .and_then(|name| self.sas.fx.param_by_name(name))
+                            .and_then(|param| self.sas.bound[param])
+                            .and_then(|resource| dev.resources.tex_surfaces.get(resource))
+                            .is_some_and(|surfaces| {
+                                surfaces
+                                    .iter()
+                                    .any(|&index| dev.surfaces[index].resolved_snapshot)
+                            });
+                    let key = (global.unwrap_or(usize::MAX), *comparison, inherited);
+                    if inherited {
+                        state::inherit_snapshot_sampler(states, &mut desc);
                     }
-                    Res::Sampler(self.samplers[&key].clone())
+                    let sampler = self
+                        .samplers
+                        .entry(key)
+                        .or_insert_with(|| gpu.device.create_sampler(&desc));
+                    Res::Sampler(sampler.clone())
                 }
                 Slot::Texture { reg, dim, .. } => {
                     let p = self.programs[program.0][program.1].as_ref().unwrap();
@@ -1261,6 +1455,7 @@ pub struct Surface {
     layer: u32,
     staged_color: Option<u32>,
     staged_depth: Option<f32>,
+    resolved_snapshot: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1287,6 +1482,8 @@ pub struct Device {
     rt: [Option<usize>; 4],
     ds: Option<usize>,
     vp: Viewport,
+    scene_snapshot: bool,
+    pub(crate) shared_geometry: bool,
     pub(crate) resources: Resources,
     scratch_depth: HashMap<(u32, u32, u32), wgpu::TextureView>,
     pub encoder: wgpu::CommandEncoder,
@@ -1325,6 +1522,7 @@ impl Surface {
             layer,
             staged_color: None,
             staged_depth: None,
+            resolved_snapshot: false,
         }
     }
 }
@@ -1340,6 +1538,8 @@ impl Device {
 
     pub(crate) fn inherit(&mut self, parent: &Device) {
         self.vp = parent.vp;
+        self.scene_snapshot = self.surfaces[MAIN].texture.sample_count() > 1
+            && parent.rt[0].is_some_and(|index| parent.surfaces[index].name == "snapshot");
         for slot in 1..4 {
             if let Some(i) = parent.rt[slot] {
                 let s = &parent.surfaces[i];
@@ -1388,6 +1588,8 @@ impl Device {
                 height: h,
             },
             resources: Resources::default(),
+            scene_snapshot: false,
+            shared_geometry: false,
             scratch_depth: HashMap::new(),
             encoder: gpu.device.create_command_encoder(&Default::default()),
         }
@@ -1590,6 +1792,7 @@ impl Device {
             let value = d3d_color(color);
             for s in self.rt.into_iter().flatten() {
                 self.surfaces[s].staged_color = Some(color);
+                self.surfaces[s].resolved_snapshot = false;
                 let view = self.surfaces[s].view.clone();
                 self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Clear=Color"),
@@ -1752,6 +1955,7 @@ impl<'a> Run<'a> {
         self.draws += 1;
         for s in self.dev.rt.into_iter().flatten() {
             self.dev.surfaces[s].staged_color = None;
+            self.dev.surfaces[s].resolved_snapshot = false;
         }
         let t = &self.effect.sas.techniques[self.tech];
         let p = &t.passes[pass];
@@ -1834,11 +2038,19 @@ impl<'a> Run<'a> {
         } else {
             wgpu::CompareFunction::LessEqual
         });
+        let shared_geometry = self.dev.shared_geometry
+            && !buffer
+            && geometry.is_some()
+            && colors[0] == Some(MAIN)
+            && self.dev.ds == Some(MAIN_DEPTH_SURFACE);
+        // Shared programmable draws use the same clip-space shift as the standard renderer.
+        let clip_geometry = shared_geometry && !fixed_vertex;
         let key = PipelineKey {
             tech,
             pass,
             buffer,
             hull,
+            clip_geometry,
             projected,
             blend: program.states.blend_for(
                 !zplot
@@ -1934,12 +2146,15 @@ impl<'a> Run<'a> {
         rp.set_bind_group(0, &groups[0], &[]);
         rp.set_bind_group(1, &groups[1], &[]);
         // Draw=Buffer のプログラマブル頂点シェーダーはクリップ座標で補正済み。
-        let [dx, dy] = if (!buffer || fixed_vertex)
+        // Geometry which shares the main depth uses the host pixel center.
+        let [dx, dy] = if !clip_geometry
+            && (!buffer || fixed_vertex)
             && (fixed.is_some()
                 || projected
                 || edge
                 || zplot
-                || self.input.offscreen_owner.is_some())
+                || self.input.offscreen_owner.is_some()
+                || shared_geometry)
         {
             mds_render::PIXEL_OFFSET_D3D9
         } else {

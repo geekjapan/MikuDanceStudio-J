@@ -309,6 +309,14 @@ pub(crate) fn edit_stage<'a>(doc: &Document, mut stage: Stage<'a>) -> Stage<'a> 
     stage
 }
 
+/// Composites the readback as an opaque frame for display and ordinary export.
+pub(crate) fn opaque_readback(mut pixels: Vec<u8>) -> Vec<u8> {
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    pixels
+}
+
 impl Mme {
     /// No effects: the scene of a document without an EMM and without effect files beside its
     /// objects.
@@ -357,6 +365,19 @@ impl Mme {
     /// animated textures, as the frames before it would have left them.
     pub(crate) fn draw_on(&mut self, device: Gpu, known: Shaders) {
         self.device = Some((device, known));
+    }
+
+    /// An output with its own targets, initialized to show animated textures immediately.
+    pub(crate) fn for_output(&self) -> Result<Mme, String> {
+        let gpu = Gpu::new()?.ok_or("MME: no wgpu adapter")?;
+        let mut output = self.fork();
+        output.draw_on(gpu, Shaders::default());
+        Ok(output)
+    }
+
+    pub(crate) fn take_output_notices(&self, output: &Mme) {
+        self.log.borrow_mut().extend(output.log.take());
+        self.warnings.borrow_mut().extend(output.warnings.take());
     }
 
     /// The assignment of `doc` when it was loaded from `pmm` (see the module doc); `None` is a
@@ -803,8 +824,10 @@ impl Mme {
         stop_on_dialog: bool,
     ) -> Result<Vec<u8>, String> {
         self.render_in_viewport(doc, physics, view, stage, stop_on_dialog, None)
+            .map(opaque_readback)
     }
 
+    /// Reads the render target with the alpha written by its passes.
     pub(crate) fn render_in_viewport(
         &self,
         doc: &Document,
@@ -821,11 +844,7 @@ impl Mme {
             return Err(error);
         }
         let target = rt.host.target().ok_or("no MME frame")?;
-        let mut px = target.read(&rt.gpu)?;
-        for p in px.chunks_exact_mut(4) {
-            p[3] = 255;
-        }
-        Ok(px)
+        target.read(&rt.gpu)
     }
 
     /// [`Mme::render`] on `device` (a window's) into `texture`, a texture of `view.size` with

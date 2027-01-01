@@ -1295,7 +1295,18 @@ impl Editor {
     /// `FrameDriver`), the one after writes the first frame. The current frame stays.
     pub fn start_recording(&mut self, settings: &AviSettings, path: &Path) -> Result<(), String> {
         self.stopped()?;
-        self.record_with(Recording::new(settings, path, self.wave.as_ref())?);
+        let mme = if self.mme.active() {
+            Some(match settings.format {
+                record::AviFormat::UncompressedAvi => self.mme.for_output()?,
+                // Preserve the sequence player's first-frame timing.
+                record::AviFormat::PngSequence => self.mme.fork(),
+            })
+        } else {
+            None
+        };
+        let mut recording = Recording::new(settings, path, self.wave.as_ref())?;
+        recording.mme = mme;
+        self.record_with(recording);
         Ok(())
     }
 
@@ -1324,15 +1335,18 @@ impl Editor {
     /// to the next target, or `false` past the end frame.
     fn record_pass(&mut self, r: &mut Recording) -> Result<bool, Fault> {
         let png = matches!(r.settings.format, record::AviFormat::PngSequence);
-        let px = self.draw_step(r.step(), r.size(), None, |e, f, stage, view| {
-            if e.mme.active() {
-                e.mme
-                    .render_with_stage(&e.doc, &e.physics, view, *stage, false)
+        let drawn = self.draw_step(r.step(), r.size(), None, |e, f, stage, view| {
+            let mme = r.mme.as_ref().unwrap_or(&e.mme);
+            if mme.active() {
+                mme.render_with_stage(&e.doc, &e.physics, view, *stage, false)
             } else {
                 mds_render::render_frame_with(r.gpu(), &scene::output_frame(f, png), stage)
             }
-        })??;
-        r.write(&px).map_err(Fault::File)?;
+        });
+        if let Some(mme) = &r.mme {
+            self.mme.take_output_notices(mme);
+        }
+        r.write(&drawn??).map_err(Fault::File)?;
         r.n += 1;
         let s = &r.settings;
         if !record::records(r.n, s.start_frame, s.end_frame, s.fps) {

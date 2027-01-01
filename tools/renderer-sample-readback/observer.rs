@@ -24,6 +24,7 @@ pub(super) struct Capture {
     count: u32,
     next: u32,
     points: Vec<(u32, u32)>,
+    accumulation: Option<(File, u32)>,
 }
 
 impl Capture {
@@ -61,7 +62,7 @@ impl Capture {
             }
         }
         Ok(Self { dir, width: frame.width, height: frame.height, padded, row,
-            count: frame.samples.len() as u32, next: 0, points })
+            count: frame.samples.len() as u32, next: 0, points, accumulation: None })
     }
 
     pub(super) fn sample(&mut self, sample: [f32; 2], shift: [f32; 2], mapped: &[u8]) -> Result<(), String> {
@@ -81,9 +82,41 @@ impl Capture {
         Ok(())
     }
 
+    // A mapped input can point at the original sample file. A composited input
+    // must carry the bytes read by the accumulator, in the same sample order.
+    #[allow(dead_code)]
+    pub(super) fn enable_accumulation(&mut self) -> Result<(), String> {
+        self.accumulation = Some((create(&self.dir.join("accumulation.bin"))?, 0));
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn accumulation(&mut self, rgba: Option<&[[u8; 4]]>) -> Result<(), String> {
+        let (file, index) = self.accumulation.as_mut().ok_or("missing accumulation capture")?;
+        if *index >= self.count {
+            return Err("too many accumulation inputs".into());
+        }
+        if let Some(pixels) = rgba {
+            if pixels.len() != (self.width * self.height) as usize {
+                return Err("invalid composited sample dimensions".into());
+            }
+            create(&self.dir.join(format!("accumulation-{index}.rgba")))?
+                .write_all(pixels.as_flattened()).map_err(|e| e.to_string())?;
+        }
+        file.write_all(&[u8::from(rgba.is_some())]).map_err(|e| e.to_string())?;
+        *index += 1;
+        Ok(())
+    }
+
     pub(super) fn finish(self, sum: &[f32]) -> Result<(), String> {
         if self.next != self.count || sum.len() != (self.width * self.height * 4) as usize {
             return Err("incomplete sample capture".into());
+        }
+        if let Some((file, count)) = self.accumulation {
+            if count != self.count {
+                return Err("incomplete accumulation capture".into());
+            }
+            file.sync_all().map_err(|e| e.to_string())?;
         }
         let mut file = create(&self.dir.join("finish.bin"))?;
         words(&mut file, [self.points.len() as u32])?;

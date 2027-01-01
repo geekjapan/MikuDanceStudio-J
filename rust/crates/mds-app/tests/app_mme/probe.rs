@@ -13,6 +13,261 @@ fn run(pmm: &Path, out: &Path, frames: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+fn stage_standard_material_scene(
+    scene: &str,
+    family: &str,
+    members: &[&str],
+) -> Option<std::path::PathBuf> {
+    if mds_render::Gpu::new().expect("device").is_none()
+        || mds_shader::vkd3d::Vkd3d::open(&vkd3d_lib()).is_err()
+    {
+        eprintln!("SKIP: no wgpu adapter or vkd3d-shader");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("mds-material-{scene}-{}", std::process::id()));
+    fs::create_dir_all(dir.join("out")).unwrap();
+    let data = fixtures().join("mme").join(family);
+    let project = format!("{scene}.pmm");
+    fs::copy(data.join(&project), dir.join(project)).unwrap();
+    let mapping = format!("{scene}.emm");
+    let assignments = fs::read_to_string(data.join(&mapping)).unwrap();
+    let mut staged = String::new();
+    for line in assignments.lines() {
+        if let Some((object, effect)) = line
+            .split_once(" = ")
+            .filter(|(_, name)| name.ends_with(".fx"))
+        {
+            staged.push_str(&format!("{object} = {}", dir.join(effect).display()));
+        } else {
+            staged.push_str(line);
+        }
+        staged.push_str("\r\n");
+    }
+    fs::write(dir.join(mapping), staged).unwrap();
+    for file in members {
+        let local = data.join(file);
+        let source = if local.is_file() {
+            local
+        } else {
+            fixtures().join(file)
+        };
+        fs::copy(source, dir.join(file)).unwrap();
+    }
+    Some(dir)
+}
+
+#[test]
+fn fixed_function_fallback_samples_shared_toon01() {
+    let scene = "16-object-ss";
+    let Some(dir) =
+        stage_standard_material_scene(scene, "shared-toon", &["solid8.pmx", "16-object-ss.fx"])
+    else {
+        return;
+    };
+    let result = run(&dir.join(format!("{scene}.pmm")), &dir.join("out"), &["0"]);
+    assert!(result.status.success(), "{result:?}");
+    let image = read_png(&dir.join("out/16-object-ss-0.png"));
+    let center = (180 * 640 + 320) * 4;
+    assert_eq!(&image[center..center + 4], &[115, 94, 74, 255]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn standard_accessory_keeps_effect_lighting_without_a_shadow_map() {
+    let Some(dir) = stage_standard_material_scene(
+        "both",
+        "accessory-shadow",
+        &["signals.fx", "chain8.pmx", "chain8.pmd", "shadow_floor.x"],
+    ) else {
+        return;
+    };
+    let pmm = dir.join("both.pmm");
+    let original = fs::read(&pmm).unwrap();
+    assert_eq!(&original[4276..4281], &[1, 0xec, 0x51, 0x38, 0x3c]);
+    let out = dir.join("out");
+    for (mode, distance, floor) in [
+        (1, 0.01125_f32, 97),
+        (3, 0.01125, 97),
+        (1, -0.1, 97),
+        (1, 0.0, 97),
+        (1, 8875.0, 97),
+        (0, 0.01125, 255),
+    ] {
+        let mut input = original.clone();
+        input[4276] = mode;
+        input[4277..4281].copy_from_slice(&distance.to_le_bytes());
+        fs::write(&pmm, input).unwrap();
+        let result = run(&pmm, &out, &["0"]);
+        assert!(result.status.success(), "{result:?}");
+        let image = read_png(&out.join("both-0.png"));
+        for (x, y) in [(380, 270), (390, 310)] {
+            let offset = (y * 640 + x) * 4;
+            assert_eq!(
+                &image[offset..offset + 4],
+                &[floor, floor, floor, 255],
+                "mode {mode}, distance {distance}"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn standard_accessory_addition_saturates_per_sample_across_shadow_switch() {
+    let scene = "qxswitchkeepadd";
+    let Some(dir) = stage_standard_material_scene(
+        scene,
+        "accessory-shadow",
+        &["qmat.fx", "chain8.pmx", "chain8.pmd", "shadow_floor.x"],
+    ) else {
+        return;
+    };
+    let gpu = mds_render::Gpu::new().expect("device").unwrap();
+    if !(gpu.adapter.starts_with("llvmpipe (LLVM 20.1.2,") && gpu.adapter.ends_with("|Vulkan")) {
+        eprintln!("SKIP: the fixed pixel locations use Vulkan llvmpipe (LLVM 20.1.2)");
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    let pmm = dir.join(format!("{scene}.pmm"));
+    let out = dir.join("out");
+    let mut input = fs::read(&pmm).unwrap();
+    assert_eq!(input[3352], 1);
+    for additive in [1, 0] {
+        input[3352] = additive;
+        fs::write(&pmm, &input).unwrap();
+        let result = run(&pmm, &out, &["0", "2", "3"]);
+        assert!(result.status.success(), "{result:?}");
+        for frame in [2, 3] {
+            let image = read_png(&out.join(format!("{scene}-{frame}.png")));
+            for (x, y, gray) in [(180, 127, 191), (540, 68, 218)] {
+                let offset = (y * 640 + x) * 4;
+                assert_eq!(
+                    &image[offset..offset + 4],
+                    &[gray, gray, gray, 255],
+                    "{additive}: {frame}, {x}, {y}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn standard_accessory_preserves_shared_sample_depths_with_an_additive_model() {
+    let scene = "qxdadd";
+    let Some(dir) = stage_standard_material_scene(
+        scene,
+        "accessory-shadow",
+        &["qfull.fx", "chain8.pmx", "chain8.pmd", "shadow_floor.x"],
+    ) else {
+        return;
+    };
+    let pmm = dir.join(format!("{scene}.pmm"));
+    let out = dir.join("out");
+    let mut project = mds_formats::pmm::Pmm::read(&fs::read(&pmm).unwrap()).unwrap();
+    let gpu = mds_render::Gpu::new().expect("device").unwrap();
+    let calibrated =
+        gpu.adapter.starts_with("llvmpipe (LLVM 20.1.2,") && gpu.adapter.ends_with("|Vulkan");
+    for (split, expected) in [(0, [255, 255, 255, 255]), (1, [97, 255, 97, 255])] {
+        project.physics.accessory_render_order = split;
+        fs::write(&pmm, project.write().unwrap()).unwrap();
+        let result = run(&pmm, &out, &["0"]);
+        assert!(result.status.success(), "{result:?}");
+        let image = read_png(&out.join("qxdadd-0.png"));
+        for (x, y) in [(421, 262), (426, 238), (446, 258)] {
+            let at = (y * 640 + x) * 4;
+            assert_eq!(&image[at..at + 4], &expected, "{split}: {x}, {y}");
+        }
+        if split == 0 && calibrated {
+            let at = (233 * 640 + 160) * 4;
+            assert_eq!(&image[at..at + 4], &[176, 176, 176, 255]);
+            let mut editor = mds_app::editor::Editor::open(&pmm).unwrap();
+            editor.mme.vkd3d = Some(vkd3d_lib());
+            let (device, queue) = (gpu.device(), gpu.queue());
+            let mut viewport = mds_app::viewport::Viewport::new(device, queue).unwrap();
+            for (samples, gray) in [(1, 97), (4, 176), (1, 97)] {
+                let (texture, _, _) = viewport.draw(&editor, [640, 360], samples).unwrap();
+                let pixels = super::window::read(device, queue, texture);
+                assert_eq!(&pixels[at..at + 4], &[gray, gray, gray, 255], "{samples}x");
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn standard_accessory_shadow_lighting_transforms_the_normal_with_translation() {
+    let scene = "qxdroof";
+    let Some(dir) = stage_standard_material_scene(
+        scene,
+        "accessory-shadow",
+        &[
+            "qnone.fx",
+            "chain8.pmx",
+            "chain8.pmd",
+            "shadow_floor.x",
+            "raised_floor.x",
+        ],
+    ) else {
+        return;
+    };
+    let out = dir.join("out");
+    let result = run(&dir.join(format!("{scene}.pmm")), &out, &["0"]);
+    assert!(result.status.success(), "{result:?}");
+    let image = read_png(&out.join("qxdroof-0.png"));
+    let center = (180 * 640 + 320) * 4;
+    assert_eq!(&image[center..center + 4], &[98, 98, 98, 255]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn diagnostic_png_preserves_the_effect_alpha() {
+    if mds_render::Gpu::new().expect("device").is_none()
+        || mds_shader::vkd3d::Vkd3d::open(&vkd3d_lib()).is_err()
+    {
+        eprintln!("SKIP: no wgpu adapter or vkd3d-shader");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mds-app-mme-alpha-{}", std::process::id()));
+    stage("post", &dir, Path::new(""));
+    let fx = dir.join("mmegold/post.fx");
+    let source = fs::read_to_string(&fx).unwrap();
+    let pmm = dir.join("post.pmm");
+    let out = dir.join("out");
+    for (alpha, expected) in [("0.0", 0), ("0.5", 128), ("0.75", 191), ("1.0", 255)] {
+        let color = format!("return float4(0.25, 0.5, 0.75, {alpha});");
+        let shader = source.replace("return tex2D(WorkSamp, i.Tex);", &color);
+        let pass = r#"pass Final < string Script = "Draw=Buffer;"; > {"#;
+        let shader = shader.replace(pass, &format!("{pass} AlphaBlendEnable = false;"));
+        assert!(shader.contains(&color) && shader.contains("AlphaBlendEnable = false;"));
+        fs::write(&fx, shader).unwrap();
+        for (mode, code, saved_alpha) in [
+            ("--mds-mme-dump", 0, expected),
+            ("--mds-frame-dump", 0, expected),
+            ("--mds-frame-dump-4096", 1, expected),
+            ("--frame-dump", 0, 255),
+        ] {
+            let mode_out = out.join(mode.trim_start_matches('-')).join(alpha);
+            fs::create_dir_all(&mode_out).unwrap();
+            let result = Command::new(env!("CARGO_BIN_EXE_mds-app"))
+                .env("MDS_VKD3D_LIB", vkd3d_lib())
+                .arg(mode)
+                .arg(&pmm)
+                .arg(&mode_out)
+                .arg("0")
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(code), "{mode}: {result:?}");
+            if code == 1 {
+                assert!(String::from_utf8_lossy(&result.stderr).contains("4096"));
+            }
+            let pixels = read_png(&mode_out.join("post-0.png"));
+            assert_eq!(&pixels[..4], &[64, 128, 191, saved_alpha], "{mode}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // C++ の行・列順と %.9g 表記。実行時行列は mmegold の相対許容値で比較する。
 fn check_probe(actual: &str, native: &str) {
     assert_eq!(actual.lines().count(), native.lines().count());
@@ -113,12 +368,30 @@ fn native_mme_dump_writes_the_rendered_frame_and_its_effects() {
     fs::remove_file(dir.join("control.emm")).unwrap();
     fs::write(out.join("control-0.png"), b"replace").unwrap();
     let result = run(&pmm, &out, &["0", "1"]);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("frame 0: no MME effect loaded"));
+    let check_failure = |result: &std::process::Output| {
+        assert_eq!(result.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains("frame 0: no MME effect loaded"));
+        assert!(stderr.contains("mds-frame-dump: render or save failed"));
+    };
+    check_failure(&result);
     assert!(!read_png(&out.join("control-0.png")).is_empty());
     assert!(!out.join("control-1.png").exists());
-    assert_eq!(fs::read_to_string(out.join("control-0.mme.txt")).unwrap(),
-        "mds-mme-probe 1\nframe 0 0\nobject chain8.pmx effect - class 0 render 0 shown 1\nobject morph4.pmx effect - class 0 render 0 shown 1\n");
+    assert_eq!(
+        fs::read_to_string(out.join("control-0.mme.txt")).unwrap(),
+        "mds-mme-probe 1\nframe 0 0\nobject chain8.pmx effect - class 0 render 0 shown 1\nobject morph4.pmx effect - class 0 render 0 shown 1\n"
+    );
+    let retry = dir.join("retry-no-effect");
+    fs::create_dir(&retry).unwrap();
+    check_failure(&run(&pmm, &retry, &["0", "1"]));
+    assert_eq!(fs::read_dir(&retry).unwrap().count(), 2);
+    for name in ["control-0.png", "control-0.mme.txt"] {
+        assert_eq!(
+            fs::read(retry.join(name)).unwrap(),
+            fs::read(out.join(name)).unwrap(),
+            "{name}"
+        );
+    }
     // ファイルが見つからない割当は C++ のダイアログガードで描画前に終了する。
     stage("control", &dir, Path::new(""));
     let fx = dir.join("mmegold/control.fx");

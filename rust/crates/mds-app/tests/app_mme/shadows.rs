@@ -71,6 +71,52 @@ fn models_and_accessories_project_onto_the_same_stencil() {
 }
 
 #[test]
+fn programmable_passes_inherit_legacy_alpha_blending() {
+    let Some(dir) = effect_scene("passes-alpha") else {
+        return;
+    };
+    let pmm = project(&dir, "Pmd0");
+    let draw = |fx: &str| {
+        fs::write(dir.join("probes.fx"), fx).unwrap();
+        signals(&dir, &pmm, [1, 1, 1]);
+        read_png(&dir.join("shadow-0.png"))
+    };
+    for (shader, opaque, translucent) in [
+        ("Red", "float4(1, 0, 0, 1)", "float4(1, 0, 0, 0.65)"),
+        ("Green", "float4(0, 1, 0, 1)", "float4(0, 1, 0, 0.65)"),
+        ("Blue", "float4(0, 0, 1, 1)", "float4(0, 0, 1, 0.65)"),
+    ] {
+        let source = FX.replace(opaque, translucent);
+        let pass = format!("pass P {{ VertexShader = compile vs_3_0 VS(); PixelShader = compile ps_3_0 {shader}(); }}");
+        let inherited = draw(&source);
+        let separate = draw(&source.replace(
+            &pass,
+            &pass.replace("pass P {", "pass P { SeparateAlphaBlendEnable = true; BlendOpAlpha = Add; SrcBlendAlpha = One; DestBlendAlpha = Zero;"),
+        ));
+        assert!(
+            inherited == separate,
+            "{shader}: D3DX9 keeps the host alpha MAX"
+        );
+        assert!(inherited.chunks_exact(4).all(|pixel| pixel[3] == 255));
+
+        let disabled = draw(&source.replace(
+            &pass,
+            &pass.replace("pass P {", "pass P { SeparateAlphaBlendEnable = false;"),
+        ));
+        let mut changed = 0;
+        for (default, ordinary) in inherited.chunks_exact(4).zip(disabled.chunks_exact(4)) {
+            assert_eq!(default[..3], ordinary[..3]);
+            if default[3] != ordinary[3] {
+                assert!(ordinary[3] < default[3]);
+                changed += 1;
+            }
+        }
+        assert!(changed > 0, "{shader} alpha override did not affect pixels");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pmx_flags_and_alpha_gate_each_pass_independently() {
     let Some(dir) = effect_scene("shadow-flags") else {
         return;
@@ -140,6 +186,17 @@ fn edge_color_uses_the_first_indexed_vertex_in_fixed_function_mode() {
     ground_color(&dir, "0.29058826");
     let pixels = read_png(&dir.join("shadow-0.png"));
     assert!(area(&pixels, [227; 3]) > 2000 && area(&pixels, [193; 3]) > 2000);
+    pmm.physics.projected_shadow_blend = 0;
+    shadow_probe(&dir, &pmm, &["0"]);
+    let opaque = read_png(&dir.join("shadow-0.png"));
+    assert!(
+        opaque
+            .chunks_exact(4)
+            .filter(|pixel| pixel[3] == 166)
+            .count()
+            > 2000
+    );
+
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1,0 +1,7 @@
+[Info]
+Version = 3
+[Object]
+Pmd0 = solid8.pmx
+[Effect]
+Default = none
+Pmd0 = 16-object-ss.fx

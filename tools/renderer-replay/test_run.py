@@ -81,7 +81,18 @@ class Checks(unittest.TestCase):
 
     def test_shadow_gate_leaves_the_old_experiment_unchanged(self):
         self.assertEqual(common.sample.FAILURES, {"selfshadow_30", "skin_0", "skin_30"})
-        self.assertEqual(gpu.FAILURES, {"skin_0", "skin_30"})
+
+    def test_current_golden_rejects_legacy_skin_failures_and_missing_tests(self):
+        names = list(gpu.CONTRACT["calls"])
+        rows = [f"test {name} ... ok" for name in names]
+        summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1.23s"
+        self.assertEqual(gpu.golden_results("\n".join([*rows, summary]), ""), dict.fromkeys(names, "ok"))
+        for replacement in ("test skin_0 ... FAILED", "test skin_30 ... ok", ""):
+            altered = [replacement if row == "test skin_0 ... ok" else row for row in rows]
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                gpu.golden_results("\n".join([*altered, summary]), "")
+        with self.assertRaises(ValueError):
+            gpu.golden_results("\n".join([*rows, summary]), "SKIP")
 
     def test_legacy_geometry_controls(self):
         old = common.sample.load_json((common.ORACLE / "geometry.json").read_bytes())
@@ -218,6 +229,8 @@ class Captured(unittest.TestCase):
                 self.assertEqual(maxima["documented_point"], peak)
                 self.assertEqual(maxima["documented_error"], error)
                 self.assertEqual(metrics["pixels"], 205206)
+                self.assertTrue(metrics["passes"])
+                self.assertLessEqual(metrics["over4"], 20)
                 self.assertLessEqual(metrics["max"], 48)
                 self.assertLess(metrics["over4"], over)
                 self.assertLess(metrics["sum"], total)
@@ -226,6 +239,25 @@ class Captured(unittest.TestCase):
                 observed = max(abs(point["observer"][k] - point["golden"][k]) for k in range(3))
                 self.assertEqual(maxima["actual_point_error"], observed)
                 self.assertLess(observed, error)
+                self.assertTrue(any(p["samples"] != p["accumulation_samples"] for p in image["points"]))
+
+    def test_gpu_rejects_missing_or_truncated_accumulation(self):
+        path = EVIDENCE / "samples/skin_0-0"
+        shutil.copytree(path, self.out / path.name)
+        call = self.out / path.name
+        good = common.sample.capture_call(call, gpu.CONTRACT, accumulation=True)
+        stages = call / "accumulation.bin"
+        original = stages.read_bytes()
+        for changed in (b"", bytes([2]) + original[1:]):
+            stages.write_bytes(changed)
+            with self.assertRaisesRegex(ValueError, "accumulation sample order/sources"):
+                common.sample.capture_call(call, gpu.CONTRACT, accumulation=True)
+        stages.write_bytes(original)
+        index = next(i for i, entry in enumerate(good["accumulation"]) if entry["source"] == "composited")
+        sample = call / f"accumulation-{index}.rgba"
+        sample.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "accumulation sample size"):
+            common.sample.capture_call(call, gpu.CONTRACT, accumulation=True)
 
     def test_gpu_shadow_boundaries(self):
         result = common.sample.load_json((EVIDENCE / "result.json").read_bytes())
@@ -243,7 +275,7 @@ class Captured(unittest.TestCase):
         source = EVIDENCE / "scale"
         shutil.copyfile(source / "golden2.stderr", self.out / "golden2.stderr")
         stdout = (source / "golden2.stdout").read_text(encoding="utf-8")
-        count = len(gpu.CONTRACT["calls"]) - 1
+        count = len(gpu.CONTRACT["calls"]) - 1 + gpu.FILTERED
         changed = stdout.replace(f"{count} filtered out", f"1{count} filtered out")
         self.assertNotEqual(changed, stdout)
         (self.out / "golden2.stdout").write_text(changed, encoding="utf-8")

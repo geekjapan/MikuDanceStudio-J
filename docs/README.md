@@ -2,6 +2,14 @@
 
 Rust 编辑器的构建步骤见项目 [README](../README.md#从源码构建)。运行环境和打包步骤见 [PACKAGING](PACKAGING.md)，版本与发布流程见 [RELEASES](RELEASES.md)。
 
+## 语言 / Languages / 言語
+
+[English](../README.md#english) · [中文](../README.md#中文) · [日本語](../README.md#日本語)
+
+## Rust 兼容性验证的状态
+
+开发与验证于 2027 年 1 月 2 日（日本时间）暂停。[固定对照与恢复步骤](RUST_RECOVERY_COMPARISONS.md)记录实施方对 `41c76297` 的结果、剩余差异和独立验证的进度。[Issue #394](https://github.com/geekjapan/MikuDanceStudio-J/issues/394) 是恢复时的起点。
+
 ## Rust 版
 
 | 文档 | 内容 |

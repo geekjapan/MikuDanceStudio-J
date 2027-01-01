@@ -11,6 +11,14 @@ Documentation / 文档索引 / ドキュメント: [docs](docs/README.md).
 
 [English](#english) | [中文](#中文) | [日本語](#日本語)
 
+**Status / 状态 / 状況 (2027-01-02 JST)**
+
+- Development and verification are paused. The revision tested by the implementation team, `41c76297`, still requires independent verification. It has yet to be merged into `main` or released.
+- 开发与验证已暂停。验证版本 `41c76297` 的独立验证尚未完成，尚未合入 `main`，也未发布。
+- 開発・検証は休止中です。実装側が検証した `41c76297` は、独立検証が途中で、`main` への統合とリリースは未実施です。
+
+[Compatibility results and restart checklist / 对照结果与恢复步骤 / 比較結果と再開手順](docs/RUST_RECOVERY_COMPARISONS.md) · [Issue #394](https://github.com/geekjapan/MikuDanceStudio-J/issues/394)
+
 ---
 
 ## English
